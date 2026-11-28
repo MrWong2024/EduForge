@@ -498,14 +498,27 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
     getAutoRefreshPhase(operations.view.status, operations.view.review),
   ).toBeNull();
 });
-test("page recovery accepts the completed AI summary from the same submission", () => {
+const incompleteRecovery = toSubmissionDetailResponse({
+  id: "s",
+  contentRevision: 0,
+  aiFeedbackStatus: "NOT_REQUESTED",
+  aiReview: { canRequest: true },
+});
+
+test("page Retry accepts the completed AI summary after an older local read settles", () => {
   const operations = new SubmissionAiOperations(
     "s",
     "PENDING",
     makeDetail("PENDING", false).aiReview,
     0,
   );
+  const oldRead = operations.beginRead(true)!;
+  expect(operations.capturePageRecovery()).toBeNull();
+  expect(operations.finishRead(oldRead, makeDetail("PENDING", false))).toBe(
+    true,
+  );
   const checkpoint = operations.capturePageRecovery();
+  expect(checkpoint).not.toBeNull();
   const completed = toSubmissionDetailResponse({
     id: "s",
     contentRevision: 0,
@@ -533,16 +546,23 @@ test("page recovery cannot replace a later local read or confirmed request", () 
   );
   expect(
     operations.acceptPageRecovery(beforeRead, makeDetail("PENDING", false)),
-  ).toBe(false);
-  expect(operations.view.status).toBe("SUCCEEDED");
+  ).toBeNull();
+  expect(
+    operations.acceptPageRecovery(beforeRead, incompleteRecovery),
+  ).toBeNull();
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    review: { canRequest: false },
+    needsConfirmation: false,
+  });
 
   const requesting = makeOperations();
   const beforeRequest = requesting.capturePageRecovery();
   const request = requesting.beginRequest()!;
   expect(requesting.capturePageRecovery()).toBeNull();
-  expect(requesting.acceptPageRecovery(beforeRequest, makeDetail())).toBe(false);
+  expect(requesting.acceptPageRecovery(beforeRequest, makeDetail())).toBeNull();
   expect(requesting.finishRequest(request, postResult("PENDING"))).toBe(true);
-  expect(requesting.acceptPageRecovery(beforeRequest, makeDetail())).toBe(false);
+  expect(requesting.acceptPageRecovery(beforeRequest, makeDetail())).toBeNull();
   expect(
     requesting.acceptPageRecovery(requesting.capturePageRecovery(), makeDetail()),
   ).toBe(false);
@@ -553,13 +573,53 @@ test("page recovery cannot replace a later local read or confirmed request", () 
   });
 });
 
+test("latest incomplete page recovery closes old eligibility pending explicit detail read", () => {
+  const operations = makeOperations();
+  expect(operations.view.canRequest).toBe(true);
+  const checkpoint = operations.capturePageRecovery();
+  expect(operations.acceptPageRecovery(checkpoint, incompleteRecovery)).toBe(
+    false,
+  );
+  expect(operations.view).toMatchObject({
+    status: "NOT_REQUESTED",
+    review: undefined,
+    canRequest: false,
+    needsConfirmation: true,
+  });
+  expect(operations.beginRequest()).toBeNull();
+  expect(operations.beginRead(false)).toBeNull();
+
+  expect(operations.finishRead(operations.beginRead(true)!, makeDetail())).toBe(
+    true,
+  );
+  expect(operations.view.canRequest).toBe(true);
+});
+
+test("page recovery does not confirm a newly displayed work revision for AI requests", () => {
+  const operations = makeOperations();
+  const checkpoint = operations.capturePageRecovery();
+  const newer = toSubmissionDetailResponse({
+    ...makeDetail().raw,
+    contentRevision: 1,
+  });
+  expect(operations.acceptPageRecovery(checkpoint, newer)).toBe(true);
+  expect(operations.view).toMatchObject({
+    contentRevision: 1,
+    displayedRevision: 0,
+    canRequest: false,
+  });
+  expect(operations.beginRequest()).toBeNull();
+  expect(operations.confirmDisplayedRevision(1)).toBe(true);
+  expect(operations.beginRequest()?.expectedRevision).toBe(1);
+});
+
 test("page recovery cannot reconcile an unknown AI request", () => {
   const operations = makeOperations();
   const beforeRequest = operations.capturePageRecovery();
   expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
   expect(operations.capturePageRecovery()).toBeNull();
-  expect(operations.acceptPageRecovery(beforeRequest, makeDetail())).toBe(false);
-  expect(operations.acceptPageRecovery(null, makeDetail())).toBe(false);
+  expect(operations.acceptPageRecovery(beforeRequest, makeDetail())).toBeNull();
+  expect(operations.acceptPageRecovery(null, makeDetail())).toBeNull();
   expect(operations.view.needsConfirmation).toBe(true);
   expect(operations.beginRequest()).toBeNull();
   expect(operations.finishRead(operations.beginRead(true)!, makeDetail())).toBe(

@@ -86,17 +86,22 @@ export class SubmissionAiOperations {
   acceptPageRecovery(
     checkpoint: number | null,
     detail: SubmissionDetailResponse,
-  ): boolean {
+  ): boolean | null {
     if (
       checkpoint !== this.sequence ||
       this.active ||
-      this.needsConfirmation ||
-      !this.acceptDetail(detail)
+      this.needsConfirmation
     ) {
-      return false;
+      return null;
     }
     ++this.sequence;
-    return true;
+    if (this.acceptDetail(detail)) return true;
+
+    // A current but incomplete read cannot leave the previous eligibility in
+    // place. A subsequent explicit detail read must check the outcome.
+    this.accepted = { ...this.accepted, review: undefined };
+    this.needsConfirmation = true;
+    return false;
   }
   private start(kind: Operation["kind"], explicit: boolean): Operation {
     this.active = {

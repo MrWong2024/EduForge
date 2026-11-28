@@ -2,10 +2,7 @@
 
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { EmptyState } from "@/components/blocks/EmptyState";
-import {
-  TeacherFeedbackEditForm,
-  type TeacherFeedbackEditSession,
-} from "@/components/teacher/TeacherFeedbackEditForm";
+import { TeacherFeedbackEditForm } from "@/components/teacher/TeacherFeedbackEditForm";
 import {
   groupTeacherFeedbackItems,
   hasSameTeacherFeedbackTime,
@@ -15,7 +12,15 @@ import {
 } from "@/lib/api/types-teacher";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
-import { toTeacherFeedbackEditValues } from "@/lib/learning-tasks/teacher-feedback-edit";
+import {
+  applyTeacherFeedbackConflictRead,
+  canEditTeacherFeedback,
+  resolveTeacherFeedbackHistoryItem,
+  sameTeacherFeedbackValues,
+  toTeacherFeedbackEditValues,
+  type TeacherFeedbackConfirmation,
+  type TeacherFeedbackHistoryState,
+} from "@/lib/learning-tasks/teacher-feedback-edit";
 import { toDisplayDate, toDisplayText } from "@/lib/ui/format";
 import {
   getFeedbackSourceLabel,
@@ -29,25 +34,6 @@ type TeacherFeedbackHistoryProps = {
   submissionId: string;
   onAccessDenied: (status: 401 | 403) => void;
 };
-
-type FeedbackConfirmation = {
-  item: TeacherFeedbackItem | null;
-  checkedList: TeacherFeedbackItem[] | null;
-};
-
-const canEditFeedback = (item: TeacherFeedbackItem, submissionId: string) =>
-  item.source === "TEACHER" && item.submissionId === submissionId && !!item.id;
-
-const sameFeedbackValues = (
-  left: TeacherFeedbackItem,
-  right: TeacherFeedbackItem,
-) =>
-  left.message === right.message &&
-  left.suggestion === right.suggestion &&
-  left.type === right.type &&
-  left.severity === right.severity &&
-  left.tags.length === right.tags.length &&
-  left.tags.every((tag, index) => tag === right.tags[index]);
 
 const hasUpdatedAtChanged = (item: TeacherFeedbackItem): boolean => {
   if (!item.updatedAt) {
@@ -93,21 +79,20 @@ export function TeacherFeedbackHistory({
   onAccessDenied,
 }: TeacherFeedbackHistoryProps) {
   const fetchJson = usePageFetch();
-  const [editing, setEditing] = useState<TeacherFeedbackEditSession | null>(
-    null,
-  );
   const operationInFlight = useRef(false);
   const [isBusy, setIsBusy] = useState(false);
-  const [history, setHistory] = useState(() => ({
+  const [history, setHistory] = useState<TeacherFeedbackHistoryState>(() => ({
     items,
-    confirmed: new Map<string, FeedbackConfirmation>(),
+    confirmed: new Map(),
+    editing: null,
   }));
+  const { editing } = history;
   // A pause hides the history without invalidating a receipt for a previously
   // visible row. The next ready list rechecks membership before it is displayed.
   if (items && history.items !== items) {
-    const confirmed = new Map<string, FeedbackConfirmation>();
+    const confirmed = new Map<string, TeacherFeedbackConfirmation>();
     for (const item of items) {
-      if (!item.id || !canEditFeedback(item, submissionId)) continue;
+      if (!item.id || !canEditTeacherFeedback(item, submissionId)) continue;
       const known = history.confirmed.get(item.id);
       if (!known) continue;
       const resolved =
@@ -117,21 +102,21 @@ export function TeacherFeedbackHistory({
         resolved === item ? { item, checkedList: items } : known,
       );
     }
-    setHistory({ items, confirmed });
+    setHistory({ ...history, items, confirmed });
   }
 
   const denyAccess = useEffectEvent(onAccessDenied);
   useEffect(() => {
     if (!items) return;
-    const candidates = new Map<string, FeedbackConfirmation>();
+    const candidates = new Map<string, TeacherFeedbackConfirmation>();
     for (const item of items) {
-      if (!item.id || !canEditFeedback(item, submissionId)) continue;
+      if (!item.id || !canEditTeacherFeedback(item, submissionId)) continue;
       const known = history.confirmed.get(item.id);
       if (
         known?.item &&
         known.checkedList !== items &&
         hasSameTeacherFeedbackTime(item, known.item) &&
-        !sameFeedbackValues(item, known.item)
+        !sameTeacherFeedbackValues(item, known.item)
       ) {
         candidates.set(item.id, known);
       }
@@ -162,7 +147,8 @@ export function TeacherFeedbackHistory({
             const known = current.confirmed.get(id);
             if (known !== startedAfter) continue;
             const item = latest.find(
-              (entry) => entry.id === id && canEditFeedback(entry, submissionId),
+              (entry) =>
+                entry.id === id && canEditTeacherFeedback(entry, submissionId),
             );
             confirmed.set(id, {
               item: item
@@ -195,35 +181,44 @@ export function TeacherFeedbackHistory({
 
   const visibleFeedback = items.flatMap((item) => {
     const known =
-      item.id && canEditFeedback(item, submissionId)
+      item.id && canEditTeacherFeedback(item, submissionId)
         ? history.confirmed.get(item.id)
         : undefined;
-    if (known?.item === null) return [];
-    return [resolveTeacherFeedbackItem(item, known?.item)];
+    const visible = resolveTeacherFeedbackHistoryItem(item, known);
+    return visible ? [visible] : [];
   });
 
   if (
     editing &&
     !visibleFeedback.some(
       (item) =>
-        item.id === editing.feedbackId && canEditFeedback(item, submissionId),
+        item.id === editing.feedbackId &&
+        canEditTeacherFeedback(item, submissionId),
     )
   ) {
-    setEditing(null);
+    setHistory((current) => ({ ...current, editing: null }));
   }
 
   const groupedFeedback = groupTeacherFeedbackItems(visibleFeedback);
 
   const openEditor = (item: TeacherFeedbackItem) => {
-    if (!item.id || !canEditFeedback(item, submissionId)) return;
-    setEditing({
-      feedbackId: item.id,
-      original: item,
-      draft: toTeacherFeedbackEditValues(item),
-      validationError: null,
-      errorState: null,
-      conflict: null,
-    });
+    const id = item.id;
+    if (!id || !canEditTeacherFeedback(item, submissionId)) return;
+    setHistory((current) => ({
+      ...current,
+      editing: {
+        feedbackId: id,
+        original: item,
+        draft: toTeacherFeedbackEditValues(item),
+        validationError: null,
+        errorState: null,
+        conflict: null,
+      },
+    }));
+  };
+
+  const cancelEditor = () => {
+    setHistory((current) => ({ ...current, editing: null }));
   };
 
   const startOperation = () => {
@@ -240,13 +235,13 @@ export function TeacherFeedbackHistory({
     setIsBusy(false);
   };
 
-  const rememberFeedback = (feedback: TeacherFeedbackItem) => {
+  const handleSaved = (feedback: TeacherFeedbackItem) => {
     const id = feedback.id;
-    if (!id || !canEditFeedback(feedback, submissionId)) return null;
+    if (!id || !canEditTeacherFeedback(feedback, submissionId)) return;
     setHistory((current) => {
       if (
         !current.items?.some(
-          (item) => item.id === id && canEditFeedback(item, submissionId),
+          (item) => item.id === id && canEditTeacherFeedback(item, submissionId),
         )
       ) {
         return current;
@@ -254,18 +249,13 @@ export function TeacherFeedbackHistory({
       if (current.confirmed.get(id)?.item === null) return current;
       return {
         ...current,
+        editing: current.editing?.feedbackId === id ? null : current.editing,
         confirmed: new Map(current.confirmed).set(id, {
           item: feedback,
           checkedList: current.items,
         }),
       };
     });
-    return id;
-  };
-
-  const handleSaved = (feedback: TeacherFeedbackItem) => {
-    const id = rememberFeedback(feedback);
-    if (id) setEditing((current) => (current?.feedbackId === id ? null : current));
   };
 
   const groupedSections = [
@@ -304,7 +294,7 @@ export function TeacherFeedbackHistory({
             ) : (
               <ul className="mt-3 space-y-3">
                 {section.items.map((item, index) => {
-                  const canEdit = canEditFeedback(item, submissionId);
+                  const canEdit = canEditTeacherFeedback(item, submissionId);
                   const session =
                     canEdit && editing?.feedbackId === item.id ? editing : null;
 
@@ -331,7 +321,7 @@ export function TeacherFeedbackHistory({
                             disabled={isBusy}
                             onClick={() => {
                               if (operationInFlight.current) return;
-                              if (session) setEditing(null);
+                              if (session) cancelEditor();
                               else openEditor(item);
                             }}
                             className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 enabled:hover:bg-white disabled:cursor-not-allowed disabled:text-zinc-400"
@@ -349,19 +339,31 @@ export function TeacherFeedbackHistory({
                           submissionId={submissionId}
                           isBusy={isBusy}
                           onChange={(update) =>
-                            setEditing((current) =>
-                              current?.feedbackId === session.feedbackId
-                                ? update(current)
+                            setHistory((current) =>
+                              current.editing?.feedbackId === session.feedbackId
+                                ? {
+                                    ...current,
+                                    editing: update(current.editing),
+                                  }
                                 : current,
                             )
                           }
                           onCancel={() => {
-                            if (!operationInFlight.current) setEditing(null);
+                            if (!operationInFlight.current) cancelEditor();
                           }}
                           onOperationStart={startOperation}
                           onOperationFinish={finishOperation}
                           onAccessDenied={onAccessDenied}
-                          onLatestRead={rememberFeedback}
+                          onLatestRead={(payload) =>
+                            setHistory((current) =>
+                              applyTeacherFeedbackConflictRead(
+                                current,
+                                item,
+                                items,
+                                payload,
+                              ),
+                            )
+                          }
                           onSaved={handleSaved}
                         />
                       ) : null}

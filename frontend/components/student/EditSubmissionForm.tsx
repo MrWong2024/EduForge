@@ -1,8 +1,11 @@
 "use client";
 
 import { useCallback, useRef, useState, useTransition } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import { ErrorState } from "@/components/blocks/ErrorState";
+import { RefreshButton } from "@/components/blocks/RefreshButton";
+import { useSubmissionLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import { SubmissionAiReview } from "@/components/submissions/SubmissionAiReview";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
@@ -42,26 +45,52 @@ export type EditSubmissionContext = {
 export function EditSubmissionForm({
   submissionId,
   context,
+  overview,
+  feedback,
+  loadError,
 }: {
   submissionId: string;
   context: EditSubmissionContext | null;
+  overview: ReactNode;
+  feedback: ReactNode;
+  loadError: ReactNode;
 }) {
-  const identity = context
-    ? JSON.stringify([context.viewerId, context.detail.id])
+  const layout = useSubmissionLayoutAccount();
+  const layoutSuspended = layout?.suspended === true;
+  const mismatched =
+    !!layout && !layoutSuspended && !!context && layout.accountId !== context.viewerId;
+  const verified = layoutSuspended || mismatched ? null : context;
+  const identity = verified
+    ? JSON.stringify([verified.viewerId, verified.detail.id])
     : null;
   const [lastConfirmedIdentity, setLastConfirmedIdentity] = useState(identity);
-  if (identity !== null && identity !== lastConfirmedIdentity) {
+  if (mismatched && lastConfirmedIdentity !== null) {
+    setLastConfirmedIdentity(null);
+  } else if (identity !== null && identity !== lastConfirmedIdentity) {
     setLastConfirmedIdentity(identity);
   }
-  const editorKey = identity ?? lastConfirmedIdentity;
-  if (editorKey === null) return null;
+  if (mismatched) return <ErrorState status={403} />;
 
+  const editorKey = identity ?? lastConfirmedIdentity;
   return (
-    <SubmissionEditor
-      key={editorKey}
-      submissionId={submissionId}
-      detail={context?.detail ?? null}
-    />
+    <section className="min-w-0 space-y-4">
+      {verified ? overview : (
+        <>
+          {layoutSuspended ? (
+            <ErrorState status={500} title="当前账号身份无法确认" />
+          ) : loadError}
+          <RefreshButton label="重试加载提交详情" />
+        </>
+      )}
+      {editorKey !== null ? (
+        <SubmissionEditor
+          key={editorKey}
+          submissionId={submissionId}
+          detail={verified?.detail ?? null}
+        />
+      ) : null}
+      {verified ? feedback : null}
+    </section>
   );
 }
 

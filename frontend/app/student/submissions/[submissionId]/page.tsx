@@ -4,7 +4,6 @@ import type { ReactNode } from "react";
 import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
-import { RefreshButton } from "@/components/blocks/RefreshButton";
 import {
   EditSubmissionForm,
   type EditSubmissionContext,
@@ -87,17 +86,17 @@ export default async function StudentSubmissionDetailPage({
   const renderSubmissionDetail = (
     overview: ReactNode,
     context: EditSubmissionContext | null,
-    feedback?: ReactNode,
+    feedback: ReactNode = null,
+    loadError: ReactNode = null,
   ) => (
-    <section className="min-w-0 space-y-4">
-      {overview}
-      <EditSubmissionForm
-        key={submissionId}
-        submissionId={submissionId}
-        context={context}
-      />
-      {feedback}
-    </section>
+    <EditSubmissionForm
+      key={submissionId}
+      submissionId={submissionId}
+      context={context}
+      overview={overview}
+      feedback={feedback}
+      loadError={loadError}
+    />
   );
 
   let viewModel: SubmissionFeedbackViewModel = {
@@ -148,13 +147,7 @@ export default async function StudentSubmissionDetailPage({
     );
     if (viewModel.status < 500) return error;
 
-    return renderSubmissionDetail(
-      <>
-        {error}
-        <RefreshButton label="重试加载提交详情" />
-      </>,
-      null,
-    );
+    return renderSubmissionDetail(null, null, null, error);
   }
 
   const lateDurationText =

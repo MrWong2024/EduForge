@@ -15,8 +15,8 @@ import {
 } from "@/lib/api/types-teacher";
 import {
   buildTeacherFeedbackEditPatch,
-  findTeacherFeedbackForReview,
   rebaseTeacherFeedbackDraft,
+  type TeacherFeedbackEditSession,
   type TeacherFeedbackEditValues,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import {
@@ -43,27 +43,9 @@ type TeacherFeedbackEditFormProps = {
   onCancel: () => void;
   onOperationStart: () => boolean;
   onOperationFinish: () => void;
-  onLatestRead: (feedback: TeacherFeedbackItem) => void;
+  onLatestRead: (payload: unknown) => void;
   onSaved: (feedback: TeacherFeedbackItem) => void;
   onAccessDenied: (status: 401 | 403) => void;
-};
-
-type FeedbackErrorState = {
-  status?: number;
-  summary: string;
-  detail?: string;
-};
-
-export type TeacherFeedbackEditSession = {
-  feedbackId: string;
-  original: TeacherFeedbackItem;
-  draft: TeacherFeedbackEditValues;
-  validationError: string | null;
-  errorState: FeedbackErrorState | null;
-  conflict:
-    | { state: "required" | "failed" }
-    | { state: "read"; latest: TeacherFeedbackItem }
-    | null;
 };
 
 const DUPLICATE_FEEDBACK_MESSAGE =
@@ -136,7 +118,7 @@ export function TeacherFeedbackEditForm({
 
   const setErrors = (
     validationError: string | null,
-    errorState: FeedbackErrorState | null = null,
+    errorState: TeacherFeedbackEditSession["errorState"] = null,
   ) => {
     onChange((current) => ({ ...current, validationError, errorState }));
   };
@@ -149,17 +131,7 @@ export function TeacherFeedbackEditForm({
         cache: "no-store",
         signal: AbortSignal.timeout(30_000),
       });
-      const latest = findTeacherFeedbackForReview(
-        response,
-        submissionId,
-        feedbackId,
-      );
-      if (!latest) throw new Error("Missing teacher feedback");
-      onLatestRead(latest);
-      onChange((current) => ({
-        ...current,
-        conflict: { state: "read", latest },
-      }));
+      onLatestRead(response);
     } catch (error) {
       if (
         error instanceof BrowserFetchJsonError &&
@@ -388,6 +360,9 @@ export function TeacherFeedbackEditForm({
           {conflict.state === "failed" ? (
             <p role="alert">读取最新反馈失败。请重试，暂不能保存。</p>
           ) : null}
+          {conflict.state === "outdated" ? (
+            <p role="alert">读取期间反馈已更新。请重新读取后再确认。</p>
+          ) : null}
           {conflict.state === "read" ? (
             <FeedbackTextComparison latest={conflict.latest} draft={draft} />
           ) : null}
@@ -400,7 +375,7 @@ export function TeacherFeedbackEditForm({
             >
               {isBusy
                 ? "正在读取已保存反馈…"
-                : conflict.state === "failed"
+                : conflict.state === "failed" || conflict.state === "outdated"
                   ? "重试读取已保存反馈"
                   : "查看最新已保存反馈"}
             </button>

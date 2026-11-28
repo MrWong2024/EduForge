@@ -1,6 +1,6 @@
 import "server-only";
 
-import { redirect } from "next/navigation";
+import { redirect, unstable_rethrow } from "next/navigation";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import { hasRole, type RoleAwareMe, getRoleHomePath } from "@/lib/auth/role-home";
 import { paths, type UserRole } from "@/lib/routes/paths";
@@ -17,6 +17,11 @@ export type MeResponse = RoleAwareMe & {
 export type RoleGateResult =
   | { allowed: true; me: MeResponse }
   | { allowed: false; me: MeResponse };
+
+type RoleLayoutIdentity =
+  | { mode: "ready"; me: MeResponse }
+  | { mode: "denied"; me?: MeResponse }
+  | { mode: "unavailable" };
 
 export { hasRole, getRoleHomePath };
 
@@ -41,6 +46,29 @@ export async function requireRole(
   } catch (error) {
     if (error instanceof FetchJsonError && error.status === 401) {
       redirect(paths.home);
+    }
+    throw error;
+  }
+}
+
+export async function readRoleLayoutIdentity(
+  role: UserRole,
+): Promise<RoleLayoutIdentity> {
+  try {
+    const gate = await requireRole(role);
+    return { mode: gate.allowed ? "ready" : "denied", me: gate.me };
+  } catch (error) {
+    unstable_rethrow(error);
+    if (error instanceof FetchJsonError && error.status === 403) {
+      return { mode: "denied" };
+    }
+    if (
+      (error instanceof FetchJsonError && error.status >= 500 && error.status < 600) ||
+      (error instanceof TypeError && error.cause instanceof Error) ||
+      (error instanceof DOMException &&
+        (error.name === "AbortError" || error.name === "TimeoutError"))
+    ) {
+      return { mode: "unavailable" };
     }
     throw error;
   }

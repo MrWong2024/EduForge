@@ -17,7 +17,7 @@
 | StudentShell | `components/layout/StudentShell.tsx` | 学生端顶栏、主导航、登出与账户入口的组合；窄屏按组换行，短入口保持整词、账户摘要允许收缩截断；不要在业务页重复学生导航 |
 | Teacher Gate | `app/teacher/layout.tsx` | 统一调用教师 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立教师业务页面的账号边界 |
 | Student Gate | `app/student/layout.tsx` | 统一调用学生 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立学生业务页面的账号边界 |
-| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。同账号刷新保留局部草稿和操作状态，明确换号结束原编辑会话并提示重新打开页面。写入已收到成功回执、随后暂时无法确认账号时，保留当前草稿并暂停写入，提示先核对结果。重新打开后按当前服务端身份初始化 |
+| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。同一作品详情的布局身份暂态不可读时，仅在原标签内存保留该路径的编辑子树，并暂停写入。恢复展示须由本轮布局和页面读取确认同一访问者。明确拒绝、换号或切换作品结束暂存会话。写入成功后暂时无法确认账号时，保留草稿并提示核对回执 |
 | LogoutButton | `components/auth/LogoutButton.tsx` | 师生 Shell 以服务端页面账号绑定顶栏退出，并单独处理退出回执。账号缺失或不匹配时提示重新打开页面，成功后回首页 |
 
 ## 3) Shared Blocks
@@ -93,9 +93,9 @@
 | RemoveStudentButton | `components/teacher/RemoveStudentButton.tsx` | 确认移出当前展示姓名对应的成员。页面级汇总按学生 ID 保留具名结果，其他行发起、成功或同班刷新时仍展示未解决的失败。在行移除时承接仍位于该行的焦点，并在页面提供有效页链接时执行同路由替换。成员关系与历史记录由后端维护 |
 | TeacherFeedbackForm | `components/teacher/TeacherFeedbackForm.tsx` | 教师反馈创建输入与提交，复用统一反馈选项；评语草稿绑定实际查看版本，刷新不重绑。冲突或未知结果时保留草稿，显式核对复用作品与反馈的组合读取，完整展示后才可确认继续。标签可选，不提供 scoreHint 入口，合同与归一化归 API Owner。新增反馈提交期间锁定输入。必需读取暂态失败期间保留输入、起始版本和核对状态，暂停表单展示与操作 |
 | TeacherFeedbackHistory | `components/teacher/TeacherFeedbackHistory.tsx` | 组合教师与 AI 反馈历史，管理单条历史编辑会话、共享保存状态和 PATCH 正式回执。列表暂态不可用时保留当前编辑，恢复须匹配同一作品的同一条教师反馈。保存回执可供立即重开。相同时间戳的列表和本地确认值不一致时，以可证明在确认后发起的正式读取接管历史行和下次编辑起点，保留已打开编辑的草稿与起始值。AI 与来源不明的反馈只读 |
-| TeacherFeedbackEditForm | `components/teacher/TeacherFeedbackEditForm.tsx` | 按起始值计算净变更，改正文或建议时同时发送对应服务端原文。文本冲突保留本地草稿，读回后展示双方可复制原文。读取和明确确认都不保存，确认后再主动提交。核对 GET 暂态失败可重试，明确拒绝结束批阅会话。单条 PATCH 的作者权限错误仍在编辑器处理。输入字段与创建表单一致，scoreHint 除外 |
+| TeacherFeedbackEditForm | `components/teacher/TeacherFeedbackEditForm.tsx` | 按起始值计算净变更，改正文或建议时同时发送对应服务端原文。文本冲突保留本地草稿，有效核对展示双方可复制原文。等待期间已应用更新的正式列表时，迟到的同毫秒旧值不更新历史行或比较区，保留草稿与起始值并提示重新读取。读取和明确确认都不保存。核对 GET 暂态失败可重试，明确拒绝结束批阅会话。单条 PATCH 的作者权限错误仍在编辑器处理 |
 | TeacherSubmissionDetailPage | `app/teacher/submissions/[submissionId]/page.tsx` | 按学生作品详情页相同规则读取作品与反馈，完整读取后核对作品 ID 及教师会话。暂态失败时仅显示错误与原页重试，明确拒绝结束旧批阅状态。负责返回导航与作品展示；可选评阅标准复用 TaskRubric，正式实例读源与失败边界见 API Map |
-| TeacherSubmissionReview | `components/teacher/TeacherSubmissionReview.tsx` | 以当前教师和作品身份维持批阅生命周期。作品、反馈或当前身份暂态不可读时隐藏批阅内容和操作，确认身份与作品匹配后恢复两份独立草稿。反馈列表明确拒绝时结束当前会话，连同服务端渲染的概览、作品及评阅标准一并退出页面。错误页恢复将同一次读取的反馈和正式 AI 详情交给对应区域 |
+| TeacherSubmissionReview | `components/teacher/TeacherSubmissionReview.tsx` | 以当前教师和作品身份维持批阅生命周期。作品、反馈、布局身份或页面身份暂态不可读时移除批阅内容和操作，确认身份与作品匹配后恢复两份独立草稿。反馈列表明确拒绝时结束当前会话。点击错误页重试时记录 AI 操作顺序，恢复将同一次读取的反馈和正式 AI 详情交给对应区域 |
 
 ## 6) Teacher Analytics / Reports
 
@@ -130,7 +130,7 @@
 |---|---|---|
 | TaskRubric | `components/learning-tasks/TaskRubric.tsx` | 师生只读“评阅标准”，仅展示字符串 rubric.notes，保留换行、断行与未填写提示；读取复用纯 helper，不推断成绩 |
 | SubmissionContent | `components/submissions/SubmissionContent.tsx` | 师生作品原文展示；源码局部滚动、说明/声明纯文本换行，展示快照状态；白色作品面板保持明确前景色 |
-| SubmissionAiReview | `components/submissions/SubmissionAiReview.tsx` | 师生共享安全 AI 摘要；拥有当前提交的串行 POST/GET、操作标识及统一接纳结果；申请绑定页面实际展示的已保存作品版本，轮询不自动升级。学生有未保存的净变化时，确认后才按该版本发出申请，取消保留草稿；成功 Job 持续关闭申请，不确定结果仅由事后显式完整读取重新核对；按提交 ID 隔离并卸载取消。学生保留受限轮询，教师只显式刷新。教师从错误页恢复时接纳该轮正式详情，受本地操作顺序及显式核对门禁约束 |
+| SubmissionAiReview | `components/submissions/SubmissionAiReview.tsx` | 维护师生当前作品的串行 POST/GET、申请资格和已确认状态。申请绑定页面实际展示的已保存版本。学生保留受限轮询和未保存原稿确认，教师只显式刷新。教师错误页恢复以点击重试时的本地操作为基准，较新的本地操作优先。最新恢复详情不完整时关闭申请资格并保留显式核对，结果未知的申请仍须显式核对 |
 
 ## 8) Context / State
 

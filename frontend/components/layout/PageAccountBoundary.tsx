@@ -1,12 +1,17 @@
 "use client";
 
 import {
+  createContext,
   type ReactNode,
+  useContext,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { usePathname } from "next/navigation";
+import { ErrorState } from "@/components/blocks/ErrorState";
+import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { type PageAccountScope } from "@/lib/api/browser-client";
 import {
   PAGE_ACCOUNT_MISMATCH_MESSAGE,
@@ -15,6 +20,32 @@ import {
   readPageAccountId,
 } from "@/lib/api/page-account";
 import { PageAccountContext } from "@/lib/api/use-page-fetch";
+
+type SubmissionLayoutAccount = {
+  accountId: string | null;
+  suspended: boolean;
+};
+
+const SubmissionLayoutAccountContext = createContext<
+  SubmissionLayoutAccount | undefined
+>(undefined);
+const suspendedSubmissionLayoutAccount: SubmissionLayoutAccount = {
+  accountId: null,
+  suspended: true,
+};
+
+export function useSubmissionLayoutAccount() {
+  return useContext(SubmissionLayoutAccountContext);
+}
+
+function LayoutIdentityUnavailable() {
+  return (
+    <div className="space-y-4">
+      <ErrorState status={503} title="当前账号暂时无法确认" />
+      <RefreshButton label="重试确认当前账号" />
+    </div>
+  );
+}
 
 function ReopenPage({ message }: { message: string }) {
   return (
@@ -36,13 +67,16 @@ function ReopenPage({ message }: { message: string }) {
 
 function VerifiedPageAccount({
   accountId,
+  suspended,
   children,
 }: {
   accountId: string;
+  suspended: boolean;
   children: ReactNode;
 }) {
   const active = useRef<symbol | null>(null);
   const waitingForConfirmation = useRef(false);
+  const writesSuspended = useRef(suspended);
   const [mismatch, setMismatch] = useState(false);
   const [unconfirmedSuccess, setUnconfirmedSuccess] = useState(false);
   useLayoutEffect(() => {
@@ -51,6 +85,9 @@ function VerifiedPageAccount({
       active.current = null;
     };
   }, []);
+  useLayoutEffect(() => {
+    writesSuspended.current = suspended;
+  }, [suspended]);
   const scope = useMemo<PageAccountScope>(
     () => ({
       expectedUserId: accountId,
@@ -58,7 +95,7 @@ function VerifiedPageAccount({
         const lifetime = active.current;
         return () => lifetime !== null && active.current === lifetime;
       },
-      canWrite: () => !waitingForConfirmation.current,
+      canWrite: () => !writesSuspended.current && !waitingForConfirmation.current,
       onMismatch() {
         active.current = null;
         setMismatch(true);
@@ -70,29 +107,71 @@ function VerifiedPageAccount({
     }),
     [accountId],
   );
+  const layoutAccount = useMemo<SubmissionLayoutAccount>(
+    () => ({ accountId: suspended ? null : accountId, suspended }),
+    [accountId, suspended],
+  );
 
   if (mismatch) return <ReopenPage message={PAGE_ACCOUNT_MISMATCH_MESSAGE} />;
   return (
     <PageAccountContext.Provider value={scope}>
-      {unconfirmedSuccess ? (
-        <ReopenPage message={PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE} />
-      ) : null}
-      {children}
+      <SubmissionLayoutAccountContext.Provider value={layoutAccount}>
+        {!suspended && unconfirmedSuccess ? (
+          <ReopenPage message={PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE} />
+        ) : null}
+        {children}
+      </SubmissionLayoutAccountContext.Provider>
     </PageAccountContext.Provider>
   );
 }
 
 export function PageAccountBoundary({
   userId,
+  suspended = false,
   children,
 }: {
   userId: unknown;
+  suspended?: boolean;
   children: ReactNode;
 }) {
   const accountId = readPageAccountId(userId);
-  if (!accountId) return <ReopenPage message={PAGE_ACCOUNT_UNAVAILABLE_MESSAGE} />;
+  const pathname = usePathname();
+  const submissionPath =
+    pathname && /^\/(student|teacher)\/submissions\/[\da-f]{24}$/i.test(pathname)
+      ? pathname
+      : null;
+  const [previous, setPrevious] = useState(
+    accountId && submissionPath ? { accountId, pathname: submissionPath } : null,
+  );
+  const previousOnThisSubmission =
+    previous?.pathname === submissionPath ? previous : null;
+  if (accountId && submissionPath) {
+    if (previousOnThisSubmission?.accountId !== accountId) {
+      setPrevious({ accountId, pathname: submissionPath });
+    }
+  } else if (previous && (!suspended || !previousOnThisSubmission)) {
+    setPrevious(null);
+  }
+
+  // A temporarily unavailable layout can preserve only this mounted detail.
+  const boundaryAccount = suspended ? previousOnThisSubmission?.accountId : accountId;
+  if (!boundaryAccount) {
+    if (!suspended) {
+      return <ReopenPage message={PAGE_ACCOUNT_UNAVAILABLE_MESSAGE} />;
+    }
+    if (!submissionPath) return <LayoutIdentityUnavailable />;
+    return (
+      <SubmissionLayoutAccountContext.Provider value={suspendedSubmissionLayoutAccount}>
+        {children}
+      </SubmissionLayoutAccountContext.Provider>
+    );
+  }
   return (
-    <VerifiedPageAccount key={accountId} accountId={accountId}>
+    <VerifiedPageAccount
+      key={boundaryAccount}
+      accountId={boundaryAccount}
+      suspended={suspended}
+    >
       {children}
     </VerifiedPageAccount>
   );

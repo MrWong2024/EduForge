@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageAccountBoundary } from "@/components/layout/PageAccountBoundary";
 import { StudentShell } from "@/components/layout/StudentShell";
-import { requireRole } from "@/lib/auth/session";
+import { readRoleLayoutIdentity } from "@/lib/auth/session";
 
 export const metadata: Metadata = {
   title: {
@@ -15,18 +15,25 @@ export const metadata: Metadata = {
 export default async function StudentLayout({
   children,
 }: Readonly<{ children: ReactNode }>) {
-  const gate = await requireRole("STUDENT");
+  const identity = await readRoleLayoutIdentity("STUDENT");
 
   return (
-    <StudentShell currentUser={gate.me}>
-      {gate.allowed ? (
-        <PageAccountBoundary userId={gate.me.id}>{children}</PageAccountBoundary>
-      ) : (
+    <StudentShell
+      currentUser={identity.mode === "unavailable" ? null : identity.me ?? null}
+    >
+      {identity.mode === "denied" ? (
         <ErrorState
           status={403}
           title="403 Forbidden"
           description="Current account is not a student role and cannot access student pages."
         />
+      ) : (
+        <PageAccountBoundary
+          userId={identity.mode === "ready" ? identity.me.id : null}
+          suspended={identity.mode === "unavailable"}
+        >
+          {children}
+        </PageAccountBoundary>
       )}
     </StudentShell>
   );

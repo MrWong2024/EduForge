@@ -1,4 +1,6 @@
 import {
+  hasSameTeacherFeedbackTime,
+  resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
   type TeacherFeedbackItem,
   type UpdateTeacherFeedbackRequest,
@@ -22,6 +24,102 @@ export type TeacherFeedbackEditValues = {
   suggestion: string;
   tags: FeedbackTagValue[];
 };
+
+export type TeacherFeedbackEditSession = {
+  feedbackId: string;
+  original: TeacherFeedbackItem;
+  draft: TeacherFeedbackEditValues;
+  validationError: string | null;
+  errorState: { status?: number; summary: string; detail?: string } | null;
+  conflict:
+    | { state: "required" | "failed" | "outdated" }
+    | { state: "read"; latest: TeacherFeedbackItem }
+    | null;
+};
+
+export type TeacherFeedbackConfirmation = {
+  item: TeacherFeedbackItem | null;
+  checkedList: TeacherFeedbackItem[] | null;
+};
+
+export type TeacherFeedbackHistoryState = {
+  items: TeacherFeedbackItem[] | null;
+  confirmed: Map<string, TeacherFeedbackConfirmation>;
+  editing: TeacherFeedbackEditSession | null;
+};
+
+export const canEditTeacherFeedback = (
+  item: TeacherFeedbackItem,
+  submissionId: string,
+): boolean =>
+  item.source === "TEACHER" && item.submissionId === submissionId && !!item.id;
+
+export const sameTeacherFeedbackValues = (
+  left: TeacherFeedbackItem,
+  right: TeacherFeedbackItem,
+): boolean =>
+  left.message === right.message &&
+  left.suggestion === right.suggestion &&
+  left.type === right.type &&
+  left.severity === right.severity &&
+  left.tags.length === right.tags.length &&
+  left.tags.every((tag, index) => tag === right.tags[index]);
+
+export function resolveTeacherFeedbackHistoryItem(
+  item: TeacherFeedbackItem,
+  confirmed: TeacherFeedbackConfirmation | undefined,
+): TeacherFeedbackItem | null {
+  return confirmed?.item === null
+    ? null
+    : resolveTeacherFeedbackItem(item, confirmed?.item);
+}
+
+export function applyTeacherFeedbackConflictRead(
+  history: TeacherFeedbackHistoryState,
+  itemAtStart: TeacherFeedbackItem,
+  listAtStart: TeacherFeedbackItem[],
+  payload: unknown,
+): TeacherFeedbackHistoryState {
+  const { editing } = history;
+  const { id, submissionId } = itemAtStart;
+  if (!id || !submissionId || editing?.feedbackId !== id || !editing.conflict) {
+    return history;
+  }
+  const row = history.items?.find(
+    (item) => item.id === id && canEditTeacherFeedback(item, submissionId),
+  );
+  if (!row) return history;
+  const current = resolveTeacherFeedbackHistoryItem(
+    row,
+    history.confirmed.get(id),
+  );
+  if (!current) return history;
+
+  const latest = findTeacherFeedbackForReview(payload, submissionId, id);
+  if (!latest) {
+    return { ...history, editing: { ...editing, conflict: { state: "failed" } } };
+  }
+
+  // The response may tie the item it began after. It cannot use a later
+  // applied item as its order proof just because that item is now displayed.
+  const agreesWithCurrent =
+    hasSameTeacherFeedbackTime(latest, current) &&
+    sameTeacherFeedbackValues(latest, current);
+  const readAfter =
+    current === itemAtStart || agreesWithCurrent ? current : undefined;
+  if (resolveTeacherFeedbackItem(latest, current, readAfter) !== latest) {
+    return { ...history, editing: { ...editing, conflict: { state: "outdated" } } };
+  }
+
+  return {
+    ...history,
+    confirmed: new Map(history.confirmed).set(id, {
+      item: latest,
+      checkedList: listAtStart,
+    }),
+    editing: { ...editing, conflict: { state: "read", latest } },
+  };
+}
 
 export function toTeacherFeedbackEditValues(
   feedback: TeacherFeedbackItem,

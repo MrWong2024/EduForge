@@ -2,7 +2,6 @@ import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import type { ReactNode } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
-import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { TaskRubric } from "@/components/learning-tasks/TaskRubric";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import { PageHeader } from "@/components/blocks/PageHeader";
@@ -99,14 +98,15 @@ export default async function TeacherSubmissionDetailPage({
   const renderSubmissionDetail = (
     overview: ReactNode,
     context: TeacherSubmissionReviewContext | null,
+    loadError: ReactNode = null,
   ) => (
     <section className="min-w-0 space-y-4">
-      {context === null ? overview : null}
       <TeacherSubmissionReview
         key={confirmedSubmissionId}
         submissionId={confirmedSubmissionId}
         context={context}
-        overview={context === null ? null : overview}
+        overview={overview}
+        loadError={loadError}
       />
     </section>
   );
@@ -164,13 +164,7 @@ export default async function TeacherSubmissionDetailPage({
     );
     if (viewModel.status < 500) return error;
 
-    return renderSubmissionDetail(
-      <>
-        {error}
-        <RefreshButton label="重试加载提交详情" />
-      </>,
-      null,
-    );
+    return renderSubmissionDetail(null, null, error);
   }
 
   let rubric: Record<string, unknown> | undefined;

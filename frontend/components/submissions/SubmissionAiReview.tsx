@@ -1,7 +1,9 @@
 "use client";
 import {
+  type Ref,
   useCallback,
   useEffect,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
   useState,
@@ -36,7 +38,15 @@ import {
   isValidContentRevision,
 } from "@/lib/learning-tasks/text-submission";
 
+export type SubmissionAiReviewHandle = {
+  beginPageRecovery(): void;
+};
+
+const incompleteDetailMessage =
+  "详情返回信息不完整或与已确认申请不一致，申请入口保持关闭。请再次显式刷新核对。";
+
 type Props = {
+  ref?: Ref<SubmissionAiReviewHandle>;
   submissionId: string;
   status?: string;
   review?: AiReview;
@@ -53,6 +63,7 @@ export function SubmissionAiReview(props: Props) {
   return <SubmissionAiReviewPanel key={props.submissionId} {...props} />;
 }
 function SubmissionAiReviewPanel({
+  ref,
   submissionId,
   status,
   review: initialReview,
@@ -86,26 +97,33 @@ function SubmissionAiReviewPanel({
   const activeAbort = useRef<AbortController | null>(null);
   const suspendedRef = useRef(suspended);
   const pageRecoveryCheckpoint = useRef<number | null>(null);
+  useImperativeHandle(
+    ref,
+    () => ({
+      beginPageRecovery() {
+        if (suspendedRef.current) {
+          pageRecoveryCheckpoint.current = operations.capturePageRecovery();
+        }
+      },
+    }),
+    [operations],
+  );
   useLayoutEffect(() => {
     const wasSuspended = suspendedRef.current;
     suspendedRef.current = suspended;
-    if (wasSuspended === suspended) return;
-
-    if (suspended) {
-      pageRecoveryCheckpoint.current = operations.capturePageRecovery();
-      return;
-    }
+    if (!wasSuspended || suspended || !pageRecoveryDetail) return;
 
     const checkpoint = pageRecoveryCheckpoint.current;
     pageRecoveryCheckpoint.current = null;
-    // Only the successful recovery from a suspended page can replace the AI
-    // summary here. Subsequent ordinary RSC props cannot overwrite local reads.
-    if (
-      pageRecoveryDetail &&
-      operations.acceptPageRecovery(checkpoint, pageRecoveryDetail)
-    ) {
-      setView(operations.view);
-    }
+    // The error-page Retry captures local order when it dispatches its read.
+    // Entering the error state alone does not start a recovery.
+    const accepted = operations.acceptPageRecovery(
+      checkpoint,
+      pageRecoveryDetail,
+    );
+    if (accepted === null) return;
+    setView(operations.view);
+    setError(accepted ? null : { message: incompleteDetailMessage });
   }, [operations, pageRecoveryDetail, suspended]);
   useEffect(
     () => () => {
@@ -141,10 +159,7 @@ function SubmissionAiReviewPanel({
         if (accepted === null) return;
         setView(operations.view);
         if (!accepted) {
-          setError({
-            message:
-              "详情返回信息不完整或与已确认申请不一致，申请入口保持关闭。请再次显式刷新核对。",
-          });
+          setError({ message: incompleteDetailMessage });
           return;
         }
         // A normal RSC refresh cannot replace this accepted status/eligibility.

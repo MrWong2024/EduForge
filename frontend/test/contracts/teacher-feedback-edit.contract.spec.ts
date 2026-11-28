@@ -5,10 +5,13 @@ import {
   toUpdateTeacherFeedbackResponse,
 } from "../../lib/api/types-teacher";
 import {
+  applyTeacherFeedbackConflictRead,
   buildTeacherFeedbackEditPatch,
   findTeacherFeedbackForReview,
   rebaseTeacherFeedbackDraft,
+  resolveTeacherFeedbackHistoryItem,
   toTeacherFeedbackEditValues,
+  type TeacherFeedbackHistoryState,
 } from "../../lib/learning-tasks/teacher-feedback-edit";
 
 const feedbackId = "teacher-feedback-contract";
@@ -299,12 +302,17 @@ test("explicit conflict review takes the matching formal read independently of a
     severity: "ERROR",
     tags: ["correctness"],
   };
-  const latest = findTeacherFeedbackForReview([
+  const formalResponse = [
     { ...latestFeedback, id: "other-feedback" },
     { ...latestFeedback, submissionId: "other-submission" },
     { ...latestFeedback, source: "AI" },
     latestFeedback,
-  ], submissionId, feedbackId);
+  ];
+  const latest = findTeacherFeedbackForReview(
+    formalResponse,
+    submissionId,
+    feedbackId,
+  );
   expect(latest?.message).toBe(latestMessage);
   if (!latest) throw new Error("Missing matching feedback");
   const [oldListItem, laterListItem, changedSource] = toTeacherFeedbackListResponse([
@@ -317,6 +325,38 @@ test("explicit conflict review takes the matching formal read independently of a
   expect(resolveTeacherFeedbackItem(changedSource, latest, latest)).toBe(changedSource);
 
   const draft = { ...openingValues, message: "  我的正文\n\n\t保留草稿  " };
+  const receipt = toUpdateTeacherFeedbackResponse(
+    savedFeedback,
+    submissionId,
+    feedbackId,
+  );
+  if (!receipt) throw new Error("Missing matching receipt");
+  const listAtStart = [openingItem];
+  const accepted = applyTeacherFeedbackConflictRead(
+    {
+      items: listAtStart,
+      confirmed: new Map([[feedbackId, { item: receipt, checkedList: listAtStart }]]),
+      editing: {
+        feedbackId,
+        original: openingItem,
+        draft,
+        validationError: null,
+        errorState: null,
+        conflict: { state: "required" },
+      },
+    },
+    receipt,
+    listAtStart,
+    formalResponse,
+  );
+  expect(accepted.editing?.conflict).toMatchObject({
+    state: "read",
+    latest: { message: latestMessage },
+  });
+  expect(accepted.confirmed.get(feedbackId)?.item?.message).toBe(latestMessage);
+  expect(accepted.editing?.original).toBe(openingItem);
+  expect(accepted.editing?.draft).toBe(draft);
+
   const confirmedDraft = rebaseTeacherFeedbackDraft(openingItem, draft, latest);
   expect(confirmedDraft).toMatchObject({
     message: draft.message,
@@ -332,4 +372,67 @@ test("explicit conflict review takes the matching formal read independently of a
     { ...latestFeedback, source: "AI" },
     { ...latestFeedback, message: null },
   ], submissionId, feedbackId)).toBeUndefined();
+});
+
+test("a delayed explicit conflict read cannot replace a newer equal-time history row or enable confirmation", async () => {
+  const listAtStart = [openingItem];
+  const draft = { ...openingValues, message: "  未保存的正文\n\n" };
+  let history: TeacherFeedbackHistoryState = {
+    items: listAtStart,
+    confirmed: new Map(),
+    editing: {
+      feedbackId,
+      original: openingItem,
+      draft,
+      validationError: null,
+      errorState: null,
+      conflict: { state: "required" },
+    },
+  };
+  const { promise, resolve } = Promise.withResolvers<unknown>();
+  const applyingRead = promise.then((payload) => {
+    history = applyTeacherFeedbackConflictRead(
+      history,
+      openingItem,
+      listAtStart,
+      payload,
+    );
+  });
+
+  const newerFeedback = {
+    ...savedFeedback,
+    message: "正式列表的正文 C",
+    suggestion: "正式列表的建议",
+  };
+  const newerList = toTeacherFeedbackListResponse([newerFeedback]).items;
+  const [newer] = newerList;
+  history = { ...history, items: newerList };
+  expect(newer.updatedAt).toBe(savedFeedback.updatedAt);
+  resolve([savedFeedback]);
+  await applyingRead;
+
+  expect(history.editing?.conflict).toStrictEqual({ state: "outdated" });
+  expect(history.editing?.draft).toBe(draft);
+  expect(history.editing?.original).toBe(openingItem);
+  expect(history.confirmed.has(feedbackId)).toBe(false);
+  const displayed = resolveTeacherFeedbackHistoryItem(
+    newer,
+    history.confirmed.get(feedbackId),
+  );
+  expect(displayed).toBe(newer);
+  if (!displayed) throw new Error("Missing current history row");
+  expect(toTeacherFeedbackEditValues(displayed).message).toBe("正式列表的正文 C");
+
+  const retried = applyTeacherFeedbackConflictRead(
+    history,
+    displayed,
+    newerList,
+    [newerFeedback],
+  );
+  expect(retried.editing?.conflict).toMatchObject({
+    state: "read",
+    latest: { message: "正式列表的正文 C" },
+  });
+  expect(retried.editing?.original).toBe(openingItem);
+  expect(retried.editing?.draft).toBe(draft);
 });
