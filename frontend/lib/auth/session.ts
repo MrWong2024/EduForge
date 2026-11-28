@@ -20,16 +20,20 @@ export type RoleGateResult =
 
 export { hasRole, getRoleHomePath };
 
-export async function getMe(): Promise<MeResponse> {
+export async function getMe(signal?: AbortSignal): Promise<MeResponse> {
   return fetchJson<MeResponse>("users/me", {
     headers: { accept: "application/json" },
     cache: "no-store",
+    signal,
   });
 }
 
-export async function requireRole(role: UserRole): Promise<RoleGateResult> {
+export async function requireRole(
+  role: UserRole,
+  signal?: AbortSignal,
+): Promise<RoleGateResult> {
   try {
-    const me = await getMe();
+    const me = await getMe(signal);
     if (!hasRole(me, role)) {
       return { allowed: false, me };
     }

@@ -44,6 +44,7 @@ type Props = {
   contentRevision?: number | null;
   hasUnsavedChanges?: boolean;
   suspended?: boolean;
+  pageRecoveryDetail?: SubmissionDetailResponse;
   beginExplicitDetailRead?: () =>
     | ((detail: SubmissionDetailResponse) => void)
     | undefined;
@@ -59,6 +60,7 @@ function SubmissionAiReviewPanel({
   contentRevision,
   hasUnsavedChanges = false,
   suspended = false,
+  pageRecoveryDetail,
   beginExplicitDetailRead,
 }: Props) {
   const router = useRouter();
@@ -83,9 +85,28 @@ function SubmissionAiReviewPanel({
   >(null);
   const activeAbort = useRef<AbortController | null>(null);
   const suspendedRef = useRef(suspended);
+  const pageRecoveryCheckpoint = useRef<number | null>(null);
   useLayoutEffect(() => {
+    const wasSuspended = suspendedRef.current;
     suspendedRef.current = suspended;
-  }, [suspended]);
+    if (wasSuspended === suspended) return;
+
+    if (suspended) {
+      pageRecoveryCheckpoint.current = operations.capturePageRecovery();
+      return;
+    }
+
+    const checkpoint = pageRecoveryCheckpoint.current;
+    pageRecoveryCheckpoint.current = null;
+    // Only the successful recovery from a suspended page can replace the AI
+    // summary here. Subsequent ordinary RSC props cannot overwrite local reads.
+    if (
+      pageRecoveryDetail &&
+      operations.acceptPageRecovery(checkpoint, pageRecoveryDetail)
+    ) {
+      setView(operations.view);
+    }
+  }, [operations, pageRecoveryDetail, suspended]);
   useEffect(
     () => () => {
       operations.cancelPending();
@@ -126,8 +147,7 @@ function SubmissionAiReviewPanel({
           });
           return;
         }
-        // Only this after-operation read updates the AI block. RSC props arriving
-        // from an earlier refresh cannot replace its accepted status/eligibility.
+        // A normal RSC refresh cannot replace this accepted status/eligibility.
         if (!suspendedRef.current && (explicit || autoRefresh)) {
           receiveDetail?.(detail);
           startTransition(() => router.refresh());

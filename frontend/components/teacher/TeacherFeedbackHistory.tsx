@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { EmptyState } from "@/components/blocks/EmptyState";
 import {
   TeacherFeedbackEditForm,
@@ -8,9 +8,13 @@ import {
 } from "@/components/teacher/TeacherFeedbackEditForm";
 import {
   groupTeacherFeedbackItems,
+  hasSameTeacherFeedbackTime,
   resolveTeacherFeedbackItem,
+  toTeacherFeedbackListResponse,
   type TeacherFeedbackItem,
 } from "@/lib/api/types-teacher";
+import { BrowserFetchJsonError } from "@/lib/api/browser-client";
+import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { toTeacherFeedbackEditValues } from "@/lib/learning-tasks/teacher-feedback-edit";
 import { toDisplayDate, toDisplayText } from "@/lib/ui/format";
 import {
@@ -23,10 +27,27 @@ import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 type TeacherFeedbackHistoryProps = {
   items: TeacherFeedbackItem[] | null;
   submissionId: string;
+  onAccessDenied: (status: 401 | 403) => void;
+};
+
+type FeedbackConfirmation = {
+  item: TeacherFeedbackItem | null;
+  checkedList: TeacherFeedbackItem[] | null;
 };
 
 const canEditFeedback = (item: TeacherFeedbackItem, submissionId: string) =>
   item.source === "TEACHER" && item.submissionId === submissionId && !!item.id;
+
+const sameFeedbackValues = (
+  left: TeacherFeedbackItem,
+  right: TeacherFeedbackItem,
+) =>
+  left.message === right.message &&
+  left.suggestion === right.suggestion &&
+  left.type === right.type &&
+  left.severity === right.severity &&
+  left.tags.length === right.tags.length &&
+  left.tags.every((tag, index) => tag === right.tags[index]);
 
 const hasUpdatedAtChanged = (item: TeacherFeedbackItem): boolean => {
   if (!item.updatedAt) {
@@ -69,20 +90,121 @@ const FeedbackReadonlyBody = ({ item }: { item: TeacherFeedbackItem }) => (
 export function TeacherFeedbackHistory({
   items,
   submissionId,
+  onAccessDenied,
 }: TeacherFeedbackHistoryProps) {
+  const fetchJson = usePageFetch();
   const [editing, setEditing] = useState<TeacherFeedbackEditSession | null>(
     null,
   );
   const operationInFlight = useRef(false);
   const [isBusy, setIsBusy] = useState(false);
-  const [confirmedFeedback, setConfirmedFeedback] = useState(
-    () => new Map<string, TeacherFeedbackItem>(),
-  );
+  const [history, setHistory] = useState(() => ({
+    items,
+    confirmed: new Map<string, FeedbackConfirmation>(),
+  }));
+  // A pause hides the history without invalidating a receipt for a previously
+  // visible row. The next ready list rechecks membership before it is displayed.
+  if (items && history.items !== items) {
+    const confirmed = new Map<string, FeedbackConfirmation>();
+    for (const item of items) {
+      if (!item.id || !canEditFeedback(item, submissionId)) continue;
+      const known = history.confirmed.get(item.id);
+      if (!known) continue;
+      const resolved =
+        known.item && resolveTeacherFeedbackItem(item, known.item);
+      confirmed.set(
+        item.id,
+        resolved === item ? { item, checkedList: items } : known,
+      );
+    }
+    setHistory({ items, confirmed });
+  }
+
+  const denyAccess = useEffectEvent(onAccessDenied);
+  useEffect(() => {
+    if (!items) return;
+    const candidates = new Map<string, FeedbackConfirmation>();
+    for (const item of items) {
+      if (!item.id || !canEditFeedback(item, submissionId)) continue;
+      const known = history.confirmed.get(item.id);
+      if (
+        known?.item &&
+        known.checkedList !== items &&
+        hasSameTeacherFeedbackTime(item, known.item) &&
+        !sameFeedbackValues(item, known.item)
+      ) {
+        candidates.set(item.id, known);
+      }
+    }
+    if (candidates.size === 0) return;
+
+    // A rendered list does not tell us when its read began. Read the same list
+    // after capturing the confirmations that this particular request can supersede.
+    const controller = new AbortController();
+    const read = async () => {
+      try {
+        const payload = await fetchJson<unknown>(
+          `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`,
+          {
+            cache: "no-store",
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(30_000),
+            ]),
+          },
+        );
+        if (controller.signal.aborted || !Array.isArray(payload)) return;
+        const latest = toTeacherFeedbackListResponse(payload).items;
+        setHistory((current) => {
+          if (current.items !== items) return current;
+          const confirmed = new Map(current.confirmed);
+          for (const [id, startedAfter] of candidates) {
+            const known = current.confirmed.get(id);
+            if (known !== startedAfter) continue;
+            const item = latest.find(
+              (entry) => entry.id === id && canEditFeedback(entry, submissionId),
+            );
+            confirmed.set(id, {
+              item: item
+                ? resolveTeacherFeedbackItem(
+                    item,
+                    known.item ?? undefined,
+                    startedAfter.item ?? undefined,
+                  )
+                : null,
+              checkedList: items,
+            });
+          }
+          return { ...current, confirmed };
+        });
+      } catch (error) {
+        if (
+          !controller.signal.aborted &&
+          error instanceof BrowserFetchJsonError &&
+          (error.status === 401 || error.status === 403)
+        ) {
+          denyAccess(error.status);
+        }
+      }
+    };
+    void read();
+    return () => controller.abort();
+  }, [fetchJson, history.confirmed, items, submissionId]);
+
   if (items === null) return null;
+
+  const visibleFeedback = items.flatMap((item) => {
+    const known =
+      item.id && canEditFeedback(item, submissionId)
+        ? history.confirmed.get(item.id)
+        : undefined;
+    if (known?.item === null) return [];
+    return [resolveTeacherFeedbackItem(item, known?.item)];
+  });
 
   if (
     editing &&
-    !items.some(
+    !visibleFeedback.some(
       (item) =>
         item.id === editing.feedbackId && canEditFeedback(item, submissionId),
     )
@@ -90,13 +212,7 @@ export function TeacherFeedbackHistory({
     setEditing(null);
   }
 
-  const groupedFeedback = groupTeacherFeedbackItems(
-    items.map((item) =>
-      item.id
-        ? resolveTeacherFeedbackItem(item, confirmedFeedback.get(item.id))
-        : item,
-    ),
-  );
+  const groupedFeedback = groupTeacherFeedbackItems(visibleFeedback);
 
   const openEditor = (item: TeacherFeedbackItem) => {
     if (!item.id || !canEditFeedback(item, submissionId)) return;
@@ -126,8 +242,24 @@ export function TeacherFeedbackHistory({
 
   const rememberFeedback = (feedback: TeacherFeedbackItem) => {
     const id = feedback.id;
-    if (!id || feedback.submissionId !== submissionId) return null;
-    setConfirmedFeedback((previous) => new Map(previous).set(id, feedback));
+    if (!id || !canEditFeedback(feedback, submissionId)) return null;
+    setHistory((current) => {
+      if (
+        !current.items?.some(
+          (item) => item.id === id && canEditFeedback(item, submissionId),
+        )
+      ) {
+        return current;
+      }
+      if (current.confirmed.get(id)?.item === null) return current;
+      return {
+        ...current,
+        confirmed: new Map(current.confirmed).set(id, {
+          item: feedback,
+          checkedList: current.items,
+        }),
+      };
+    });
     return id;
   };
 
@@ -153,7 +285,7 @@ export function TeacherFeedbackHistory({
   return (
     <section className="space-y-3">
       <h2 className="text-base font-semibold text-zinc-900">反馈历史</h2>
-      {items.length === 0 ? (
+      {visibleFeedback.length === 0 ? (
         <EmptyState
           title="暂无反馈记录"
           description="可先在上方填写教师反馈。"
@@ -228,6 +360,7 @@ export function TeacherFeedbackHistory({
                           }}
                           onOperationStart={startOperation}
                           onOperationFinish={finishOperation}
+                          onAccessDenied={onAccessDenied}
                           onLatestRead={rememberFeedback}
                           onSaved={handleSaved}
                         />

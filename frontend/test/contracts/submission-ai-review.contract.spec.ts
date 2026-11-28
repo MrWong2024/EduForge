@@ -498,6 +498,76 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
     getAutoRefreshPhase(operations.view.status, operations.view.review),
   ).toBeNull();
 });
+test("page recovery accepts the completed AI summary from the same submission", () => {
+  const operations = new SubmissionAiOperations(
+    "s",
+    "PENDING",
+    makeDetail("PENDING", false).aiReview,
+    0,
+  );
+  const checkpoint = operations.capturePageRecovery();
+  const completed = toSubmissionDetailResponse({
+    id: "s",
+    contentRevision: 0,
+    aiFeedbackStatus: "SUCCEEDED",
+    aiReview: { ...known, provider: "stub" },
+  });
+
+  expect(operations.acceptPageRecovery(checkpoint, completed)).toBe(true);
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    review: { provider: "stub", canRequest: false, usage: known.usage },
+    displayedRevision: 0,
+    canRequest: false,
+    busy: null,
+  });
+});
+
+test("page recovery cannot replace a later local read or confirmed request", () => {
+  const operations = makeOperations();
+  const beforeRead = operations.capturePageRecovery();
+  const read = operations.beginRead(true)!;
+  expect(operations.capturePageRecovery()).toBeNull();
+  expect(operations.finishRead(read, makeDetail("SUCCEEDED", false))).toBe(
+    true,
+  );
+  expect(
+    operations.acceptPageRecovery(beforeRead, makeDetail("PENDING", false)),
+  ).toBe(false);
+  expect(operations.view.status).toBe("SUCCEEDED");
+
+  const requesting = makeOperations();
+  const beforeRequest = requesting.capturePageRecovery();
+  const request = requesting.beginRequest()!;
+  expect(requesting.capturePageRecovery()).toBeNull();
+  expect(requesting.acceptPageRecovery(beforeRequest, makeDetail())).toBe(false);
+  expect(requesting.finishRequest(request, postResult("PENDING"))).toBe(true);
+  expect(requesting.acceptPageRecovery(beforeRequest, makeDetail())).toBe(false);
+  expect(
+    requesting.acceptPageRecovery(requesting.capturePageRecovery(), makeDetail()),
+  ).toBe(false);
+  expect(requesting.view).toMatchObject({
+    status: "PENDING",
+    confirmedJob: true,
+    canRequest: false,
+  });
+});
+
+test("page recovery cannot reconcile an unknown AI request", () => {
+  const operations = makeOperations();
+  const beforeRequest = operations.capturePageRecovery();
+  expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
+  expect(operations.capturePageRecovery()).toBeNull();
+  expect(operations.acceptPageRecovery(beforeRequest, makeDetail())).toBe(false);
+  expect(operations.acceptPageRecovery(null, makeDetail())).toBe(false);
+  expect(operations.view.needsConfirmation).toBe(true);
+  expect(operations.beginRequest()).toBeNull();
+  expect(operations.finishRead(operations.beginRead(true)!, makeDetail())).toBe(
+    true,
+  );
+  expect(operations.view.canRequest).toBe(true);
+});
+
 test("invalidated or other-submission operations cannot update a new submission", () => {
   const old = makeOperations(),
     request = old.beginRequest()!;

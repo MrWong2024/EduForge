@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { unstable_rethrow } from "next/navigation";
 import type { ReactNode } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
@@ -10,6 +11,7 @@ import {
   type TeacherSubmissionReviewContext,
 } from "@/components/teacher/TeacherSubmissionReview";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
+import { readPageAccountId } from "@/lib/api/page-account";
 import { requireRole } from "@/lib/auth/session";
 import {
   buildErrorDescription,
@@ -73,8 +75,10 @@ const buildContext = (
 });
 
 type SubmissionFeedbackViewModel =
+  | { mode: "denied" }
   | {
       mode: "ready";
+      viewerId: string;
       detail: SubmissionDetailResponse;
       feedback: TeacherFeedbackListResponse;
       context: TeacherSubmissionContext;
@@ -97,11 +101,12 @@ export default async function TeacherSubmissionDetailPage({
     context: TeacherSubmissionReviewContext | null,
   ) => (
     <section className="min-w-0 space-y-4">
-      {overview}
+      {context === null ? overview : null}
       <TeacherSubmissionReview
         key={confirmedSubmissionId}
         submissionId={confirmedSubmissionId}
         context={context}
+        overview={context === null ? null : overview}
       />
     </section>
   );
@@ -114,12 +119,27 @@ export default async function TeacherSubmissionDetailPage({
 
   try {
     const result = await readSubmissionWithFeedback(submissionId, fetchJson);
-    viewModel = {
-      mode: "ready",
-      ...result,
-      context: buildContext(submissionId, result.detail, query),
-    };
+    // Keep this post-data check independent from the role layout's read.
+    const gate = await requireRole("TEACHER", AbortSignal.timeout(30_000));
+    const viewerId = readPageAccountId(gate.me.id);
+    if (!gate.allowed) {
+      viewModel = { mode: "denied" };
+    } else if (viewerId) {
+      viewModel = {
+        mode: "ready",
+        viewerId,
+        ...result,
+        context: buildContext(submissionId, result.detail, query),
+      };
+    } else {
+      viewModel = {
+        mode: "error",
+        status: 500,
+        description: "当前账号身份无法确认，请重试。",
+      };
+    }
   } catch (error) {
+    unstable_rethrow(error);
     if (error instanceof FetchJsonError) {
       const detail = extractRawDetail(error);
       viewModel = {
@@ -133,6 +153,7 @@ export default async function TeacherSubmissionDetailPage({
     }
   }
 
+  if (viewModel.mode === "denied") return <ErrorState status={403} />;
   if (viewModel.mode === "error") {
     const error = (
       <ErrorState
@@ -150,12 +171,6 @@ export default async function TeacherSubmissionDetailPage({
       </>,
       null,
     );
-  }
-
-  const gate = await requireRole("TEACHER");
-  if (!gate.allowed) return <ErrorState status={403} />;
-  if (typeof gate.me.id !== "string" || !gate.me.id) {
-    return <ErrorState status={500} title="当前账号身份无法确认" />;
   }
 
   let rubric: Record<string, unknown> | undefined;
@@ -312,7 +327,7 @@ export default async function TeacherSubmissionDetailPage({
   );
 
   return renderSubmissionDetail(overview, {
-    viewerId: gate.me.id,
+    viewerId: viewModel.viewerId,
     detail: viewModel.detail,
     feedback: viewModel.feedback.items,
   });

@@ -18,8 +18,8 @@ type Snapshot = {
   contentRevision: number | undefined;
 };
 
-// This guard belongs to one mounted submission. It orders local operations,
-// not backend Job transitions. Page props are only the initial read.
+// This guard belongs to one mounted submission. It orders local operations
+// and page recovery against one another, not backend Job transitions.
 export class SubmissionAiOperations {
   private sequence = 0;
   private active: Operation | null = null;
@@ -80,6 +80,24 @@ export class SubmissionAiOperations {
     if (this.active || (this.needsConfirmation && !explicit)) return null;
     return this.start("read", explicit);
   }
+  capturePageRecovery(): number | null {
+    return this.active || this.needsConfirmation ? null : this.sequence;
+  }
+  acceptPageRecovery(
+    checkpoint: number | null,
+    detail: SubmissionDetailResponse,
+  ): boolean {
+    if (
+      checkpoint !== this.sequence ||
+      this.active ||
+      this.needsConfirmation ||
+      !this.acceptDetail(detail)
+    ) {
+      return false;
+    }
+    ++this.sequence;
+    return true;
+  }
   private start(kind: Operation["kind"], explicit: boolean): Operation {
     this.active = {
       submissionId: this.submissionId,
@@ -131,14 +149,20 @@ export class SubmissionAiOperations {
   ): boolean | null {
     if (!this.matches(operation, "read")) return null;
     this.active = null;
+    if (!detail || !this.acceptDetail(detail)) {
+      this.needsConfirmation = true;
+      return false;
+    }
+    if (operation.explicit) this.needsConfirmation = false;
+    return true;
+  }
+  private acceptDetail(detail: SubmissionDetailResponse): boolean {
     if (
-      !detail ||
       !isCompleteAiDetail(detail, this.submissionId) ||
       (this.confirmedJob &&
         (detail.aiFeedbackStatus === "NOT_REQUESTED" ||
           detail.aiReview?.canRequest === true))
     ) {
-      this.needsConfirmation = true;
       return false;
     }
     this.accepted = {
@@ -148,7 +172,6 @@ export class SubmissionAiOperations {
         ? detail.contentRevision
         : undefined,
     };
-    if (operation.explicit) this.needsConfirmation = false;
     return true;
   }
   confirmDisplayedRevision(contentRevision: unknown): boolean {

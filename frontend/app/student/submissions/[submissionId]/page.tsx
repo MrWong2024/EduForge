@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { unstable_rethrow } from "next/navigation";
 import type { ReactNode } from "react";
 import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
@@ -9,6 +10,7 @@ import {
   type EditSubmissionContext,
 } from "@/components/student/EditSubmissionForm";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
+import { readPageAccountId } from "@/lib/api/page-account";
 import { requireRole } from "@/lib/auth/session";
 import {
   buildErrorDescription,
@@ -57,8 +59,10 @@ const getStudentSubmissionErrorSummary = (status: number): string => {
 };
 
 type SubmissionFeedbackViewModel =
+  | { mode: "denied" }
   | {
       mode: "ready";
+      viewerId: string;
       detail: SubmissionDetailResponse;
       feedback: ListFeedbackResponse;
     }
@@ -104,8 +108,22 @@ export default async function StudentSubmissionDetailPage({
 
   try {
     const result = await readSubmissionWithFeedback(submissionId, fetchJson);
-    viewModel = { mode: "ready", ...result };
+    // Keep this post-data check independent from the role layout's read.
+    const gate = await requireRole("STUDENT", AbortSignal.timeout(30_000));
+    const viewerId = readPageAccountId(gate.me.id);
+    if (!gate.allowed) {
+      viewModel = { mode: "denied" };
+    } else if (viewerId) {
+      viewModel = { mode: "ready", viewerId, ...result };
+    } else {
+      viewModel = {
+        mode: "error",
+        status: 500,
+        description: "当前账号身份无法确认，请重试。",
+      };
+    }
   } catch (error) {
+    unstable_rethrow(error);
     if (error instanceof FetchJsonError) {
       const detail = extractRawDetail(error);
       viewModel = {
@@ -119,6 +137,7 @@ export default async function StudentSubmissionDetailPage({
     }
   }
 
+  if (viewModel.mode === "denied") return <ErrorState status={403} />;
   if (viewModel.mode === "error") {
     const error = (
       <ErrorState
@@ -136,14 +155,6 @@ export default async function StudentSubmissionDetailPage({
       </>,
       null,
     );
-  }
-
-  const gate = await requireRole("STUDENT");
-  if (!gate.allowed) {
-    return <ErrorState status={403} />;
-  }
-  if (!gate.me.id) {
-    return <ErrorState status={500} title="当前账号身份无法确认" />;
   }
 
   const lateDurationText =
@@ -312,7 +323,7 @@ export default async function StudentSubmissionDetailPage({
 
   return renderSubmissionDetail(
     overview,
-    { viewerId: gate.me.id, detail: viewModel.detail },
+    { viewerId: viewModel.viewerId, detail: viewModel.detail },
     feedback,
   );
 }

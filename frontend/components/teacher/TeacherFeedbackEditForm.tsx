@@ -45,6 +45,7 @@ type TeacherFeedbackEditFormProps = {
   onOperationFinish: () => void;
   onLatestRead: (feedback: TeacherFeedbackItem) => void;
   onSaved: (feedback: TeacherFeedbackItem) => void;
+  onAccessDenied: (status: 401 | 403) => void;
 };
 
 type FeedbackErrorState = {
@@ -103,6 +104,7 @@ export function TeacherFeedbackEditForm({
   onOperationFinish,
   onLatestRead,
   onSaved,
+  onAccessDenied,
 }: TeacherFeedbackEditFormProps) {
   const fetchJson = usePageFetch();
   const router = useRouter();
@@ -158,8 +160,15 @@ export function TeacherFeedbackEditForm({
         ...current,
         conflict: { state: "read", latest },
       }));
-    } catch {
-      onChange((current) => ({ ...current, conflict: { state: "failed" } }));
+    } catch (error) {
+      if (
+        error instanceof BrowserFetchJsonError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        onAccessDenied(error.status);
+      } else {
+        onChange((current) => ({ ...current, conflict: { state: "failed" } }));
+      }
     } finally {
       onOperationFinish();
     }

@@ -2442,6 +2442,7 @@ const toEpochTime = (iso: string | undefined): number => {
 export const resolveTeacherFeedbackItem = (
   item: TeacherFeedbackItem,
   confirmed: TeacherFeedbackItem | undefined,
+  readAfter?: TeacherFeedbackItem,
 ): TeacherFeedbackItem => {
   if (
     !confirmed ||
@@ -2452,11 +2453,20 @@ export const resolveTeacherFeedbackItem = (
   ) {
     return item;
   }
-  return toEpochTime(item.updatedAt ?? item.createdAt) >
-    toEpochTime(confirmed.updatedAt)
+  const listTime = toEpochTime(item.updatedAt ?? item.createdAt);
+  const confirmationTime = toEpochTime(confirmed.updatedAt ?? confirmed.createdAt);
+  return listTime > confirmationTime ||
+    (listTime === confirmationTime && readAfter === confirmed)
     ? item
     : confirmed;
 };
+
+export const hasSameTeacherFeedbackTime = (
+  item: TeacherFeedbackItem,
+  confirmed: TeacherFeedbackItem,
+): boolean =>
+  toEpochTime(item.updatedAt ?? item.createdAt) ===
+  toEpochTime(confirmed.updatedAt ?? confirmed.createdAt);
 
 const sortFeedbackByCreatedAtDesc = (
   items: TeacherFeedbackItem[],

@@ -237,12 +237,13 @@ test("a PATCH receipt must belong to the requested teacher feedback and submissi
   }
 });
 
-test("an equal-time list cannot replace the PATCH receipt and a newer list can", () => {
+test("a list begun before the PATCH receipt cannot roll back its equal-time body", () => {
   const confirmed = toUpdateTeacherFeedbackResponse(
     savedFeedback,
     submissionId,
     feedbackId,
   );
+  if (!confirmed) throw new Error("Missing matching receipt");
   const [sameTimestamp, newer] = toTeacherFeedbackListResponse([
     { ...feedback, updatedAt: "2026-11-25T08:02:00.000Z" },
     {
@@ -253,11 +254,39 @@ test("an equal-time list cannot replace the PATCH receipt and a newer list can",
   ]).items;
 
   expect(
-    resolveTeacherFeedbackItem(sameTimestamp, confirmed ?? undefined).message,
+    resolveTeacherFeedbackItem(sameTimestamp, confirmed, openingItem).message,
   ).toBe("  正文 B\n\n");
   expect(
-    resolveTeacherFeedbackItem(newer, confirmed ?? undefined).message,
+    resolveTeacherFeedbackItem(sameTimestamp, confirmed).message,
+  ).toBe("  正文 B\n\n");
+  expect(
+    resolveTeacherFeedbackItem(newer, confirmed).message,
   ).toBe("正文 C");
+});
+
+test("a list read issued after the PATCH receipt can incorporate an equal-time edit", () => {
+  const confirmed = toUpdateTeacherFeedbackResponse(
+    savedFeedback,
+    submissionId,
+    feedbackId,
+  );
+  if (!confirmed) throw new Error("Missing matching receipt");
+  const opened = toTeacherFeedbackEditValues(confirmed);
+  const draft = { ...opened, suggestion: "  我正在修改\n\n" };
+  const [combined] = toTeacherFeedbackListResponse([
+    { ...savedFeedback, suggestion: "另一个标签已保存建议" },
+  ]).items;
+
+  expect(combined.updatedAt).toBe(confirmed.updatedAt);
+  const resolved = resolveTeacherFeedbackItem(combined, confirmed, confirmed);
+  expect(toTeacherFeedbackEditValues(resolved)).toMatchObject({
+    message: "  正文 B\n\n",
+    suggestion: "另一个标签已保存建议",
+  });
+  expect(buildTeacherFeedbackEditPatch(confirmed, draft)).toStrictEqual({
+    suggestion: "  我正在修改\n\n",
+    expected: { suggestion: "" },
+  });
 });
 
 test("explicit conflict review takes the matching formal read independently of an equal-time receipt", () => {
@@ -278,6 +307,14 @@ test("explicit conflict review takes the matching formal read independently of a
   ], submissionId, feedbackId);
   expect(latest?.message).toBe(latestMessage);
   if (!latest) throw new Error("Missing matching feedback");
+  const [oldListItem, laterListItem, changedSource] = toTeacherFeedbackListResponse([
+    savedFeedback,
+    { ...latestFeedback, suggestion: "另一标签的更晚建议" },
+    { ...latestFeedback, source: "AI" },
+  ]).items;
+  expect(resolveTeacherFeedbackItem(oldListItem, latest, openingItem)).toBe(latest);
+  expect(resolveTeacherFeedbackItem(laterListItem, latest, latest)).toBe(laterListItem);
+  expect(resolveTeacherFeedbackItem(changedSource, latest, latest)).toBe(changedSource);
 
   const draft = { ...openingValues, message: "  我的正文\n\n\t保留草稿  " };
   const confirmedDraft = rebaseTeacherFeedbackDraft(openingItem, draft, latest);
