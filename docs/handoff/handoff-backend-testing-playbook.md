@@ -30,7 +30,7 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 `test/classroom-text-task-contract.e2e-spec.ts` 在既有文本教学验收内负责难度四状态写入、省略/清空、非法 POST/PATCH 无新增或字段/时间戳变化、新发布拒绝非法来源，以及历史快照/只读 fallback 可读且不回写；同时保留模板列表与候选的严格查询、分页前组合过滤、items/total 一致和权限证据。expected 来自显式 fixture ID 和锁定合同，复用 spec-owned namespace 与 cleanup；不证明 Browser 操作或导航竞争，字段合同见 [DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)，发布边界见 [Service](./handoff-backend-service-map.md#service-card-07)。
 
-AI 反馈介入分析的 `ai-learning-analytics.service.spec.ts` 以独立固定时间线与手算结果覆盖 V1.2 配对、来源/时间缺证、空值和聚合；`test/classroom-ai-learning-analytics.e2e-spec.ts` 负责正式提交→修改→手动申请后的字段读取、三 API 一致性、授权/隔离/筛选、GET 前后持久事实不变及精确清理。统计 E2E 可构造 spec-owned Job/Feedback 完成事实，它证明读取计算，不证明 Provider 执行或真实模型质量；不以当前实现输出生成 expected。现行算法与字段分别归 [Service](./handoff-backend-service-map.md#service-card-08i) / [DTO](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)，实际执行状态归当次报告。
+AI 反馈介入分析的 `ai-learning-analytics.service.spec.ts` 以独立固定时间线与手算结果覆盖 V1.2 配对、来源与时间缺证、空值和聚合。`test/classroom-ai-learning-analytics.e2e-spec.ts` 负责正式提交、修改、手动申请后的字段读取、入口一致性、授权隔离、筛选、只读副作用和精确清理。统计 E2E 可构造套件自有的 Job/Feedback 完成事实，用于验证读取计算。现行算法与字段分别归 [Service](./handoff-backend-service-map.md#service-card-08i) 和 [DTO](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
 
 ## 3. 最低充分证据选择
 
@@ -198,7 +198,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-report-tas
 按上一节的 suite discovery 和实库门禁逐文件串行运行。预置记录由独立主节点回读核对，事务屏障在 finally 放行，退出前清理本轮业务及认证记录。
 
 - `./test/learning-tasks.ai-feedback.ops.e2e-spec.ts` 以真实定时 Worker 在途时触发 Nest `app.close()`，验证已认领 Job 能收尾、下一条仍待处理。Worker 和 Processor 单测覆盖旧 Job 检查、在途认领及手工调用的关闭边界。应用生命周期验收与实际系统信号分别报告，宿主强停不作正常关闭证据。
-- `./test/classroom-ai-learning-analytics.e2e-spec.ts` 通过正式教师 GET 验证评阅原子提交与报告读取交错，并保留真正空反馈和 stub 排除的对照。
+- `./test/classroom-ai-learning-analytics.e2e-spec.ts` 在真实作品或评阅读取后暂停，使用正式修改和申请入口、独立 Mongo 原子完成夹具，核对学生详情与组合报表的在途及再次读取。保留真正空反馈、stub、权限、筛选及分页对照。先用 `test:e2e -- --listTests --runInBand --runTestsByPath` 定向发现该 spec，再按相同路径完整执行。
 - `./test/classroom-student-task-detail.e2e-spec.ts` 通过正式学生 GET 对照最新任务作品的反馈摘要、完成态、可选预览和教师反馈优先级。历史尝试用真实批量读取屏障和独立首条 AI 反馈写入，对照在途响应、再次读取、预览上限和关闭预览。
 - `./test/classrooms.ai-metrics.e2e-spec.ts` 在真实反馈聚合完成、结果交付前暂停，期间独立写入首条 AI 反馈。通过正式 HTTP 和独立回读核对在途结果、再次读取及多标签计数。
 

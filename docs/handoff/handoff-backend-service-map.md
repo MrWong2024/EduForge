@@ -338,10 +338,11 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 
 - Service: `backend/src/modules/classrooms/services/ai-learning-analytics.service.ts`
 - Domain / Responsibility: 解析有效任务，构造学生—课堂任务标准样本，再聚合班级/任务/学生分析并完成搜索筛选分页。
-- Upstream: `ClassroomsService` 校验教师角色后委托总览、学生列表或详情计算。
+- Upstream: `ClassroomsService` 委托总览、学生列表、详情或组合报表计算。分析服务在读取快照内校验教师角色和课堂归属。
 - Downstream / Dependencies: `ClassroomModel`、`CourseModel`、`ClassroomTaskModel`、`TaskModel`、`SubmissionModel`、`AiFeedbackJobModel`、`FeedbackModel`、`UserModel`、`EnrollmentService`；同文件纯计算入口 `buildAiLearningAnalyticsStandardSamples`。
 - Consistency / State / Idempotency:
-  - 三个读取入口使用同一有效任务集合：按 classroomId、ClassroomTask.publishedAt 窗口及排除项筛选，保留 ACTIVE/CLOSED 与既有缺省状态兼容，排除 RECALLED 和未知状态；按 `publishedAt asc, classroomTaskId asc` 稳定排序。任务入选后保留完整提交链，不按窗口裁剪提交。已撤回实例的提交链也随实例排除。
+  - 每次分析请求通过命名事务连接进入 `runClassroomReadSnapshot`，授权、课程、课堂、任务、ACTIVE 成员、公开资料、Submission、Job 和 AI Feedback 均使用该快照的模型和 session，数据库操作串行。窗口下界与 `generatedAt` 来自同一 `referenceTime`，事务重试沿用该时间。
+  - 各读取入口按 classroomId、ClassroomTask.publishedAt 窗口及排除项筛选任务，保留 ACTIVE/CLOSED 与既有缺省状态兼容，排除 RECALLED 和未知状态。按 `publishedAt asc, classroomTaskId asc` 稳定排序。入选任务保留完整提交链。
   - 每个 studentId + classroomTaskId 最多一个标准样本；稳定提交顺序为 `attemptNo asc, submittedAt asc, submissionId asc`。requested 表示存在任意 Job；delivered 要求 SUCCEEDED Job 加该提交至少一条实际 AI Feedback，排除已知 stub。成功空反馈没有可用评价；实际 INFO 条目可以有零 ERROR/WARN 负荷。历史来源缺失的实际反馈可作记录对照，但不能被推定为真实 Provider 或相同模型。
   - V1.2 取代旧“首个后续版本”口径：基线从有效反馈中按可确认的 Job.updatedAt 完成时间取最早项，同刻以稳定提交顺序打破平局。较早 attempt 后补评不能把基线移向更晚。内容形成时间使用可靠 lastEditedAt，未编辑或符合旧初始版本约定时用 submittedAt；contentRevision>0 缺可靠编辑时间时保持未知，不用申请时间、完成时间或当前时间补造。
   - 后续版本必须是基线以外的提交，且内容形成时间严格晚于基线反馈完成时间，不要求 attemptNo 更大；反馈前创建、反馈后修改的旧 attempt 可以入选。从有有效反馈的后续版本中，按内容形成时间取最新比较终点，同刻稳定打破平局，不按 Job 完成先后选择。基线已冻结，不虚构同一提交的历史 revision；每次只读重算，不持久化结果。
@@ -357,9 +358,9 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Side Effects: 全部只读；不写数据库，不调用 Provider 或 Worker。
 - Important Performance / Recovery:
   - 先批量读取 owner 课堂、有效任务、ACTIVE 成员及公开上下文；学生按 `studentNo,studentName,studentId` 稳定排序。q 只对姓名/学号做 trim 后不区分大小写的内存子串匹配，不构造 Mongo regex，不搜索 studentId。
-  - 无指标筛选（含 q-only）时先分页 q 结果，再仅为当前页加载 Submission/Job/AI Feedback；有 overallOutcome 或 engagementStatus 筛选时先对 q 候选批量构造 metrics，再做 AND 筛选、计数与分页，并复用已算结果。
+  - 独立学生列表在无指标筛选（含仅 q）时先分页搜索结果，再为当前页加载 Submission/Job/AI Feedback。有 overallOutcome 或 engagementStatus 筛选时对 q 候选构造 metrics，再按 AND 筛选、计数、分页并复用已算结果。
   - q 后无候选时跳过样本查询；所有路径使用 projection、lean、批量查询与 Map 配对，避免按学生/任务 N+1；空任务、成员或样本按 DTO 保留空集合、零计数及 null 指标。
-  - 对同一组 submissionIds，先在主节点读完 Job，再在主节点批量读 AI Feedback。若读 Job 时评阅尚未成功，本轮可能暂未计入交付。已读到 SUCCEEDED 且实际有反馈时，完成提交与读序交错不会将其误报为空反馈。
+  - 组合入口只加载一次公共范围及全班样本，直接组装全班总览和筛选分页结果。空分页不会影响全班总览。单学生详情仅为目标学生加载样本。作品版本、编辑时间及其 Job 和 AI Feedback 由同一快照读取。
 - SoT: `backend/src/modules/classrooms/services/ai-learning-analytics.service.ts`；`backend/src/modules/classrooms/dto/query-ai-learning-analytics.dto.ts`；`backend/src/modules/classrooms/types/ai-learning-analytics.types.ts`。
 - Boundary / Non-responsibility: 公开方法学版本、枚举/响应投影及解释边界见 [API Map](./handoff-backend-api-map.md#classrooms)，输入/返回类型从上述 SoT 定位；本卡保留内部配对与聚合算法，不将结果升级为成绩、能力或因果判断。
 

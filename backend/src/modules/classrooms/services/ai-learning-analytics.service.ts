@@ -1,11 +1,17 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Model, Types, type Connection } from 'mongoose';
 import { WithId } from '../../../common/types/with-id.type';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomReadSnapshot,
+  type ClassroomReadSnapshot,
+} from '../../../lib/classroom-task-transaction';
 import { Course } from '../../courses/schemas/course.schema';
 import {
   AiFeedbackJob,
@@ -19,6 +25,10 @@ import {
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import { Task } from '../../learning-tasks/schemas/task.schema';
 import { User } from '../../users/schemas/user.schema';
+import {
+  hasAnyRole,
+  TEACHER_ROLES,
+} from '../../users/schemas/user-roles.constants';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
@@ -626,22 +636,79 @@ export class AiLearningAnalyticsService {
     @InjectModel(User.name)
     private readonly userModel: Model<User>,
     private readonly enrollmentService: EnrollmentService,
+    @InjectConnection(CLASSROOM_TASK_TRANSACTION_CONNECTION)
+    private readonly transactionConnection: Connection,
   ) {}
 
-  async getOverview(
+  getOverview(
     classroomId: string,
     query: QueryAiLearningAnalyticsDto,
     teacherId: string,
+  ) {
+    return runClassroomReadSnapshot(
+      this.transactionConnection,
+      async (snapshot) => {
+        const { base, samples } = await this.loadOverviewData(
+          classroomId,
+          query,
+          teacherId,
+          snapshot,
+        );
+        return this.buildOverview(base, samples);
+      },
+    );
+  }
+
+  getReport(
+    classroomId: string,
+    query: QueryAiLearningAnalyticsStudentsDto,
+    teacherId: string,
+  ) {
+    return runClassroomReadSnapshot(
+      this.transactionConnection,
+      async (snapshot) => {
+        const { base, samples } = await this.loadOverviewData(
+          classroomId,
+          query,
+          teacherId,
+          snapshot,
+        );
+        const overview = this.buildOverview(base, samples);
+        const students = await this.buildStudents(
+          base,
+          query,
+          snapshot,
+          samples,
+        );
+        return { overview, students };
+      },
+    );
+  }
+
+  private async loadOverviewData(
+    classroomId: string,
+    query: QueryAiLearningAnalyticsDto,
+    teacherId: string,
+    snapshot: ClassroomReadSnapshot,
   ) {
     const base = await this.loadBaseAnalyticsData(
       classroomId,
       query,
       teacherId,
+      snapshot,
     );
     const samples = await this.loadStandardSamples(
       base.tasks.map((task) => task.classroomTaskId),
       base.activeStudentIds,
+      snapshot,
     );
+    return { base, samples };
+  }
+
+  private buildOverview(
+    base: BaseAnalyticsData,
+    samples: AiLearningAnalyticsStandardSample[],
+  ) {
     const aggregate = this.aggregateSamples(samples);
     const samplesByTaskId = this.groupSamplesBy(
       samples,
@@ -730,22 +797,38 @@ export class AiLearningAnalyticsService {
     };
   }
 
-  async getStudents(
+  getStudents(
     classroomId: string,
     query: QueryAiLearningAnalyticsStudentsDto,
     teacherId: string,
   ) {
-    const base = await this.loadBaseAnalyticsData(
-      classroomId,
-      query,
-      teacherId,
+    return runClassroomReadSnapshot(
+      this.transactionConnection,
+      async (snapshot) => {
+        const base = await this.loadBaseAnalyticsData(
+          classroomId,
+          query,
+          teacherId,
+          snapshot,
+        );
+        return this.buildStudents(base, query, snapshot);
+      },
     );
+  }
+
+  private async buildStudents(
+    base: BaseAnalyticsData,
+    query: QueryAiLearningAnalyticsStudentsDto,
+    snapshot: ClassroomReadSnapshot,
+    reportSamples?: AiLearningAnalyticsStandardSample[],
+  ) {
     const page = query.page ?? AiLearningAnalyticsService.DEFAULT_PAGE;
     const limit = Math.min(
       query.limit ?? AiLearningAnalyticsService.DEFAULT_LIMIT,
       AiLearningAnalyticsService.MAX_LIMIT,
     );
-    const students = await this.loadStudents(base.activeStudentIds);
+    const pageStart = (page - 1) * limit;
+    const students = await this.loadStudents(base.activeStudentIds, snapshot);
     students.sort((left, right) => this.compareStudents(left, right));
     const trimmedQuery = query.q?.trim();
     const normalizedQuery = trimmedQuery ? trimmedQuery : undefined;
@@ -757,95 +840,86 @@ export class AiLearningAnalyticsService {
     const hasMetricsFilter = Boolean(
       query.overallOutcome || query.engagementStatus,
     );
-    const taskIds = base.tasks.map((task) => task.classroomTaskId);
-
-    let filteredStudents = searchedStudents;
-    let metricsByStudentId = new Map<
-      string,
-      ReturnType<AiLearningAnalyticsService['buildStudentMetrics']>
-    >();
-    if (hasMetricsFilter && searchedStudents.length > 0) {
-      const candidateSamples = await this.loadStandardSamples(
-        taskIds,
-        searchedStudents.map((student) => student.studentId),
-      );
-      const samplesByStudentId = this.groupSamplesBy(
-        candidateSamples,
-        (sample) => sample.studentId,
-      );
-      metricsByStudentId = new Map(
-        searchedStudents.map((student) => [
-          student.studentId,
-          this.buildStudentMetrics(
-            samplesByStudentId.get(student.studentId) ?? [],
-          ),
-        ]),
-      );
-      filteredStudents = searchedStudents.filter((student) => {
-        const metrics = metricsByStudentId.get(student.studentId);
-        return (
-          metrics !== undefined &&
-          (!query.overallOutcome ||
-            metrics.overallOutcome === query.overallOutcome) &&
-          (!query.engagementStatus ||
-            metrics.engagementStatus === query.engagementStatus)
-        );
-      });
-    }
-
-    const pageStudents = filteredStudents.slice(
-      (page - 1) * limit,
-      page * limit,
+    const metricStudents = hasMetricsFilter
+      ? searchedStudents
+      : searchedStudents.slice(pageStart, pageStart + limit);
+    const samples =
+      reportSamples ??
+      (await this.loadStandardSamples(
+        base.tasks.map((task) => task.classroomTaskId),
+        metricStudents.map((student) => student.studentId),
+        snapshot,
+      ));
+    const samplesByStudentId = this.groupSamplesBy(
+      samples,
+      (sample) => sample.studentId,
     );
-    if (!hasMetricsFilter && pageStudents.length > 0) {
-      const pageSamples = await this.loadStandardSamples(
-        taskIds,
-        pageStudents.map((student) => student.studentId),
-      );
-      const samplesByStudentId = this.groupSamplesBy(
-        pageSamples,
-        (sample) => sample.studentId,
-      );
-      metricsByStudentId = new Map(
-        pageStudents.map((student) => [
-          student.studentId,
-          this.buildStudentMetrics(
-            samplesByStudentId.get(student.studentId) ?? [],
-          ),
-        ]),
-      );
-    }
+    const measuredStudents = metricStudents.map((student) => ({
+      ...student,
+      ...this.buildStudentMetrics(
+        samplesByStudentId.get(student.studentId) ?? [],
+      ),
+    }));
+    const filteredStudents = hasMetricsFilter
+      ? measuredStudents.filter(
+          (student) =>
+            (!query.overallOutcome ||
+              student.overallOutcome === query.overallOutcome) &&
+            (!query.engagementStatus ||
+              student.engagementStatus === query.engagementStatus),
+        )
+      : measuredStudents;
+    const items = hasMetricsFilter
+      ? filteredStudents.slice(pageStart, pageStart + limit)
+      : filteredStudents;
 
     return {
       context: base.context,
       methodology: base.methodology,
       page,
       limit,
-      total: filteredStudents.length,
+      total: hasMetricsFilter
+        ? filteredStudents.length
+        : searchedStudents.length,
       activeStudentsTotal: students.length,
       filters: {
         q: normalizedQuery ?? null,
         overallOutcome: query.overallOutcome ?? null,
         engagementStatus: query.engagementStatus ?? null,
       },
-      items: pageStudents.map((student) => ({
-        ...student,
-        ...(metricsByStudentId.get(student.studentId) ??
-          this.buildStudentMetrics([])),
-      })),
+      items,
     };
   }
 
-  async getStudentDetail(
+  getStudentDetail(
     classroomId: string,
     studentId: string,
     query: QueryAiLearningAnalyticsDto,
     teacherId: string,
   ) {
+    return runClassroomReadSnapshot(this.transactionConnection, (snapshot) =>
+      this.buildStudentDetail(
+        classroomId,
+        studentId,
+        query,
+        teacherId,
+        snapshot,
+      ),
+    );
+  }
+
+  private async buildStudentDetail(
+    classroomId: string,
+    studentId: string,
+    query: QueryAiLearningAnalyticsDto,
+    teacherId: string,
+    snapshot: ClassroomReadSnapshot,
+  ) {
     const base = await this.loadBaseAnalyticsData(
       classroomId,
       query,
       teacherId,
+      snapshot,
     );
     if (
       !this.isCanonicalObjectId(studentId) ||
@@ -854,12 +928,13 @@ export class AiLearningAnalyticsService {
       throw new NotFoundException('Student not found');
     }
     const canonicalStudentId = new Types.ObjectId(studentId).toString();
-    const [student] = await this.loadStudents([canonicalStudentId]);
+    const [student] = await this.loadStudents([canonicalStudentId], snapshot);
     const resolvedStudent =
       student ?? this.toStudentFallback(canonicalStudentId);
     const samples = await this.loadStandardSamples(
       base.tasks.map((task) => task.classroomTaskId),
       [canonicalStudentId],
+      snapshot,
     );
     const sampleByTaskId = new Map(
       samples.map((sample) => [sample.classroomTaskId, sample]),
@@ -883,9 +958,27 @@ export class AiLearningAnalyticsService {
     classroomId: string,
     query: QueryAiLearningAnalyticsDto,
     teacherId: string,
+    snapshot: ClassroomReadSnapshot,
   ): Promise<BaseAnalyticsData> {
+    const teacher = await snapshot
+      .model(this.userModel)
+      .findById(teacherId)
+      .select('roles')
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .lean<Pick<User, 'roles'>>()
+      .exec();
+    if (!teacher) {
+      throw new ForbiddenException('Not allowed');
+    }
+    if (!hasAnyRole(teacher.roles ?? [], TEACHER_ROLES)) {
+      throw new ForbiddenException('Not allowed to manage classrooms');
+    }
     const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
-    const { window, lowerBound } = this.resolveWindow(query.window);
+    const { window, lowerBound } = this.resolveWindow(
+      query.window,
+      snapshot.referenceTime,
+    );
     const excludedTaskIds = this.normalizeExcludedTaskIds(
       query.excludedTaskIds,
     );
@@ -893,12 +986,15 @@ export class AiLearningAnalyticsService {
       (taskId) => new Types.ObjectId(taskId),
     );
 
-    const classroom = await this.classroomModel
+    const classroom = await snapshot
+      .model(this.classroomModel)
       .findOne({
         _id: classroomObjectId,
         teacherId: new Types.ObjectId(teacherId),
       })
       .select('_id courseId name')
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<ClassroomContextLean>()
       .exec();
     if (!classroom) {
@@ -918,20 +1014,27 @@ export class AiLearningAnalyticsService {
       taskFilter._id = { $nin: excludedTaskObjectIds };
     }
 
-    const [classroomTasks, activeStudentIds, course] = await Promise.all([
-      this.classroomTaskModel
-        .find(taskFilter)
-        .select('_id taskId publishedAt taskSnapshot')
-        .sort({ publishedAt: 1, _id: 1 })
-        .lean<ClassroomTaskAnalyticsLean[]>()
-        .exec(),
-      this.enrollmentService.listActiveStudentIds(classroomObjectId),
-      this.courseModel
-        .findById(classroom.courseId)
-        .select('_id code name term')
-        .lean<CourseContextLean>()
-        .exec(),
-    ]);
+    const classroomTasks = await snapshot
+      .model(this.classroomTaskModel)
+      .find(taskFilter)
+      .select('_id taskId publishedAt taskSnapshot')
+      .sort({ publishedAt: 1, _id: 1 })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .lean<ClassroomTaskAnalyticsLean[]>()
+      .exec();
+    const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
+      classroomObjectId,
+      snapshot,
+    );
+    const course = await snapshot
+      .model(this.courseModel)
+      .findById(classroom.courseId)
+      .select('_id code name term')
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .lean<CourseContextLean>()
+      .exec();
 
     const taskIds = Array.from(
       new Map(
@@ -944,9 +1047,12 @@ export class AiLearningAnalyticsService {
     const taskTitles =
       taskIds.length === 0
         ? []
-        : await this.taskModel
+        : await snapshot
+            .model(this.taskModel)
             .find({ _id: { $in: taskIds } })
             .select('_id title')
+            .session(snapshot.session)
+            .setOptions(snapshot.readOptions())
             .lean<TaskTitleLean[]>()
             .exec();
     const taskTitleMap = new Map(
@@ -977,7 +1083,7 @@ export class AiLearningAnalyticsService {
         courseName: course?.name ?? null,
         courseCode: course?.code ?? null,
         courseTerm: course?.term ?? null,
-        generatedAt: new Date().toISOString(),
+        generatedAt: snapshot.referenceTime.toISOString(),
         window,
         effectiveTaskCount: tasks.length,
         excludedTaskIds,
@@ -990,17 +1096,21 @@ export class AiLearningAnalyticsService {
 
   private async loadStudents(
     studentIds: string[],
+    snapshot: ClassroomReadSnapshot,
   ): Promise<AnalyticsStudent[]> {
     if (studentIds.length === 0) {
       return [];
     }
-    const students = await this.userModel
+    const students = await snapshot
+      .model(this.userModel)
       .find({
         _id: {
           $in: studentIds.map((studentId) => new Types.ObjectId(studentId)),
         },
       })
       .select('_id name studentNo')
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<StudentPublicLean[]>()
       .exec();
     const studentMap = new Map(
@@ -1018,11 +1128,13 @@ export class AiLearningAnalyticsService {
   private async loadStandardSamples(
     classroomTaskIds: string[],
     studentIds: string[],
+    snapshot: ClassroomReadSnapshot,
   ) {
     if (classroomTaskIds.length === 0 || studentIds.length === 0) {
       return [];
     }
-    const submissions = await this.submissionModel
+    const submissions = await snapshot
+      .model(this.submissionModel)
       .find({
         classroomTaskId: {
           $in: classroomTaskIds.map(
@@ -1043,6 +1155,8 @@ export class AiLearningAnalyticsService {
         submittedAt: 1,
         _id: 1,
       })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<AnalyticsSubmissionLean[]>()
       .exec();
     if (submissions.length === 0) {
@@ -1050,23 +1164,28 @@ export class AiLearningAnalyticsService {
     }
 
     const submissionIds = submissions.map((submission) => submission._id);
-    // A report that sees a committed success must sample its feedback afterwards.
-    const jobs = await this.aiFeedbackJobModel
+    const jobs = await snapshot
+      .model(this.aiFeedbackJobModel)
       .find({ submissionId: { $in: submissionIds } })
       .read('primary')
       .select(
         '_id submissionId status updatedAt provider attempts requests.claimNo requests.provider requests.model',
       )
       .sort({ submissionId: 1, _id: 1 })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<AnalyticsJobLean[]>()
       .exec();
-    const feedbackItems = await this.feedbackModel
+    const feedbackItems = await snapshot
+      .model(this.feedbackModel)
       .find({
         submissionId: { $in: submissionIds },
         source: FeedbackSource.AI,
       })
       .read('primary')
       .select('_id submissionId source severity')
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<AnalyticsFeedbackLean[]>()
       .exec();
 
@@ -1326,7 +1445,10 @@ export class AiLearningAnalyticsService {
     return grouped;
   }
 
-  private resolveWindow(window: AiLearningAnalyticsWindow | undefined) {
+  private resolveWindow(
+    window: AiLearningAnalyticsWindow | undefined,
+    referenceTime: Date,
+  ) {
     const resolvedWindow = AI_LEARNING_ANALYTICS_WINDOWS.includes(
       window as AiLearningAnalyticsWindow,
     )
@@ -1338,7 +1460,8 @@ export class AiLearningAnalyticsService {
     return {
       window: resolvedWindow,
       lowerBound: new Date(
-        Date.now() - AiLearningAnalyticsService.WINDOW_MS_MAP[resolvedWindow],
+        referenceTime.getTime() -
+          AiLearningAnalyticsService.WINDOW_MS_MAP[resolvedWindow],
       ),
     };
   }

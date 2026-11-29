@@ -343,6 +343,7 @@ CSV 单元格编码保留 `string / number` 区别：字符串首字符为 `=`�
 
 - 基础 Query：`window?: all | 7d | 30d`，IsIn，默认 all；不支持 term。`excludedTaskIds?` 接受逗号分隔或 repeated query，拆分/trim/去空/去重为数组，再 `IsArray + IsMongoId(each)`；返回 context 中使用规范化 id。
 - Students Query 继承基础 Query，增加分页校验，默认 `page=1,limit=20`；`q?` 为字符串，trim 后空白视为未传，最长 100；`overallOutcome? / engagementStatus?` 使用下述枚举。
+- 组合 report 使用 Students Query，参数对两区的作用范围见 [API Classrooms](./handoff-backend-api-map.md#classrooms)。
 - 无任意字段 sort 参数；搜索范围与 AND 组合见 [API Classrooms](./handoff-backend-api-map.md#classrooms)。window 的日期对象是有效课堂任务的 publishedAt，任务点仍可引用该任务完整提交范围。
 
 #### Analytics context / methodology
@@ -361,6 +362,7 @@ disclaimer：本分析仅反映 EduForge AI 反馈介入后的作品更新与反
 | --- | --- |
 | 总览 | `{context,methodology,summary,taskTrends}`，任务趋势包含零提交任务。 |
 | 学生列表 | `{context,methodology,page,limit,total,activeStudentsTotal,filters,items}`。 |
+| 组合报表 | `{overview,students}`，两部分均必需，分别使用总览和学生列表的完整形状。 |
 | 学生详情 | `{context,methodology,student,summary,taskPoints}`；每个有效课堂任务都有 task point。 |
 
 `activeStudentsTotal` 是全部当前 ACTIVE 学生数，不受搜索筛选影响；`total` 是组合筛选结果数。`filters={q,overallOutcome,engagementStatus}` 回显规范化值，未传项为 null；无筛选时两个总数相等。

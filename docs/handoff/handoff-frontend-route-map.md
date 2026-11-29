@@ -49,7 +49,7 @@
 | `/teacher/classrooms/[classroomId]/members` | 班级成员管理 | Classroom 成员读源 | 查看、分页和移除成员，可包含已移除成员；成员关系以正式读源为准，不回退 legacy studentIds。读取到可信总数且页码越界时回到本班最后有效页，保留 `includeRemoved`，每页 100 名 | Done |
 | `/teacher/classrooms/[classroomId]/weekly-report` | 班级周报 | Weekly report API | 汇总型分析页，查看摘要、风险与问题概览；主窗口 7d/30d/all、默认 all，旧链接窗口继续兼容；不宣称已有独立周报明细能力 | Done |
 | `/teacher/classrooms/[classroomId]/process-assessment` | 过程性评价 | [Process assessment JSON/CSV](./handoff-backend-dto-cheatsheet.md#process-assessment) / 课堂任务选项 | 主窗口 7d/30d/all，旧链接仅兼容 term；查看分页评价、摘要与评分说明，临时排除/清空任务并导出同口径 CSV。可信学生总数确认越界时回到最后有效页，保留窗口和排除条件。排除不持久化，不重算后端评分；任务选项失败只警告，不阻断评价主体，未显示的已选任务继续保留 | Done |
-| `/teacher/classrooms/[classroomId]/ai-learning-analytics` | AI 反馈介入成效分析 | Analytics 总览 / ACTIVE 学生列表 / 任务选项 | 切换窗口、临时排除任务，查看班级/任务/学生 V1.2 分析、可比子集与来源证据提示；区分作品更新和新增提交。姓名/学号搜索、总体结果和参与阶段筛选仅作用于学生列表。分页、详情进入和返回保留筛选上下文，学生筛选/分页后定位学生分析区；区分无 ACTIVE 学生、筛选无结果和空分页。任务选项或学生列表失败局部降级，总览失败为页面错误；直接展示后端结果，不从学生分页重算摘要，不将总体结果当时间趋势或能力/因果结论 | Done |
+| `/teacher/classrooms/[classroomId]/ai-learning-analytics` | AI 反馈介入成效分析 | Analytics report / 独立任务选项 | 班级总览和学生列表使用同一份组合报表。切换窗口、临时排除任务、搜索、筛选、分页与详情返回沿用 URL 状态，区分无 ACTIVE 学生、筛选无结果和空分页。候选失败时主体沿用 URL 中的任务排除。组合读取暂不可用时，单独读取受权概览并显示学生区错误；概览不可得或成功载荷缺必需部分时显示页面错误。401、403、404 沿用公开边界。直接展示后端 V1.2 结果，保留作品更新、可比子集和来源提示 | Done |
 | `/teacher/classrooms/[classroomId]/ai-learning-analytics/students/[studentId]` | 单学生 AI 反馈介入分析 | Analytics student detail API | 展示后端总体结果、参与阶段、逐任务反馈条目负荷、实际比较版本与对应提交链接、来源和较新未比较提示；不连接不同任务，不把不可比较或未知值画为0。列表筛选与页码仅用于返回并恢复学生分析区上下文，不改变详情数据范围 | Done |
 | `/teacher/classrooms/[classroomId]/export/snapshot` | 教学快照预检（内部） | [Snapshot export API](./handoff-backend-dto-cheatsheet.md#classroom-export-snapshot) | 回显实际查询窗口、两个数量上限与每任务明细开关，显示进度、AI 运行、常见问题和迟交摘要；保留服务端提示及原始数据折叠入口 | Done |
 

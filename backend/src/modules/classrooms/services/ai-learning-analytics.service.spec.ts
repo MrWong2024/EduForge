@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
-import { Types } from 'mongoose';
+import { mongo, Types } from 'mongoose';
 import {
   QueryAiLearningAnalyticsDto,
   QueryAiLearningAnalyticsStudentsDto,
@@ -31,12 +31,19 @@ const makeQuery = <T>(result: T) => {
   const chain = {
     select: jest.fn(),
     read: jest.fn(),
+    session: jest.fn(),
+    setOptions: jest.fn<
+      unknown,
+      [{ maxTimeMS: number; signal: AbortSignal }]
+    >(),
     sort: jest.fn(),
     lean: jest.fn(),
     exec: jest.fn().mockResolvedValue(result),
   };
   chain.select.mockReturnValue(chain);
   chain.read.mockReturnValue(chain);
+  chain.session.mockReturnValue(chain);
+  chain.setOptions.mockReturnValue(chain);
   chain.sort.mockReturnValue(chain);
   chain.lean.mockReturnValue(chain);
   return chain;
@@ -91,6 +98,7 @@ const feedback = (params: {
 });
 
 type ServiceHarnessOptions = {
+  teacherRoles?: string[] | null;
   activeStudentIds?: Types.ObjectId[];
   classroomTasks?: Array<{
     _id: Types.ObjectId;
@@ -134,6 +142,11 @@ const createServiceHarness = (options: ServiceHarnessOptions = {}) => {
   const jobQuery = makeQuery(options.jobs ?? []);
   const feedbackQuery = makeQuery(options.feedbackItems ?? []);
   const userQuery = makeQuery(options.students ?? []);
+  const teacherQuery = makeQuery(
+    options.teacherRoles === null
+      ? null
+      : { roles: options.teacherRoles ?? ['teacher'] },
+  );
   let capturedClassroomTaskFilter: unknown;
   let capturedSubmissionFilter: unknown;
 
@@ -178,33 +191,65 @@ const createServiceHarness = (options: ServiceHarnessOptions = {}) => {
   };
   const userModel = {
     find: jest.fn().mockReturnValue(userQuery),
+    findById: jest.fn().mockReturnValue(teacherQuery),
   };
   const enrollmentService = {
     listActiveStudentIds: jest
       .fn()
       .mockResolvedValue(activeStudentIds.map((id) => id.toString())),
   };
+  const session = {
+    startTransaction: jest.fn(),
+    inTransaction: jest.fn().mockReturnValue(true),
+    commitTransaction: jest.fn().mockResolvedValue(undefined),
+    abortTransaction: jest.fn().mockResolvedValue(undefined),
+    endSession: jest.fn().mockResolvedValue(undefined),
+  };
+  const models = {
+    Classroom: classroomModel,
+    Course: courseModel,
+    ClassroomTask: classroomTaskModel,
+    Task: taskModel,
+    Submission: submissionModel,
+    AiFeedbackJob: aiFeedbackJobModel,
+    Feedback: feedbackModel,
+    User: userModel,
+  };
+  const transactionConnection = {
+    models,
+    model: jest.fn((name: keyof typeof models) => models[name]),
+    startSession: jest.fn().mockResolvedValue(session),
+  };
+  const source = (modelName: keyof typeof models) => ({ modelName }) as never;
   const service = new AiLearningAnalyticsService(
-    classroomModel as never,
-    courseModel as never,
-    classroomTaskModel as never,
-    taskModel as never,
-    submissionModel as never,
-    aiFeedbackJobModel as never,
-    feedbackModel as never,
-    userModel as never,
+    source('Classroom'),
+    source('Course'),
+    source('ClassroomTask'),
+    source('Task'),
+    source('Submission'),
+    source('AiFeedbackJob'),
+    source('Feedback'),
+    source('User'),
     enrollmentService as never,
+    transactionConnection as never,
   );
 
   return {
     service,
     classroomId,
     teacherId,
+    classroomModel,
+    classroomTaskModel,
+    classroomTaskQuery,
     submissionModel,
     aiFeedbackJobModel,
     feedbackModel,
     jobQuery,
     feedbackQuery,
+    teacherQuery,
+    session,
+    enrollmentService,
+    transactionConnection,
     getCapturedClassroomTaskFilter: () => capturedClassroomTaskFilter,
     getCapturedSubmissionFilter: () => capturedSubmissionFilter,
   };
@@ -1400,6 +1445,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
       feedbackModel,
       jobQuery,
       feedbackQuery,
+      session,
     } = createServiceHarness({
       activeStudentIds: [studentId],
       classroomTasks: [
@@ -1455,6 +1501,8 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
       source: FeedbackSource.AI,
     });
     expect(feedbackQuery.read).toHaveBeenCalledWith('primary');
+    expect(jobQuery.session).toHaveBeenCalledWith(session);
+    expect(feedbackQuery.session).toHaveBeenCalledWith(session);
     const detail = await pending;
     expect(detail.taskPoints[0]).toMatchObject({
       aiRequested: true,
@@ -1463,6 +1511,146 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
     expect(detail.taskPoints[0].comparisonWarnings).not.toContain(
       'EMPTY_FEEDBACK',
     );
+  });
+
+  it('derives a filtered empty report page and the unfiltered overview from one snapshot and sample batch', async () => {
+    const alice = objectId();
+    const bob = objectId();
+    const classroomTaskId = objectId();
+    const work = submission({
+      studentId: alice,
+      classroomTaskId,
+      attemptNo: 1,
+      submittedAt: '2026-01-07T00:00:00.000Z',
+      codeText: 'reviewed work',
+    });
+    const {
+      service,
+      classroomId,
+      teacherId,
+      classroomModel,
+      classroomTaskModel,
+      submissionModel,
+      aiFeedbackJobModel,
+      feedbackModel,
+      enrollmentService,
+      session,
+      teacherQuery,
+      transactionConnection,
+    } = createServiceHarness({
+      activeStudentIds: [alice, bob],
+      classroomTasks: [
+        {
+          _id: classroomTaskId,
+          taskId: objectId(),
+          publishedAt: new Date('2026-01-07T00:00:00.000Z'),
+        },
+      ],
+      students: [
+        { _id: alice, name: 'Alice' },
+        { _id: bob, name: 'Bob' },
+      ],
+      submissions: [work],
+      jobs: [
+        job({
+          submissionId: work._id,
+          status: AiFeedbackJobStatus.Succeeded,
+          updatedAt: '2026-01-07T00:30:00.000Z',
+          provider: 'bailian',
+        }),
+      ],
+      feedbackItems: [
+        feedback({ submissionId: work._id, severity: FeedbackSeverity.Error }),
+      ],
+    });
+
+    const result = await service.getReport(
+      classroomId.toString(),
+      { q: 'bob', engagementStatus: 'NO_SUBMISSION', page: 2, limit: 1 },
+      teacherId.toString(),
+    );
+
+    expect(result.overview.context).toEqual(result.students.context);
+    expect(result.overview.summary).toMatchObject({
+      activeStudentsCount: 2,
+      aiDeliveredStudentTaskCount: 1,
+    });
+    expect(result.students).toMatchObject({
+      page: 2,
+      limit: 1,
+      total: 1,
+      activeStudentsTotal: 2,
+      items: [],
+    });
+    expect(classroomModel.findOne).toHaveBeenCalledTimes(1);
+    expect(classroomTaskModel.find).toHaveBeenCalledTimes(1);
+    expect(enrollmentService.listActiveStudentIds).toHaveBeenCalledTimes(1);
+    expect(enrollmentService.listActiveStudentIds).toHaveBeenCalledWith(
+      classroomId,
+      expect.objectContaining({ session }),
+    );
+    expect(submissionModel.find).toHaveBeenCalledTimes(1);
+    expect(submissionModel.find).toHaveBeenCalledWith({
+      classroomTaskId: { $in: [classroomTaskId] },
+      studentId: { $in: [alice, bob] },
+    });
+    expect(aiFeedbackJobModel.find).toHaveBeenCalledTimes(1);
+    expect(feedbackModel.find).toHaveBeenCalledTimes(1);
+    expect(teacherQuery.session).toHaveBeenCalledWith(session);
+    const [teacherReadOptions] = teacherQuery.setOptions.mock.calls[0];
+    expect(teacherReadOptions.maxTimeMS).toBeGreaterThan(0);
+    expect(teacherReadOptions.signal).toBeInstanceOf(AbortSignal);
+    expect(transactionConnection.startSession).toHaveBeenCalledTimes(1);
+    expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+    expect(session.endSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the publication window and generatedAt on the original reference time after a snapshot retry', async () => {
+    const initialTime = new Date('2026-01-08T00:00:00.000Z');
+    const transient = new mongo.MongoServerError({ errmsg: 'retry read' });
+    transient.addErrorLabel(mongo.MongoErrorLabel.TransientTransactionError);
+    const {
+      service,
+      classroomId,
+      teacherId,
+      classroomTaskModel,
+      classroomTaskQuery,
+      session,
+    } = createServiceHarness();
+    classroomTaskQuery.exec.mockRejectedValueOnce(transient);
+    jest.useFakeTimers({ now: initialTime });
+    try {
+      const pending = service.getOverview(
+        classroomId.toString(),
+        { window: '7d' },
+        teacherId.toString(),
+      );
+      await jest.advanceTimersByTimeAsync(100);
+      const overview = await pending;
+      expect(overview.context.generatedAt).toBe(initialTime.toISOString());
+      expect(classroomTaskModel.find.mock.calls).toHaveLength(2);
+      for (const [filter] of classroomTaskModel.find.mock.calls) {
+        expect(filter).toHaveProperty(
+          'publishedAt.$gte',
+          new Date('2026-01-01T00:00:00.000Z'),
+        );
+      }
+      expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('checks teacher authorization in the snapshot before reading the classroom', async () => {
+    const { service, classroomId, teacherId, classroomModel, session } =
+      createServiceHarness({ teacherRoles: ['student'] });
+    await expect(
+      service.getReport(classroomId.toString(), {}, teacherId.toString()),
+    ).rejects.toThrow('Not allowed to manage classrooms');
+    expect(classroomModel.findOne).not.toHaveBeenCalled();
+    expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(session.endSession).toHaveBeenCalledTimes(1);
   });
 
   it('returns a stable empty-classroom overview', async () => {

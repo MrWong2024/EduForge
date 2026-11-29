@@ -840,6 +840,11 @@ export type AiLearningAnalyticsStudentsResponse = {
   raw: UnknownRecord;
 };
 
+export type AiLearningAnalyticsReportResponse = {
+  overview: AiLearningAnalyticsOverviewResponse;
+  students: AiLearningAnalyticsStudentsResponse;
+};
+
 export type AiLearningAnalyticsTaskPoint = {
   classroomTaskId: string;
   taskId: string;
@@ -2183,6 +2188,84 @@ export const toAiLearningAnalyticsStudentsResponse = (
     ),
     raw: source,
   };
+};
+
+const isAnalyticsCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+const hasAnalyticsReportContext = (payload: UnknownRecord): boolean => {
+  const context = asRecord(payload.context);
+  return Boolean(
+    asString(context.classroomId) &&
+    asString(context.courseId) &&
+    typeof context.generatedAt === "string" &&
+    Number.isFinite(Date.parse(context.generatedAt)) &&
+    AI_LEARNING_ANALYTICS_WINDOWS.some((window) => window === context.window) &&
+    isAnalyticsCount(context.effectiveTaskCount) &&
+    Array.isArray(context.excludedTaskIds) &&
+    asString(asRecord(payload.methodology).version)
+  );
+};
+
+export const toRequiredAiLearningAnalyticsOverviewResponse = (
+  payload: unknown,
+): AiLearningAnalyticsOverviewResponse => {
+  const source = unwrapAiLearningAnalyticsRecord(payload);
+  const summary = asRecord(source.summary);
+  if (
+    !hasAnalyticsReportContext(source) ||
+    ![
+      summary.activeStudentsCount,
+      summary.submittedStudentTaskCount,
+      summary.aiRequestedStudentTaskCount,
+      summary.aiDeliveredStudentTaskCount,
+      summary.qualityComparableStudentTaskCount,
+    ].every(isAnalyticsCount) ||
+    !Array.isArray(source.taskTrends)
+  ) {
+    throw new Error("Invalid AI learning analytics overview response");
+  }
+  return toAiLearningAnalyticsOverviewResponse(source);
+};
+
+export const toAiLearningAnalyticsReportResponse = (
+  payload: unknown,
+): AiLearningAnalyticsReportResponse => {
+  const source = unwrapAiLearningAnalyticsRecord(payload);
+  const overview = toRequiredAiLearningAnalyticsOverviewResponse(source.overview);
+  const studentPayload = unwrapAiLearningAnalyticsRecord(source.students);
+  const filters = asRecord(studentPayload.filters);
+  if (
+    !hasAnalyticsReportContext(studentPayload) ||
+    !isAnalyticsCount(studentPayload.page) ||
+    studentPayload.page < 1 ||
+    !isAnalyticsCount(studentPayload.limit) ||
+    studentPayload.limit < 1 ||
+    !isAnalyticsCount(studentPayload.total) ||
+    !isAnalyticsCount(studentPayload.activeStudentsTotal) ||
+    studentPayload.total > studentPayload.activeStudentsTotal ||
+    !Object.hasOwn(filters, "q") ||
+    !Object.hasOwn(filters, "overallOutcome") ||
+    !Object.hasOwn(filters, "engagementStatus") ||
+    !Array.isArray(studentPayload.items) ||
+    studentPayload.items.length > Math.min(studentPayload.limit, studentPayload.total) ||
+    !studentPayload.items.every((item) => {
+      const record = asRecord(item);
+      return asString(record.studentId) && isAnalyticsCount(record.aiDeliveredTasksCount);
+    })
+  ) {
+    throw new Error("Invalid AI learning analytics students response");
+  }
+  const students = toAiLearningAnalyticsStudentsResponse(studentPayload);
+  if (
+    overview.context.classroomId !== students.context.classroomId ||
+    overview.context.window !== students.context.window ||
+    overview.context.generatedAt !== students.context.generatedAt ||
+    overview.summary.activeStudentsCount !== students.activeStudentsTotal
+  ) {
+    throw new Error("Inconsistent AI learning analytics report response");
+  }
+  return { overview, students };
 };
 
 export const toAiLearningAnalyticsStudentDetailResponse = (

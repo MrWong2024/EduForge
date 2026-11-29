@@ -27,14 +27,16 @@ import {
   loadAllClassroomTaskOptions,
   type ClassroomTaskOption,
 } from "@/lib/api/classroom-task-options";
+import {
+  AI_LEARNING_ANALYTICS_STUDENT_PAGE_SIZE,
+  loadAiLearningAnalyticsPageData,
+} from "@/lib/api/ai-learning-analytics-report";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
 import {
-  toAiLearningAnalyticsOverviewResponse,
-  toAiLearningAnalyticsStudentsResponse,
   type AiLearningAnalyticsOverviewResponse,
   type AiLearningAnalyticsEngagementStatus,
   type AiLearningAnalyticsOverallOutcome,
@@ -56,8 +58,6 @@ import {
   buildQueryString,
   toDisplayDate,
 } from "@/lib/ui/format";
-
-const STUDENT_PAGE_SIZE = 100;
 
 type AiLearningAnalyticsPageProps = {
   params: Promise<{ classroomId: string }>;
@@ -216,35 +216,16 @@ export default async function AiLearningAnalyticsPage({
     overallOutcome: queryState.overallOutcome,
     engagementStatus: queryState.engagementStatus,
   });
-  const sharedQuery = {
-    window: queryState.window,
-    excludedTaskIds: excludedTaskIdsQueryValue,
-  };
-  const overviewQuery = buildQueryString(sharedQuery);
-  const studentsQuery = buildQueryString({
-    ...sharedQuery,
-    page: queryState.page,
-    limit: STUDENT_PAGE_SIZE,
-    q: queryState.q,
-    overallOutcome: queryState.overallOutcome,
-    engagementStatus: queryState.engagementStatus,
-  });
-  const [overviewResult, studentsResult, taskOptionsResult] =
-    await Promise.allSettled([
-      fetchJson<unknown>(
-        `classrooms/${encodeURIComponent(classroomId)}/ai-learning-analytics?${overviewQuery}`,
-        { cache: "no-store" },
-      ),
-      fetchJson<unknown>(
-        `classrooms/${encodeURIComponent(classroomId)}/ai-learning-analytics/students?${studentsQuery}`,
-        { cache: "no-store" },
-      ),
-      loadAllClassroomTaskOptions({ classroomId }),
-    ]);
+  const [reportResult, taskOptionsResult] = await loadAiLearningAnalyticsPageData(
+    classroomId,
+    queryState,
+    (path) => fetchJson<unknown>(path, { cache: "no-store" }),
+    loadAllClassroomTaskOptions,
+  );
 
-  if (overviewResult.status === "rejected") {
+  if (reportResult.status === "rejected") {
     const error = presentError(
-      overviewResult.reason,
+      reportResult.reason,
       "加载 AI 反馈介入成效分析",
       "班级不存在或无权访问。",
     );
@@ -264,17 +245,12 @@ export default async function AiLearningAnalyticsPage({
     );
   }
 
-  const overview = toAiLearningAnalyticsOverviewResponse(overviewResult.value);
+  const report = reportResult.value;
+  const overview = report.overview;
   const studentListState: StudentListState =
-    studentsResult.status === "fulfilled"
-      ? {
-          mode: "ready",
-          data: toAiLearningAnalyticsStudentsResponse(studentsResult.value),
-        }
-      : {
-          mode: "error",
-          error: presentError(studentsResult.reason, "加载学生分析列表"),
-        };
+    report.mode === "ready"
+      ? { mode: "ready", data: report.students }
+      : { mode: "error", error: presentError(report.studentsError, "加载学生分析列表") };
   const taskOptions =
     taskOptionsResult.status === "fulfilled" ? taskOptionsResult.value : [];
   const taskOptionsLoadError =
@@ -428,7 +404,7 @@ export default async function AiLearningAnalyticsPage({
       >
         <h2 className="text-sm font-semibold text-zinc-900">学生分析列表</h2>
         <p className="mt-1 text-xs text-zinc-500">
-          仅展示当前在班学生；每页最多 {STUDENT_PAGE_SIZE}
+          仅展示当前在班学生；每页最多 {AI_LEARNING_ANALYTICS_STUDENT_PAGE_SIZE}
           名，不进行前端排序或排名。
         </p>
         <p className="mt-1 text-xs leading-5 text-zinc-500">

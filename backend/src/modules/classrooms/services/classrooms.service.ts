@@ -461,8 +461,19 @@ export class ClassroomsService {
     query: QueryAiLearningAnalyticsDto,
     userId: string,
   ) {
-    await this.ensureTeacher(userId);
     return this.aiLearningAnalyticsService.getOverview(
+      classroomId,
+      query,
+      userId,
+    );
+  }
+
+  async getAiLearningAnalyticsReport(
+    classroomId: string,
+    query: QueryAiLearningAnalyticsStudentsDto,
+    userId: string,
+  ) {
+    return this.aiLearningAnalyticsService.getReport(
       classroomId,
       query,
       userId,
@@ -474,7 +485,6 @@ export class ClassroomsService {
     query: QueryAiLearningAnalyticsStudentsDto,
     userId: string,
   ) {
-    await this.ensureTeacher(userId);
     return this.aiLearningAnalyticsService.getStudents(
       classroomId,
       query,
@@ -488,7 +498,6 @@ export class ClassroomsService {
     query: QueryAiLearningAnalyticsDto,
     userId: string,
   ) {
-    await this.ensureTeacher(userId);
     return this.aiLearningAnalyticsService.getStudentDetail(
       classroomId,
       studentId,

@@ -1,9 +1,11 @@
 import { expect, test } from "@playwright/test";
 import {
+  toAiLearningAnalyticsReportResponse,
   toAiLearningAnalyticsOverviewResponse,
   toAiLearningAnalyticsStudentsResponse,
   toAiLearningAnalyticsStudentDetailResponse,
 } from "../../lib/api/types-teacher";
+import { loadAiLearningAnalyticsPageData } from "../../lib/api/ai-learning-analytics-report";
 import {
   buildAiLearningAnalyticsSubmissionHref,
   formatAiLearningAnalyticsDelta,
@@ -14,6 +16,7 @@ import {
   getAiLearningAnalyticsEvidenceNotes,
   getAiLearningAnalyticsMethodologyVersionLabel,
   parseAiLearningAnalyticsEngagementStatus,
+  resolveAiLearningAnalyticsQueryState,
   selectAiLearningAnalyticsTeachingAttention,
 } from "../../lib/ai-learning-analytics";
 import { reconcileTaskExclusionSelection } from "../../lib/learning-tasks/task-exclusion-selection";
@@ -69,6 +72,215 @@ const evidence = {
   modelChangedComparableCount: 1,
   simulatedExcludedSampleCount: 1,
 };
+
+const reportContext = {
+  classroomId: "class-1",
+  courseId: "course-1",
+  window: "30d",
+  generatedAt: "2026-11-29T00:00:00.000Z",
+  effectiveTaskCount: 1,
+  excludedTaskIds: [],
+};
+const reportOverview = {
+  context: reportContext,
+  methodology,
+  summary: {
+    activeStudentsCount: 3,
+    submittedStudentTaskCount: 2,
+    aiRequestedStudentTaskCount: 1,
+    aiDeliveredStudentTaskCount: 1,
+    qualityComparableStudentTaskCount: 0,
+  },
+  taskTrends: [{ classroomTaskId: "task-1" }],
+};
+const reportStudents = {
+  context: reportContext,
+  methodology,
+  page: 1,
+  limit: 100,
+  total: 1,
+  activeStudentsTotal: 3,
+  filters: { q: "Ada", overallOutcome: null, engagementStatus: null },
+  items: [{ studentId: "student-1", studentName: "Ada", aiDeliveredTasksCount: 1 }],
+};
+const reportPayload = { overview: reportOverview, students: reportStudents };
+
+test("report preserves class size, filtered total and visible rows from the same response", () => {
+  const report = toAiLearningAnalyticsReportResponse(reportPayload);
+  expect(report.overview.summary.activeStudentsCount).toBe(3);
+  expect(report.overview.summary.aiDeliveredStudentTaskCount).toBe(1);
+  expect(report.students.activeStudentsTotal).toBe(3);
+  expect(report.students.total).toBe(1);
+  expect(report.students.items).toMatchObject([
+    { studentId: "student-1", aiDeliveredTasksCount: 1 },
+  ]);
+  expect(
+    toAiLearningAnalyticsReportResponse({
+      ...reportPayload,
+      students: { ...reportStudents, total: 0, items: [] },
+    }).students,
+  ).toMatchObject({ activeStudentsTotal: 3, total: 0, items: [] });
+  expect(
+    toAiLearningAnalyticsReportResponse({
+      ...reportPayload,
+      students: { ...reportStudents, page: 2, items: [] },
+    }).students,
+  ).toMatchObject({ activeStudentsTotal: 3, total: 1, page: 2, items: [] });
+
+  const empty = toAiLearningAnalyticsReportResponse({
+    overview: {
+      ...reportOverview,
+      summary: {
+        ...reportOverview.summary,
+        activeStudentsCount: 0,
+        submittedStudentTaskCount: 0,
+        aiRequestedStudentTaskCount: 0,
+        aiDeliveredStudentTaskCount: 0,
+      },
+    },
+    students: { ...reportStudents, activeStudentsTotal: 0, total: 0, items: [] },
+  });
+  expect(empty.overview.summary.activeStudentsCount).toBe(0);
+  expect(empty.students).toMatchObject({ activeStudentsTotal: 0, total: 0, items: [] });
+});
+
+test("incomplete or inconsistent report data cannot become a successful zero report", () => {
+  for (const body of [
+    null,
+    { overview: reportOverview },
+    { students: reportStudents },
+    { ...reportPayload, overview: { ...reportOverview, summary: {} } },
+    { ...reportPayload, students: { ...reportStudents, items: undefined } },
+    { ...reportPayload, students: { ...reportStudents, activeStudentsTotal: undefined } },
+    { ...reportPayload, students: { ...reportStudents, activeStudentsTotal: 2 } },
+    {
+      ...reportPayload,
+      students: {
+        ...reportStudents,
+        context: { ...reportContext, generatedAt: "2026-11-29T00:01:00.000Z" },
+      },
+    },
+  ]) {
+    expect(() => toAiLearningAnalyticsReportResponse(body)).toThrow();
+  }
+});
+
+const reportPath = "/classrooms/class-1/ai-learning-analytics";
+const excludedId = "000000000000000000000001";
+const reportQuery = resolveAiLearningAnalyticsQueryState({
+  window: "30d",
+  page: "1",
+  q: "Ada",
+  engagementStatus: "NO_SUBMISSION",
+  overallOutcome: "INSUFFICIENT_DATA",
+  excludedTaskIds: excludedId,
+});
+const withFixtureOrigin = (path: string) => new URL(path, "http://local.test/");
+
+test("page reads one main report and preserves its results when task options fail", async () => {
+  const requests: URL[] = [];
+  const taskOptionsError = new Error("task options unavailable");
+  const [report, taskOptions] = await loadAiLearningAnalyticsPageData(
+    "class-1",
+    reportQuery,
+    async (path) => {
+      requests.push(withFixtureOrigin(path));
+      return reportPayload;
+    },
+    async ({ classroomId }) => {
+      expect(classroomId).toBe("class-1");
+      throw taskOptionsError;
+    },
+  );
+  expect(requests.map((request) => request.pathname)).toEqual([`${reportPath}/report`]);
+  expect(Object.fromEntries(requests[0].searchParams)).toEqual({
+    window: "30d",
+    excludedTaskIds: excludedId,
+    page: "1",
+    limit: "100",
+    q: "Ada",
+    overallOutcome: "INSUFFICIENT_DATA",
+    engagementStatus: "NO_SUBMISSION",
+  });
+  expect(report).toMatchObject({
+    status: "fulfilled",
+    value: { mode: "ready", students: { items: [{ studentId: "student-1" }] } },
+  });
+  expect(taskOptions).toEqual({ status: "rejected", reason: taskOptionsError });
+});
+
+const fetchError = (status: number) => Object.assign(new Error(`HTTP ${status}`), { status });
+
+test("an operational report failure gets a fresh overview and exposes only a student-zone error", async () => {
+  const reportError = fetchError(503);
+  const requests: URL[] = [];
+  const [report] = await loadAiLearningAnalyticsPageData(
+    "class-1",
+    reportQuery,
+    async (path) => {
+      const url = withFixtureOrigin(path);
+      requests.push(url);
+      if (url.pathname.endsWith("/report")) throw reportError;
+      return reportOverview;
+    },
+    async () => [],
+  );
+  expect(requests.map((request) => request.pathname)).toEqual([
+    `${reportPath}/report`,
+    reportPath,
+  ]);
+  expect(Object.fromEntries(requests[1].searchParams)).toEqual({
+    window: "30d",
+    excludedTaskIds: excludedId,
+  });
+  expect(report).toMatchObject({
+    status: "fulfilled",
+    value: { mode: "overview-only", overview: { summary: { activeStudentsCount: 3 } }, studentsError: reportError },
+  });
+  if (report.status !== "fulfilled") throw report.reason;
+  expect(report.value).not.toHaveProperty("students");
+});
+
+test("access and invalid successful report responses go to page error without a second analysis GET", async () => {
+  for (const status of [400, 401, 403, 404, undefined]) {
+    const requests: string[] = [];
+    const [report] = await loadAiLearningAnalyticsPageData(
+      "class-1",
+      reportQuery,
+      async (path) => {
+        requests.push(withFixtureOrigin(path).pathname);
+        if (status !== undefined) throw fetchError(status);
+        return { overview: reportOverview };
+      },
+      async () => [],
+    );
+    expect(report.status).toBe("rejected");
+    expect(requests).toEqual([`${reportPath}/report`]);
+  }
+});
+
+test("a failed or malformed fallback overview leaves the entire report unavailable", async () => {
+  for (const fallback of [fetchError(503), fetchError(403), {}, null]) {
+    const requests: string[] = [];
+    const [report] = await loadAiLearningAnalyticsPageData(
+      "class-1",
+      reportQuery,
+      async (path) => {
+        const requestPath = withFixtureOrigin(path).pathname;
+        requests.push(requestPath);
+        if (requestPath.endsWith("/report")) throw fetchError(503);
+        if (fallback instanceof Error) throw fallback;
+        return fallback;
+      },
+      async () => [],
+    );
+    expect(report.status).toBe("rejected");
+    expect(requests).toEqual([`${reportPath}/report`, reportPath]);
+    if (fallback instanceof Error) {
+      expect(report).toEqual({ status: "rejected", reason: fallback });
+    }
+  }
+});
 
 test("uncompared revision messaging distinguishes absence of a reference from uncertain timing", () => {
   const cases = [

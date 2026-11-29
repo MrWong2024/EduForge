@@ -138,6 +138,21 @@ export class ClassroomsController {
 
   @UseGuards(RolesGuard)
   @Roles(...TEACHER_ROLES)
+  @Get(':classroomId/ai-learning-analytics/report')
+  getAiLearningAnalyticsReport(
+    @Param('classroomId') classroomId: string,
+    @Query() query: QueryAiLearningAnalyticsStudentsDto,
+    @CurrentUser() user: { id: string },
+  ) {
+    return this.classroomsService.getAiLearningAnalyticsReport(
+      classroomId,
+      query,
+      user.id,
+    );
+  }
+
+  @UseGuards(RolesGuard)
+  @Roles(...TEACHER_ROLES)
   @Get(':classroomId/ai-learning-analytics/students')
   getAiLearningAnalyticsStudents(
     @Param('classroomId') classroomId: string,
