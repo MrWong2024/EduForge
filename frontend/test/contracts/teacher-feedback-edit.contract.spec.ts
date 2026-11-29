@@ -8,6 +8,7 @@ import { toSubmissionDetailResponse } from "../../lib/api/types-student";
 import {
   applyTeacherFeedbackDraftPage,
   applyTeacherFeedbackConflictRead,
+  applyTeacherFeedbackSavedRow,
   buildTeacherFeedbackEditPatch,
   findTeacherFeedbackForReview,
   getCheckedFeedbackRevision,
@@ -17,6 +18,7 @@ import {
   type TeacherFeedbackHistoryState,
   type TeacherFeedbackDraftCheck,
 } from "../../lib/learning-tasks/teacher-feedback-edit";
+import { SubmissionAiOperations } from "../../lib/learning-tasks/submission-ai-operations";
 
 const feedbackId = "teacher-feedback-contract";
 const submissionId = "submission-feedback-contract";
@@ -41,6 +43,23 @@ const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) =>
     id: submissionId,
     contentRevision,
     content: { language: "javascript", codeText: "const answer = 1;", submissionNote: "原文" },
+    aiFeedbackStatus: "NOT_REQUESTED",
+    aiReview: {
+      provider: null,
+      canRequest: true,
+      requestBlockReason: null,
+      failure: null,
+      retryScheduled: false,
+      nextRetryAt: null,
+      inputCoverage: "NOT_SENT",
+      usage: {
+        reservedRequests: 0,
+        reportedRequests: 0,
+        promptTokens: 0,
+        completionTokens: 0,
+        totalTokens: 0,
+      },
+    },
   }),
   feedback: toTeacherFeedbackListResponse(feedbackRows),
 });
@@ -254,6 +273,102 @@ const savedFeedback = {
   tags: ["other"],
   updatedAt: "2026-11-25T08:02:00.000Z",
 };
+
+for (const firstDelivery of ["old read", "PATCH receipt"] as const) {
+  test(`a historical PATCH dispatched before the old read invalidates F0 when ${firstDelivery} arrives first`, async () => {
+    const f1 = { ...feedback, message: "\r\n  新历史正文 F1\r\n\t保留原文  " };
+    const initial = reviewedPage([feedback]);
+    const stalePage = reviewedPage([{ ...feedback }]);
+    const freshPage = reviewedPage([f1]);
+    const operations = new SubmissionAiOperations(
+      submissionId,
+      initial.detail.aiFeedbackStatus,
+      initial.detail.aiReview,
+      initial.detail.contentRevision,
+    );
+    let page = initial;
+    let check: TeacherFeedbackDraftCheck | null = { result: initial, page: initial };
+    let readOrder = 0;
+    const acceptPage = (latest: typeof initial) => {
+      page = latest;
+      check = applyTeacherFeedbackDraftPage(check, latest);
+    };
+
+    const historicalPatch = Promise.withResolvers<unknown>();
+    const applyingReceipt = historicalPatch.promise.then((payload) => {
+      const receipt = toUpdateTeacherFeedbackResponse(payload, submissionId, feedbackId);
+      if (!receipt) return;
+      ++readOrder;
+      const next = applyTeacherFeedbackSavedRow(page, receipt);
+      if (next) acceptPage(next);
+    });
+
+    // The old page read is dispatched after PATCH, while its receipt is pending.
+    const heldPage = Promise.withResolvers<typeof initial>();
+    const orderAtReadStart = ++readOrder;
+    operations.beginPageRecovery(() => orderAtReadStart === readOrder);
+    const applyingOldRead = heldPage.promise.then((result) => {
+      const accepted = operations.finishPageRecovery(result.detail);
+      if (accepted) acceptPage(result);
+      return accepted;
+    });
+    expect(getCheckedFeedbackRevision(check, page)).toBe(4);
+
+    if (firstDelivery === "old read") {
+      heldPage.resolve(stalePage);
+      expect(await applyingOldRead).toBe(true);
+      expect(getCheckedFeedbackRevision(check, page)).toBe(4);
+    }
+    historicalPatch.resolve(f1);
+    await applyingReceipt;
+    expect(page.feedback.items).toMatchObject([{ id: feedbackId, message: f1.message }]);
+    expect(page.detail.contentRevision).toBe(4);
+    expect(check).toBeNull();
+    expect(getCheckedFeedbackRevision({ result: initial, page: initial }, page)).toBeNull();
+
+    if (firstDelivery === "PATCH receipt") {
+      heldPage.resolve(stalePage);
+      expect(await applyingOldRead).toBeNull();
+      expect(page.feedback.items).toMatchObject([{ id: feedbackId, message: f1.message }]);
+      expect(getCheckedFeedbackRevision(check, page)).toBeNull();
+    }
+
+    const currentOrder = ++readOrder;
+    operations.beginPageRecovery(() => currentOrder === readOrder);
+    expect(operations.finishPageRecovery(freshPage.detail)).toBe(true);
+    acceptPage(freshPage);
+    check = { result: freshPage, page };
+    expect(getCheckedFeedbackRevision(check, page)).toBe(4);
+    acceptPage(reviewedPage([{ ...f1 }]));
+    expect(getCheckedFeedbackRevision(check, page)).toBe(4);
+
+    const laterPage = reviewedPage([{ ...f1, message: "后续正式读取的正文 F2" }]);
+    const laterOrder = ++readOrder;
+    operations.beginPageRecovery(() => laterOrder === readOrder);
+    expect(operations.finishPageRecovery(laterPage.detail)).toBe(true);
+    acceptPage(laterPage);
+    expect(page.feedback.items).toMatchObject([{ id: feedbackId, message: "后续正式读取的正文 F2" }]);
+    expect(getCheckedFeedbackRevision(check, page)).toBeNull();
+  });
+}
+
+test("historical PATCH without an accepted receipt leaves the matching comparison valid", () => {
+  const current = reviewedPage([feedback]);
+  const check: TeacherFeedbackDraftCheck = { result: current, page: current };
+  for (const payload of [
+    undefined,
+    { ...savedFeedback, id: "different-feedback" },
+    { ...savedFeedback, submissionId: "different-submission" },
+    { ...savedFeedback, source: "AI" },
+  ]) {
+    const receipt = toUpdateTeacherFeedbackResponse(payload, submissionId, feedbackId);
+    expect(receipt).toBeNull();
+    const next = receipt ? applyTeacherFeedbackSavedRow(current, receipt) : current;
+    const nextCheck = applyTeacherFeedbackDraftPage(check, next);
+    expect(nextCheck).toBe(check);
+    expect(getCheckedFeedbackRevision(nextCheck, next)).toBe(4);
+  }
+});
 
 test("a matching PATCH receipt preserves the confirmed fields and starts the next diff", () => {
   const confirmed = toUpdateTeacherFeedbackResponse(

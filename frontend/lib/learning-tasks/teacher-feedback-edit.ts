@@ -67,6 +67,29 @@ export const sameTeacherFeedbackValues = (
   left.tags.length === right.tags.length &&
   left.tags.every((tag, index) => tag === right.tags[index]);
 
+export function applyTeacherFeedbackSavedRow(
+  page: SubmissionWithFeedback | null,
+  receipt: TeacherFeedbackItem,
+): SubmissionWithFeedback | null {
+  const submissionId = page?.detail.id;
+  if (!page || !submissionId || !canEditTeacherFeedback(receipt, submissionId)) {
+    return page;
+  }
+
+  const existing = page.feedback.items.find(
+    (item) =>
+      item.id === receipt.id && canEditTeacherFeedback(item, submissionId),
+  );
+  if (!existing || resolveTeacherFeedbackItem(existing, receipt) === existing) {
+    return page;
+  }
+
+  const items = page.feedback.items.map((item) =>
+    item === existing ? receipt : item,
+  );
+  return { ...page, feedback: { items, raw: items.map((item) => item.raw) } };
+}
+
 export type TeacherFeedbackDraftCheck = {
   result: SubmissionWithFeedback;
   page: SubmissionWithFeedback | null;

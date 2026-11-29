@@ -19,7 +19,12 @@ import {
 } from "@/components/submissions/SubmissionAiReview";
 import { TeacherFeedbackForm } from "@/components/teacher/TeacherFeedbackForm";
 import { TeacherFeedbackHistory } from "@/components/teacher/TeacherFeedbackHistory";
+import type { TeacherFeedbackItem } from "@/lib/api/types-teacher";
 import type { SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
+import {
+  applyTeacherFeedbackSavedRow,
+  canEditTeacherFeedback,
+} from "@/lib/learning-tasks/teacher-feedback-edit";
 import { paths } from "@/lib/routes/paths";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
 import { toDisplaySubmissionLanguage } from "@/lib/learning-tasks/submission-language";
@@ -100,6 +105,8 @@ function TeacherSubmissionReviewContent({
   const [accessDenied, setAccessDenied] = useState<401 | 403 | null>(null);
   const active = useRef(false);
   const readOrder = useRef(0);
+  const pageRefreshActive = useRef(false);
+  const refreshQueuedAfterSave = useRef(false);
   useLayoutEffect(() => {
     active.current = true;
     return () => {
@@ -120,11 +127,35 @@ function TeacherSubmissionReviewContent({
     if (status === 401 || status === 403) endReview(status);
     else setUnavailable(status ?? 500);
   }, [endReview]);
-  const refreshPage = () => {
-    if (retrying) return;
-    const order = ++readOrder.current;
-    aiReview.current?.beginPageRecovery(() => order === readOrder.current);
+  const captureReadOrder = useCallback(() => {
+    const order = readOrder.current;
+    return () => order === readOrder.current;
+  }, []);
+
+  const refreshPage = useCallback(() => {
+    if (!active.current || pageRefreshActive.current) return;
+    pageRefreshActive.current = true;
+    ++readOrder.current;
+    aiReview.current?.beginPageRecovery(captureReadOrder());
     startRetry(() => router.refresh());
+  }, [captureReadOrder, router]);
+
+  useLayoutEffect(() => {
+    if (retrying) return;
+    pageRefreshActive.current = false;
+    if (refreshQueuedAfterSave.current) {
+      refreshQueuedAfterSave.current = false;
+      refreshPage();
+    }
+  }, [refreshPage, retrying]);
+
+  const acceptFeedbackSave = (receipt: TeacherFeedbackItem) => {
+    if (!active.current || !canEditTeacherFeedback(receipt, submissionId)) return;
+    // A response issued before the write receipt cannot replace its confirmed row.
+    ++readOrder.current;
+    setSnapshot((current) => applyTeacherFeedbackSavedRow(current, receipt));
+    if (pageRefreshActive.current) refreshQueuedAfterSave.current = true;
+    else refreshPage();
   };
 
   if (accessDenied !== null) {
@@ -178,6 +209,7 @@ function TeacherSubmissionReviewContent({
         viewer={{ id: viewerId, role: "TEACHER" }}
         pageResult={context}
         pageRecoveryPending={retrying}
+        beginDetailRead={captureReadOrder}
         onReadAccepted={acceptSnapshot}
         onReadUnavailable={suspendRead}
       />
@@ -195,10 +227,10 @@ function TeacherSubmissionReviewContent({
         refreshing={retrying}
         viewerId={viewerId}
         captureRead={() => {
-          const order = readOrder.current;
+          const isPageReadCurrent = captureReadOrder();
           const isAiReadCurrent = aiReview.current?.capturePageRead();
           return () =>
-            order === readOrder.current && isAiReadCurrent?.() === true;
+            isPageReadCurrent() && isAiReadCurrent?.() === true;
         }}
         onRefresh={refreshPage}
         onAccessDenied={endReview}
@@ -207,7 +239,7 @@ function TeacherSubmissionReviewContent({
         items={suspended ? null : snapshot?.feedback.items ?? null}
         submissionId={submissionId}
         onAccessDenied={endReview}
-        onRefresh={refreshPage}
+        onFeedbackSaved={acceptFeedbackSave}
       />
     </>
   );
