@@ -613,19 +613,57 @@ test("page recovery does not confirm a newly displayed work revision for AI requ
   expect(operations.beginRequest()?.expectedRevision).toBe(1);
 });
 
-test("page recovery cannot reconcile an unknown AI request", () => {
+test("a current page retry can show the paired summary without clearing an unknown AI request", () => {
   const operations = makeOperations();
   const beforeRequest = operations.capturePageRecovery();
   expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
-  expect(operations.capturePageRecovery()).toBeNull();
   expect(operations.acceptPageRecovery(beforeRequest, makeDetail())).toBeNull();
   expect(operations.acceptPageRecovery(null, makeDetail())).toBeNull();
-  expect(operations.view.needsConfirmation).toBe(true);
+  const afterRequest = operations.capturePageRecovery();
+  expect(operations.acceptPageRecovery(afterRequest, makeDetail("SUCCEEDED", false))).toBe(true);
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    needsConfirmation: true,
+    canRequest: false,
+  });
   expect(operations.beginRequest()).toBeNull();
-  expect(operations.finishRead(operations.beginRead(true)!, makeDetail())).toBe(
+  expect(operations.finishRead(operations.beginRead(true)!, makeDetail("SUCCEEDED", false))).toBe(
     true,
   );
-  expect(operations.view.canRequest).toBe(true);
+  expect(operations.view.needsConfirmation).toBe(false);
+  expect(operations.view.canRequest).toBe(false);
+});
+
+test("an older content revision cannot replace a later accepted paired summary", () => {
+  const operations = makeOperations();
+  const newer = toSubmissionDetailResponse({
+    ...makeDetail("SUCCEEDED", false).raw,
+    contentRevision: 1,
+  });
+  expect(operations.finishRead(operations.beginRead(true)!, newer)).toBe(true);
+  expect(operations.acceptPageRecovery(operations.capturePageRecovery(), makeDetail())).toBe(false);
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    contentRevision: 1,
+    needsConfirmation: true,
+    canRequest: false,
+  });
+});
+
+test("a same-version teacher check started before a newer local read or request is stale", () => {
+  const operations = makeOperations();
+  const beforeRead = operations.capturePageRecovery();
+  expect(operations.isPageReadCurrent(beforeRead)).toBe(true);
+  const read = operations.beginRead(true)!;
+  expect(operations.isPageReadCurrent(beforeRead)).toBe(false);
+  expect(operations.finishRead(read, makeDetail())).toBe(true);
+  expect(operations.isPageReadCurrent(beforeRead)).toBe(false);
+
+  const beforeRequest = operations.capturePageRecovery();
+  const request = operations.beginRequest()!;
+  expect(operations.finishRequest(request)).toBe(false);
+  expect(operations.isPageReadCurrent(beforeRequest)).toBe(false);
+  expect(operations.view.needsConfirmation).toBe(true);
 });
 
 test("invalidated or other-submission operations cannot update a new submission", () => {

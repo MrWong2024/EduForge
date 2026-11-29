@@ -169,6 +169,12 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroo
 
 学习轨迹在测试侧暂停真实反馈读取的结果交付，以首条双标签 AI ERROR 核对全来源、AI 摘要、趋势和标签。模板统计和共性问题分别在计数读取后完成正式首次提交与教师反馈，再释放报表，验证在途响应和再次读取的作品及反馈范围。两组测试均独立回读并按夹具归属清理。学生详情摘要和非空模板报表的定向回归分别使用 `classroom-student-task-detail.e2e-spec.ts` 和 `classroom-learning-loop.e2e-spec.ts`。
 
+### 课堂作品与组合详情的 Job／反馈读取时点
+
+从 `backend` 按第 4 节在独立 `standard_test` 进程运行。先用 `npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroom-task-submissions.e2e-spec.ts` 核对唯一测试文件，再移除 `--listTests` 执行。套件在夹具写入前核对默认、命名事务和独立连接，提交只读快照并关闭定时 Worker。
+
+`50` 测试组从正式课堂提交及 AI 请求入口建立独占作品和唯一 Job。真实 GET 取得旧 Job 读数后暂停，由独立连接在一个事务内提交 Job 成功和首条 AI ERROR，再对照在途响应、再次 GET 和独立 Mongo 回读。范围包括作品列表、学习轨迹明细开启及关闭、学生任务详情、学生看板和组合详情。组合详情同时核对完整 AI 摘要、资格、版本、反馈归属及原 GET 的授权与响应形状。屏障到期或失败均在 `finally` 放行。证据记录和精确清理结果归当次报告。
+
 ### 教学资源写入定向验收
 
 `test/teaching-resource-write-contract.e2e-spec.ts` 通过正式 HTTP、ValidationPipe 和 Mongo 回读，负责课程/班级/模板必填文本与课程/班级 PATCH status 的拒绝及无写入副作用、合法局部更新、模板分类省略保留与显式清空，以及合法文本保真。字段合同由 [DTO Courses](./handoff-backend-dto-cheatsheet.md#course-dto--response-family)、[Classrooms](./handoff-backend-dto-cheatsheet.md#classroom-与正式成员-family) 与 [Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family) 维护；环境、认证与连接门禁复用[认证与凭据生命周期定向验收](#认证与凭据生命周期定向验收)，不运行 Browser。

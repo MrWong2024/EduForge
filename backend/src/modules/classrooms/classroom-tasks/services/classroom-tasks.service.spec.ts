@@ -63,6 +63,8 @@ const objectId = () => new Types.ObjectId();
 const makeQuery = <T>(result: T) => {
   const chain = {
     read: jest.fn(),
+    session: jest.fn(),
+    setOptions: jest.fn(),
     select: jest.fn(),
     sort: jest.fn(),
     skip: jest.fn(),
@@ -71,6 +73,8 @@ const makeQuery = <T>(result: T) => {
     exec: jest.fn().mockResolvedValue(result),
   };
   chain.read.mockReturnValue(chain);
+  chain.session.mockReturnValue(chain);
+  chain.setOptions.mockReturnValue(chain);
   chain.select.mockReturnValue(chain);
   chain.sort.mockReturnValue(chain);
   chain.skip.mockReturnValue(chain);
@@ -80,6 +84,8 @@ const makeQuery = <T>(result: T) => {
 };
 
 const makeAggregate = <T>(result: T) => ({
+  session: jest.fn().mockReturnThis(),
+  option: jest.fn().mockReturnThis(),
   exec: jest.fn().mockResolvedValue(result),
 });
 
@@ -237,6 +243,7 @@ const createHarness = (options: HarnessOptions = {}) => {
     model: jest.fn((name: string) => transactionModels[name]),
   };
   const feedbackModel = {
+    modelName: Feedback.name,
     find: jest.fn(
       (filter: {
         submissionId: Types.ObjectId | { $in: Types.ObjectId[] };
@@ -263,8 +270,9 @@ const createHarness = (options: HarnessOptions = {}) => {
         });
       },
     ),
-    aggregate: jest.fn(() => ({ exec: jest.fn().mockResolvedValue([]) })),
+    aggregate: jest.fn(() => makeAggregate<unknown[]>([])),
   };
+  transactionModels[Feedback.name] = feedbackModel;
   const userModel = {
     findById: jest.fn(() =>
       makeQuery({ roles: options.userRoles ?? ['student'] }),
@@ -1116,23 +1124,22 @@ describe('ClassroomTasksService getLearningTrajectory feedback', () => {
       attemptNo: 1,
     });
     const harness = createHarness({ submissions: [submission] });
-    harness.feedbackModel.aggregate.mockReturnValueOnce(
-      makeAggregate([
-        {
-          allCounts: [{ _id: submission._id, count: 2 }],
-          totals: [{ _id: submission._id, totalItems: 1 }],
-          severities: [
-            {
-              _id: {
-                submissionId: submission._id,
-                severity: FeedbackSeverity.Info,
-              },
-              count: 1,
+    const aggregate = makeAggregate([
+      {
+        allCounts: [{ _id: submission._id, count: 2 }],
+        totals: [{ _id: submission._id, totalItems: 1 }],
+        severities: [
+          {
+            _id: {
+              submissionId: submission._id,
+              severity: FeedbackSeverity.Info,
             },
-          ],
-        },
-      ]),
-    );
+            count: 1,
+          },
+        ],
+      },
+    ]);
+    harness.feedbackModel.aggregate.mockReturnValueOnce(aggregate);
     const response = await harness.service.getLearningTrajectory(
       harness.ids.classroomId.toString(),
       harness.ids.classroomTaskId.toString(),
@@ -1140,6 +1147,8 @@ describe('ClassroomTasksService getLearningTrajectory feedback', () => {
       harness.ids.studentId.toString(),
     );
     expect(harness.feedbackModel.aggregate).toHaveBeenCalledTimes(1);
+    expect(harness.transactionConnection.startSession).toHaveBeenCalledTimes(1);
+    expect(aggregate.session).toHaveBeenCalledWith(harness.transactionSession);
     expect(harness.feedbackModel.aggregate).toHaveBeenCalledWith([
       { $match: { submissionId: { $in: [submission._id] } } },
       {
@@ -1307,6 +1316,7 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
       aiWorstSeverity: null,
     });
     expect(harness.feedbackModel.find).not.toHaveBeenCalled();
+    expect(harness.transactionConnection.startSession).not.toHaveBeenCalled();
   });
 
   it('returns NO_FEEDBACK when latest has no teacher or AI feedback', async () => {

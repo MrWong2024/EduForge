@@ -117,9 +117,9 @@
 - 课堂任务提交列表：`submissions/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
   - 注意：只按 `classroomTaskId` 读取，不用 `taskId` 兜底过滤。
-- 提交详情和反馈：Teacher/Student submission pages + feedback forms -> `/api/proxy/learning-tasks/submissions/:id*`。
-  - 对应后端：submission detail、feedback list、teacher feedback create/update。
-  - 注意：正式 detail API `GET /api/learning-tasks/submissions/:id` 是主体 SoT；每次先 await detail 成功，再请求同一提交的 feedback；师生共用学生侧详情 mapper，保留完整源码、独立说明与已有声明原文，适配 aiReview；URL query 不提供标题、正文、提交时间、次数、迟交或 AI 状态；班级/课堂任务上下文用于返回导航。公开字段与 null/0 语义由 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 维护。
+- 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 保留完整源码、独立说明、已有声明原文与 AI 摘要。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
+  - Server 首开与错误页重试在数据读取后核对页面角色。页内组合读取在数据读取后核对 `users/me` 返回的账号与角色，核对成功才交付结果。URL query 的班级和课堂任务上下文用于返回导航。
+  - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`。教师编辑历史反馈的原文核对沿用 `GET /api/learning-tasks/submissions/:id/feedback`。
   - 新增教师反馈发送撰写时绑定的 `expectedRevision`；刷新 props 不重绑旧评语。409/结果不确定保留评语，显式读取权威作品及反馈列表，用户确认适用后再允许继续。固定、版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
   - 历史反馈 PATCH 提交净变化，真正编辑正文或建议时携带 `expected` 中对应字段的服务端原文。遇 `409 TEACHER_FEEDBACK_TEXT_CONFLICT` 后通过同一作品的反馈列表读取权威原文，保留草稿供核对。读取和确认均无 PATCH。教师确认后再主动保存才发送请求。
 
@@ -139,9 +139,7 @@
 - 学生提交：`SubmissionForm` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`POST /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
   - 注意：提交入口要求明确快照可用且后端 canSubmit=true，不以模板状态或 AI 发起权限代替提交资格。content 中的源码和可选说明原样发送；说明按 Unicode 码点校验。取得有效提交 ID 后锁住当前表单并走既有路径进入本次详情，导航恢复只打开该已保存提交，query 只用于返回导航；提交成功不表示 AI 已申请。成功缺 ID 或网络结果未确认时先核对历史，不自动重放。按 AllExceptionsFilter 实际公开 message 局部适配已知冷却等待、关闭/缺快照和迟交原因，其他异常沿用安全通用提示；迟交、冷却和授权仍由后端最终校验。
-- 学生 submission detail：`student/submissions/:id/page.tsx` -> `/api/proxy/learning-tasks/submissions/:id*`。
-  - 对应后端：submission detail、feedback list。
-  - 注意：学生任务草稿页仅显式刷新；学生提交详情仅在处理中或已安排重试时状态驱动刷新，复用现有读源，无历史详情 N+1。
+- `student/submissions/:id/page.tsx` 走 [师生共用的作品与反馈组合读取](#33-teacher-任务--提交--反馈)。学生提交详情仅在处理中或已安排重试时发起状态驱动的组合刷新。
   - `EditSubmissionForm` 经同源 BFF PATCH 同一 submission，无净变化时按钮禁用且提交入口不发请求。多行文本仅在比较时将 CRLF/CR 视为 LF，不据此改写发送值；language 保留非空字符串原文，包括纯空白，不 trim 或替换为默认值。真实保存按 [Backend DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 发送与已明确接纳的原文基准绑定的 `expectedRevision` 及完整 `content`：未改字段取该基准原文，改动字段取当前输入，说明仍显式发送。取消不写，成功采用权威详情；mapper 严格消费 revision/editing，缺失或未知关闭入口。
   - 冲突或结果未知时保留草稿，不自动换新 attempt、合并或重放。显式读取最新作品并由用户确认继续后，将原文内容基准与 revision 一起推进到同一已核对版本，保留当前输入；普通 props 刷新或仅取得新 revision 不自动推进编辑基准。
 
@@ -149,7 +147,7 @@
 
 - AI Feedback 产品请求：`SubmissionAiReview`（组合 RequestAiFeedbackButton） -> `/api/proxy/learning-tasks/submissions/:id/ai-feedback/request`。
   - 对应后端：`POST /api/learning-tasks/submissions/:submissionId/ai-feedback/request`。
-  - 注意：请求携带页面实际展示作品的 `expectedRevision`，轮询发现新版不能视为用户已查看；需要明确刷新作品后申请。仅有效 revision 且 aiReview.canRequest=true 开启动作，缺摘要关闭并提供刷新。成功采用接口真实返回状态，已有 Job 不重新排队；当前提交内串行申请与读取，操作标识拒绝旧结果，页面 props 不作为 POST 后确认。成功 Job 持续锁定申请；结果不确定后，只接受事后用户显式发起、完整成功的详情读取重新判断资格，不自动重放 POST。按钮、正文与轮询共用同一已接纳结果。学生详情可按状态刷新，教师详情仅局部显示申请结果并提示显式刷新，保护人工反馈草稿。request 不返回完整 aiReview；执行仍归后端。BFF 保持既有 PATCH/JSON body 透传。
+  - 请求携带页面实际展示作品的 `expectedRevision`。轮询发现新版后，用户须确认已经查看该版。有效 revision 和 `aiReview.canRequest=true` 允许申请。POST 回执确认真实 Job 并关闭申请入口。其处理状态可驱动后续学生读取，页面以已接纳组合结果展示状态、摘要与历史。结果未知时，事后显式发起且完整成功的 AI 详情刷新才能重新判断申请资格。操作协调见 [Component Map](./handoff-frontend-component-map.md#7-student-交互组件)。
   - 师生共用 `lib/learning-tasks/ai-review.ts` 的 `toAiReview` 适配及 `SubmissionAiReview` 展示后端用量摘要；页面不重新统计或派生 Token。新增细分及计算字段缺省、null 或非法时统一映射 null，合法 0 保留显示“0”，未知显示“未知”。公开字段、计算值含义和包含关系由 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 维护。
   - 旧响应兼容：新增用量字段不加入 `submission-ai-operations.ts` 的原始详情必需字段名单；旧版完整详情缺少新字段仍可通过事后显式读取，在不确定 POST 后恢复确认，不因此关闭原恢复路径或自动重放请求。
 - 班级周报：`weekly-report/page.tsx` -> `/api/proxy/classrooms/:id/weekly-report`。
@@ -182,7 +180,7 @@
 
 - 不绕过 `/api/proxy/**` 直连后端 origin；新增前端 API 调用优先使用 `client.ts` / `browser-client.ts`。
 - 不在业务组件里重复实现 fetch 错误解析；展示层复用 `error-presenter.ts` 或现有错误态。
-- 不把 URL query 透传数据当 submission detail 主体数据源；主体以 `GET /api/learning-tasks/submissions/:id` 为准。
+- 作品详情页的主体来自 `GET /api/learning-tasks/submissions/:id/with-feedback`，URL query 承载返回导航上下文。
 - 不在前端重算过程性评价评分、CSV 字段、Enrollment 权限或班级归属；这些由后端接口判定。
 - 不在前端持久化 `excludedTaskIds`；过程性评价排除任务仅作为 URL 查询条件。
 - AI 反馈介入成效分析同样不持久化 `excludedTaskIds`，且不得用当前学生分页结果重算班级摘要；所有可空反馈条目负荷、比率及均值必须保持 `number | null`，较新未比较的未知标记保持 null。

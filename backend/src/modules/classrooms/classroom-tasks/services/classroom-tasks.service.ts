@@ -12,7 +12,9 @@ import { Model, mongo, PipelineStage, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomReadSnapshot,
   runClassroomTaskTransaction,
+  type ClassroomReadSnapshot,
 } from '../../../../lib/classroom-task-transaction';
 import { Classroom } from '../../schemas/classroom.schema';
 import { Course } from '../../../courses/schemas/course.schema';
@@ -1078,10 +1080,22 @@ export class ClassroomTasksService {
       return { items: [], total, page, limit };
     }
     const submissionIds = submissions.map((submission) => submission._id);
-    const [statusMap, feedbackCountMap] = await Promise.all([
-      this.aiFeedbackJobService.getStatusMapBySubmissionIds(submissionIds),
-      this.getFeedbackCountsBySubmissionIds(submissionIds),
-    ]);
+    const { statusMap, feedbackCountMap } = await runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      async (snapshot) => {
+        const statusMap =
+          await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+            submissionIds,
+            'primary',
+            snapshot,
+          );
+        const feedbackCountMap = await this.getFeedbackCountsBySubmissionIds(
+          submissionIds,
+          snapshot,
+        );
+        return { statusMap, feedbackCountMap };
+      },
+    );
 
     const studentIds = Array.from(
       new Map(
@@ -1236,15 +1250,34 @@ export class ClassroomTasksService {
     }
 
     const submissionIds = submissions.map((submission) => submission._id);
-    const [statusMap, { summaryMap: feedbackSummaryMap, countMap }] =
-      await Promise.all([
-        this.aiFeedbackJobService.getStatusMapBySubmissionIds(submissionIds),
-        this.getFeedbackStatsBySubmissionIds(
-          submissionIds,
-          includeTagDetails,
-          includeAttempts,
-        ),
-      ]);
+    const {
+      statusMap,
+      summaryMap: feedbackSummaryMap,
+      countMap,
+    } = submissionIds.length === 0
+      ? {
+          statusMap: new Map<string, AiFeedbackStatus>(),
+          summaryMap: new Map<string, SubmissionFeedbackSummary>(),
+          countMap: new Map<string, number>(),
+        }
+      : await runClassroomReadSnapshot(
+          this.classroomTaskTransactionConnection,
+          async (snapshot) => {
+            const statusMap =
+              await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+                submissionIds,
+                'primary',
+                snapshot,
+              );
+            const stats = await this.getFeedbackStatsBySubmissionIds(
+              submissionIds,
+              snapshot,
+              includeTagDetails,
+              includeAttempts,
+            );
+            return { statusMap, ...stats };
+          },
+        );
 
     const submissionsByStudentId = new Map<
       string,
@@ -1424,17 +1457,39 @@ export class ClassroomTasksService {
 
     const submissionIds = submissions.map((submission) => submission._id);
     const latestSubmissionId = submissionIds.at(-1);
-    const historyIds = submissionIds.slice(0, -1);
-    const [statusMap, historicalFeedback, latestFeedbacks] = await Promise.all([
-      this.aiFeedbackJobService.getStatusMapBySubmissionIds(submissionIds),
-      this.getHistoricalFeedbackBySubmissionIds(
-        historyIds,
-        includeFeedbackItems ? feedbackLimit : undefined,
-      ),
+    const { statusMap, historicalFeedback, latestFeedbacks } =
       latestSubmissionId
-        ? this.getCompletionFeedbacksBySubmissionId(latestSubmissionId)
-        : Promise.resolve([]),
-    ]);
+        ? await runClassroomReadSnapshot(
+            this.classroomTaskTransactionConnection,
+            async (snapshot) => {
+              const statusMap =
+                await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+                  submissionIds,
+                  'primary',
+                  snapshot,
+                );
+              const historicalFeedback =
+                await this.getHistoricalFeedbackBySubmissionIds(
+                  submissionIds.slice(0, -1),
+                  includeFeedbackItems ? feedbackLimit : undefined,
+                  snapshot,
+                );
+              const latestFeedbacks =
+                await this.getCompletionFeedbacksBySubmissionId(
+                  latestSubmissionId,
+                  snapshot,
+                );
+              return { statusMap, historicalFeedback, latestFeedbacks };
+            },
+          )
+        : {
+            statusMap: new Map<string, AiFeedbackStatus>(),
+            historicalFeedback: {
+              summaryMap: new Map<string, SubmissionFeedbackSummary>(),
+              itemsMap: undefined,
+            },
+            latestFeedbacks: [],
+          };
     const latestAiFeedbacks = latestFeedbacks.filter(
       (feedback) => feedback.source === FeedbackSource.AI,
     );
@@ -1664,6 +1719,7 @@ export class ClassroomTasksService {
 
   private async getFeedbackStatsBySubmissionIds(
     ids: Types.ObjectId[],
+    snapshot: ClassroomReadSnapshot,
     includeTagDetails = true,
     includeAllSourceCounts = false,
   ) {
@@ -1723,7 +1779,8 @@ export class ClassroomTasksService {
       ];
     }
 
-    const result = await this.feedbackModel
+    const result = await snapshot
+      .model(this.feedbackModel)
       .aggregate<FeedbackSummaryFacetResult>([
         {
           $match: {
@@ -1733,6 +1790,8 @@ export class ClassroomTasksService {
         },
         { $facet: facet },
       ])
+      .session(snapshot.session)
+      .option(snapshot.readOptions())
       .exec();
 
     const aggregate = result[0] ?? { totals: [], severities: [], tags: [] };
@@ -1988,17 +2047,19 @@ export class ClassroomTasksService {
     };
   }
 
-  private async getFeedbackCountsBySubmissionIds(ids: Types.ObjectId[]) {
+  private async getFeedbackCountsBySubmissionIds(
+    ids: Types.ObjectId[],
+    snapshot: ClassroomReadSnapshot,
+  ) {
     const countMap = new Map<string, number>();
-    if (ids.length === 0) {
-      return countMap;
-    }
-
-    const rows = await this.feedbackModel
+    const rows = await snapshot
+      .model(this.feedbackModel)
       .aggregate<FeedbackCountAgg>([
         { $match: { submissionId: { $in: ids } } },
         { $group: { _id: '$submissionId', count: { $sum: 1 } } },
       ])
+      .session(snapshot.session)
+      .option(snapshot.readOptions())
       .exec();
     for (const row of rows) {
       countMap.set(row._id.toString(), row.count);
@@ -2006,13 +2067,18 @@ export class ClassroomTasksService {
     return countMap;
   }
 
-  private async getCompletionFeedbacksBySubmissionId(id: Types.ObjectId) {
-    return this.feedbackModel
+  private async getCompletionFeedbacksBySubmissionId(
+    id: Types.ObjectId,
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    return snapshot
+      .model(this.feedbackModel)
       .find({
         submissionId: id,
         source: { $in: [FeedbackSource.Teacher, FeedbackSource.AI] },
       })
-      .read('primary')
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1 })
       .select('-_id submissionId source severity type message suggestion tags')
       .lean<LatestSubmissionFeedback[]>()
@@ -2022,9 +2088,10 @@ export class ClassroomTasksService {
   private async getHistoricalFeedbackBySubmissionIds(
     ids: Types.ObjectId[],
     feedbackLimit: number | undefined,
+    snapshot: ClassroomReadSnapshot,
   ): Promise<HistoricalSubmissionFeedback> {
     if (feedbackLimit === undefined) {
-      return this.getFeedbackStatsBySubmissionIds(ids);
+      return this.getFeedbackStatsBySubmissionIds(ids, snapshot);
     }
     const summaryMap = new Map<string, SubmissionFeedbackSummary>();
     const itemsMap = new Map<
@@ -2042,9 +2109,11 @@ export class ClassroomTasksService {
         items: NonNullable<SubmissionDetailItem['feedbackItems']>;
       }
     >();
-    const cursor = this.feedbackModel
+    const cursor = snapshot
+      .model(this.feedbackModel)
       .find({ submissionId: { $in: ids }, source: FeedbackSource.AI })
-      .read('primary')
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1 })
       .select('-_id submissionId source severity type message suggestion tags')
       .lean<LatestSubmissionFeedback[]>()

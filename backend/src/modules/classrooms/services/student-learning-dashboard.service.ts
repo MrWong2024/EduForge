@@ -1,6 +1,11 @@
 import { Injectable } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types } from 'mongoose';
+import type { Connection } from 'mongoose';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomReadSnapshot,
+} from '../../../lib/classroom-task-transaction';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { QueryClassroomDto } from '../dto/query-classroom.dto';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
@@ -74,6 +79,8 @@ export class StudentLearningDashboardService {
     private readonly userModel: Model<User>,
     private readonly enrollmentService: EnrollmentService,
     private readonly aiFeedbackJobService: AiFeedbackJobService,
+    @InjectConnection(CLASSROOM_TASK_TRANSACTION_CONNECTION)
+    private readonly transactionConnection: Connection,
   ) {}
 
   async getMyLearningDashboard(
@@ -292,22 +299,34 @@ export class StudentLearningDashboardService {
     const latestSubmissionIds = submissionStatsRows.map(
       (entry) => entry.latest._id,
     );
-    const statusMap =
+    const { statusMap, completionFeedbacks } =
       latestSubmissionIds.length === 0
-        ? new Map<string, AiFeedbackStatus>()
-        : await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
-            latestSubmissionIds,
+        ? {
+            statusMap: new Map<string, AiFeedbackStatus>(),
+            completionFeedbacks: [],
+          }
+        : await runClassroomReadSnapshot(
+            this.transactionConnection,
+            async (snapshot) => {
+              const statusMap =
+                await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+                  latestSubmissionIds,
+                  'primary',
+                  snapshot,
+                );
+              const completionFeedbacks = await snapshot
+                .model(this.feedbackModel)
+                .find({
+                  submissionId: { $in: latestSubmissionIds },
+                  source: { $in: [FeedbackSource.Teacher, FeedbackSource.AI] },
+                })
+                .session(snapshot.session)
+                .setOptions(snapshot.readOptions())
+                .lean<CompletionFeedback[]>()
+                .exec();
+              return { statusMap, completionFeedbacks };
+            },
           );
-    const completionFeedbacks =
-      latestSubmissionIds.length === 0
-        ? []
-        : await this.feedbackModel
-            .find({
-              submissionId: { $in: latestSubmissionIds },
-              source: { $in: [FeedbackSource.Teacher, FeedbackSource.AI] },
-            })
-            .lean<CompletionFeedback[]>()
-            .exec();
     const feedbacksBySubmissionId =
       groupCompletionFeedbacksBySubmissionId(completionFeedbacks);
 

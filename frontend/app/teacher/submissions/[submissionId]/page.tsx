@@ -3,7 +3,6 @@ import { unstable_rethrow } from "next/navigation";
 import type { ReactNode } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { TaskRubric } from "@/components/learning-tasks/TaskRubric";
-import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import {
   TeacherSubmissionReview,
@@ -20,16 +19,12 @@ import {
   toClassroomTask,
   type SubmissionDetailResponse,
   type TeacherFeedbackListResponse,
-  type TeacherSubmissionContext,
 } from "@/lib/api/types-teacher";
 import { readSubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
-import { toDisplaySubmissionLanguage } from "@/lib/learning-tasks/submission-language";
 import {
   getSingleSearchParam,
-  toDisplayDate,
-  toDisplayLateDuration,
   toDisplayText,
 } from "@/lib/ui/format";
 
@@ -55,22 +50,14 @@ const getTeacherSubmissionErrorSummary = (status: number): string => {
 };
 
 const buildContext = (
-  submissionId: string,
   detail: SubmissionDetailResponse,
   query: Awaited<TeacherSubmissionDetailPageProps["searchParams"]>,
-): TeacherSubmissionContext => ({
-  submissionId,
+) => ({
   classroomId: getSingleSearchParam(query.classroomId),
   classroomTaskId:
     detail.classroomTaskId ?? getSingleSearchParam(query.classroomTaskId),
   taskTitle: detail.taskTitle ?? undefined,
   studentName: detail.studentName ?? undefined,
-  language: detail.language ?? detail.content.language ?? undefined,
-  submittedAt: detail.submittedAt ?? undefined,
-  attemptNo: detail.attemptNo ?? undefined,
-  isLate: detail.isLate,
-  lateBySeconds: detail.lateBySeconds,
-  codeText: detail.content.codeText ?? undefined,
 });
 
 type SubmissionFeedbackViewModel =
@@ -80,7 +67,7 @@ type SubmissionFeedbackViewModel =
       viewerId: string;
       detail: SubmissionDetailResponse;
       feedback: TeacherFeedbackListResponse;
-      context: TeacherSubmissionContext;
+      context: ReturnType<typeof buildContext>;
     }
   | {
       mode: "error";
@@ -99,6 +86,7 @@ export default async function TeacherSubmissionDetailPage({
     overview: ReactNode,
     context: TeacherSubmissionReviewContext | null,
     loadError: ReactNode = null,
+    rubricOverview: ReactNode = null,
   ) => (
     <section className="min-w-0 space-y-4">
       <TeacherSubmissionReview
@@ -107,6 +95,7 @@ export default async function TeacherSubmissionDetailPage({
         context={context}
         overview={overview}
         loadError={loadError}
+        rubricOverview={rubricOverview}
       />
     </section>
   );
@@ -129,7 +118,7 @@ export default async function TeacherSubmissionDetailPage({
         mode: "ready",
         viewerId,
         ...result,
-        context: buildContext(submissionId, result.detail, query),
+        context: buildContext(result.detail, query),
       };
     } else {
       viewModel = {
@@ -203,126 +192,54 @@ export default async function TeacherSubmissionDetailPage({
   const classroomDashboardHref = viewModel.context.classroomId
     ? paths.teacher.classroomDashboard(viewModel.context.classroomId)
     : null;
-  const lateDurationText =
-    viewModel.context.isLate === true
-      ? toDisplayLateDuration(viewModel.context.lateBySeconds)
-      : undefined;
-
   const overview = (
-    <>
-      <PageHeader
-        title="提交详情 / 教师批阅"
-        description={`任务：${toDisplayText(viewModel.context.taskTitle, "未命名任务")} | 学生：${toDisplayText(
-          viewModel.context.studentName,
-          "未知学生",
-        )}`}
-        actions={
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            {classroomDashboardHref ? (
-              <Link
-                href={classroomDashboardHref}
-                className="text-blue-700 hover:underline"
-              >
-                班级看板
-              </Link>
-            ) : null}
-            {backHref ? (
-              <Link href={backHref} className="text-blue-700 hover:underline">
-                返回任务提交列表
-              </Link>
-            ) : null}
-            {taskHref ? (
-              <Link href={taskHref} className="text-blue-700 hover:underline">
-                返回任务详情
-              </Link>
-            ) : null}
-          </div>
-        }
-      />
-
-      <section className="rounded-lg border border-zinc-200 bg-white p-4">
-        <h2 className="text-base font-semibold text-zinc-900">提交概览</h2>
-        <div className="mt-3 grid gap-3 text-sm text-zinc-700 md:grid-cols-2">
-          <div>
-            <p className="text-zinc-500">任务标题</p>
-            <p className="font-medium text-zinc-900">
-              {toDisplayText(viewModel.context.taskTitle)}
-            </p>
-          </div>
-          <div>
-            <p className="text-zinc-500">学生</p>
-            <p className="font-medium text-zinc-900">
-              {toDisplayText(viewModel.context.studentName, "未知学生")}
-            </p>
-          </div>
-          <div>
-            <p className="text-zinc-500">语言</p>
-            <p className="font-medium text-zinc-900">
-              {toDisplaySubmissionLanguage(viewModel.context.language)}
-            </p>
-          </div>
-          <div>
-            <p className="text-zinc-500">首次提交时间</p>
-            <p className="font-medium text-zinc-900">
-              {toDisplayDate(viewModel.context.submittedAt)}
-            </p>
-          </div>
-          <div>
-            <p className="text-zinc-500">尝试次数</p>
-            <p className="font-medium text-zinc-900">
-              {toDisplayText(viewModel.context.attemptNo)}
-            </p>
-          </div>
-          <div>
-            <p className="text-zinc-500">首次提交是否迟交</p>
-            <p className="font-medium text-zinc-900">
-              {toDisplayText(viewModel.context.isLate)}
-              {lateDurationText ? `（${lateDurationText}）` : ""}
-            </p>
-          </div>
-          <div>
-            <p className="text-zinc-500">最近修改时间</p>
-            <p>
-              {viewModel.detail.lastEditedAt
-                ? toDisplayDate(viewModel.detail.lastEditedAt)
-                : viewModel.detail.lastEditedAt === null
-                  ? "尚未修改"
-                  : "未知"}
-            </p>
-            {viewModel.detail.lastEditedAt ? (
-              <p>
-                本次修改是否迟交：
-                {viewModel.detail.lastEditIsLate === true
-                  ? "是"
-                  : viewModel.detail.lastEditIsLate === false
-                    ? "否"
-                    : "未知"}
-              </p>
-            ) : null}
-          </div>
-          <p>
-            {viewModel.detail.reviewStartedAt ||
-            viewModel.detail.editing.reason === "REVIEW_STARTED"
-              ? "已进入评阅，作品已固定，学生不能修改。"
-              : "教师仅查看不会锁定作品；正式提交反馈或受理 AI 申请后固定作品。"}
-          </p>
+    <PageHeader
+      title="提交详情 / 教师批阅"
+      description={`任务：${toDisplayText(viewModel.context.taskTitle, "未命名任务")} | 学生：${toDisplayText(
+        viewModel.context.studentName,
+        "未知学生",
+      )}`}
+      actions={
+        <div className="flex flex-wrap items-center gap-3 text-sm">
+          {classroomDashboardHref ? (
+            <Link
+              href={classroomDashboardHref}
+              className="text-blue-700 hover:underline"
+            >
+              班级看板
+            </Link>
+          ) : null}
+          {backHref ? (
+            <Link href={backHref} className="text-blue-700 hover:underline">
+              返回任务提交列表
+            </Link>
+          ) : null}
+          {taskHref ? (
+            <Link href={taskHref} className="text-blue-700 hover:underline">
+              返回任务详情
+            </Link>
+          ) : null}
         </div>
-      </section>
-
-      <SubmissionContent detail={viewModel.detail} />
-      {rubricAvailable ? (
-        <TaskRubric rubric={rubric} />
-      ) : (
-        <p className="text-sm text-zinc-600">
-          评阅标准暂不可用，请从任务详情核对。
-        </p>
-      )}
-    </>
+      }
+    />
   );
 
-  return renderSubmissionDetail(overview, {
-    viewerId: viewModel.viewerId,
-    detail: viewModel.detail,
-    feedback: viewModel.feedback.items,
-  });
+  const rubricOverview = rubricAvailable ? (
+    <TaskRubric rubric={rubric} />
+  ) : (
+    <p className="text-sm text-zinc-600">
+      评阅标准暂不可用，请从任务详情核对。
+    </p>
+  );
+
+  return renderSubmissionDetail(
+    overview,
+    {
+      viewerId: viewModel.viewerId,
+      detail: viewModel.detail,
+      feedback: viewModel.feedback,
+    },
+    null,
+    rubricOverview,
+  );
 }

@@ -3,30 +3,30 @@
 import { useRouter } from "next/navigation";
 import {
   type ReactNode,
-  type Ref,
+  useCallback,
   useLayoutEffect,
   useRef,
   useState,
   useTransition,
 } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
+import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
+import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import {
   SubmissionAiReview,
   type SubmissionAiReviewHandle,
 } from "@/components/submissions/SubmissionAiReview";
 import { TeacherFeedbackForm } from "@/components/teacher/TeacherFeedbackForm";
 import { TeacherFeedbackHistory } from "@/components/teacher/TeacherFeedbackHistory";
-import type {
-  SubmissionDetailResponse,
-  TeacherFeedbackItem,
-} from "@/lib/api/types-teacher";
+import type { SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import { paths } from "@/lib/routes/paths";
+import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
+import { toDisplaySubmissionLanguage } from "@/lib/learning-tasks/submission-language";
+import type { SubmissionDetailResponse } from "@/lib/api/types-student";
 
-export type TeacherSubmissionReviewContext = {
+export type TeacherSubmissionReviewContext = SubmissionWithFeedback & {
   viewerId: string;
-  detail: SubmissionDetailResponse;
-  feedback: TeacherFeedbackItem[];
 };
 
 type TeacherSubmissionReviewProps = {
@@ -34,6 +34,7 @@ type TeacherSubmissionReviewProps = {
   context: TeacherSubmissionReviewContext | null;
   overview: ReactNode;
   loadError: ReactNode;
+  rubricOverview: ReactNode;
 };
 
 export function TeacherSubmissionReview({
@@ -41,10 +42,8 @@ export function TeacherSubmissionReview({
   context,
   overview,
   loadError,
+  rubricOverview,
 }: TeacherSubmissionReviewProps) {
-  const router = useRouter();
-  const aiReview = useRef<SubmissionAiReviewHandle>(null);
-  const [retrying, startRetry] = useTransition();
   const layout = usePageLayoutAccount();
   const layoutSuspended = layout?.suspended === true;
   const mismatched =
@@ -61,37 +60,27 @@ export function TeacherSubmissionReview({
   }
   if (mismatched) return <ErrorState status={403} />;
   const reviewKey = identity ?? lastConfirmedIdentity;
+  const error = layoutSuspended ? (
+    <ErrorState status={500} title="当前账号身份无法确认" />
+  ) : loadError;
 
+  if (reviewKey === null) {
+    return (
+      <>
+        {error}
+        <RefreshButton label="重试加载提交详情" />
+      </>
+    );
+  }
   return (
-    <>
-      {verified === null ? (
-        <>
-          {layoutSuspended ? (
-            <ErrorState status={500} title="当前账号身份无法确认" />
-          ) : loadError}
-          <button
-            type="button"
-            disabled={retrying}
-            onClick={() => {
-              aiReview.current?.beginPageRecovery();
-              startRetry(() => router.refresh());
-            }}
-            className="text-sm text-blue-700 underline disabled:text-zinc-500"
-          >
-            重试加载提交详情
-          </button>
-        </>
-      ) : null}
-      {reviewKey === null ? null : (
-        <TeacherSubmissionReviewContent
-          key={reviewKey}
-          submissionId={submissionId}
-          context={verified}
-          overview={verified ? overview : null}
-          aiReview={aiReview}
-        />
-      )}
-    </>
+    <TeacherSubmissionReviewContent
+      key={reviewKey}
+      submissionId={submissionId}
+      context={verified}
+      overview={overview}
+      loadError={error}
+      rubricOverview={rubricOverview}
+    />
   );
 }
 
@@ -99,13 +88,18 @@ function TeacherSubmissionReviewContent({
   submissionId,
   context,
   overview,
-  aiReview,
-}: Omit<TeacherSubmissionReviewProps, "loadError"> & {
-  aiReview: Ref<SubmissionAiReviewHandle>;
-}) {
+  loadError,
+  rubricOverview,
+}: TeacherSubmissionReviewProps) {
   const router = useRouter();
+  const aiReview = useRef<SubmissionAiReviewHandle>(null);
+  const [viewerId] = useState(() => context?.viewerId ?? "");
+  const [snapshot, setSnapshot] = useState<SubmissionWithFeedback | null>(context);
+  const [unavailable, setUnavailable] = useState<number | null>(null);
+  const [retrying, startRetry] = useTransition();
   const [accessDenied, setAccessDenied] = useState<401 | 403 | null>(null);
   const active = useRef(false);
+  const readOrder = useRef(0);
   useLayoutEffect(() => {
     active.current = true;
     return () => {
@@ -113,10 +107,23 @@ function TeacherSubmissionReviewContent({
     };
   }, []);
 
-  const endReview = (status: 401 | 403) => {
+  const endReview = useCallback((status: 401 | 403) => {
     if (!active.current) return;
     setAccessDenied(status);
     if (status === 401) router.replace(paths.home);
+  }, [router]);
+  const acceptSnapshot = useCallback((result: SubmissionWithFeedback) => {
+    setSnapshot(result);
+    setUnavailable(null);
+  }, []);
+  const suspendRead = useCallback((status?: number) => {
+    if (status === 401 || status === 403) endReview(status);
+    else setUnavailable(status ?? 500);
+  }, [endReview]);
+  const refreshPage = () => {
+    const order = ++readOrder.current;
+    aiReview.current?.beginPageRecovery(() => order === readOrder.current);
+    startRetry(() => router.refresh());
   };
 
   if (accessDenied !== null) {
@@ -128,12 +135,37 @@ function TeacherSubmissionReviewContent({
     );
   }
 
-  const detail = context?.detail;
-  const suspended = context === null;
+  const detail = snapshot?.detail;
+  const suspended = context === null || unavailable !== null;
 
   return (
     <>
-      {overview}
+      {suspended ? (
+        <>
+          {context === null ? loadError : (
+            <ErrorState status={unavailable ?? 500} title="提交详情加载失败" />
+          )}
+          <button
+            type="button"
+            disabled={retrying}
+            onClick={refreshPage}
+            className="text-sm text-blue-700 underline disabled:text-zinc-500"
+          >
+            重试加载提交详情
+          </button>
+        </>
+      ) : (
+        <>
+          {overview}
+          {detail ? (
+            <>
+              <SubmissionOverview detail={detail} />
+              <SubmissionContent detail={detail} />
+            </>
+          ) : null}
+          {rubricOverview}
+        </>
+      )}
       <SubmissionAiReview
         ref={aiReview}
         submissionId={submissionId}
@@ -142,13 +174,15 @@ function TeacherSubmissionReviewContent({
         review={detail?.aiReview}
         autoRefresh={false}
         suspended={suspended}
-        pageRecoveryDetail={detail}
+        viewer={{ id: viewerId, role: "TEACHER" }}
+        pageResult={context}
+        onReadAccepted={acceptSnapshot}
+        onReadUnavailable={suspendRead}
       />
       {suspended ? null : (
         <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
           <p>
-            此页用于查看作品与反馈，并新增或修改教师反馈。为保护未提交的批阅草稿，仅显式刷新；AI
-            申请后点击刷新查看最新结果。
+            此页用于查看作品与反馈，并新增或修改教师反馈。AI 申请后点击刷新查看最新结果。
           </p>
         </section>
       )}
@@ -156,12 +190,95 @@ function TeacherSubmissionReviewContent({
         submissionId={submissionId}
         contentRevision={detail?.contentRevision}
         suspended={suspended}
-      />
-      <TeacherFeedbackHistory
-        items={context?.feedback ?? null}
-        submissionId={submissionId}
+        viewerId={viewerId}
+        captureRead={() => {
+          const order = readOrder.current;
+          const isAiReadCurrent = aiReview.current?.capturePageRead();
+          return () =>
+            order === readOrder.current && isAiReadCurrent?.() === true;
+        }}
+        onRefresh={refreshPage}
         onAccessDenied={endReview}
       />
+      <TeacherFeedbackHistory
+        items={suspended ? null : snapshot?.feedback.items ?? null}
+        submissionId={submissionId}
+        onAccessDenied={endReview}
+        onRefresh={refreshPage}
+      />
     </>
+  );
+}
+
+function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
+  const lateDuration = detail.isLate ? toDisplayLateDuration(detail.lateBySeconds) : undefined;
+  return (
+    <section className="rounded-lg border border-zinc-200 bg-white p-4">
+      <h2 className="text-base font-semibold text-zinc-900">提交概览</h2>
+      <div className="mt-3 grid gap-3 text-sm text-zinc-700 md:grid-cols-2">
+        <div>
+          <p className="text-zinc-500">任务标题</p>
+          <p className="font-medium text-zinc-900">
+            {toDisplayText(detail.taskTitle)}
+          </p>
+        </div>
+        <div>
+          <p className="text-zinc-500">学生</p>
+          <p className="font-medium text-zinc-900">
+            {toDisplayText(detail.studentName, "未知学生")}
+          </p>
+        </div>
+        <div>
+          <p className="text-zinc-500">语言</p>
+          <p className="font-medium text-zinc-900">
+            {toDisplaySubmissionLanguage(detail.language ?? detail.content.language)}
+          </p>
+        </div>
+        <div>
+          <p className="text-zinc-500">首次提交时间</p>
+          <p className="font-medium text-zinc-900">
+            {toDisplayDate(detail.submittedAt)}
+          </p>
+        </div>
+        <div>
+          <p className="text-zinc-500">尝试次数</p>
+          <p className="font-medium text-zinc-900">
+            {toDisplayText(detail.attemptNo)}
+          </p>
+        </div>
+        <div>
+          <p className="text-zinc-500">首次提交是否迟交</p>
+          <p className="font-medium text-zinc-900">
+            {toDisplayText(detail.isLate)}
+            {lateDuration ? `（${lateDuration}）` : ""}
+          </p>
+        </div>
+        <div>
+          <p className="text-zinc-500">最近修改时间</p>
+          <p>
+            {detail.lastEditedAt
+              ? toDisplayDate(detail.lastEditedAt)
+              : detail.lastEditedAt === null
+                ? "尚未修改"
+                : "未知"}
+          </p>
+          {detail.lastEditedAt ? (
+            <p>
+              本次修改是否迟交：
+              {detail.lastEditIsLate === true
+                ? "是"
+                : detail.lastEditIsLate === false
+                  ? "否"
+                  : "未知"}
+            </p>
+          ) : null}
+        </div>
+        <p>
+          {detail.reviewStartedAt || detail.editing.reason === "REVIEW_STARTED"
+            ? "已进入评阅，作品已固定，学生不能修改。"
+            : "教师仅查看不会锁定作品；正式提交反馈或受理 AI 申请后固定作品。"}
+        </p>
+      </div>
+    </section>
   );
 }

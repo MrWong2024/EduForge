@@ -163,7 +163,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Consistency / State / Idempotency: 先取得 ACTIVE Enrollment 班级，再筛选 ACTIVE 班级与 ACTIVE 实例；模板当前状态不参与运行态过滤。按公开的到期/历史时间规则形成最终任务集合，再分页班级分组；无可见任务的班级不形成空分组，total 从最终分组计算。
 - Isolation: 提交查询限定学生本人及最终返回的 `classroomTaskIds`，同时校验字段 BSON 类型为标量 ObjectId；不查询无关联提交，也不以同模板唯一实例推测归属。完成态只读取 `myLatestSubmission.submissionId` 的反馈，不按 taskId、classroomTaskId 或 studentId 粗聚合历史反馈。
 - Side Effects: 只读。
-- Important Performance / Recovery: 批量读取当前页班级的课程和教师。MongoDB 按任务实例返回实际提交条数和最近一次提交的轻量字段，按尝试号、创建时间依次判定最近记录。只用这些最近提交 ID 批量查询 AI 状态与完成态反馈。无提交保留空最新提交状态；无 job 使用 NOT_REQUESTED。完成态来源/严重度优先级同 [Card 08D](#service-card-08dfeature-my-task-detail-z3)。
+- Important Performance / Recovery: 批量读取当前页班级的课程和教师。MongoDB 按任务实例返回实际提交条数和最近一次提交的轻量字段，按尝试号、创建时间依次判定最近记录。用这些最近提交 ID 按 [Card 07](#service-card-07) 的只读快照约定读取 Job 与完成态反馈。无提交保留空最新提交状态，无 Job 使用 NOT_REQUESTED。完成态来源与严重度优先级见 [Card 08D](#service-card-08dfeature-my-task-detail-z3)。
 - SoT: `backend/src/modules/classrooms/services/student-learning-dashboard.service.ts`；`backend/src/modules/classrooms/enrollments/services/enrollment.service.ts`。
 - Boundary / Non-responsibility: 公开历史窗口、状态展示及关联摘要的空值合同见 [API Map](./handoff-backend-api-map.md#classrooms)；不把模板资产状态当成学生运行态。
 
@@ -183,6 +183,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 发布返回、列表/详情、my-task-detail、教师/学生看板、提交详情标题及 AI 分析标题统一优先读实例快照；旧实例仅当前模板只读 fallback，不回填；课堂成员响应由 publicTaskContent 明确投影，避免展开内部引用。模板库/候选仍读当前 Task，资产状态保持当前值。
   - 发布候选查询同时应用当前教师可见性、模板发布状态及已发布 taskId 排除；难度按保存值精确匹配，与既有课程分类、知识模块和 onlyMine 条件取交集，同一最终 filter 用于分页前查询与 countDocuments。未显式指定课程分类时仍按班级课程分类优先排序，不对已发布课堂任务列表增加难度过滤；参数校验见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#发布候选模板)。
   - 提交入口检查学生身份、Enrollment ACTIVE、课堂归属及班级/实例 ACTIVE，再通过 `createSubmissionForClassroomTask` 绑定实例主键；真正写 Submission 前，由 [Card 08](#service-card-08) 再次 enforce 运行态及截止/迟交边界。
+  - 提交列表、学习轨迹、学生任务详情和学生看板先确定本次授权范围内的作品 ID。每个非空批次通过命名课堂事务连接的 `runClassroomReadSnapshot` 串行查询 Job 和反馈，空批次直接返回。作品分页、成员和其他页面统计沿用各入口现有查询范围。
 - Isolation: 查询与统计按 `classroomTaskId`，成员全集来自 Enrollment ACTIVE；不得按底层 taskId 跨班兜底。模板状态不决定既有实例学生运行态。
 - Side Effects: 写 ClassroomTask，发布事务同时写 Classroom 版本键。学生提交委托 LearningTasksService 写 Submission，不创建 AI Job 或自动固定评阅版本。
 - Important Performance / Recovery: 列表用 aggregate 构造页数据与计数；模板发布者批量查 User。提交列表按页批量关联公开用户信息、job 状态及全来源 feedbackCount，缺失计数补零，避免 N+1。
@@ -212,6 +213,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - Submission 与 Feedback/Job 不组成跨集合事务。固定后关联写失败、超时或返回不确定均不解锁；详情仍显示不能修改，客户端保留草稿，先读权威详情/反馈列表再由用户明确续行。Job 始终沿 submissionId 唯一键幂等，不重置 FAILED/DEAD/SUCCEEDED、不重新排队。
   - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按原键回查并核对作者及完整 payload，完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。历史缺字段只读兼容、不迁移、不修复。
   - 提交详情复用 `buildAiReviewSummary` 对同一 Job 的所有预留请求（含失败尝试）构造用量摘要：各细分独立检查完整性，派生项先逐请求验证再汇总，避免跨请求异常相互抵消；未知及超安全范围不输出失真数值。摘要只读派生，不写回 requests 或升级 budgetVersion；公开字段、包含关系及历史口径见 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
+  - `getSubmissionWithFeedback` 在命名连接的 `runClassroomReadSnapshot` 内串行读取作品、课堂关联、作者展示资料、Job、Feedback 及适用的 ACTIVE Enrollment。复用授权、反馈投影及资格规则，使用已读 Job、反馈存在性和课堂成员事实计算结果，以快照的 `referenceTime` 判断截止。Job 状态与统计仅来自 Job，反馈历史使用同一 session 中的 Feedback 查询。
   - 模板统计和共性问题各自在既有命名连接上开启一笔只读快照。作者、班级与实例范围、作品数、去重学生数及反馈均读取同一时点。模板统计在数据库内关联反馈，保留全来源标签和最多 5 项的口径。共性问题见 [Card 09](#service-card-09)。
 - Isolation: 学生只访问本人 Submission；单条读取及写入复用课堂关联上下文校验，教师管理权仅沿实例定位所属班级 owner。Schema required 不替代运行时异常数据保护，关联失败早于内容更新、评阅固定和关联写入；AI 明细仍在授权之后读取。教师默认提交列表与计数共同过滤当前 Enrollment ACTIVE，移除学生历史记录保留。模板级 list/stats 与 ReportsService 共用 teacherSubmissionScope，在分页/计数/去重/反馈聚合前限定自有班级中属于当前 Task 的实例及标量 ObjectId 关联；listMySubmissions 同样排除无关联和非法类型记录。
 - Side Effects: 写模板、课堂任务版本键、Submission、Feedback；正式手工申请委托 JobService 确保 Job。课堂提交冷却及 AI 执行参数见 [Config Matrix](./handoff-backend-config-matrix.md)。
@@ -271,7 +273,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 关闭反馈明细或截断 preview 不影响完成态计算；无 Job 为 NOT_REQUESTED，不能推成正在执行。
 - Isolation: 校验学生及 Enrollment ACTIVE；全链路按 classroomTaskId，完成态只绑定 `latest.submissionId`，不混用历史 submissions 或其他实例。
 - Side Effects: 只读。
-- Important Performance / Recovery: 最新提交的 AI 摘要、完成态及可选预览来自同一次完整的 AI/TEACHER 反馈读取。最新项在 `submissions` 与 `latest` 复用该摘要。历史尝试从同一次批量 AI 反馈读取按作品派生全量摘要和可选预览，`feedbackLimit` 只裁剪每件作品的预览。
+- Important Performance / Recovery: 按 [Card 07](#service-card-07) 一并读取当前与历史尝试的 Job 和反馈。最新提交的 AI 摘要、完成态及可选预览来自同一次完整的 AI/TEACHER 反馈读取。最新项在 `submissions` 与 `latest` 复用该摘要。历史尝试从批量 AI 反馈按作品派生全量摘要和可选预览，`feedbackLimit` 只裁剪每件作品的预览。
 - SoT: `backend/src/modules/classrooms/classroom-tasks/services/classroom-tasks.service.ts`；`backend/src/modules/classrooms/classroom-tasks/dto/query-my-task-detail.dto.ts`。
 - Boundary / Non-responsibility: 不把展示 preview 当成状态计算 SoT；公开 participationStatus 与动作边界见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)，本卡只维护完成态推导与查询隔离。
 
@@ -281,10 +283,10 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 按学生汇总实例提交轨迹、可选 attempts 与 tag 明细。
 - Upstream: 教师学习轨迹入口。
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`SubmissionModel`、`UserModel`、`EnrollmentService`、`AiFeedbackJobService`、`FeedbackModel`。
-- Consistency / State / Idempotency: all 不对 submissions 拼 createdAt 下界，未提交学生仍参与。先分页 Enrollment，再做页内排序。`errorRate` 按最近一次提交的 AI ERROR 数排序，未知值在升序、降序都排在末尾。同一次反馈聚合按 submissionId 派生 attempt 的全来源反馈数和 AI 摘要，趋势沿用该 AI 摘要。关闭尝试明细仍保留趋势，关闭标签明细时跳过标签展开。成员分页和 Job 状态沿用即时读取，缺 Job 使用 NOT_REQUESTED。
+- Consistency / State / Idempotency: all 不对 submissions 拼 createdAt 下界，未提交学生仍参与。先分页 Enrollment，再做页内排序。`errorRate` 按最近一次提交的 AI ERROR 数排序，未知值在升序、降序都排在末尾。同一次反馈聚合按 submissionId 派生 attempt 的全来源反馈数和 AI 摘要，趋势沿用该 AI 摘要。关闭尝试明细仍保留趋势，关闭标签明细时跳过标签展开。缺 Job 使用 NOT_REQUESTED。
 - Isolation: 校验班级 owner；成员取 Enrollment ACTIVE，全链路按 classroomTaskId，页内查询再限 studentIds。
 - Side Effects: 只读。
-- Important Performance / Recovery: 按页批量读取用户与提交，再按 submissionIds 分别批量读取 Job 状态和反馈。只有标签统计分支展开标签，反馈数和严重度按条目计算。
+- Important Performance / Recovery: 按页批量读取用户与提交，再按 [Card 07](#service-card-07) 读取这一批作品的 Job 与反馈。只有标签统计分支展开标签，反馈数和严重度按条目计算。
 - SoT: `backend/src/modules/classrooms/classroom-tasks/services/classroom-tasks.service.ts`；`backend/src/modules/classrooms/classroom-tasks/dto/query-learning-trajectory.dto.ts`。
 - Boundary / Non-responsibility: 公开窗口、分页上限、结构化学生信息与字段语义见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#query-dto--public-response读取接口) 和 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)；不把页内排序称为全局排序。
 

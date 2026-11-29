@@ -1,20 +1,19 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { getModelToken } from '@nestjs/mongoose';
 import { Aggregate, Connection, Model, Types, type mongo } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Submission } from '../src/modules/learning-tasks/schemas/submission.schema';
 import {
@@ -204,36 +203,8 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     await app.init();
-    const connection = app.get<Connection>(getConnectionToken());
-    await assertAuthTestConnection(connection);
-    const transactionConnection = app.get<Connection>(
-      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-    );
-    await assertAuthTestConnection(transactionConnection);
-    const transactionDb = transactionConnection.db;
-    if (!transactionDb)
-      throw new Error('Missing trajectory transaction database');
-    const session = await transactionConnection.startSession();
-    try {
-      session.startTransaction({
-        readPreference: 'primary',
-        maxCommitTimeMS: 5000,
-      });
-      await transactionDb
-        .collection('classrooms')
-        .findOne({ _id: new Types.ObjectId() }, { ...dbOptions, session });
-      await session.commitTransaction();
-    } finally {
-      await session.endSession();
-    }
-    console.info('Trajectory database gates passed', {
-      purpose: 'standard_test',
-      default: connection.name,
-      transaction: transactionConnection.name,
-      independent: independentConnection.name,
-      committed: true,
-    });
     configService = app.get(ConfigService);
     expect(configService.get('AI_FEEDBACK_WORKER_ENABLED')).toBe(false);
     configService.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
@@ -824,7 +795,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       .mockImplementation(async function (this: Aggregate<unknown>) {
         const [matchStage, facetOrGroup] = this.pipeline();
         if (
-          this.model() !== feedbackModel ||
+          this.model().modelName !== feedbackModel.modelName ||
           !matchStage ||
           !('$match' in matchStage) ||
           !JSON.stringify(matchStage.$match.submissionId)?.includes(id) ||

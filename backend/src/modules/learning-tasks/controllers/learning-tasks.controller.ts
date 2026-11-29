@@ -147,6 +147,19 @@ export class LearningTasksController {
   }
 
   @UseGuards(RolesGuard)
+  @Roles(...TEACHER_ROLES, ...STUDENT_ROLES)
+  @Get('submissions/:id/with-feedback')
+  getSubmissionWithFeedback(
+    @Param('id') submissionId: string,
+    @CurrentUser() user: { id: string; roles?: string[] },
+  ) {
+    return this.learningTasksService.getSubmissionWithFeedback(
+      submissionId,
+      user,
+    );
+  }
+
+  @UseGuards(RolesGuard)
   @Roles(...STUDENT_ROLES)
   @Patch('submissions/:id')
   updateSubmission(

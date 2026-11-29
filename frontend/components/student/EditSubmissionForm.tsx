@@ -7,7 +7,8 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
-import { SubmissionAiReview } from "@/components/submissions/SubmissionAiReview";
+import { SubmissionAiReview, type SubmissionAiReviewHandle } from "@/components/submissions/SubmissionAiReview";
+import { SubmissionFeedbackHistory } from "@/components/student/SubmissionFeedbackHistory";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import {
@@ -15,6 +16,7 @@ import {
   type SubmissionDetailResponse,
   type UpdateSubmissionRequest,
 } from "@/lib/api/types-student";
+import type { SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
   acceptSubmissionEditingRead,
   canEditSubmission,
@@ -30,29 +32,30 @@ import {
   planSubmissionEdit,
   selectSubmissionDisplayDetail,
 } from "@/lib/learning-tasks/text-submission";
-import { SUBMISSION_LANGUAGE_OPTIONS } from "@/lib/learning-tasks/submission-language";
-import { toDisplayDate } from "@/lib/ui/format";
+import {
+  SUBMISSION_LANGUAGE_OPTIONS,
+  toDisplaySubmissionLanguage,
+} from "@/lib/learning-tasks/submission-language";
+import { paths } from "@/lib/routes/paths";
+import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
 
 type Draft = UpdateSubmissionRequest["content"] & {
   baseline: UpdateSubmissionRequest;
 };
 
-export type EditSubmissionContext = {
+export type EditSubmissionContext = SubmissionWithFeedback & {
   viewerId: string;
-  detail: SubmissionDetailResponse;
 };
 
 export function EditSubmissionForm({
   submissionId,
   context,
   overview,
-  feedback,
   loadError,
 }: {
   submissionId: string;
   context: EditSubmissionContext | null;
   overview: ReactNode;
-  feedback: ReactNode;
   loadError: ReactNode;
 }) {
   const layout = usePageLayoutAccount();
@@ -72,37 +75,46 @@ export function EditSubmissionForm({
   if (mismatched) return <ErrorState status={403} />;
 
   const editorKey = identity ?? lastConfirmedIdentity;
+  const error = layoutSuspended ? (
+    <ErrorState status={500} title="当前账号身份无法确认" />
+  ) : loadError;
   return (
     <section className="min-w-0 space-y-4">
-      {verified ? overview : (
+      {editorKey === null ? (
         <>
-          {layoutSuspended ? (
-            <ErrorState status={500} title="当前账号身份无法确认" />
-          ) : loadError}
+          {error}
           <RefreshButton label="重试加载提交详情" />
         </>
-      )}
-      {editorKey !== null ? (
+      ) : (
         <SubmissionEditor
           key={editorKey}
           submissionId={submissionId}
-          detail={verified?.detail ?? null}
+          context={verified}
+          overview={overview}
+          loadError={error}
         />
-      ) : null}
-      {verified ? feedback : null}
+      )}
     </section>
   );
 }
 
 function SubmissionEditor({
   submissionId,
-  detail,
+  context,
+  overview,
+  loadError,
 }: {
   submissionId: string;
-  detail: SubmissionDetailResponse | null;
+  context: EditSubmissionContext | null;
+  overview: ReactNode;
+  loadError: ReactNode;
 }) {
   const router = useRouter();
   const fetchJson = usePageFetch();
+  const aiReview = useRef<SubmissionAiReviewHandle>(null);
+  const [viewerId] = useState(() => context?.viewerId ?? "");
+  const [snapshot, setSnapshot] = useState<SubmissionWithFeedback | null>(context);
+  const [unavailable, setUnavailable] = useState<number | null>(null);
   const [saved, setSaved] = useState<SubmissionDetailResponse | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [blocked, setBlocked] = useState(false);
@@ -123,11 +135,25 @@ function SubmissionEditor({
     },
     [submissionId],
   );
-  const beginExplicitDetailRead = useCallback(() => {
-    if (inFlight.current) return;
-    const sequence = ++readSequence.current;
-    return (result: SubmissionDetailResponse) => acceptRead(result, sequence);
-  }, [acceptRead]);
+  const beginDetailRead = useCallback(() => {
+    if (inFlight.current) return null;
+    const sequence = readSequence.current;
+    return () => sequence === readSequence.current;
+  }, []);
+  const acceptSnapshot = useCallback((result: SubmissionWithFeedback) => {
+    setSnapshot(result);
+    setUnavailable(null);
+  }, []);
+  const suspendRead = useCallback((status?: number) => {
+    setUnavailable(status ?? 500);
+    if (status === 401) router.replace(paths.home);
+  }, [router]);
+  const refreshPage = () => {
+    const sequence = readSequence.current;
+    aiReview.current?.beginPageRecovery(() => sequence === readSequence.current);
+    startTransition(() => router.refresh());
+  };
+  const detail = context && unavailable === null ? snapshot?.detail ?? null : null;
   const current = detail && selectSubmissionDisplayDetail(detail, saved);
   const observedReview =
     (detail !== null && isSubmissionReviewStarted(detail)) ||
@@ -200,7 +226,7 @@ function SubmissionEditor({
           ? "已读取最新已保存作品。下方展示已保存作品，上方未保存的修改仍保留，尚未保存。请核对后再决定是否继续修改。"
           : "已读取最新已保存作品，下方展示当前已保存作品；修改资格与可用操作以当前页面为准。",
       );
-      startTransition(() => router.refresh());
+      refreshPage();
     } catch {
       setChecked(null);
       setMessage(
@@ -291,7 +317,7 @@ function SubmissionEditor({
       setSaved(result);
       setDraft(null);
       setMessage("本次提交已修改；提交编号和尝试次数保持不变。");
-      startTransition(() => router.refresh());
+      refreshPage();
     } catch (error) {
       if (error instanceof BrowserFetchJsonError && error.status < 500) {
         setBlocked(error.status === 409 || error.status === 403);
@@ -499,17 +525,91 @@ function SubmissionEditor({
 
   return (
     <>
+      {current ? (
+        <>
+          {overview}
+          <SubmissionOverview detail={current} />
+        </>
+      ) : (
+        <>
+          {context === null ? loadError : (
+            <ErrorState status={unavailable ?? 500} title="提交详情加载失败" />
+          )}
+          {unavailable !== 403 ? (
+            <button
+              type="button"
+              disabled={refreshing}
+              onClick={refreshPage}
+              className="text-sm text-blue-700 underline disabled:text-zinc-500"
+            >
+              重试加载提交详情
+            </button>
+          ) : null}
+        </>
+      )}
       {visibleContent}
       <SubmissionAiReview
+        ref={aiReview}
         submissionId={submissionId}
         contentRevision={current?.contentRevision}
-        status={current?.aiFeedbackStatus}
-        review={current?.aiReview}
+        status={snapshot?.detail.aiFeedbackStatus}
+        review={snapshot?.detail.aiReview}
         hasUnsavedChanges={Boolean(request)}
         autoRefresh
         suspended={!current}
-        beginExplicitDetailRead={beginExplicitDetailRead}
+        viewer={{ id: viewerId, role: "STUDENT" }}
+        pageResult={context}
+        beginDetailRead={beginDetailRead}
+        onReadAccepted={acceptSnapshot}
+        onReadUnavailable={suspendRead}
       />
+      {current && snapshot ? (
+        <SubmissionFeedbackHistory items={snapshot.feedback.items} />
+      ) : null}
     </>
+  );
+}
+
+function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
+  const lateDurationText = detail.isLate ? toDisplayLateDuration(detail.lateBySeconds) : undefined;
+  return (
+    <section className="break-words rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
+      <div className="grid gap-2 md:grid-cols-2">
+        <p>任务标题：{toDisplayText(detail.taskTitle)}</p>
+        <p>语言：{toDisplaySubmissionLanguage(detail.language)}</p>
+        <p>首次提交时间：{toDisplayDate(detail.submittedAt)}</p>
+        <p>
+          最近修改时间：
+          {detail.lastEditedAt
+            ? toDisplayDate(detail.lastEditedAt)
+            : detail.lastEditedAt === null
+              ? "尚未修改"
+              : "未知"}
+        </p>
+        <p>尝试次数：{toDisplayText(detail.attemptNo)}</p>
+        <p>
+          首次提交是否迟交：{toDisplayText(detail.isLate)}
+          {lateDurationText ? `（${lateDurationText}）` : ""}
+        </p>
+        {detail.lastEditedAt ? (
+          <p>
+            本次修改是否迟交：
+            {detail.lastEditIsLate === true
+              ? "是"
+              : detail.lastEditIsLate === false
+                ? "否"
+                : "未知"}
+          </p>
+        ) : null}
+        <p>
+          {detail.reviewStartedAt || detail.editing.reason === "REVIEW_STARTED"
+            ? "已进入评阅，不能修改作品。"
+            : (detail.editing.message ??
+              (detail.editing.canEdit
+                ? "尚未进入评阅；修改资格以保存时校验为准。"
+                : "当前修改资格暂不可用，请刷新核对。"))}
+        </p>
+      </div>
+    </section>
   );
 }

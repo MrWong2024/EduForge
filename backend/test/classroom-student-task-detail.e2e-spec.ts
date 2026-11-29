@@ -1,8 +1,8 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { ClassroomTasksService } from '../src/modules/classrooms/classroom-tasks/services/classroom-tasks.service';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -37,6 +37,7 @@ import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-t
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomTaskTransaction,
+  type ClassroomReadSnapshot,
 } from '../src/lib/classroom-task-transaction';
 import type {
   CompletionFeedback,
@@ -214,36 +215,21 @@ describe('Classroom Student Task Detail (e2e)', () => {
     transactionConnection = app.get<Connection>(
       getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
     );
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     for (const connection of [
       defaultConnection,
       transactionConnection,
       independentConnection,
     ]) {
-      await assertAuthTestConnection(connection);
       expect(connection.getClient().options.readPreference.mode).toBe(
         'primary',
       );
     }
-    await runClassroomTaskTransaction(transactionConnection, (transaction) =>
-      transaction
-        .model(feedbackModel)
-        .exists({ _id: new Types.ObjectId() })
-        .session(transaction.session)
-        .setOptions(transaction.readOptions())
-        .exec(),
-    );
     await assertNoForeignJobs();
     configService = app.get(ConfigService);
     expect(configService.get('AI_FEEDBACK_WORKER_ENABLED')).toBe(false);
     expect(configService.get<string>('AI_FEEDBACK_PROVIDER')).toBe('stub');
     configService.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
-    console.info('Student task detail DB gates passed', {
-      default: defaultConnection.db?.databaseName,
-      transaction: transactionConnection.db?.databaseName,
-      independent: independentConnection.db?.databaseName,
-      readOnlyTransaction: 'committed',
-      foreignNonterminalJobs: 0,
-    });
     await app.init();
 
     teacherAgent = request
@@ -580,6 +566,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
       getHistoricalFeedbackBySubmissionIds(
         ids: Types.ObjectId[],
         limit: number | undefined,
+        snapshot: ClassroomReadSnapshot,
       ): Promise<{
         summaryMap: Map<string, SubmissionDetailItem['feedbackSummary']>;
         itemsMap?: Map<string, SubmissionDetailItem['feedbackItems']>;
@@ -601,8 +588,8 @@ describe('Classroom Student Task Detail (e2e)', () => {
     });
     const historySpy = jest
       .spyOn(service, 'getHistoricalFeedbackBySubmissionIds')
-      .mockImplementation(async (ids, limit) => {
-        const result = await readHistoricalFeedback(ids, limit);
+      .mockImplementation(async (...args) => {
+        const result = await readHistoricalFeedback(...args);
         reportRead({
           total: result.summaryMap.get(historicalId)?.totalItems ?? 0,
           preview: result.itemsMap?.get(historicalId)?.length ?? 0,
@@ -798,6 +785,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
     const service = app.get<{
       getFeedbackStatsBySubmissionIds(
         ids: Types.ObjectId[],
+        snapshot: ClassroomReadSnapshot,
         includeTagDetails?: boolean,
         includeAllSourceCounts?: boolean,
       ): Promise<{
@@ -806,6 +794,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
       }>;
       getCompletionFeedbacksBySubmissionId(
         id: Types.ObjectId,
+        snapshot: ClassroomReadSnapshot,
       ): Promise<CompletionFeedback[]>;
     }>(ClassroomTasksService);
     const readFeedbackStats = service.getFeedbackStatsBySubmissionIds.bind(
@@ -836,24 +825,27 @@ describe('Classroom Student Task Detail (e2e)', () => {
     };
     const summarySpy = jest
       .spyOn(service, 'getFeedbackStatsBySubmissionIds')
-      .mockImplementation(async (ids, includeTags, includeAllCounts) => {
-        const stats = await readFeedbackStats(
-          ids,
-          includeTags,
-          includeAllCounts,
-        );
-        if (ids.some((id) => id.equals(submissionId))) {
-          await hold(
-            'summary aggregate',
-            stats.summaryMap.get(submission.id)?.totalItems ?? 0,
+      .mockImplementation(
+        async (ids, snapshot, includeTags, includeAllCounts) => {
+          const stats = await readFeedbackStats(
+            ids,
+            snapshot,
+            includeTags,
+            includeAllCounts,
           );
-        }
-        return stats;
-      });
+          if (ids.some((id) => id.equals(submissionId))) {
+            await hold(
+              'summary aggregate',
+              stats.summaryMap.get(submission.id)?.totalItems ?? 0,
+            );
+          }
+          return stats;
+        },
+      );
     const completionSpy = jest
       .spyOn(service, 'getCompletionFeedbacksBySubmissionId')
-      .mockImplementation(async (id) => {
-        const rows = await readCompletion(id);
+      .mockImplementation(async (id, snapshot) => {
+        const rows = await readCompletion(id, snapshot);
         if (id.equals(submissionId)) {
           await hold(
             'latest feedback projection',

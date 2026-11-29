@@ -19,7 +19,7 @@ type Snapshot = {
 };
 
 // This guard belongs to one mounted submission. It orders local operations
-// and page recovery against one another, not backend Job transitions.
+// and page refreshes against one another, not backend Job transitions.
 export class SubmissionAiOperations {
   private sequence = 0;
   private active: Operation | null = null;
@@ -81,17 +81,16 @@ export class SubmissionAiOperations {
     return this.start("read", explicit);
   }
   capturePageRecovery(): number | null {
-    return this.active || this.needsConfirmation ? null : this.sequence;
+    return this.active ? null : this.sequence;
+  }
+  isPageReadCurrent(checkpoint: number | null): boolean {
+    return checkpoint === this.sequence && this.active === null;
   }
   acceptPageRecovery(
     checkpoint: number | null,
     detail: SubmissionDetailResponse,
   ): boolean | null {
-    if (
-      checkpoint !== this.sequence ||
-      this.active ||
-      this.needsConfirmation
-    ) {
+    if (!this.isPageReadCurrent(checkpoint)) {
       return null;
     }
     ++this.sequence;
@@ -158,12 +157,19 @@ export class SubmissionAiOperations {
       this.needsConfirmation = true;
       return false;
     }
-    if (operation.explicit) this.needsConfirmation = false;
+    if (operation.explicit && isValidContentRevision(detail.contentRevision)) {
+      this.needsConfirmation = false;
+    }
     return true;
   }
   private acceptDetail(detail: SubmissionDetailResponse): boolean {
     if (
-      !isCompleteAiDetail(detail, this.submissionId) ||
+      detail.id !== this.submissionId ||
+      detail.contentRevision === undefined ||
+      !hasCompleteAiReview(detail) ||
+      (isValidContentRevision(this.accepted.contentRevision) &&
+        (!isValidContentRevision(detail.contentRevision) ||
+          detail.contentRevision < this.accepted.contentRevision)) ||
       (this.confirmedJob &&
         (detail.aiFeedbackStatus === "NOT_REQUESTED" ||
           detail.aiReview?.canRequest === true))
@@ -200,17 +206,12 @@ const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
-function isCompleteAiDetail(
-  detail: SubmissionDetailResponse,
-  submissionId: string,
-): boolean {
+export function hasCompleteAiReview(detail: SubmissionDetailResponse): boolean {
   const summary = record(detail.raw.aiReview),
     usage = record(summary.usage);
   // The mapper preserves unknowns. A recovery read must contain the public
   // summary fields, rather than turning omitted fields into a confirmation.
   return (
-    detail.id === submissionId &&
-    isValidContentRevision(detail.contentRevision) &&
     normalizeAiStatus(detail.aiFeedbackStatus) !== undefined &&
     typeof detail.aiReview?.canRequest === "boolean" &&
     typeof detail.aiReview.retryScheduled === "boolean" &&

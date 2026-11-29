@@ -33,7 +33,10 @@ import {
   selectSubmissionDisplayDetail,
   getSubmissionRevisionError,
 } from "../../lib/learning-tasks/text-submission";
-import { readSubmissionWithFeedback } from "../../lib/learning-tasks/read-submission-with-feedback";
+import {
+  readSubmissionForViewer,
+  readSubmissionWithFeedback,
+} from "../../lib/learning-tasks/read-submission-with-feedback";
 import {
   SUBMISSION_LANGUAGE_OPTIONS,
   toDisplaySubmissionLanguage,
@@ -639,123 +642,169 @@ test("a same-version confirmation preserves review locks and a newer save", () =
   );
 });
 
-const reviewedSubmissionPath = "learning-tasks/submissions/submission-1";
-const reviewedFeedbackPath = reviewedSubmissionPath + "/feedback";
-const oldSubmissionRead = {
-  id: "submission-1",
+const submissionId = "a00000000000000000000001";
+const submissionWithFeedbackPath =
+  `learning-tasks/submissions/${submissionId}/with-feedback`;
+const openSubmission = {
+  id: submissionId,
   contentRevision: 2,
   content: { codeText: "version A" },
   editing: { canEdit: true, reason: null, message: null },
+  aiFeedbackStatus: "NOT_REQUESTED",
+  aiReview: {
+    provider: null,
+    canRequest: true,
+    requestBlockReason: null,
+    failure: null,
+    retryScheduled: false,
+    nextRetryAt: null,
+    inputCoverage: "NOT_SENT",
+    usage: {
+      reservedRequests: 0,
+      reportedRequests: 0,
+      promptTokens: null,
+      completionTokens: null,
+      totalTokens: null,
+    },
+  },
 };
-const currentReviewedSubmissionRead = {
-  ...oldSubmissionRead,
+const reviewedSubmission = {
+  ...openSubmission,
   contentRevision: 3,
   content: { codeText: "version B" },
+  reviewStartedAt: "2026-10-28T01:00:00Z",
   editing: { canEdit: false, reason: "REVIEW_STARTED", message: "已进入评阅" },
+  aiFeedbackStatus: "SUCCEEDED",
+  aiReview: { ...openSubmission.aiReview, provider: "stub", canRequest: false },
 };
-const reviewedFeedback = {
-  items: [
-    {
-      id: "feedback-1",
-      submissionId: "submission-1",
-      source: "TEACHER",
-      message: "feedback for version B",
-    },
-  ],
+const teacherFeedback = {
+  id: "feedback-1",
+  submissionId,
+  source: "TEACHER",
+  message: "teacher feedback for version B",
+};
+const aiFeedback = {
+  id: "feedback-2",
+  submissionId,
+  source: "AI",
+  severity: "ERROR",
+  message: "AI feedback for version B",
 };
 
-function submissionReadFixture(...responses: unknown[]) {
+function submissionReadFixture(payload: unknown) {
   const calls: Array<{ path: string; options: RequestInit }> = [];
   const read = readSubmissionWithFeedback(
-    "submission-1",
+    submissionId.toUpperCase(),
     async (path, options) => {
       calls.push({ path, options });
-      if (!responses.length) throw new Error("unexpected read");
-      const next = responses.shift();
-      if (next instanceof Error) throw next;
-      return next;
+      if (payload instanceof Error) throw payload;
+      return payload;
     },
   );
   return { calls, read };
 }
 
-test("submission and feedback use two reads when there is no feedback or the first body is fixed", async () => {
-  const noFeedback = submissionReadFixture(oldSubmissionRead, { items: [] });
-  const open = await noFeedback.read;
-  expect(open.feedback.items).toHaveLength(0);
-  expect(open.detail.content.codeText).toBe("version A");
-  expect(canEditSubmission(open.detail)).toBe(true);
-  expect(noFeedback.calls.map(({ path }) => path)).toEqual([
-    reviewedSubmissionPath,
-    reviewedFeedbackPath,
-  ]);
+test("reads the displayed version, editing eligibility, AI review and ordered feedback in one response", async () => {
+  const open = submissionReadFixture({ detail: openSubmission, feedback: [] });
+  const pending = submissionReadFixture({
+    detail: { ...reviewedSubmission, aiFeedbackStatus: "RUNNING" },
+    feedback: [],
+  });
+  const complete = submissionReadFixture({
+    detail: reviewedSubmission,
+    feedback: [teacherFeedback, aiFeedback],
+  });
+  const initial = await open.read;
+  const beforeCommit = await pending.read;
+  const afterCommit = await complete.read;
 
-  const alreadyFrozen = submissionReadFixture(
-    {
-      ...currentReviewedSubmissionRead,
-      reviewStartedAt: "2026-10-28T01:00:00Z",
-    },
-    reviewedFeedback,
-  );
-  const fixed = await alreadyFrozen.read;
-  expect(fixed.detail.content.codeText).toBe("version B");
-  expect(fixed.feedback.items[0]?.message).toBe("feedback for version B");
-  expect(canEditSubmission(fixed.detail)).toBe(false);
-  expect(alreadyFrozen.calls.map(({ path }) => path)).toEqual([
-    reviewedSubmissionPath,
-    reviewedFeedbackPath,
-  ]);
-});
+  expect(initial.detail.content.codeText).toBe("version A");
+  expect(canEditSubmission(initial.detail)).toBe(true);
+  expect(initial.detail.aiReview?.canRequest).toBe(true);
+  expect(initial.feedback.items).toEqual([]);
+  expect(beforeCommit.detail.aiFeedbackStatus).toBe("RUNNING");
+  expect(beforeCommit.feedback.items).toEqual([]);
+  expect(afterCommit.detail).toMatchObject({
+    contentRevision: 3,
+    content: { codeText: "version B" },
+    aiFeedbackStatus: "SUCCEEDED",
+    aiReview: { canRequest: false, provider: "stub" },
+  });
+  expect(canEditSubmission(afterCommit.detail)).toBe(false);
+  expect(afterCommit.feedback.items).toMatchObject([teacherFeedback, aiFeedback]);
 
-test("feedback after the first detail requires a fresh body even when the first detail says REVIEW_STARTED", async () => {
-  // A later evaluation check can set the reason after the first body was read.
-  const oldWithReviewReason = {
-    ...oldSubmissionRead,
-    editing: currentReviewedSubmissionRead.editing,
-  };
-  for (const first of [oldSubmissionRead, oldWithReviewReason]) {
-    for (const reviewStartedAt of [null, "2026-10-28T01:00:00Z"]) {
-      const fixture = submissionReadFixture(first, reviewedFeedback, {
-        ...currentReviewedSubmissionRead,
-        reviewStartedAt,
-      });
-      const result = await fixture.read;
-      expect(first.content.codeText).toBe("version A");
-      expect(result.detail.content.codeText).toBe("version B");
-      expect(result.detail.contentRevision).toBe(3);
-      expect(result.feedback.items[0]?.message).toBe("feedback for version B");
-      expect(canEditSubmission(result.detail)).toBe(false);
-      expect(fixture.calls.map(({ path }) => path)).toEqual([
-        reviewedSubmissionPath,
-        reviewedFeedbackPath,
-        reviewedSubmissionPath,
-      ]);
-      expect(fixture.calls[2]?.options.signal).toBeInstanceOf(AbortSignal);
-    }
+  for (const fixture of [open, pending, complete]) {
+    expect(fixture.calls).toHaveLength(1);
+    expect(fixture.calls[0]?.path.toLowerCase()).toBe(submissionWithFeedbackPath);
+    expect(fixture.calls[0]?.options).toMatchObject({
+      cache: "no-store",
+      signal: expect.any(AbortSignal),
+    });
   }
 });
 
-test("failed or contradictory conditional detail reads do not return a mixed result", async () => {
+test("preserves legitimate status and history combinations without guessing from feedback", async () => {
+  for (const [status, feedback] of [
+    ["SUCCEEDED", []],
+    ["RUNNING", [aiFeedback]],
+    ["NOT_REQUESTED", [teacherFeedback]],
+  ] as const) {
+    const result = await submissionReadFixture({
+      detail: { ...reviewedSubmission, aiFeedbackStatus: status },
+      feedback,
+    }).read;
+    expect(result.detail.aiFeedbackStatus).toBe(status);
+    expect(result.feedback.items).toMatchObject([...feedback]);
+  }
+});
+
+test("failed, incomplete and contradictory combination reads do not display empty feedback", async () => {
   const unavailable = new Error("HTTP 503");
-  const failed = submissionReadFixture(oldSubmissionRead, reviewedFeedback, unavailable);
+  const failed = submissionReadFixture(unavailable);
   await expect(failed.read).rejects.toBe(unavailable);
-  expect(failed.calls).toHaveLength(3);
+  expect(failed.calls).toHaveLength(1);
   for (const contradictory of [
-    { ...currentReviewedSubmissionRead, id: "different-submission" },
-    oldSubmissionRead,
+    { feedback: [] },
+    { detail: reviewedSubmission },
+    { detail: reviewedSubmission, feedback: { items: [] } },
+    { detail: { ...reviewedSubmission, id: "other" }, feedback: [] },
+    { detail: { ...reviewedSubmission, aiReview: {} }, feedback: [] },
+    { detail: { ...reviewedSubmission, editing: {} }, feedback: [] },
+    { detail: openSubmission, feedback: [teacherFeedback] },
     {
-      ...currentReviewedSubmissionRead,
-      reviewStartedAt: "2026-10-28T01:00:00Z",
-      editing: { canEdit: true, reason: null, message: null },
+      detail: reviewedSubmission,
+      feedback: [{ ...aiFeedback, submissionId: "other" }],
     },
   ]) {
-    const fixture = submissionReadFixture(
-      oldSubmissionRead,
-      reviewedFeedback,
-      contradictory,
-    );
+    const fixture = submissionReadFixture(contradictory);
     await expect(fixture.read).rejects.toThrow();
-    expect(fixture.calls).toHaveLength(3);
+    expect(fixture.calls).toHaveLength(1);
+  }
+});
+
+test("browser consumers confirm account and role after the joined data read", async () => {
+  const viewer = { id: "a00000000000000000000002", role: "TEACHER" as const };
+  for (const [me, allowed] of [
+    [{ id: viewer.id, role: "TEACHER" }, true],
+    [{ id: viewer.id, role: "STUDENT" }, false],
+    [{ id: "a00000000000000000000003", role: "TEACHER" }, false],
+  ] as const) {
+    const paths: string[] = [];
+    const read = readSubmissionForViewer(submissionId, viewer, async (path) => {
+      paths.push(path);
+      return path === "users/me"
+        ? me
+        : { detail: reviewedSubmission, feedback: [aiFeedback] };
+    });
+    if (allowed) {
+      await expect(read).resolves.toMatchObject({
+        detail: { contentRevision: 3 },
+        feedback: { items: [aiFeedback] },
+      });
+    } else {
+      await expect(read).rejects.toMatchObject({ status: 403 });
+    }
+    expect(paths).toEqual([submissionWithFeedbackPath, "users/me"]);
   }
 });
 

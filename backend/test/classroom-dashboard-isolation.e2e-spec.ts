@@ -3,17 +3,17 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { getModelToken } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
@@ -146,13 +146,8 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
 
     app = moduleFixture.createNestApplication();
     userModel = app.get(getModelToken(User.name));
-    await assertAuthTestConnection(userModel.db);
-    await assertAuthTestConnection(
-      app.get<Connection>(
-        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-      ),
-    );
     readbackConnection = await openAuthTestConnection();
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
     app.setGlobalPrefix('api');
     app.useGlobalPipes(
       new ValidationPipe({
@@ -177,9 +172,6 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     feedbackModel = app.get(getModelToken(Feedback.name));
     aiFeedbackJobModel = app.get(getModelToken(AiFeedbackJob.name));
     databaseVerified = true;
-    console.info(
-      'Dashboard isolation database gate: standard_test / default+transaction+independent eduforge_test / loopback rs0 PRIMARY verified',
-    );
 
     const [teacherHash, student1Hash, student2Hash] = await Promise.all([
       bcrypt.hash(teacherPassword, 10),

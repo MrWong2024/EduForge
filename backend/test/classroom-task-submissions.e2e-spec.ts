@@ -1,13 +1,15 @@
 import {
   assertAuthTestConnection,
   authTestEnvironment,
+  openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { getModelToken } from '@nestjs/mongoose';
 import { type Connection, Model, Types } from 'mongoose';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import { runClassroomTaskTransaction } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -29,7 +31,17 @@ import {
   FeedbackSource,
   FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
-import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
+import {
+  AiFeedbackJob,
+  AiFeedbackJobStatus,
+} from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
+import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
+import { ClassroomTasksService } from '../src/modules/classrooms/classroom-tasks/services/classroom-tasks.service';
+import { ClassroomsModule } from '../src/modules/classrooms/classrooms.module';
+import { LearningTasksModule } from '../src/modules/learning-tasks/learning-tasks.module';
+import type { StudentLearningDashboardService } from '../src/modules/classrooms/services/student-learning-dashboard.service';
+import type { SubmissionDetailResponseDto } from '../src/modules/learning-tasks/dto/submission-detail-response.dto';
+import type { FeedbackResponseDto } from '../src/modules/learning-tasks/dto/feedback-response.dto';
 
 jest.setTimeout(30000);
 
@@ -83,8 +95,35 @@ type SubmissionDetailResponse = {
   aiFeedbackStatus: string;
 };
 
+type ReadObservation = {
+  submissionId: string;
+  job: string | null;
+  count: number;
+  fields?: Record<string, unknown>;
+};
+
+type AiReadSurface =
+  | 'submissions'
+  | 'trajectory'
+  | 'trajectory without attempts'
+  | 'my-task-detail'
+  | 'dashboard'
+  | 'with-feedback';
+
+type FeedbackGateMethod =
+  | 'getFeedbackCountsBySubmissionIds'
+  | 'getFeedbackStatsBySubmissionIds'
+  | 'getCompletionFeedbacksBySubmissionId';
+
+function latch() {
+  let release!: () => void;
+  const promise = new Promise<void>((resolve) => (release = resolve));
+  return { promise, release };
+}
+
 describe('Classroom Task Submissions List (e2e)', () => {
   let app: INestApplication<App>;
+  let independentConnection: Connection;
   let databaseVerified = false;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
@@ -115,6 +154,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
   let submissionAThirdId = '';
   let studentAId = '';
   const createdUserIds: string[] = [];
+  const interleavedSubmissionIds: string[] = [];
 
   const ownerTeacherEmail = `teacher.sub.list.owner.${Date.now()}@example.com`;
   const otherTeacherEmail = `teacher.sub.list.other.${Date.now()}@example.com`;
@@ -141,6 +181,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
   };
 
   beforeAll(async () => {
+    independentConnection = await openAuthTestConnection();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -155,12 +196,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
       }),
     );
     app.use(cookieParser());
-    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
-    await assertAuthTestConnection(
-      app.get<Connection>(
-        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-      ),
-    );
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     databaseVerified = true;
     await app.init();
 
@@ -354,22 +390,17 @@ describe('Classroom Task Submissions List (e2e)', () => {
 
   const cleanupOwnedFixtures = async () => {
     const cleanup: Record<string, () => unknown> = {};
-    if (
-      submissionAId ||
-      submissionAInClassBId ||
-      submissionBId ||
-      submissionASecondId ||
-      submissionAThirdId
-    ) {
-      const submissionIds = [
-        submissionAId,
-        submissionAInClassBId,
-        submissionBId,
-        submissionASecondId,
-        submissionAThirdId,
-      ]
-        .filter(Boolean)
-        .map((id) => new Types.ObjectId(id));
+    const submissionIds = [
+      submissionAId,
+      submissionAInClassBId,
+      submissionBId,
+      submissionASecondId,
+      submissionAThirdId,
+      ...interleavedSubmissionIds,
+    ]
+      .filter(Boolean)
+      .map((id) => new Types.ObjectId(id));
+    if (submissionIds.length > 0) {
       cleanup.feedback = () =>
         feedbackModel
           .deleteMany({
@@ -426,6 +457,52 @@ describe('Classroom Task Submissions List (e2e)', () => {
         userModel.deleteMany({ _id: { $in: userObjectIds } }).exec();
     }
     await runFixtureSteps(cleanup, 'parallel');
+    await assertAuthTestConnection(independentConnection);
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent submission readback');
+    const users = createdUserIds.map((id) => new Types.ObjectId(id));
+    const classes = [classroomAId, classroomBId]
+      .filter(Boolean)
+      .map((id) => new Types.ObjectId(id));
+    const instances = [classroomTaskAId, classroomTaskBId]
+      .filter(Boolean)
+      .map((id) => new Types.ObjectId(id));
+    const checks = [
+      [feedbackModel.collection.name, { submissionId: { $in: submissionIds } }],
+      [
+        aiFeedbackJobModel.collection.name,
+        { submissionId: { $in: submissionIds } },
+      ],
+      [submissionModel.collection.name, { studentId: { $in: users } }],
+      [classroomTaskModel.collection.name, { _id: { $in: instances } }],
+      [enrollmentModel.collection.name, { classroomId: { $in: classes } }],
+      [classroomModel.collection.name, { _id: { $in: classes } }],
+      [
+        taskModel.collection.name,
+        { _id: { $in: taskId ? [new Types.ObjectId(taskId)] : [] } },
+      ],
+      [
+        courseModel.collection.name,
+        { _id: { $in: courseId ? [new Types.ObjectId(courseId)] : [] } },
+      ],
+      [sessionModel.collection.name, { userId: { $in: users } }],
+      ['passwordresettokens', { userId: { $in: users } }],
+      [userModel.collection.name, { _id: { $in: users } }],
+    ] as const;
+    const residual = await Promise.all(
+      checks.map(async ([collection, filter]) => [
+        collection,
+        await db
+          .collection(collection)
+          .countDocuments(filter, { maxTimeMS: 5000 }),
+      ]),
+    );
+    expect(Object.fromEntries(residual)).toEqual(
+      Object.fromEntries(checks.map(([collection]) => [collection, 0])),
+    );
+    console.info(
+      'Submission read independent business/auth cleanup: residual=0',
+    );
   };
 
   afterAll(async () => {
@@ -436,6 +513,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
             if (databaseVerified) await cleanupOwnedFixtures();
           },
           closeApp: () => app?.close(),
+          closeIndependent: () => independentConnection?.close(),
         },
         'serial',
       );
@@ -639,4 +717,458 @@ describe('Classroom Task Submissions List (e2e)', () => {
       .get(`/api/learning-tasks/submissions/${new Types.ObjectId().toString()}`)
       .expect(404);
   });
+
+  const readAiSurface = async (
+    surface: AiReadSurface,
+    submissionId: string,
+  ): Promise<ReadObservation> => {
+    const classroomPath = `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}`;
+    const read = (agent: ReturnType<typeof request.agent>, path: string) =>
+      agent.get(path).timeout({ response: 9000, deadline: 12000 }).expect(200);
+    if (surface === 'submissions') {
+      const result = await read(
+        ownerTeacherAgent,
+        `${classroomPath}/submissions`,
+      );
+      const row = (
+        result.body as ClassroomTaskSubmissionListResponse
+      ).items.find((item) => item.id === submissionId);
+      if (!row) throw new Error('Missing list row');
+      return {
+        submissionId: row.id,
+        job: row.aiFeedbackStatus,
+        count: row.feedbackCount,
+      };
+    }
+    if (surface === 'trajectory' || surface === 'trajectory without attempts') {
+      const show = surface === 'trajectory';
+      const result = await read(
+        ownerTeacherAgent,
+        `${classroomPath}/learning-trajectory?includeAttempts=${show}`,
+      );
+      const body = result.body as Awaited<
+        ReturnType<ClassroomTasksService['getLearningTrajectory']>
+      >;
+      const row = body.items.find((item) => item.studentId === studentAId);
+      if (!row) throw new Error('Missing trajectory row');
+      const attempt = row.attempts.find(
+        (item) => item.submissionId === submissionId,
+      );
+      if (show && !attempt) throw new Error('Missing trajectory attempt');
+      return {
+        submissionId: attempt?.submissionId ?? submissionId,
+        job: row.latestAiFeedbackStatus,
+        count: row.trend.errorCountLatest ?? 0,
+        fields: show
+          ? {
+              attemptJob: attempt?.aiFeedbackStatus,
+              feedbackCount: attempt?.feedbackCount,
+              aiSummary: attempt?.feedbackSummary.totalItems,
+              trendErrors: row.trend.errorCountLatest,
+            }
+          : { attempts: row.attempts, trendErrors: row.trend.errorCountLatest },
+      };
+    }
+    if (surface === 'my-task-detail') {
+      const result = await read(
+        studentAAgent,
+        `${classroomPath}/my-task-detail?includeFeedbackItems=true&feedbackLimit=1`,
+      );
+      const body = result.body as Awaited<
+        ReturnType<ClassroomTasksService['getMyTaskDetail']>
+      >;
+      const { latest, completionStatus } = body;
+      const row = body.submissions.find((item) => item.id === submissionId);
+      if (!latest || !row) throw new Error('Missing student detail/latest row');
+      expect(latest.submissionId).toBe(row.id);
+      expect(latest.feedbackSummary).toEqual(row.feedbackSummary);
+      expect(completionStatus.latestSubmissionId).toBe(row.id);
+      return {
+        submissionId: row.id,
+        job: latest.aiFeedbackStatus,
+        count: completionStatus.aiFeedbackCount,
+        fields: {
+          attemptJob: row.aiFeedbackStatus,
+          summary: row.feedbackSummary.totalItems,
+          preview: row.feedbackItems?.length,
+          completion: completionStatus.status,
+        },
+      };
+    }
+    if (surface === 'dashboard') {
+      const result = await read(
+        studentAAgent,
+        '/api/classrooms/mine/dashboard',
+      );
+      const body = result.body as Awaited<
+        ReturnType<StudentLearningDashboardService['getMyLearningDashboard']>
+      >;
+      const row = body.items
+        .find(({ classroom }) => classroom.id === classroomAId)
+        ?.tasks.find((item) => item.classroomTaskId === classroomTaskAId);
+      if (!row?.myLatestSubmission)
+        throw new Error('Missing dashboard latest row');
+      expect(row.completionStatus.latestSubmissionId).toBe(
+        row.myLatestSubmission.submissionId,
+      );
+      return {
+        submissionId: row.myLatestSubmission.submissionId,
+        job: row.myLatestSubmission.aiFeedbackStatus,
+        count: row.completionStatus.aiFeedbackCount,
+        fields: { completion: row.completionStatus.status },
+      };
+    }
+    const result = await read(
+      studentAAgent,
+      `/api/learning-tasks/submissions/${submissionId}/with-feedback`,
+    );
+    const { detail, feedback } = result.body as {
+      detail: SubmissionDetailResponseDto;
+      feedback: FeedbackResponseDto[];
+    };
+    return {
+      submissionId: detail.id,
+      job: detail.aiFeedbackStatus,
+      count: feedback.length,
+      fields: {
+        revision: detail.contentRevision,
+        editing: detail.editing,
+        aiReview: detail.aiReview,
+        feedback: feedback.map(({ id, submissionId, source, severity }) => ({
+          id,
+          submissionId,
+          source,
+          severity,
+        })),
+      },
+    };
+  };
+
+  const classroomFeedbackGates: Partial<
+    Record<AiReadSurface, FeedbackGateMethod>
+  > = {
+    submissions: 'getFeedbackCountsBySubmissionIds',
+    trajectory: 'getFeedbackStatsBySubmissionIds',
+    'trajectory without attempts': 'getFeedbackStatsBySubmissionIds',
+    'my-task-detail': 'getCompletionFeedbacksBySubmissionId',
+  };
+
+  const readSurfaces: AiReadSurface[] = [
+    'submissions',
+    'trajectory',
+    'trajectory without attempts',
+    'my-task-detail',
+    'dashboard',
+    'with-feedback',
+  ];
+
+  it.each(readSurfaces)(
+    '50 %s reads Job and feedback at one time',
+    async (surface) => {
+      const create = await studentAAgent
+        .post(
+          `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/submissions`,
+        )
+        .send({
+          content: {
+            language: 'typescript',
+            codeText: 'function race() { return 50; }',
+          },
+        })
+        .timeout({ response: 5000, deadline: 8000 })
+        .expect(201);
+      const { id, contentRevision } = create.body as {
+        id: string;
+        contentRevision: number;
+      };
+      interleavedSubmissionIds.push(id);
+      const submissionId = new Types.ObjectId(id);
+      const detailPath = `/api/learning-tasks/submissions/${id}`;
+      const jobRequest = await studentAAgent
+        .post(`${detailPath}/ai-feedback/request`)
+        .send({ expectedRevision: contentRevision })
+        .timeout({ response: 5000, deadline: 8000 })
+        .expect(200);
+      const jobId = new Types.ObjectId(
+        (jobRequest.body as { jobId: string }).jobId,
+      );
+      const db = independentConnection.db;
+      if (!db) throw new Error('Missing independent submission database');
+      const jobs = db.collection<AiFeedbackJob>(
+        aiFeedbackJobModel.collection.name,
+      );
+      const feedback = db.collection<Feedback>(feedbackModel.collection.name);
+      const lockOwner = 'submission-ai-read-snapshot';
+      const claim = {
+        _id: jobId,
+        submissionId,
+        status: AiFeedbackJobStatus.Running,
+        attempts: 1,
+        lockOwner,
+      };
+      const claimed = await jobs.updateOne(
+        {
+          _id: jobId,
+          submissionId,
+          status: AiFeedbackJobStatus.Pending,
+          attempts: 0,
+        },
+        {
+          $set: {
+            status: claim.status,
+            attempts: claim.attempts,
+            lockOwner,
+            lockedAt: new Date(),
+          },
+        },
+        { maxTimeMS: 5000 },
+      );
+      expect(claimed.modifiedCount).toBe(1);
+      const readStored = async () => {
+        const rows = await jobs
+          .find({ submissionId }, { maxTimeMS: 5000 })
+          .toArray();
+        expect(rows).toHaveLength(1);
+        expect(rows[0]._id).toEqual(jobId);
+        const items = await feedback
+          .find({ submissionId }, { maxTimeMS: 5000 })
+          .toArray();
+        return {
+          job: rows[0].status,
+          feedback: items.map((row) => ({
+            id: row._id.toString(),
+            submissionId: row.submissionId.toString(),
+            source: row.source,
+            severity: row.severity,
+          })),
+        };
+      };
+      const beforeStored = await readStored();
+      expect(beforeStored).toEqual({ job: 'RUNNING', feedback: [] });
+      const before = await readAiSurface(surface, id);
+      expect(before).toMatchObject({
+        submissionId: id,
+        job: 'RUNNING',
+        count: 0,
+      });
+
+      const jobRead = latch();
+      const resume = latch();
+      const jobService = app
+        .select(
+          surface === 'with-feedback' ? LearningTasksModule : ClassroomsModule,
+        )
+        .get<AiFeedbackJobService>(AiFeedbackJobService, { strict: true });
+      const statusMap = jobService.getStatusMapBySubmissionIds.bind(
+        jobService,
+      ) as AiFeedbackJobService['getStatusMapBySubmissionIds'];
+      const job = jobService.getReviewJob.bind(
+        jobService,
+      ) as AiFeedbackJobService['getReviewJob'];
+      const jobSpy =
+        surface === 'with-feedback'
+          ? jest
+              .spyOn(jobService, 'getReviewJob')
+              .mockImplementation(async (...args) => {
+                const row = await job(...args);
+                if (args[0].equals(submissionId)) {
+                  expect(row?.status).toBe('RUNNING');
+                  jobRead.release();
+                  await resume.promise;
+                }
+                return row;
+              })
+          : jest
+              .spyOn(jobService, 'getStatusMapBySubmissionIds')
+              .mockImplementation(async (...args) => {
+                const map = await statusMap(...args);
+                if (map.has(id)) {
+                  expect(map.get(id)).toBe('RUNNING');
+                  jobRead.release();
+                  await resume.promise;
+                }
+                return map;
+              });
+      const method = classroomFeedbackGates[surface];
+      const classroomService = app.get<ClassroomTasksService>(
+        ClassroomTasksService,
+      ) as unknown as Record<
+        FeedbackGateMethod,
+        (...args: unknown[]) => Promise<unknown>
+      >;
+      const executeFeedback = method
+        ? (classroomService[method].bind(classroomService) as (
+            ...args: unknown[]
+          ) => Promise<unknown>)
+        : undefined;
+      const feedbackSpy =
+        method && executeFeedback
+          ? jest
+              .spyOn(classroomService, method)
+              .mockImplementation(async (...args) => {
+                await resume.promise;
+                return executeFeedback(...args);
+              })
+          : undefined;
+      const pending = readAiSurface(surface, id);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let during: ReadObservation;
+      let insertedId: string;
+      try {
+        await Promise.race([
+          jobRead.promise,
+          pending.then(() => {
+            throw new Error('HTTP completed before the Job read barrier');
+          }),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error('Job read barrier timed out')),
+              5000,
+            );
+          }),
+        ]);
+        insertedId = await runClassroomTaskTransaction(
+          independentConnection,
+          async (transaction) => {
+            const result = await transaction
+              .model(aiFeedbackJobModel)
+              .updateOne(
+                claim,
+                {
+                  $set: { status: AiFeedbackJobStatus.Succeeded },
+                  $unset: { lockOwner: 1, lockedAt: 1, lastError: 1 },
+                },
+                { session: transaction.session, ...transaction.readOptions() },
+              )
+              .exec();
+            expect(result.modifiedCount).toBe(1);
+            const [item] = await transaction.model(feedbackModel).insertMany(
+              [
+                {
+                  submissionId,
+                  source: FeedbackSource.AI,
+                  type: FeedbackType.Bug,
+                  severity: FeedbackSeverity.Error,
+                  message: 'First AI error committed with Job completion',
+                  tags: ['snapshot'],
+                },
+              ],
+              { session: transaction.session, ordered: true },
+            );
+            return item._id.toString();
+          },
+        );
+        resume.release();
+        during = await pending;
+      } finally {
+        clearTimeout(timer);
+        resume.release();
+        await Promise.allSettled([pending]);
+        jobSpy.mockRestore();
+        feedbackSpy?.mockRestore();
+      }
+      const next = await readAiSurface(surface, id);
+      const afterStored = await readStored();
+      console.info('50 AI Job and feedback HTTP interleave', {
+        surface,
+        jobId: jobId.toString(),
+        before,
+        during,
+        next,
+        beforeStored,
+        afterStored,
+      });
+      const firstItem = {
+        id: insertedId,
+        submissionId: id,
+        source: 'AI',
+        severity: 'ERROR',
+      };
+      expect(afterStored).toEqual({ job: 'SUCCEEDED', feedback: [firstItem] });
+      expect(next).toMatchObject({
+        submissionId: id,
+        job: 'SUCCEEDED',
+        count: 1,
+      });
+      expect(during).toEqual(before);
+      if (surface === 'trajectory') {
+        expect(next.fields).toEqual({
+          attemptJob: 'SUCCEEDED',
+          feedbackCount: 1,
+          aiSummary: 1,
+          trendErrors: 1,
+        });
+      }
+      if (surface === 'trajectory without attempts') {
+        expect(next.fields).toEqual({ attempts: [], trendErrors: 1 });
+      }
+      if (surface === 'my-task-detail') {
+        expect(next.fields).toEqual({
+          attemptJob: 'SUCCEEDED',
+          summary: 1,
+          preview: 1,
+          completion: 'UNQUALIFIED',
+        });
+      }
+      if (surface === 'dashboard') {
+        expect(next.fields).toEqual({ completion: 'UNQUALIFIED' });
+      }
+      if (surface === 'with-feedback') {
+        expect(next.fields).toEqual({
+          revision: contentRevision,
+          editing: {
+            canEdit: false,
+            reason: 'REVIEW_STARTED',
+            message: '本次提交已进入评阅，不能修改作品。',
+          },
+          aiReview: {
+            provider: null,
+            canRequest: false,
+            requestBlockReason: '该提交已有 AI 评阅任务，不能重复创建。',
+            failure: null,
+            retryScheduled: false,
+            nextRetryAt: null,
+            inputCoverage: 'NOT_SENT',
+            usage: {
+              reservedRequests: 0,
+              reportedRequests: 0,
+              unreportedRequests: 0,
+              promptTokens: 0,
+              inputTextTokens: 0,
+              cachedInputTokens: 0,
+              uncachedInputTokens: 0,
+              completionTokens: 0,
+              outputTextTokens: 0,
+              reasoningTokens: 0,
+              answerTokens: 0,
+              totalTokens: 0,
+            },
+          },
+          feedback: [firstItem],
+        });
+        const teacher = await ownerTeacherAgent
+          .get(`${detailPath}/with-feedback`)
+          .expect(200);
+        const legacyDetail = await ownerTeacherAgent
+          .get(detailPath)
+          .expect(200);
+        const legacyFeedback = await ownerTeacherAgent
+          .get(`${detailPath}/feedback`)
+          .expect(200);
+        expect(teacher.body).toEqual({
+          detail: legacyDetail.body as unknown,
+          feedback: legacyFeedback.body as unknown,
+        });
+        for (const agent of [otherTeacherAgent, studentBAgent]) {
+          for (const path of [
+            detailPath,
+            `${detailPath}/feedback`,
+            `${detailPath}/with-feedback`,
+          ]) {
+            await agent.get(path).expect(403);
+          }
+        }
+      }
+    },
+  );
 });

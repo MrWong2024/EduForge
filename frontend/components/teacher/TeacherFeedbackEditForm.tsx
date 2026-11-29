@@ -1,6 +1,5 @@
 "use client";
 
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
@@ -89,7 +88,6 @@ export function TeacherFeedbackEditForm({
   onAccessDenied,
 }: TeacherFeedbackEditFormProps) {
   const fetchJson = usePageFetch();
-  const router = useRouter();
   const { feedbackId, original, draft, validationError, errorState, conflict } =
     session;
   const { type, severity, message, suggestion, tags } = draft;
@@ -204,7 +202,6 @@ export function TeacherFeedbackEditForm({
         return;
       }
       onSaved(savedFeedback);
-      router.refresh();
     } catch (error) {
       if (
         error instanceof BrowserFetchJsonError &&

@@ -7,18 +7,17 @@ import {
   useLayoutEffect,
   useRef,
   useState,
-  useTransition,
 } from "react";
-import { useRouter } from "next/navigation";
 import { ConfirmDialog } from "@/components/blocks/ConfirmDialog";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
+import { toRequestAiFeedbackResponse } from "@/lib/api/types-student";
 import {
-  toRequestAiFeedbackResponse,
-  toSubmissionDetailResponse,
-  type SubmissionDetailResponse,
-} from "@/lib/api/types-student";
+  readSubmissionForViewer,
+  type SubmissionViewer,
+  type SubmissionWithFeedback,
+} from "@/lib/learning-tasks/read-submission-with-feedback";
 import { SubmissionAiOperations } from "@/lib/learning-tasks/submission-ai-operations";
 import { RequestAiFeedbackButton } from "@/components/student/RequestAiFeedbackButton";
 import { SubmissionAutoRefresh } from "@/components/student/SubmissionAutoRefresh";
@@ -39,7 +38,8 @@ import {
 } from "@/lib/learning-tasks/text-submission";
 
 export type SubmissionAiReviewHandle = {
-  beginPageRecovery(): void;
+  beginPageRecovery(isCurrent?: () => boolean): void;
+  capturePageRead(): () => boolean;
 };
 
 const incompleteDetailMessage =
@@ -54,10 +54,11 @@ type Props = {
   contentRevision?: number | null;
   hasUnsavedChanges?: boolean;
   suspended?: boolean;
-  pageRecoveryDetail?: SubmissionDetailResponse;
-  beginExplicitDetailRead?: () =>
-    | ((detail: SubmissionDetailResponse) => void)
-    | undefined;
+  viewer: SubmissionViewer;
+  pageResult: SubmissionWithFeedback | null;
+  beginDetailRead?: () => (() => boolean) | null;
+  onReadAccepted: (result: SubmissionWithFeedback) => void;
+  onReadUnavailable: (status?: number) => void;
 };
 export function SubmissionAiReview(props: Props) {
   return <SubmissionAiReviewPanel key={props.submissionId} {...props} />;
@@ -71,10 +72,12 @@ function SubmissionAiReviewPanel({
   contentRevision,
   hasUnsavedChanges = false,
   suspended = false,
-  pageRecoveryDetail,
-  beginExplicitDetailRead,
+  viewer: { id: viewerId, role },
+  pageResult,
+  beginDetailRead,
+  onReadAccepted,
+  onReadUnavailable,
 }: Props) {
-  const router = useRouter();
   const fetchJson = usePageFetch();
   const [operations] = useState(
     () =>
@@ -90,41 +93,56 @@ function SubmissionAiReviewPanel({
     status?: number;
     message: string;
   } | null>(null);
-  const [isPageRefreshing, startTransition] = useTransition();
   const [draftConfirmationRevision, setDraftConfirmationRevision] = useState<
     number | null
   >(null);
   const activeAbort = useRef<AbortController | null>(null);
   const suspendedRef = useRef(suspended);
-  const pageRecoveryCheckpoint = useRef<number | null>(null);
+  const pageRecoveryCheckpoint = useRef<{
+    sequence: number;
+    isCurrent?: () => boolean;
+  } | null>(null);
   useImperativeHandle(
     ref,
     () => ({
-      beginPageRecovery() {
-        if (suspendedRef.current) {
-          pageRecoveryCheckpoint.current = operations.capturePageRecovery();
+      beginPageRecovery(isCurrent) {
+        if (operations.view.busy === "read") {
+          operations.cancelPending();
+          activeAbort.current?.abort();
+          setView(operations.view);
         }
+        const sequence = operations.capturePageRecovery();
+        if (sequence !== null && !pageRecoveryCheckpoint.current) {
+          pageRecoveryCheckpoint.current = { sequence, isCurrent };
+        }
+      },
+      capturePageRead() {
+        const sequence = operations.capturePageRecovery();
+        return () => operations.isPageReadCurrent(sequence);
       },
     }),
     [operations],
   );
+  const lastPageResult = useRef(pageResult);
   useLayoutEffect(() => {
-    const wasSuspended = suspendedRef.current;
-    suspendedRef.current = suspended;
-    if (!wasSuspended || suspended || !pageRecoveryDetail) return;
-
+    if (lastPageResult.current === pageResult) return;
+    lastPageResult.current = pageResult;
+    if (!pageResult) return;
     const checkpoint = pageRecoveryCheckpoint.current;
     pageRecoveryCheckpoint.current = null;
-    // The error-page Retry captures local order when it dispatches its read.
-    // Entering the error state alone does not start a recovery.
+    if (!checkpoint || checkpoint.isCurrent?.() === false) return;
     const accepted = operations.acceptPageRecovery(
-      checkpoint,
-      pageRecoveryDetail,
+      checkpoint.sequence,
+      pageResult.detail,
     );
     if (accepted === null) return;
     setView(operations.view);
     setError(accepted ? null : { message: incompleteDetailMessage });
-  }, [operations, pageRecoveryDetail, suspended]);
+    if (accepted) onReadAccepted(pageResult);
+  }, [operations, pageResult, onReadAccepted]);
+  useLayoutEffect(() => {
+    suspendedRef.current = suspended;
+  }, [suspended]);
   useEffect(
     () => () => {
       operations.cancelPending();
@@ -135,65 +153,65 @@ function SubmissionAiReviewPanel({
 
   const readDetail = useCallback(
     async (explicit: boolean) => {
-      if (suspendedRef.current || isPageRefreshing) return;
+      if (suspendedRef.current) return;
       const operation = operations.beginRead(explicit);
       if (!operation) return;
-      const receiveDetail = explicit ? beginExplicitDetailRead?.() : undefined;
+      const isCurrent = beginDetailRead ? beginDetailRead() : () => true;
+      if (!isCurrent) {
+        operations.cancelPending();
+        return;
+      }
       const abort = new AbortController();
       activeAbort.current = abort;
+      const mayApply = () => {
+        if (abort.signal.aborted) return false;
+        if (isCurrent() && !suspendedRef.current) return true;
+        operations.cancelPending();
+        setView(operations.view);
+        return false;
+      };
       setView(operations.view);
       setError(null);
       try {
-        const payload = await fetchJson<unknown>(
-          "learning-tasks/submissions/" + encodeURIComponent(submissionId),
-          {
-            cache: "no-store",
-            signal: AbortSignal.any([
-              abort.signal,
-              AbortSignal.timeout(30_000),
-            ]),
-          },
+        const result = await readSubmissionForViewer(
+          submissionId,
+          { id: viewerId, role },
+          fetchJson,
+          AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
         );
-        const detail = toSubmissionDetailResponse(payload);
-        const accepted = operations.finishRead(operation, detail);
+        if (!mayApply()) return;
+        const accepted = operations.finishRead(operation, result.detail);
         if (accepted === null) return;
         setView(operations.view);
         if (!accepted) {
           setError({ message: incompleteDetailMessage });
           return;
         }
-        // A normal RSC refresh cannot replace this accepted status/eligibility.
-        if (!suspendedRef.current && (explicit || autoRefresh)) {
-          receiveDetail?.(detail);
-          startTransition(() => router.refresh());
-        }
+        onReadAccepted(result);
       } catch (error) {
+        if (!mayApply()) return;
         if (operations.finishRead(operation) === null) return;
         setView(operations.view);
-        setError({
-          status:
-            error instanceof BrowserFetchJsonError ? error.status : undefined,
-          message: "权威详情读取未完成，申请入口保持关闭。请再次显式刷新核对。",
-        });
+        onReadUnavailable(error instanceof BrowserFetchJsonError ? error.status : undefined);
       } finally {
         if (activeAbort.current === abort) activeAbort.current = null;
       }
     },
     [
-      autoRefresh,
-      beginExplicitDetailRead,
+      beginDetailRead,
       fetchJson,
-      isPageRefreshing,
+      onReadAccepted,
+      onReadUnavailable,
       operations,
-      router,
+      role,
       submissionId,
+      viewerId,
     ],
   );
   const autoRead = useCallback(() => readDetail(false), [readDetail]);
   const submitRequest = async (expectedRevision: number) => {
     if (
       suspendedRef.current ||
-      isPageRefreshing ||
       expectedRevision !== contentRevision ||
       !operations.planRequest(expectedRevision, false)
     ) {
@@ -257,7 +275,6 @@ function SubmissionAiReviewPanel({
 
   const canRequestDisplayedRevision =
     !suspended &&
-    !isPageRefreshing &&
     view.canRequest &&
     view.displayedRevision === contentRevision;
   const confirmationRevision =
@@ -271,7 +288,7 @@ function SubmissionAiReviewPanel({
   }
 
   const handleRequest = async () => {
-    if (suspendedRef.current || isPageRefreshing) return;
+    if (suspendedRef.current) return;
     const plan = operations.planRequest(contentRevision, hasUnsavedChanges);
     if (!plan) return;
     if (plan.needsDraftConfirmation) {
@@ -283,14 +300,16 @@ function SubmissionAiReviewPanel({
 
   if (suspended) return null;
 
-  const currentStatus = view.status,
+  // A POST confirms the operation and closes eligibility. The displayed
+  // status still belongs to the last accepted detail and feedback pair.
+  const currentStatus = view.review ? view.status : status,
     review = view.review;
   const refreshEnabled =
-    view.busy === null && !view.needsConfirmation && !isPageRefreshing;
+    view.busy === null && !view.needsConfirmation;
   const polling =
     autoRefresh &&
     refreshEnabled &&
-    getAutoRefreshPhase(currentStatus, review) !== null;
+    getAutoRefreshPhase(view.status, review) !== null;
   const requestHint = view.confirmedJob
     ? "申请已确认已有处理任务，不会重新排队。点击刷新查看最新结果。"
     : view.needsConfirmation
@@ -311,11 +330,11 @@ function SubmissionAiReviewPanel({
         <h2 className="text-base font-semibold text-zinc-900">AI 辅助反馈</h2>
         <button
           type="button"
-          disabled={view.busy !== null || isPageRefreshing}
+          disabled={view.busy !== null}
           onClick={() => void readDetail(true)}
           className="text-sm text-blue-700 underline disabled:cursor-not-allowed disabled:text-zinc-500"
         >
-          {view.busy === "read" || isPageRefreshing ? "刷新中…" : "刷新详情"}
+          {view.busy === "read" ? "刷新中…" : "刷新详情"}
         </button>
       </div>
       <p>处理状态：{getAiStatusLabel(currentStatus)}</p>
@@ -335,7 +354,6 @@ function SubmissionAiReviewPanel({
             type="button"
             disabled={
               view.busy !== null ||
-              isPageRefreshing ||
               view.contentRevision !== contentRevision
             }
             onClick={() => {
@@ -407,7 +425,7 @@ function SubmissionAiReviewPanel({
       </p>
       {autoRefresh ? (
         <SubmissionAutoRefresh
-          status={currentStatus}
+          status={view.status}
           review={review}
           enabled={refreshEnabled}
           onRefresh={autoRead}

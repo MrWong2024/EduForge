@@ -33,6 +33,7 @@ type TeacherFeedbackHistoryProps = {
   items: TeacherFeedbackItem[] | null;
   submissionId: string;
   onAccessDenied: (status: 401 | 403) => void;
+  onRefresh: () => void;
 };
 
 const hasUpdatedAtChanged = (item: TeacherFeedbackItem): boolean => {
@@ -77,6 +78,7 @@ export function TeacherFeedbackHistory({
   items,
   submissionId,
   onAccessDenied,
+  onRefresh,
 }: TeacherFeedbackHistoryProps) {
   const fetchJson = usePageFetch();
   const operationInFlight = useRef(false);
@@ -256,6 +258,7 @@ export function TeacherFeedbackHistory({
         }),
       };
     });
+    onRefresh();
   };
 
   const groupedSections = [

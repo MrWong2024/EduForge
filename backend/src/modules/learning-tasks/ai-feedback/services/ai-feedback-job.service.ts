@@ -74,14 +74,22 @@ export class AiFeedbackJobService {
     }
   }
 
-  async getReviewJob(submissionId: Types.ObjectId) {
-    return this.aiFeedbackJobModel
+  async getReviewJob(
+    submissionId: Types.ObjectId,
+    snapshot?: ClassroomReadSnapshot,
+  ) {
+    const query = (
+      snapshot?.model(this.aiFeedbackJobModel) ?? this.aiFeedbackJobModel
+    )
       .findOne({ submissionId })
       .select(
         'status budgetVersion provider failureCode requests attempts maxAttempts notBefore',
       )
-      .lean<AiReviewJob>()
-      .exec();
+      .lean<AiReviewJob>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    return query.exec();
   }
 
   async listJobs(params: { status?: AiFeedbackJobStatus; limit?: number }) {

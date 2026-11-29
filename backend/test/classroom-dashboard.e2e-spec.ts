@@ -3,10 +3,11 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { getModelToken } from '@nestjs/mongoose';
 import { Aggregate, Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
@@ -28,7 +29,6 @@ import {
 import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 
 type CreatedCourseResponse = {
   id: string;
@@ -220,13 +220,8 @@ describe('Classroom Dashboards (e2e)', () => {
     );
     app.use(cookieParser());
     userModel = app.get(getModelToken(User.name));
-    await assertAuthTestConnection(userModel.db);
-    await assertAuthTestConnection(
-      app.get<Connection>(
-        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-      ),
-    );
     readbackConnection = await openAuthTestConnection();
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
     await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
@@ -241,9 +236,6 @@ describe('Classroom Dashboards (e2e)', () => {
     feedbackModel = app.get(getModelToken(Feedback.name));
     aiFeedbackJobModel = app.get(getModelToken(AiFeedbackJob.name));
     databaseVerified = true;
-    console.info(
-      'Dashboard database gate: standard_test / default+transaction+independent eduforge_test / loopback rs0 PRIMARY verified',
-    );
 
     const [teacherHash, studentHash] = await Promise.all([
       bcrypt.hash(teacherPassword, 10),
@@ -1106,7 +1098,10 @@ describe('Classroom Dashboards (e2e)', () => {
       expect(statusSpy).toHaveBeenCalledTimes(1);
       expect(statusSpy).toHaveBeenCalledWith(
         expect.arrayContaining([latestSubmissionId, pendingSubmissionId]),
+        'primary',
+        expect.anything(),
       );
+      expect(statusSpy.mock.calls[0]?.[2]?.referenceTime).toBeInstanceOf(Date);
       const queriedIds = statusSpy.mock.calls[0]?.[0];
       expect(queriedIds).toHaveLength(2);
       const firstRow = aggregateRows[0] as {

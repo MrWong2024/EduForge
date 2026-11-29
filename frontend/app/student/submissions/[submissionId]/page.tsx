@@ -1,7 +1,6 @@
 import Link from "next/link";
 import { unstable_rethrow } from "next/navigation";
 import type { ReactNode } from "react";
-import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import {
@@ -22,19 +21,7 @@ import type {
 import { readSubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
-import {
-  getFeedbackSeverityLabel,
-  getFeedbackSourceLabel,
-  getFeedbackTypeLabel,
-} from "@/lib/ui/feedback-options";
-import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
-import { toDisplaySubmissionLanguage } from "@/lib/learning-tasks/submission-language";
-import {
-  getSingleSearchParam,
-  toDisplayDate,
-  toDisplayLateDuration,
-  toDisplayText,
-} from "@/lib/ui/format";
+import { getSingleSearchParam, toDisplayDate, toDisplayText } from "@/lib/ui/format";
 
 type SubmissionDetailPageProps = {
   params: Promise<{ submissionId: string }>;
@@ -76,6 +63,7 @@ export default async function StudentSubmissionDetailPage({
   searchParams,
 }: SubmissionDetailPageProps) {
   const { submissionId } = await params;
+  const confirmedSubmissionId = submissionId.toLowerCase();
   const query = await searchParams;
   const classroomId = getSingleSearchParam(query.classroomId);
   const classroomTaskId = getSingleSearchParam(query.classroomTaskId);
@@ -86,15 +74,13 @@ export default async function StudentSubmissionDetailPage({
   const renderSubmissionDetail = (
     overview: ReactNode,
     context: EditSubmissionContext | null,
-    feedback: ReactNode = null,
     loadError: ReactNode = null,
   ) => (
     <EditSubmissionForm
-      key={submissionId}
-      submissionId={submissionId}
+      key={confirmedSubmissionId}
+      submissionId={confirmedSubmissionId}
       context={context}
       overview={overview}
-      feedback={feedback}
       loadError={loadError}
     />
   );
@@ -147,13 +133,8 @@ export default async function StudentSubmissionDetailPage({
     );
     if (viewModel.status < 500) return error;
 
-    return renderSubmissionDetail(null, null, null, error);
+    return renderSubmissionDetail(null, null, error);
   }
-
-  const lateDurationText =
-    viewModel.detail.isLate === true
-      ? toDisplayLateDuration(viewModel.detail.lateBySeconds)
-      : undefined;
 
   const overview = (
     <>
@@ -192,131 +173,11 @@ export default async function StudentSubmissionDetailPage({
           申请资格与重试安排以当前详情为准；排队、处理或已安排重试时才自动刷新。
         </p>
       </section>
-
-      <section className="break-words rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
-        <div className="grid gap-2 md:grid-cols-2">
-          <p>任务标题：{toDisplayText(viewModel.detail.taskTitle)}</p>
-          <p>语言：{toDisplaySubmissionLanguage(viewModel.detail.language)}</p>
-          <p>首次提交时间：{toDisplayDate(viewModel.detail.submittedAt)}</p>
-          <p>
-            最近修改时间：
-            {viewModel.detail.lastEditedAt
-              ? toDisplayDate(viewModel.detail.lastEditedAt)
-              : viewModel.detail.lastEditedAt === null
-                ? "尚未修改"
-                : "未知"}
-          </p>
-          <p>尝试次数：{toDisplayText(viewModel.detail.attemptNo)}</p>
-          <p>
-            首次提交是否迟交：{toDisplayText(viewModel.detail.isLate)}
-            {lateDurationText ? `（${lateDurationText}）` : ""}
-          </p>
-          {viewModel.detail.lastEditedAt ? (
-            <p>
-              本次修改是否迟交：
-              {viewModel.detail.lastEditIsLate === true
-                ? "是"
-                : viewModel.detail.lastEditIsLate === false
-                  ? "否"
-                  : "未知"}
-            </p>
-          ) : null}
-          <p>
-            {viewModel.detail.reviewStartedAt ||
-            viewModel.detail.editing.reason === "REVIEW_STARTED"
-              ? "已进入评阅，不能修改作品。"
-              : (viewModel.detail.editing.message ??
-                (viewModel.detail.editing.canEdit
-                  ? "尚未进入评阅；修改资格以保存时校验为准。"
-                  : "当前修改资格暂不可用，请刷新核对。"))}
-          </p>
-        </div>
-      </section>
     </>
   );
-  const feedback = (
-    <>
-      {viewModel.feedback.items.length === 0 ? (
-        <EmptyState
-          title="暂无反馈"
-          description="当前尚无可展示的反馈。处理完成也不表示作品已通过；请按任务要求和教师反馈继续核对。"
-        />
-      ) : (
-        <ul className="min-w-0 space-y-4">
-          {viewModel.feedback.items.map((item, index) => (
-            <li
-              key={item.id ?? `feedback-${index}`}
-              className="min-w-0 rounded-lg border border-zinc-200 bg-white p-4 sm:p-5"
-            >
-              <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-2 text-sm [overflow-wrap:anywhere]">
-                <dl className="flex min-w-0 max-w-full flex-wrap gap-x-4 gap-y-2">
-                  <div className="flex min-w-0 max-w-full flex-wrap gap-x-1">
-                    <dt className="text-zinc-500">来源：</dt>
-                    <dd className="min-w-0 text-zinc-700">
-                      {getFeedbackSourceLabel(item.source)}
-                    </dd>
-                  </div>
-                  <div className="flex min-w-0 max-w-full flex-wrap gap-x-1">
-                    <dt className="text-zinc-500">类型：</dt>
-                    <dd className="min-w-0 text-zinc-700">
-                      {getFeedbackTypeLabel(item.type)}
-                    </dd>
-                  </div>
-                  <div className="flex min-w-0 max-w-full flex-wrap gap-x-1">
-                    <dt className="text-zinc-500">严重程度：</dt>
-                    <dd className="min-w-0 font-medium text-zinc-700">
-                      {getFeedbackSeverityLabel(item.severity)}
-                    </dd>
-                  </div>
-                </dl>
-                <p className="min-w-0 max-w-full text-zinc-500">
-                  时间：{toDisplayDate(item.createdAt)}
-                </p>
-              </div>
-
-              <dl className="mt-4 min-w-0 [overflow-wrap:anywhere]">
-                <div>
-                  <dt className="inline-flex whitespace-nowrap rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
-                    反馈内容
-                  </dt>
-                  <dd className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-900">
-                    {toDisplayText(item.message)}
-                  </dd>
-                </div>
-                <div className="mt-5 border-t border-zinc-100 pt-4">
-                  <dt className="inline-flex whitespace-nowrap rounded-full border border-blue-200 bg-blue-50 px-2 py-0.5 text-xs font-medium text-blue-700">
-                    修改建议
-                  </dt>
-                  <dd className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-700">
-                    {toDisplayText(item.suggestion, "暂无")}
-                  </dd>
-                </div>
-                <div className="mt-4 flex min-w-0 items-start gap-2 text-sm">
-                  <dt className="shrink-0 text-zinc-500">标签：</dt>
-                  <dd className="flex min-w-0 flex-1 flex-wrap gap-2 text-zinc-600">
-                    {item.tags.length > 0
-                      ? item.tags.map((tag, tagIndex) => (
-                          <span
-                            key={tagIndex}
-                            className="min-w-0 max-w-full rounded-md bg-zinc-50 px-2 py-1"
-                          >
-                            {getFeedbackTagLabel(tag)}
-                          </span>
-                        ))
-                      : "—"}
-                  </dd>
-                </div>
-              </dl>
-            </li>
-          ))}
-        </ul>
-      )}
-    </>
-  );
-
-  return renderSubmissionDetail(
-    overview,
-    { viewerId: viewModel.viewerId, detail: viewModel.detail },
-    feedback,
-  );
+  return renderSubmissionDetail(overview, {
+    viewerId: viewModel.viewerId,
+    detail: viewModel.detail,
+    feedback: viewModel.feedback,
+  });
 }

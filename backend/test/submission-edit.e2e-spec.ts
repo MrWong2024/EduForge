@@ -1,8 +1,8 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
@@ -13,7 +13,6 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
@@ -216,10 +215,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .useValue(connection)
       .compile();
     app = module.createNestApplication();
-    const transactionConnection = app.get<Connection>(
-      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-    );
-    await assertAuthTestConnection(transactionConnection);
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
     configureApp(app);
     await app.init();
     users = app.get(getModelToken(User.name));

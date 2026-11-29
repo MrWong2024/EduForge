@@ -137,7 +137,10 @@ const createHarness = (
   );
   jest.spyOn(enrollmentModel, 'exists').mockResolvedValue({ _id: objectId() });
   const configService = { get: jest.fn(() => options.submissionCooldownMs) };
-  const taskModel = { findById: jest.fn(() => makeQuery(task)) };
+  const taskModel = {
+    modelName: Task.name,
+    findById: jest.fn(() => makeQuery(task)),
+  };
   const submissionModel = {
     modelName: Submission.name,
     findById: jest.fn(() => makeQuery(submission)),
@@ -153,8 +156,10 @@ const createHarness = (
     ),
   };
   const feedbackModel = {
+    modelName: Feedback.name,
     create: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
     exists: jest.fn().mockResolvedValue(null),
+    find: jest.fn(() => makeQuery<unknown[]>([])),
     findById: jest.fn<ReturnType<typeof makeQuery>, [string]>(),
     findOne: jest.fn<ReturnType<typeof makeQuery>, [Record<string, unknown>]>(),
     findOneAndUpdate: jest.fn<
@@ -176,17 +181,27 @@ const createHarness = (
     modelName: Classroom.name,
     findById: jest.fn(() => makeQuery(classroom)),
   };
+  const userModel = {
+    modelName: User.name,
+    findById: jest.fn(() => makeQuery(null)),
+  };
+  const snapshotEnrollmentModel = {
+    exists: jest.fn(() => makeQuery({ _id: objectId() })),
+  };
   const transactionModels: Record<string, unknown> = {
     [ClassroomTask.name]: classroomTaskModel,
     [Classroom.name]: classroomModel,
     [Submission.name]: submissionModel,
+    [Task.name]: taskModel,
+    [User.name]: userModel,
+    [Feedback.name]: feedbackModel,
+    [Enrollment.name]: snapshotEnrollmentModel,
   };
   const transactionConnection = {
     startSession: jest.fn(() => Promise.resolve(makeSubmissionTestSession())),
     models: transactionModels,
     model: jest.fn((name: string) => transactionModels[name]),
   };
-  const userModel = { findById: jest.fn(() => makeQuery(null)) };
   const aiFeedbackJobService = {
     getReviewJob: jest.fn().mockResolvedValue(null),
     ensureJobForSubmission: jest.fn().mockResolvedValue({
@@ -215,6 +230,7 @@ const createHarness = (
     submissionModel,
     aiFeedbackJobService,
     enrollmentModel,
+    snapshotEnrollmentModel,
     classroomTaskModel,
     classroomModel,
     transactionConnection,
@@ -1563,6 +1579,115 @@ describe('AI review detail eligibility (no database)', () => {
       }),
     ).rejects.toThrow('Not allowed to view submission detail');
     expect(h.aiFeedbackJobService.getReviewJob).not.toHaveBeenCalled();
+  });
+});
+
+describe('Submission with feedback (no database)', () => {
+  it.each([
+    {
+      job: null,
+      source: null,
+      status: AiFeedbackStatus.NotRequested,
+      canRequest: true,
+      canEdit: true,
+    },
+    {
+      job: AiFeedbackJobStatus.Succeeded,
+      source: null,
+      status: AiFeedbackStatus.Succeeded,
+      canRequest: false,
+      canEdit: false,
+    },
+    {
+      job: AiFeedbackJobStatus.Running,
+      source: FeedbackSource.AI,
+      status: AiFeedbackStatus.Running,
+      canRequest: false,
+      canEdit: false,
+    },
+    {
+      job: null,
+      source: FeedbackSource.Teacher,
+      status: AiFeedbackStatus.NotRequested,
+      canRequest: true,
+      canEdit: false,
+    },
+  ])('preserves $status with feedback source $source', async (expected) => {
+    const h = createHarness();
+    const session = makeSubmissionTestSession();
+    h.transactionConnection.startSession.mockResolvedValueOnce(session);
+    const feedbackId = objectId();
+    const feedback = expected.source
+      ? [
+          {
+            _id: feedbackId,
+            submissionId: h.ids.submissionId,
+            source: expected.source,
+            type: FeedbackType.Style,
+            severity: FeedbackSeverity.Error,
+            message: 'Recorded feedback',
+          },
+        ]
+      : [];
+    const feedbackQuery = makeQuery<unknown[]>(feedback);
+    h.feedbackModel.find.mockReturnValue(feedbackQuery);
+    h.aiFeedbackJobService.getReviewJob.mockResolvedValue(
+      expected.job ? { status: expected.job, budgetVersion: 1 } : null,
+    );
+
+    const result = await h.service.getSubmissionWithFeedback(
+      h.ids.submissionId.toString(),
+      { id: h.ids.studentId.toString(), roles: ['student'] },
+    );
+
+    expect(result.detail).toMatchObject({
+      id: h.ids.submissionId.toString(),
+      contentRevision: 0,
+      aiFeedbackStatus: expected.status,
+      aiReview: { canRequest: expected.canRequest },
+      editing: { canEdit: expected.canEdit },
+    });
+    expect(result.feedback).toHaveLength(feedback.length);
+    if (expected.source) {
+      expect(result.feedback[0]).toMatchObject({
+        id: feedbackId.toString(),
+        submissionId: h.ids.submissionId.toString(),
+        source: expected.source,
+      });
+    }
+    expect(h.aiFeedbackJobService.getReviewJob).toHaveBeenCalledWith(
+      h.ids.submissionId,
+      expect.objectContaining({ session }),
+    );
+    expect(feedbackQuery.session).toHaveBeenCalledWith(session);
+    expect(feedbackQuery.sort).toHaveBeenCalledWith({ createdAt: 1 });
+    expect(h.snapshotEnrollmentModel.exists).toHaveBeenCalledTimes(1);
+    expect(h.classroomModel.findById).toHaveBeenCalledTimes(1);
+    expect(jest.spyOn(h.enrollmentModel, 'exists')).not.toHaveBeenCalled();
+    expect(h.feedbackModel.exists).not.toHaveBeenCalled();
+    expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+    expect(session.endSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates feedback query failure and does not commit an empty result', async () => {
+    const h = createHarness();
+    const session = makeSubmissionTestSession();
+    h.transactionConnection.startSession.mockResolvedValueOnce(session);
+    const error = new Error('synthetic feedback read failure');
+    const query = makeQuery<unknown[]>([]);
+    query.exec.mockRejectedValue(error);
+    h.feedbackModel.find.mockReturnValue(query);
+
+    await expect(
+      h.service.getSubmissionWithFeedback(h.ids.submissionId.toString(), {
+        id: h.ids.teacherId.toString(),
+        roles: ['teacher'],
+      }),
+    ).rejects.toBe(error);
+
+    expect(session.commitTransaction).not.toHaveBeenCalled();
+    expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(session.endSession).toHaveBeenCalledTimes(1);
   });
 });
 

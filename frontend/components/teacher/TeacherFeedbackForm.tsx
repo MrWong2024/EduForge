@@ -1,7 +1,6 @@
 "use client";
 
 import { useRef, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
@@ -12,7 +11,7 @@ import {
 import type { CreateTeacherFeedbackRequest } from "@/lib/api/types-teacher";
 import type { SubmissionDetailResponse } from "@/lib/api/types-student";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
-import { readSubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
+import { readSubmissionForViewer } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
   getSubmissionRevisionError,
   isDraftRevisionCurrent,
@@ -37,6 +36,10 @@ type TeacherFeedbackFormProps = {
   submissionId: string;
   contentRevision?: number | null;
   suspended: boolean;
+  viewerId: string;
+  captureRead: () => () => boolean;
+  onRefresh: () => void;
+  onAccessDenied: (status: 401 | 403) => void;
 };
 
 type FeedbackErrorState = {
@@ -52,9 +55,12 @@ export function TeacherFeedbackForm({
   submissionId,
   contentRevision,
   suspended,
+  viewerId,
+  captureRead,
+  onRefresh,
+  onAccessDenied,
 }: TeacherFeedbackFormProps) {
   const fetchJson = usePageFetch();
-  const router = useRouter();
   // New props never rebind an existing feedback draft to unseen work.
   const [baseRevision, setBaseRevision] = useState(contentRevision);
   const [needsReview, setNeedsReview] = useState(false);
@@ -138,7 +144,7 @@ export function TeacherFeedbackForm({
       setSuggestion("");
       setSeverity("INFO");
       setSelectedTags([]);
-      router.refresh();
+      onRefresh();
     } catch (error) {
       if (error instanceof BrowserFetchJsonError) {
         const detail = extractRawDetail(error.data);
@@ -180,6 +186,7 @@ export function TeacherFeedbackForm({
 
   const checkCurrent = async () => {
     if (suspended || inFlight.current) return;
+    const isCurrent = captureRead();
     inFlight.current = true;
     setChecking(true);
     setNeedsReview(true);
@@ -187,12 +194,17 @@ export function TeacherFeedbackForm({
     setFeedbackCheck(null);
     try {
       const { detail: latest, feedback: history } =
-        await readSubmissionWithFeedback(submissionId, (path, options) =>
-          fetchJson<unknown>(path, {
-            ...options,
-            signal: options.signal ?? AbortSignal.timeout(30_000),
-          }),
+        await readSubmissionForViewer(
+          submissionId,
+          { id: viewerId, role: "TEACHER" },
+          fetchJson,
         );
+      if (!isCurrent()) {
+        setErrorState({
+          summary: "作品或反馈已刷新。评语草稿已保留，请重新核对当前结果。",
+        });
+        return;
+      }
       if (!isValidContentRevision(latest.contentRevision)) {
         throw new Error("Incomplete detail");
       }
@@ -208,8 +220,16 @@ export function TeacherFeedbackForm({
                 )
                 .join("\n"),
       );
-      startTransition(() => router.refresh());
-    } catch {
+      startTransition(onRefresh);
+    } catch (error) {
+      if (
+        isCurrent() &&
+        error instanceof BrowserFetchJsonError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        onAccessDenied(error.status);
+        return;
+      }
       setErrorState({
         summary:
           "权威作品或反馈历史读取未完成，评语草稿已保留，请再次显式核对。",

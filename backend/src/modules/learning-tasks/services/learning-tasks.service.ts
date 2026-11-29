@@ -55,6 +55,7 @@ import {
 } from '../dto/submission-response.dto';
 import { FeedbackResponseDto } from '../dto/feedback-response.dto';
 import { SubmissionDetailResponseDto } from '../dto/submission-detail-response.dto';
+import { SubmissionWithFeedbackResponseDto } from '../dto/submission-with-feedback-response.dto';
 import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../task-course-labels.constants';
 import {
   TASK_TEMPLATE_SCOPE_ALL,
@@ -70,6 +71,7 @@ import type {
 } from '../task-template-visibility.constants';
 import {
   buildAiReviewSummary,
+  AiReviewJob,
   AiReviewSummary,
 } from '../ai-feedback/lib/ai-review-summary';
 import { AiFeedbackJobService } from '../ai-feedback/services/ai-feedback-job.service';
@@ -104,8 +106,19 @@ type ClassroomTaskDeadlineConfig = Pick<
   WithId;
 type SubmissionDetailTaskLean = Pick<Task, 'title'> & WithId;
 type SubmissionDetailStudentLean = Pick<User, 'name'> & WithId;
-type SubmissionDetailClassroomLean = Pick<Classroom, 'teacherId'> & WithId;
+type SubmissionDetailClassroomLean = Pick<Classroom, 'teacherId' | 'status'> &
+  WithId;
 type ParticipationClassroomLean = Pick<Classroom, 'status'> & WithId;
+type SubmissionAuthContext = {
+  task: SubmissionDetailTaskLean;
+  classroomTask: ClassroomTaskDeadlineConfig;
+  classroom: SubmissionDetailClassroomLean;
+};
+type SubmissionSnapshotFacts = SubmissionAuthContext & {
+  hasActiveEnrollment: boolean;
+  hasFeedback: boolean;
+  referenceTime: Date;
+};
 type PublisherSummary = { id: string; name?: string };
 type PublisherUserLean = Pick<User, 'name'> & WithId;
 type SubmissionCooldownSource = Pick<Submission, 'submittedAt'> &
@@ -959,12 +972,21 @@ export class LearningTasksService {
       );
     }
 
-    const feedback = await this.feedbackModel
-      .find({ submissionId: new Types.ObjectId(submissionId) })
-      .sort({ createdAt: 1 })
-      .lean<FeedbackWithMeta[]>()
-      .exec();
+    return this.readSubmissionFeedback(submission._id);
+  }
 
+  private async readSubmissionFeedback(
+    submissionId: Types.ObjectId,
+    snapshot?: ClassroomReadSnapshot,
+  ): Promise<FeedbackResponseDto[]> {
+    const query = (snapshot?.model(this.feedbackModel) ?? this.feedbackModel)
+      .find({ submissionId })
+      .sort({ createdAt: 1 })
+      .lean<FeedbackWithMeta[]>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const feedback = await query.exec();
     return feedback.map((item) => this.toFeedbackResponse(item));
   }
 
@@ -975,15 +997,78 @@ export class LearningTasksService {
     return this.readSubmissionDetail(submissionId, user);
   }
 
-  private async readSubmissionDetail(
+  async getSubmissionWithFeedback(
     submissionId: string,
     user: { id: string; roles?: string[] },
-    savedSubmission?: SubmissionWithMeta,
-  ): Promise<SubmissionDetailResponseDto> {
-    const submission = await this.submissionModel
+  ): Promise<SubmissionWithFeedbackResponseDto> {
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      async (snapshot) => {
+        const { submission, context, student, isStudentOwner } =
+          await this.readAuthorizedSubmissionDetail(
+            submissionId,
+            user,
+            snapshot,
+          );
+        const job = await this.aiFeedbackJobService.getReviewJob(
+          submission._id,
+          snapshot,
+        );
+        const feedback = await this.readSubmissionFeedback(
+          submission._id,
+          snapshot,
+        );
+        const facts = {
+          ...context,
+          hasActiveEnrollment:
+            isStudentOwner &&
+            (await this.hasActiveSubmissionEnrollment(
+              context.classroomTask,
+              submission.studentId,
+              snapshot,
+            )),
+          hasFeedback: feedback.length > 0,
+          referenceTime: snapshot.referenceTime,
+        };
+        const reason = await this.aiRequestBlockReason(submission, user, facts);
+        const editing = await this.getSubmissionEditing(
+          submission,
+          user,
+          context.classroomTask,
+          Boolean(job),
+          facts,
+        );
+        return {
+          detail: this.buildSubmissionDetail(
+            submission,
+            context,
+            student,
+            job,
+            reason,
+            editing,
+          ),
+          feedback,
+        };
+      },
+    );
+  }
+
+  private async readAuthorizedSubmissionDetail(
+    submissionId: string,
+    user: { id: string; roles?: string[] },
+    snapshot?: ClassroomReadSnapshot,
+  ) {
+    const submissionQuery = (
+      snapshot?.model(this.submissionModel) ?? this.submissionModel
+    )
       .findById(submissionId)
-      .lean<SubmissionWithMeta>()
-      .exec();
+      .lean<SubmissionWithMeta>();
+    if (snapshot) {
+      submissionQuery
+        .session(snapshot.session)
+        .setOptions(snapshot.readOptions());
+    }
+    const submission = await submissionQuery.exec();
     if (!submission) {
       throw new NotFoundException('Submission not found');
     }
@@ -994,23 +1079,63 @@ export class LearningTasksService {
     if (!isStudentOwner && !hasAnyRole(user.roles ?? [], TEACHER_ROLES)) {
       throw new ForbiddenException('Not allowed to view submission detail');
     }
-    const { task, classroomTask, classroom } =
-      await this.loadSubmissionAuthContext(submission);
+    const context = await this.loadSubmissionAuthContext(submission, snapshot);
     if (!isStudentOwner) {
       this.ensureTeacherCanManageSubmission(
-        classroom,
+        context.classroom,
         user.id,
         'Not allowed to view submission detail',
       );
     }
-    const student = await this.userModel
+    const studentQuery = (snapshot?.model(this.userModel) ?? this.userModel)
       .findById(submission.studentId)
       .select('_id name')
-      .lean<SubmissionDetailStudentLean>()
-      .exec();
+      .lean<SubmissionDetailStudentLean>();
+    if (snapshot) {
+      studentQuery.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const student = await studentQuery.exec();
+    return { submission, context, student, isStudentOwner };
+  }
 
+  private async readSubmissionDetail(
+    submissionId: string,
+    user: { id: string; roles?: string[] },
+    savedSubmission?: SubmissionWithMeta,
+  ): Promise<SubmissionDetailResponseDto> {
+    const { submission, context, student } =
+      await this.readAuthorizedSubmissionDetail(submissionId, user);
     const job = await this.aiFeedbackJobService.getReviewJob(submission._id);
     const reason = await this.aiRequestBlockReason(submission, user);
+    const editing = await this.getSubmissionEditing(
+      submission,
+      user,
+      context.classroomTask,
+      Boolean(job),
+    );
+    // A save receipt describes its own write. A review admitted after that
+    // write can still stop editing before a feedback record or Job is visible.
+    const receipt = savedSubmission
+      ? { ...savedSubmission, reviewStartedAt: submission.reviewStartedAt }
+      : submission;
+    return this.buildSubmissionDetail(
+      receipt,
+      context,
+      student,
+      job,
+      reason,
+      editing,
+    );
+  }
+
+  private buildSubmissionDetail(
+    submission: SubmissionWithMeta,
+    context: SubmissionAuthContext,
+    student: SubmissionDetailStudentLean | null,
+    job: AiReviewJob | null,
+    reason: string | null,
+    editing: SubmissionEditing,
+  ): SubmissionDetailResponseDto {
     const worker = this.configService.get<boolean | string>(
       'AI_FEEDBACK_WORKER_ENABLED',
     );
@@ -1019,22 +1144,11 @@ export class LearningTasksService {
       reason,
       worker === true || worker === 'true',
     );
-    const editing = await this.getSubmissionEditing(
-      submission,
-      user,
-      classroomTask,
-      Boolean(job),
-    );
-    // A save receipt describes its own write. A review admitted after that
-    // write can still stop editing before a feedback record or Job is visible.
-    const receipt = savedSubmission
-      ? { ...savedSubmission, reviewStartedAt: submission.reviewStartedAt }
-      : submission;
     return this.toSubmissionDetailResponse(
-      receipt,
-      task,
-      classroomTask,
-      student ?? null,
+      submission,
+      context.task,
+      context.classroomTask,
+      student,
       job ? this.toAiFeedbackStatus(job.status) : AiFeedbackStatus.NotRequested,
       review,
       editing,
@@ -1665,6 +1779,7 @@ export class LearningTasksService {
     user: { id: string; roles?: string[] },
     knownClassroomTask?: ClassroomTaskDeadlineConfig | null,
     knownHasJob?: boolean,
+    facts?: SubmissionSnapshotFacts,
   ): Promise<SubmissionEditing> {
     const blocked = (reason: string, message: string): SubmissionEditing => ({
       canEdit: false,
@@ -1684,12 +1799,16 @@ export class LearningTasksService {
       submission.status === SubmissionStatus.Evaluated
     )
       return blocked('REVIEW_STARTED', '本次提交已进入评阅，不能修改作品。');
-    const [feedback, hasJob] = await Promise.all([
-      this.feedbackModel.exists({ submissionId: submission._id }),
-      knownHasJob === undefined
-        ? this.aiFeedbackJobService.getReviewJob(submission._id).then(Boolean)
-        : Promise.resolve(knownHasJob),
-    ]);
+    const [feedback, hasJob] = facts
+      ? [facts.hasFeedback, knownHasJob]
+      : await Promise.all([
+          this.feedbackModel.exists({ submissionId: submission._id }),
+          knownHasJob === undefined
+            ? this.aiFeedbackJobService
+                .getReviewJob(submission._id)
+                .then(Boolean)
+            : Promise.resolve(knownHasJob),
+        ]);
     if (feedback || hasJob)
       return blocked('REVIEW_STARTED', '本次提交已有评阅记录，不能修改作品。');
     if (
@@ -1718,22 +1837,24 @@ export class LearningTasksService {
       return blocked('TASK_MISMATCH', '提交与课堂任务不匹配，不能修改。');
     if (!classroomTask.taskSnapshot)
       return blocked('SNAPSHOT_MISSING', MISSING_TASK_SNAPSHOT_MESSAGE);
-    const member = await this.enrollmentModel.exists({
-      classroomId: classroomTask.classroomId,
-      userId: submission.studentId,
-      role: EnrollmentRole.Student,
-      status: EnrollmentStatus.Active,
-    });
+    const member =
+      facts?.hasActiveEnrollment ??
+      (await this.hasActiveSubmissionEnrollment(
+        classroomTask,
+        submission.studentId,
+      ));
     if (!member)
       return blocked(
         'ENROLLMENT_INACTIVE',
         '当前已不具备该班级的参与资格，不能修改。',
       );
-    const classroom = await this.classroomModel
-      .findById(classroomTask.classroomId)
-      .select('_id status')
-      .lean<ParticipationClassroomLean>()
-      .exec();
+    const classroom =
+      facts?.classroom ??
+      (await this.classroomModel
+        .findById(classroomTask.classroomId)
+        .select('_id status')
+        .lean<ParticipationClassroomLean>()
+        .exec());
     if (!classroom)
       return blocked('CLASSROOM_UNAVAILABLE', '关联班级不存在，不能修改。');
     if (classroom.status !== ClassroomStatus.Active)
@@ -1745,7 +1866,8 @@ export class LearningTasksService {
       );
     if (
       classroomTask.dueAt &&
-      new Date().getTime() > classroomTask.dueAt.getTime() &&
+      (facts?.referenceTime.getTime() ?? Date.now()) >
+        classroomTask.dueAt.getTime() &&
       classroomTask.settings?.allowLate === false
     )
       return blocked(
@@ -1867,9 +1989,10 @@ export class LearningTasksService {
   private async aiRequestBlockReason(
     submission: SubmissionWithMeta,
     user: { id: string; roles?: string[] },
+    facts?: SubmissionSnapshotFacts,
   ): Promise<string | null> {
     try {
-      await this.ensureCanRequestAiFeedback(submission, user);
+      await this.ensureCanRequestAiFeedback(submission, user, facts);
       return null;
     } catch (error) {
       // Only the existing eligibility exceptions are public blocking reasons.
@@ -1895,6 +2018,7 @@ export class LearningTasksService {
   private async ensureCanRequestAiFeedback(
     submission: SubmissionWithMeta,
     user: { id: string; roles?: string[] },
+    facts?: SubmissionSnapshotFacts,
   ) {
     const teacher = hasAnyRole(user.roles ?? [], TEACHER_ROLES);
     const student = hasAnyRole(user.roles ?? [], STUDENT_ROLES);
@@ -1902,26 +2026,58 @@ export class LearningTasksService {
       throw new ForbiddenException('Not allowed to request AI feedback');
     }
     const { classroomTask, classroom } =
-      await this.loadSubmissionAuthContext(submission);
+      facts ?? (await this.loadSubmissionAuthContext(submission));
     if (teacher) {
       if (classroom.teacherId.toString() !== user.id)
         throw new ForbiddenException('Not allowed to request AI feedback');
     } else {
-      const member = await this.enrollmentModel.exists({
-        classroomId: classroomTask.classroomId,
-        userId: new Types.ObjectId(user.id),
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Active,
-      });
+      const member =
+        facts?.hasActiveEnrollment ??
+        (await this.hasActiveSubmissionEnrollment(
+          classroomTask,
+          submission.studentId,
+        ));
       if (!member)
         throw new ForbiddenException('Not allowed to request AI feedback');
-      await this.ensureStudentParticipationContextIsActive(
-        classroomTask,
-        'requestAi',
-      );
+      if (facts) {
+        this.assertStudentParticipationContextIsActive(
+          classroom,
+          classroomTask,
+          'requestAi',
+        );
+      } else {
+        await this.ensureStudentParticipationContextIsActive(
+          classroomTask,
+          'requestAi',
+        );
+      }
     }
     if (!classroomTask.taskSnapshot)
       throw new ConflictException(MISSING_TASK_SNAPSHOT_MESSAGE);
+  }
+
+  private async hasActiveSubmissionEnrollment(
+    classroomTask: ClassroomTaskDeadlineConfig,
+    studentId: Types.ObjectId,
+    snapshot?: ClassroomReadSnapshot,
+  ): Promise<boolean> {
+    const query = (
+      snapshot?.model(this.enrollmentModel) ?? this.enrollmentModel
+    ).exists({
+      classroomId: classroomTask.classroomId,
+      userId: studentId,
+      role: EnrollmentRole.Student,
+      status: EnrollmentStatus.Active,
+    });
+    if (snapshot) {
+      return Boolean(
+        await query
+          .session(snapshot.session)
+          .setOptions(snapshot.readOptions())
+          .exec(),
+      );
+    }
+    return Boolean(await query);
   }
 
   private async ensureStudentParticipationContextIsActive(
@@ -1945,7 +2101,18 @@ export class LearningTasksService {
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
+    this.assertStudentParticipationContextIsActive(
+      classroom,
+      classroomTask,
+      operation,
+    );
+  }
 
+  private assertStudentParticipationContextIsActive(
+    classroom: ParticipationClassroomLean,
+    classroomTask: ClassroomTaskDeadlineConfig,
+    operation: 'submit' | 'requestAi',
+  ) {
     if (classroom.status !== ClassroomStatus.Active) {
       throw new ConflictException(
         operation === 'submit'
@@ -1981,20 +2148,30 @@ export class LearningTasksService {
     return submission.classroomTaskId;
   }
 
-  private async loadSubmissionAuthContext(submission: SubmissionWithMeta) {
+  private async loadSubmissionAuthContext(
+    submission: SubmissionWithMeta,
+    snapshot?: ClassroomReadSnapshot,
+  ): Promise<SubmissionAuthContext> {
     const classroomTaskId = this.requireSubmissionClassroomTaskId(submission);
-    const [task, classroomTask] = await Promise.all([
-      this.taskModel
-        .findById(submission.taskId)
-        .select('_id title')
-        .lean<SubmissionDetailTaskLean>()
-        .exec(),
-      this.classroomTaskModel
-        .findById(classroomTaskId)
-        .select('_id classroomId taskId taskSnapshot settings status dueAt')
-        .lean<ClassroomTaskDeadlineConfig>()
-        .exec(),
-    ]);
+    const taskQuery = (snapshot?.model(this.taskModel) ?? this.taskModel)
+      .findById(submission.taskId)
+      .select('_id title')
+      .lean<SubmissionDetailTaskLean>();
+    const classroomTaskQuery = (
+      snapshot?.model(this.classroomTaskModel) ?? this.classroomTaskModel
+    )
+      .findById(classroomTaskId)
+      .select('_id classroomId taskId taskSnapshot settings status dueAt')
+      .lean<ClassroomTaskDeadlineConfig>();
+    if (snapshot) {
+      taskQuery.session(snapshot.session).setOptions(snapshot.readOptions());
+      classroomTaskQuery
+        .session(snapshot.session)
+        .setOptions(snapshot.readOptions());
+    }
+    const [task, classroomTask] = snapshot
+      ? ([await taskQuery.exec(), await classroomTaskQuery.exec()] as const)
+      : await Promise.all([taskQuery.exec(), classroomTaskQuery.exec()]);
     if (!task) {
       throw new NotFoundException('Task not found');
     }
@@ -2010,11 +2187,18 @@ export class LearningTasksService {
     if (!(classroomTask.classroomId instanceof Types.ObjectId)) {
       throw new NotFoundException('Classroom not found');
     }
-    const classroom = await this.classroomModel
+    const classroomQuery = (
+      snapshot?.model(this.classroomModel) ?? this.classroomModel
+    )
       .findById(classroomTask.classroomId)
-      .select('_id teacherId')
-      .lean<SubmissionDetailClassroomLean>()
-      .exec();
+      .select('_id teacherId status')
+      .lean<SubmissionDetailClassroomLean>();
+    if (snapshot) {
+      classroomQuery
+        .session(snapshot.session)
+        .setOptions(snapshot.readOptions());
+    }
+    const classroom = await classroomQuery.exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }

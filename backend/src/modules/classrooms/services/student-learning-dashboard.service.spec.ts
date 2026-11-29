@@ -1,4 +1,5 @@
 import { Model, PipelineStage, Types } from 'mongoose';
+import type { Connection } from 'mongoose';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
@@ -89,6 +90,8 @@ const makeQuery = <T>(result: T) => {
     skip: jest.fn(),
     limit: jest.fn(),
     select: jest.fn(),
+    session: jest.fn(),
+    setOptions: jest.fn(),
     lean: jest.fn(),
     exec: jest.fn().mockResolvedValue(result),
   };
@@ -96,6 +99,8 @@ const makeQuery = <T>(result: T) => {
   chain.skip.mockReturnValue(chain);
   chain.limit.mockReturnValue(chain);
   chain.select.mockReturnValue(chain);
+  chain.session.mockReturnValue(chain);
+  chain.setOptions.mockReturnValue(chain);
   chain.lean.mockReturnValue(chain);
   return chain;
 };
@@ -269,6 +274,7 @@ const createHarness = (data: HarnessData = {}) => {
     ),
   };
   const feedbackModel = {
+    modelName: Feedback.name,
     find: jest.fn((filter: Record<string, unknown>) => {
       const submissionFilter = filter.submissionId as {
         $in?: Types.ObjectId[];
@@ -295,6 +301,18 @@ const createHarness = (data: HarnessData = {}) => {
   const aiFeedbackJobService = {
     getStatusMapBySubmissionIds: jest.fn().mockResolvedValue(new Map()),
   };
+  const transactionSession = {
+    startTransaction: jest.fn(),
+    inTransaction: jest.fn().mockReturnValue(true),
+    abortTransaction: jest.fn().mockResolvedValue(undefined),
+    commitTransaction: jest.fn().mockResolvedValue(undefined),
+    endSession: jest.fn().mockResolvedValue(undefined),
+  };
+  const transactionConnection = {
+    startSession: jest.fn().mockResolvedValue(transactionSession),
+    models: { [Feedback.name]: feedbackModel },
+    model: jest.fn().mockReturnValue(feedbackModel),
+  };
 
   const service = new StudentLearningDashboardService(
     classroomModel as unknown as Model<Classroom>,
@@ -305,6 +323,7 @@ const createHarness = (data: HarnessData = {}) => {
     userModel as unknown as Model<User>,
     enrollmentService as unknown as EnrollmentService,
     aiFeedbackJobService as unknown as AiFeedbackJobService,
+    transactionConnection as unknown as Connection,
   );
 
   return {
@@ -316,6 +335,8 @@ const createHarness = (data: HarnessData = {}) => {
     feedbackModel,
     userModel,
     aiFeedbackJobService,
+    transactionSession,
+    transactionConnection,
     ids: { studentId, classroomId, taskId, classroomTaskId },
   };
 };
@@ -620,8 +641,13 @@ describe('StudentLearningDashboardService', () => {
   });
 
   it('returns NOT_SUBMITTED when the student has no submissions', async () => {
-    const { service, feedbackModel, aiFeedbackJobService, ids } =
-      createHarness();
+    const {
+      service,
+      feedbackModel,
+      aiFeedbackJobService,
+      transactionConnection,
+      ids,
+    } = createHarness();
 
     const task = await getFirstTask(service, ids.studentId);
 
@@ -638,37 +664,45 @@ describe('StudentLearningDashboardService', () => {
       aiWorstSeverity: null,
     });
     expect(feedbackModel.find).not.toHaveBeenCalled();
+    expect(transactionConnection.startSession).not.toHaveBeenCalled();
     expect(
       aiFeedbackJobService.getStatusMapBySubmissionIds,
     ).not.toHaveBeenCalled();
   });
 
-  it('returns NO_FEEDBACK when the latest submission has no teacher or AI feedback', async () => {
-    const submission = {
-      _id: objectId(),
-      classroomTaskId: objectId(),
-      taskId: objectId(),
-      studentId: objectId(),
-      attemptNo: 1,
-      createdAt: new Date('2026-01-02T00:00:00.000Z'),
-    };
-    const harness = createHarness({
-      studentId: submission.studentId,
-      submissionStats: [submissionStatsFor(submission)],
-    });
+  it.each([AiFeedbackStatus.NotRequested, AiFeedbackStatus.Succeeded])(
+    'keeps %s with NO_FEEDBACK when feedback is empty',
+    async (status) => {
+      const submission = {
+        _id: objectId(),
+        classroomTaskId: objectId(),
+        taskId: objectId(),
+        studentId: objectId(),
+        attemptNo: 1,
+        createdAt: new Date('2026-01-02T00:00:00.000Z'),
+      };
+      const harness = createHarness({
+        studentId: submission.studentId,
+        submissionStats: [submissionStatsFor(submission)],
+      });
+      if (status === AiFeedbackStatus.Succeeded) {
+        harness.aiFeedbackJobService.getStatusMapBySubmissionIds.mockResolvedValue(
+          new Map([[submission._id.toString(), status]]),
+        );
+      }
 
-    const task = await getFirstTask(harness.service, harness.ids.studentId);
+      const task = await getFirstTask(harness.service, harness.ids.studentId);
 
-    expect(task.myLatestSubmission?.aiFeedbackStatus).toBe(
-      AiFeedbackStatus.NotRequested,
-    );
-    expect(task.completionStatus).toMatchObject({
-      status: 'NO_FEEDBACK',
-      severity: null,
-      source: null,
-      latestSubmissionId: submission._id.toString(),
-    });
-  });
+      expect(task.myLatestSubmission?.aiFeedbackStatus).toBe(status);
+      expect(task.completionStatus).toMatchObject({
+        status: 'NO_FEEDBACK',
+        severity: null,
+        source: null,
+        latestSubmissionId: submission._id.toString(),
+        aiFeedbackCount: 0,
+      });
+    },
+  );
 
   it('scopes submission stats to the student and scalar classroom task IDs', async () => {
     const classroomTaskId = objectId();
@@ -716,7 +750,19 @@ describe('StudentLearningDashboardService', () => {
     ).toHaveBeenCalledTimes(1);
     expect(
       harness.aiFeedbackJobService.getStatusMapBySubmissionIds,
-    ).toHaveBeenCalledWith([latestSubmission._id]);
+    ).toHaveBeenCalledWith(
+      [latestSubmission._id],
+      'primary',
+      expect.objectContaining({ session: harness.transactionSession }),
+    );
+    expect(harness.transactionConnection.startSession).toHaveBeenCalledTimes(1);
+    const feedbackRead = harness.feedbackModel.find.mock.results[0];
+    if (feedbackRead?.type !== 'return') {
+      throw new Error('Expected a feedback query');
+    }
+    expect(feedbackRead.value.session).toHaveBeenCalledWith(
+      harness.transactionSession,
+    );
   });
 
   it('selects the top attempt with a date tie-breaker and preserves the original projected fields', async () => {
@@ -944,7 +990,7 @@ describe('StudentLearningDashboardService', () => {
     });
   });
 
-  it('uses the worst AI severity when no teacher feedback exists', async () => {
+  it('uses earlier AI feedback even when the current job is running', async () => {
     const submission = {
       _id: objectId(),
       classroomTaskId: objectId(),
@@ -978,9 +1024,15 @@ describe('StudentLearningDashboardService', () => {
         },
       ],
     });
+    harness.aiFeedbackJobService.getStatusMapBySubmissionIds.mockResolvedValue(
+      new Map([[submission._id.toString(), AiFeedbackStatus.Running]]),
+    );
 
     const task = await getFirstTask(harness.service, harness.ids.studentId);
 
+    expect(task.myLatestSubmission?.aiFeedbackStatus).toBe(
+      AiFeedbackStatus.Running,
+    );
     expect(task.completionStatus).toMatchObject({
       status: 'QUALIFIED_WITH_WARNINGS',
       severity: FeedbackSeverity.Warn,
@@ -1048,7 +1100,11 @@ describe('StudentLearningDashboardService', () => {
 
     expect(
       harness.aiFeedbackJobService.getStatusMapBySubmissionIds,
-    ).toHaveBeenCalledWith([latestSubmission._id]);
+    ).toHaveBeenCalledWith(
+      [latestSubmission._id],
+      'primary',
+      expect.objectContaining({ session: harness.transactionSession }),
+    );
     expect(task.myLatestSubmission?.aiFeedbackStatus).toBe(
       AiFeedbackStatus.NotRequested,
     );
