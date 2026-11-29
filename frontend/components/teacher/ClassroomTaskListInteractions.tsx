@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useReducer, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
 
 type ClassroomTaskPublishReceipt = {
@@ -10,13 +10,34 @@ type ClassroomTaskPublishReceipt = {
   allowLate: boolean;
 };
 
+type TaskDeletion = { kind: "pending" } | { kind: "notice"; text: string };
+type TaskDeletions = ReadonlyMap<string, TaskDeletion>;
+type TaskDeletionUpdate = { classroomTaskId: string; result: TaskDeletion | null };
+
+const NO_TASK_DELETIONS: TaskDeletions = new Map();
+
+export function updateClassroomTaskDeletions(
+  deletions: TaskDeletions,
+  { classroomTaskId, result }: TaskDeletionUpdate,
+): TaskDeletions {
+  if (result === null && !deletions.has(classroomTaskId)) return deletions;
+
+  const next = new Map(deletions);
+  if (result === null) {
+    next.delete(classroomTaskId);
+  } else {
+    next.set(classroomTaskId, result);
+  }
+  return next;
+}
+
 type ListInteractions = {
   receipt: [
     ClassroomTaskPublishReceipt | null,
     Dispatch<SetStateAction<ClassroomTaskPublishReceipt | null>>,
   ];
-  deletionNotice: string | null;
-  setDeletionNotice: (notice: string | null) => void;
+  deletions: TaskDeletions;
+  updateDeletion: Dispatch<TaskDeletionUpdate>;
 };
 
 const TaskListContext = createContext<ListInteractions | null>(null);
@@ -30,14 +51,14 @@ export function ClassroomTaskListInteractions({
 }) {
   const router = useRouter();
   const receipt = useState<ClassroomTaskPublishReceipt | null>(null);
-  const [deletionNotice, setDeletionNotice] = useState<string | null>(null);
+  const [deletions, updateDeletion] = useReducer(updateClassroomTaskDeletions, NO_TASK_DELETIONS);
 
   useEffect(() => {
     if (validPageHref) router.replace(validPageHref, { scroll: false });
   }, [router, validPageHref]);
 
   return (
-    <TaskListContext.Provider value={{ receipt, deletionNotice, setDeletionNotice }}>
+    <TaskListContext.Provider value={{ receipt, deletions, updateDeletion }}>
       {children}
     </TaskListContext.Provider>
   );
@@ -56,10 +77,14 @@ export function useClassroomTaskPublishReceipt() {
 }
 
 export function ClassroomTaskDeletionNotice() {
-  const { deletionNotice } = useClassroomTaskListInteractions();
-  return deletionNotice ? (
-    <p role="status" className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
-      {deletionNotice}
+  const { deletions } = useClassroomTaskListInteractions();
+  return Array.from(deletions, ([classroomTaskId, result]) => result.kind === "notice" ? (
+    <p
+      key={classroomTaskId}
+      role="status"
+      className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
+    >
+      {result.text}
     </p>
-  ) : null;
+  ) : null);
 }

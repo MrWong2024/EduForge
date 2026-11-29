@@ -1,22 +1,25 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import { useLayoutEffect, useRef } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 export function useCurrentPage() {
   const pathname = usePathname();
-  const activePage = useRef<symbol | null>(null);
+  const [visit, setVisit] = useState({ pathname });
+  if (visit.pathname !== pathname) setVisit({ pathname });
+
+  const activePage = useRef<{ visit: typeof visit } | null>(null);
 
   useLayoutEffect(() => {
-    activePage.current = Symbol();
+    activePage.current = { visit };
     return () => {
       activePage.current = null;
     };
-  }, [pathname]);
+  }, [visit]);
 
   // A request keeps its original page lifetime even if this URL is visited again.
-  return function captureCurrentPage() {
+  return useCallback(function captureCurrentPage() {
     const origin = activePage.current;
-    return () => origin !== null && activePage.current === origin;
-  };
+    return () => origin?.visit === visit && activePage.current === origin;
+  }, [visit]);
 }

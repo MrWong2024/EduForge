@@ -37,6 +37,7 @@ test("protected writes take their expected identity from the page scope", async 
     const scope = {
       expectedUserId: pageAccountA,
       capture: () => () => true,
+      capturePage: () => () => true,
       canWrite: () => true,
       onMismatch: () => { throw new Error("unexpected mismatch"); },
       onUnconfirmedSuccess: () => { throw new Error("unexpected unconfirmed success"); },
@@ -122,6 +123,7 @@ test("only a confirmed account mismatch closes the page scope", async () => {
   const client = createPageFetch({
     expectedUserId: pageAccountA,
     capture: () => () => true,
+    capturePage: () => () => true,
     canWrite: () => true,
     onMismatch: () => { mismatches += 1; },
     onUnconfirmedSuccess: () => { throw new Error("unexpected unconfirmed success"); },
@@ -172,6 +174,7 @@ test("a response cannot complete UI work after its page scope ends", async () =>
     const client = createPageFetch({
       expectedUserId: pageAccountA,
       capture: () => () => live,
+      capturePage: () => () => true,
       canWrite: () => true,
       onMismatch: () => { throw new Error("unexpected mismatch"); },
       onUnconfirmedSuccess: () => { throw new Error("unexpected unconfirmed success"); },
@@ -195,7 +198,10 @@ test("a delayed success is withheld if the browser account changed or is tempora
   try {
     for (const result of ["different-account", "unavailable"] as const) {
       const response = Promise.withResolvers<Response>();
+      const identity = Promise.withResolvers<Response>();
+      const identityStarted = Promise.withResolvers<void>();
       let live = true;
+      let pageCurrent = true;
       let canWrite = true;
       let writeCount = 0;
       let identities = 0;
@@ -204,11 +210,8 @@ test("a delayed success is withheld if the browser account changed or is tempora
           identities += 1;
           expect(options?.cache).toBe("no-store");
           expect(options?.signal).toBeInstanceOf(AbortSignal);
-          return Promise.resolve(
-            result === "different-account"
-              ? Response.json({ id: pageAccountB })
-              : Response.json({}, { status: 401 }),
-          );
+          identityStarted.resolve();
+          return identity.promise;
         }
         writeCount += 1;
         return response.promise;
@@ -216,6 +219,7 @@ test("a delayed success is withheld if the browser account changed or is tempora
       const client = createPageFetch({
         expectedUserId: pageAccountA,
         capture: () => () => live,
+        capturePage: () => () => pageCurrent,
         canWrite: () => canWrite,
         onMismatch: () => { live = false; },
         onUnconfirmedSuccess: () => { canWrite = false; },
@@ -225,7 +229,10 @@ test("a delayed success is withheld if the browser account changed or is tempora
       expect(writeCount).toBe(1);
       expect(identities).toBe(0);
       response.resolve(Response.json({ id: "already-created" }, { status: 201 }));
+      await identityStarted.promise;
       if (result === "different-account") {
+        pageCurrent = false;
+        identity.resolve(Response.json({ id: pageAccountB }));
         await expect(delayed).rejects.toMatchObject({
           status: 409,
           data: { code: "PAGE_ACCOUNT_MISMATCH" },
@@ -233,6 +240,7 @@ test("a delayed success is withheld if the browser account changed or is tempora
         expect(live).toBe(false);
         expect(canWrite).toBe(true);
       } else {
+        identity.resolve(Response.json({}, { status: 503 }));
         await expect(delayed).rejects.toThrow(
           "操作已收到成功回执，暂时无法确认当前账号，请先核对结果。",
         );
@@ -242,6 +250,61 @@ test("a delayed success is withheld if the browser account changed or is tempora
       await expect(write()).rejects.toThrow();
       expect(writeCount).toBe(1);
       expect(identities).toBe(1);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("an earlier visit's unconfirmed receipt does not block the current visit", async () => {
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const nextPath of ["classrooms", "courses"] as const) {
+      const delayedIdentity = Promise.withResolvers<Response>();
+      const identityStarted = Promise.withResolvers<void>();
+      const requested: string[] = [];
+      const originalVisit = Symbol("courses");
+      let currentVisit = originalVisit;
+      let nextWriteAllowed = true;
+      globalThis.fetch = (path) => {
+        const url = String(path);
+        requested.push(url);
+        if (url === "/api/proxy/users/me" && requested.length === 2) {
+          identityStarted.resolve();
+          return delayedIdentity.promise;
+        }
+        return Promise.resolve(
+          url === "/api/proxy/users/me"
+            ? Response.json({ id: pageAccountA })
+            : Response.json({ id: "created" }, { status: 201 }),
+        );
+      };
+      const scopeAt = (visit: symbol) => ({
+        expectedUserId: pageAccountA,
+        capture: () => () => true,
+        capturePage: () => () => currentVisit === visit,
+        canWrite: () => nextWriteAllowed,
+        onMismatch: () => { throw new Error("unexpected mismatch"); },
+        onUnconfirmedSuccess: () => { nextWriteAllowed = false; },
+      });
+      const oldPage = createPageFetch(scopeAt(originalVisit));
+      const oldWrite = oldPage("courses", { method: "POST" });
+      await identityStarted.promise;
+      currentVisit = Symbol("classrooms");
+      if (nextPath === "courses") currentVisit = Symbol("courses");
+      const newPage = createPageFetch(scopeAt(currentVisit));
+
+      delayedIdentity.resolve(Response.json({}, { status: 503 }));
+
+      await expect(oldWrite).rejects.toThrow("请重新打开页面");
+      await expect(oldPage("courses", { method: "POST" })).rejects.toThrow();
+      await expect(newPage(nextPath, { method: "POST" })).resolves.toEqual({ id: "created" });
+      expect(requested).toEqual([
+        "/api/proxy/courses",
+        "/api/proxy/users/me",
+        `/api/proxy/${nextPath}`,
+        "/api/proxy/users/me",
+      ]);
     }
   } finally {
     globalThis.fetch = originalFetch;

@@ -113,6 +113,7 @@ export type CourseSummary = {
   term?: string;
   courseLabel?: TaskCourseLabel;
   status?: CourseStatus;
+  createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
   raw: UnknownRecord;
@@ -120,6 +121,7 @@ export type CourseSummary = {
 
 export type CourseListResponse = {
   items: CourseSummary[];
+  hasItemsArray: boolean;
   page?: number;
   limit?: number;
   total?: number;
@@ -1010,6 +1012,7 @@ export const toCourseSummary = (value: unknown): CourseSummary => {
     term: asString(record.term),
     courseLabel: normalizeTaskCourseLabel(record.courseLabel),
     status: normalizeCourseStatus(record.status),
+    createdBy: asString(record.createdBy),
     createdAt: asString(record.createdAt),
     updatedAt: asString(record.updatedAt),
     raw: record,
@@ -1091,6 +1094,7 @@ export const toCourseListResponse = (payload: unknown): CourseListResponse => {
   if (Array.isArray(payload)) {
     return {
       items: payload.map((item) => toCourseSummary(item)),
+      hasItemsArray: true,
       total: payload.length,
       page: 1,
       limit: payload.length,
@@ -1107,6 +1111,7 @@ export const toCourseListResponse = (payload: unknown): CourseListResponse => {
 
   return {
     items: asRecordArray(candidateItems).map((item) => toCourseSummary(item)),
+    hasItemsArray: Array.isArray(candidateItems),
     total:
       asNumber(record.total) ??
       asNumber(safeGet(record, "pagination.total", undefined)) ??

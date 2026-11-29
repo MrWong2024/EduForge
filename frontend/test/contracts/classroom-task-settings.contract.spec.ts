@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { updateClassroomTaskDeletions } from "../../components/teacher/ClassroomTaskListInteractions";
 import {
   buildClassroomTaskSettingsRequest,
   getClassroomTaskSubmissionWindowStatus,
@@ -188,6 +189,55 @@ test("a response for a different instance cannot supply the opening baseline", (
       "task-1",
     ),
   ).toThrow("Unexpected classroom task settings response");
+});
+
+test("starting and settling another classroom task's deletion keeps the first notice", () => {
+  const firstNotice = { kind: "notice", text: "核对课堂任务甲" } as const;
+  const secondNotice = { kind: "notice", text: "核对课堂任务乙" } as const;
+  const firstUnconfirmed = updateClassroomTaskDeletions(new Map<string, never>(), {
+    classroomTaskId: "instance-x",
+    result: firstNotice,
+  });
+  const secondPending = updateClassroomTaskDeletions(firstUnconfirmed, {
+    classroomTaskId: "instance-y",
+    result: { kind: "pending" },
+  });
+  expect([...secondPending]).toEqual([
+    ["instance-x", firstNotice],
+    ["instance-y", { kind: "pending" }],
+  ]);
+  expect([...updateClassroomTaskDeletions(secondPending, {
+    classroomTaskId: "instance-y",
+    result: secondNotice,
+  })]).toEqual([
+    ["instance-x", firstNotice],
+    ["instance-y", secondNotice],
+  ]);
+  expect([...updateClassroomTaskDeletions(secondPending, {
+    classroomTaskId: "instance-y",
+    result: null,
+  })]).toEqual([["instance-x", firstNotice]]);
+});
+
+test("classroom tasks with identical notice text are updated by instance ID", () => {
+  const notice = { kind: "notice", text: "核对同名课堂任务" } as const;
+  const firstPending = updateClassroomTaskDeletions(new Map<string, never>(), {
+    classroomTaskId: "instance-x",
+    result: { kind: "pending" },
+  });
+  const secondUnconfirmed = updateClassroomTaskDeletions(firstPending, {
+    classroomTaskId: "instance-y",
+    result: notice,
+  });
+  const bothUnconfirmed = updateClassroomTaskDeletions(secondUnconfirmed, {
+    classroomTaskId: "instance-x",
+    result: notice,
+  });
+  expect([...bothUnconfirmed]).toEqual([["instance-x", notice], ["instance-y", notice]]);
+  expect([...updateClassroomTaskDeletions(bothUnconfirmed, {
+    classroomTaskId: "instance-x",
+    result: null,
+  })]).toEqual([["instance-y", notice]]);
 });
 
 for (const dueAtLocal of [

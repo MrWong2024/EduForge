@@ -1,12 +1,18 @@
 "use client";
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
+import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { CreateOutcomeReview } from "@/components/teacher/CreateOutcomeReview";
-import { BrowserFetchJsonError, isDefiniteCreateRejection } from "@/lib/api/browser-client";
-import { usePageFetch } from "@/lib/api/use-page-fetch";
+import {
+  BrowserFetchJsonError,
+  isDefiniteCreateRejection,
+  readCurrentPageAccount,
+  type PageAccountScope,
+} from "@/lib/api/browser-client";
+import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import {
   type CreateClassroomRequest,
@@ -14,11 +20,12 @@ import {
   toCourseListResponse,
 } from "@/lib/api/types-teacher";
 import {
+  checkClassroomCreationCoursePage,
   classroomCoursePagePath,
   mergeClassroomCourseOptions,
-  nextClassroomCoursePage,
   readClassroomCreationCourse,
   selectClassroomCreationCourseId,
+  type ClassroomCourseDetailResult,
   type ClassroomCourseOption,
 } from "@/lib/classroom-creation-courses";
 import { paths } from "@/lib/routes/paths";
@@ -26,6 +33,8 @@ import { useCurrentPage } from "@/lib/routes/use-current-page";
 
 type CreateClassroomFormProps = {
   courses: ClassroomCourseOption[];
+  accountId: string | null;
+  coursesUnverified: boolean;
   initialCourseId?: string;
   targetUnavailable: boolean;
   nextPage?: number;
@@ -40,13 +49,28 @@ type CoursePageSnapshot = Pick<CreateClassroomFormProps, "courses" | "nextPage">
 
 type LoadedCoursePages = CoursePageSnapshot & {
   source: CoursePageSnapshot;
-  status: "loading" | "ready" | "failed";
+  status: "loading" | "ready" | "empty" | "mismatch" | "unverified" | "failed";
 };
 
 type CourseSelectionCheck = {
   source: CoursePageSnapshot;
   courseId: string;
-} & ({ status: "confirmed"; course: ClassroomCourseOption } | { status: "missing" | "unverified" });
+} & (ClassroomCourseDetailResult | { status: "failed" });
+
+const NO_COURSES: ClassroomCourseOption[] = [];
+
+async function checkCourseReadAccount(
+  pageAccount: PageAccountScope | undefined,
+  isCurrent: () => boolean,
+) {
+  if (!pageAccount || !isCurrent()) return;
+  const isCurrentAccount = pageAccount.capture();
+  // A new identity read can confirm a switch in this tab's shared session.
+  const currentUserId = await readCurrentPageAccount();
+  if (currentUserId && currentUserId !== pageAccount.expectedUserId && isCurrent() && isCurrentAccount()) {
+    pageAccount.onMismatch();
+  }
+}
 
 const getClassroomNamePlaceholder = (date = new Date()): string => {
   const year = date.getFullYear();
@@ -77,15 +101,26 @@ const getCreateErrorSummary = (status: number): string => {
 };
 
 export function CreateClassroomForm({
-  courses,
-  initialCourseId,
+  courses: initialCourses,
+  accountId,
+  coursesUnverified,
+  initialCourseId: openingCourseId,
   targetUnavailable,
-  nextPage,
+  nextPage: initialNextPage,
 }: CreateClassroomFormProps) {
   const fetchJson = usePageFetch();
+  const pageAccount = useContext(PageAccountContext);
   const router = useRouter();
   const captureCurrentPage = useCurrentPage();
-  const firstPage = useMemo(() => ({ courses, nextPage }), [courses, nextPage]);
+  const courseAccountMismatch = accountId !== null && accountId !== pageAccount?.expectedUserId;
+  const coursesUnavailable = courseAccountMismatch || coursesUnverified;
+  const firstPage = useMemo(
+    () => ({ courses: initialCourses, nextPage: initialNextPage }),
+    [initialCourses, initialNextPage],
+  );
+  const courses = coursesUnavailable ? NO_COURSES : firstPage.courses;
+  const initialCourseId = coursesUnavailable ? undefined : openingCourseId;
+  const nextPage = coursesUnavailable ? undefined : firstPage.nextPage;
   const activeFirstPage = useRef<CoursePageSnapshot | null>(null);
   const loadingPage = useRef<CoursePageSnapshot | null>(null);
   const [loadedPages, setLoadedPages] = useState<LoadedCoursePages>();
@@ -107,7 +142,7 @@ export function CreateClassroomForm({
       : mergeClassroomCourseOptions(courses, appliedPages.courses),
     [courses, appliedPages],
   );
-  const selectedCourseOutsidePages = !targetUnavailable &&
+  const selectedCourseOutsidePages = !coursesUnavailable && !targetUnavailable &&
     selectedCourseId !== undefined &&
     !pagedCourses.some((course) => course.id === selectedCourseId);
   const appliedCheck = selectionCheck?.source === firstPage && selectionCheck.courseId === selectedCourseId
@@ -122,10 +157,12 @@ export function CreateClassroomForm({
   const showForm = availableCourses.length > 0 || selectedCourseOutsidePages;
   let selectionMessage: string | null = null;
   if (selectedCourseOutsidePages && !courseId) {
-    if (appliedCheck?.status === "missing") {
-      selectionMessage = "所选课程已不可用，请重新选择课程。";
+    if (appliedCheck?.status === "mismatch") {
+      selectionMessage = "所选课程与此页面账号不一致。";
     } else if (appliedCheck?.status === "unverified") {
-      selectionMessage = "暂时无法确认所选课程，请重新选择课程。";
+      selectionMessage = "暂时无法确认所选课程。";
+    } else if (appliedCheck?.status === "failed") {
+      selectionMessage = "读取所选课程失败。";
     } else {
       selectionMessage = "正在核对所选课程…";
     }
@@ -139,29 +176,41 @@ export function CreateClassroomForm({
   }, [firstPage]);
 
   useEffect(() => {
+    if (!courseAccountMismatch) return;
+
+    const isOriginalPage = captureCurrentPage();
+    void checkCourseReadAccount(
+      pageAccount, () => isOriginalPage() && activeFirstPage.current === firstPage,
+    );
+  }, [captureCurrentPage, courseAccountMismatch, firstPage, pageAccount]);
+
+  useEffect(() => {
     if (!selectedCourseOutsidePages || selectedCourseId === undefined) {
       return;
     }
 
     let current = true;
     const check = { source: firstPage, courseId: selectedCourseId };
+    const isOriginalPage = captureCurrentPage();
+    const isCurrent = () => current && isOriginalPage() && activeFirstPage.current === firstPage;
     void readClassroomCreationCourse(
       selectedCourseId,
+      pageAccount?.expectedUserId ?? null,
       (id) => fetchJson<unknown>(`courses/${encodeURIComponent(id)}`),
     ).then(
-      (course) => {
-        if (current && activeFirstPage.current === firstPage) {
-          setSelectionCheck(course
-            ? { ...check, status: "confirmed", course }
-            : { ...check, status: "unverified" });
+      (result) => {
+        if (!isCurrent()) return;
+        setSelectionCheck({ ...check, ...result });
+        if (result.status === "mismatch") {
+          void checkCourseReadAccount(pageAccount, isCurrent);
         }
       },
       (error: unknown) => {
-        if (current && activeFirstPage.current === firstPage) {
-          const status = error instanceof BrowserFetchJsonError && error.status === 404
-            ? "missing"
-            : "unverified";
-          setSelectionCheck({ ...check, status });
+        if (isCurrent()) {
+          // The browser's 404 does not identify the account used by this read.
+          const missing = error instanceof BrowserFetchJsonError && error.status === 404;
+          setSelectionCheck({ ...check, status: missing ? "unverified" : "failed" });
+          if (missing) void checkCourseReadAccount(pageAccount, isCurrent);
         }
       },
     );
@@ -169,7 +218,7 @@ export function CreateClassroomForm({
     return () => {
       current = false;
     };
-  }, [fetchJson, firstPage, selectedCourseId, selectedCourseOutsidePages]);
+  }, [captureCurrentPage, fetchJson, firstPage, pageAccount, selectedCourseId, selectedCourseOutsidePages]);
 
   useEffect(() => {
     if (successMessage && !isLocked) {
@@ -190,19 +239,32 @@ export function CreateClassroomForm({
     };
     loadingPage.current = firstPage;
     setLoadedPages(pending);
+    const isOriginalPage = captureCurrentPage();
+    const isCurrent = () => isOriginalPage() && activeFirstPage.current === firstPage;
     try {
       const payload = await fetchJson<unknown>(classroomCoursePagePath(nextPageToLoad));
-      const response = toCourseListResponse(payload);
-      if (activeFirstPage.current === firstPage) {
+      if (!isCurrent()) return;
+
+      const result = checkClassroomCreationCoursePage(
+        toCourseListResponse(payload),
+        nextPageToLoad,
+        pageAccount?.expectedUserId ?? null,
+      );
+      if (result.status === "ready") {
         setLoadedPages({
           ...pending,
-          courses: mergeClassroomCourseOptions(pending.courses, response.items),
-          nextPage: nextClassroomCoursePage(response, nextPageToLoad),
+          courses: mergeClassroomCourseOptions(pending.courses, result.courses),
+          nextPage: result.nextPage,
           status: "ready",
         });
+      } else {
+        setLoadedPages({ ...pending, status: result.status });
+        if (result.status === "mismatch" || result.status === "empty") {
+          void checkCourseReadAccount(pageAccount, isCurrent);
+        }
       }
     } catch {
-      if (activeFirstPage.current === firstPage) {
+      if (isCurrent()) {
         setLoadedPages({ ...pending, status: "failed" });
       }
     } finally {
@@ -214,7 +276,7 @@ export function CreateClassroomForm({
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (targetUnavailable || submitLocked.current || isLocked || outcomeUncertain) {
+    if (coursesUnavailable || targetUnavailable || submitLocked.current || isLocked || outcomeUncertain) {
       return;
     }
     const trimmedName = name.trim();
@@ -291,7 +353,14 @@ export function CreateClassroomForm({
         先选择课程再创建班级，成功后将自动进入班级看板。
       </p>
 
-      {targetUnavailable ? (
+      {coursesUnavailable ? (
+        <div className="mt-3 text-sm text-amber-800">
+          <p role="status">
+            {courseAccountMismatch ? "课程列表与此页面账号不一致。" : "暂时无法确认课程归属。"}
+          </p>
+          <RefreshButton label="重新核对课程" />
+        </div>
+      ) : targetUnavailable ? (
         <p className="mt-3 text-sm text-amber-800">
           无法确认入口指定的课程。请
           <Link href={paths.teacher.classrooms} className="text-blue-700 underline">
@@ -321,7 +390,10 @@ export function CreateClassroomForm({
               </select>
             </label>
             {selectionMessage ? (
-              <p role="status" className="mt-1 text-amber-800">{selectionMessage}</p>
+              <div className="mt-1 text-amber-800">
+                <p role="status">{selectionMessage}</p>
+                {appliedCheck ? <RefreshButton label="重试核对所选课程" /> : null}
+              </div>
             ) : null}
           </div>
 
@@ -360,6 +432,15 @@ export function CreateClassroomForm({
       ) : null}
       {appliedPages?.status === "failed" ? (
         <p role="status" className="mt-2 text-sm text-amber-800">加载更多课程失败，请重试。</p>
+      ) : null}
+      {appliedPages?.status === "mismatch" ? (
+        <p role="status" className="mt-2 text-sm text-amber-800">加载的课程与此页面账号不一致。</p>
+      ) : null}
+      {appliedPages?.status === "unverified" ? (
+        <p role="status" className="mt-2 text-sm text-amber-800">暂时无法确认新增课程归属，请重试。</p>
+      ) : null}
+      {appliedPages?.status === "empty" ? (
+        <p role="status" className="mt-2 text-sm text-zinc-600">本次未返回更多课程。</p>
       ) : null}
 
       {successMessage ? <p className="mt-3 text-sm text-emerald-700">{successMessage}</p> : null}

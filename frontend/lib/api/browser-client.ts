@@ -72,6 +72,7 @@ export type PageFetch = <T>(path: string, options?: RequestInit) => Promise<T>;
 export type PageAccountScope = {
   expectedUserId: string;
   capture: () => () => boolean;
+  capturePage: () => () => boolean;
   canWrite: () => boolean;
   onMismatch: () => void;
   onUnconfirmedSuccess: () => void;
@@ -82,7 +83,7 @@ export const buildProxyPath = (path: string): string => {
   return `${PROXY_PREFIX}/${cleanPath}`;
 };
 
-async function readCurrentPageAccount(): Promise<string | null> {
+export async function readCurrentPageAccount(): Promise<string | null> {
   try {
     const response = await fetch(buildProxyPath("users/me"), {
       cache: "no-store",
@@ -115,6 +116,12 @@ async function requestJson<T>(
   if (needsPageAccount && !expectedUserId) {
     throw new Error(PAGE_ACCOUNT_UNAVAILABLE_MESSAGE);
   }
+
+  const isAccountCurrent = scope?.capture() ?? (() => true);
+  const isOriginalPage = expectedUserId && scope ? scope.capturePage() : isAccountCurrent;
+  if (!isAccountCurrent() || !isOriginalPage()) {
+    throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
+  }
   if (expectedUserId) {
     if (scope && !scope.canWrite()) {
       throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
@@ -122,8 +129,6 @@ async function requestJson<T>(
     headers.set(PAGE_ACCOUNT_HEADER, expectedUserId);
   }
 
-  const isCurrent = scope?.capture() ?? (() => true);
-  if (!isCurrent()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
   let body: unknown;
   try {
     const response = await fetch(buildProxyPath(path), {
@@ -137,29 +142,34 @@ async function requestJson<T>(
       throw new BrowserFetchJsonError(response.status, body);
     }
   } catch (error) {
-    if (!isCurrent()) {
+    if (!isAccountCurrent()) {
       throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE, { cause: error });
     }
-    if (isPageAccountMismatch(error)) scope?.onMismatch();
+    if (isPageAccountMismatch(error)) {
+      scope?.onMismatch();
+    } else if (!isOriginalPage()) {
+      throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE, { cause: error });
+    }
     throw error;
   }
-  if (!isCurrent()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
+  if (!isAccountCurrent()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
   if (expectedUserId && scope) {
     // The completed write was admitted with its own session. Before letting
     // its reply drive navigation, check whether the browser still uses it.
     const currentUserId = await readCurrentPageAccount();
-    if (!isCurrent()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
-    if (!currentUserId) {
-      scope.onUnconfirmedSuccess();
-      throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
-    }
-    if (currentUserId !== expectedUserId) {
+    if (!isAccountCurrent()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
+    if (currentUserId && currentUserId !== expectedUserId) {
       scope.onMismatch();
       throw new BrowserFetchJsonError(
         409,
         { code: PAGE_ACCOUNT_MISMATCH_CODE },
         PAGE_ACCOUNT_MISMATCH_MESSAGE,
       );
+    }
+    if (!isOriginalPage()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
+    if (!currentUserId) {
+      scope.onUnconfirmedSuccess();
+      throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
     }
     if (!scope.canWrite()) {
       throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);

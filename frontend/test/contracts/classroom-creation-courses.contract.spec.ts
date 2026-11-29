@@ -5,10 +5,10 @@ import {
   toCourseListResponse,
 } from "../../lib/api/types-teacher";
 import {
+  checkClassroomCreationCoursePage,
   classroomCourseName,
   classroomCoursePagePath,
   mergeClassroomCourseOptions,
-  nextClassroomCoursePage,
   readClassroomCreationCourse,
   resolveClassroomCreationCourses,
   selectClassroomCreationCourseId,
@@ -18,10 +18,13 @@ import {
   isDefiniteCreateRejection,
 } from "../../lib/api/browser-client";
 
+const teacherA = "aaaaaaaaaaaaaaaaaaaaaaaa";
+const teacherB = "bbbbbbbbbbbbbbbbbbbbbbbb";
+
 const firstPage = toCourseListResponse({
   items: [
-    { id: "course-001", code: "C001", name: "课程一" },
-    { id: "course-002", code: "C002", name: "课程二", status: "ARCHIVED" },
+    { id: "course-001", code: "C001", name: "课程一", createdBy: teacherA },
+    { id: "course-002", code: "C002", name: "课程二", status: "ARCHIVED", createdBy: teacherA },
   ],
   page: 1,
   limit: 100,
@@ -36,6 +39,7 @@ test("ordinary and first-page entry points choose the expected course without a 
   const contextual = await resolveClassroomCreationCourses(firstPage, "course-002", read);
 
   expect(ordinary.initialCourseId).toBe("course-001");
+  expect(ordinary.accountId).toBe(teacherA);
   expect(contextual.initialCourseId).toBe("course-002");
   expect(contextual.targetUnavailable).toBe(false);
   expect(reads).toEqual([]);
@@ -45,7 +49,7 @@ test("the matching supplemental course is selected and remains unique after the 
   const reads: string[] = [];
   const contextual = await resolveClassroomCreationCourses(firstPage, "course-101", async (id) => {
     reads.push(id);
-    return { data: { id: "course-101", code: "C101", name: "后页课程" } };
+    return { data: { id: "course-101", code: "C101", name: "后页课程", createdBy: teacherA } };
   });
 
   expect(reads).toEqual(["course-101"]);
@@ -55,14 +59,57 @@ test("the matching supplemental course is selected and remains unique after the 
   expect(classroomCoursePagePath(2)).toBe("courses?page=2&limit=100");
 
   const remainingPage = toCourseListResponse({
-    items: [{ id: "course-101", code: "C101", name: "后页课程" }],
+    items: [{ id: "course-101", code: "C101", name: "后页课程", createdBy: teacherA }],
     page: 2,
     limit: 100,
     total: 101,
   });
-  expect(mergeClassroomCourseOptions(contextual.courses, remainingPage.items).map(({ id }) => id))
+  const next = checkClassroomCreationCoursePage(remainingPage, 2, teacherA);
+  expect(next).toEqual({
+    status: "ready",
+    courses: [{ id: "course-101", code: "C101", name: "后页课程" }],
+    nextPage: undefined,
+  });
+  expect(mergeClassroomCourseOptions(contextual.courses, next.status === "ready" ? next.courses : [])
+    .map(({ id }) => id))
     .toEqual(["course-001", "course-002", "course-101"]);
-  expect(nextClassroomCoursePage(remainingPage, 2)).toBeUndefined();
+});
+
+test("a continuation applies options and paging only when every course belongs to the page account", () => {
+  const own = { id: "course-101", code: "C101", name: "后页课程", createdBy: teacherA };
+  const foreign = { id: "course-201", code: "B201", name: "乙的课程", createdBy: teacherB };
+  const ownerless = { id: "course-301", code: "C301", name: "归属未知" };
+  const readPage = (items: unknown[]) => checkClassroomCreationCoursePage(
+    toCourseListResponse({ items, page: 2, limit: 100, total: 300 }),
+    2,
+    teacherA,
+  );
+
+  expect(readPage([own])).toEqual({
+    status: "ready",
+    courses: [{ id: "course-101", code: "C101", name: "后页课程" }],
+    nextPage: 3,
+  });
+  expect(readPage([foreign])).toEqual({ status: "mismatch" });
+  expect(readPage([own, ownerless, foreign])).toEqual({ status: "mismatch" });
+  expect(readPage([own, ownerless])).toEqual({ status: "unverified" });
+  expect(readPage([])).toEqual({ status: "empty" });
+  expect(checkClassroomCreationCoursePage(
+    toCourseListResponse({ page: 2, limit: 100, total: 300 }), 2, teacherA,
+  )).toEqual({ status: "unverified" });
+});
+
+test("the fixed-course entry discards an exact ID belonging to another account", async () => {
+  const contextual = await resolveClassroomCreationCourses(firstPage, "course-101", async () => ({
+    id: "course-101",
+    code: "B101",
+    name: "乙的课程",
+    createdBy: teacherB,
+  }));
+
+  expect(contextual.targetUnavailable).toBe(true);
+  expect(contextual.initialCourseId).toBeUndefined();
+  expect(contextual.courses.map(({ id }) => id)).toEqual(["course-001", "course-002"]);
 });
 
 test("an unavailable target never becomes the first available course", async () => {
@@ -96,27 +143,42 @@ test("an exact read restores a valid later-page selection and uses the latest co
   const freshOptions = [{ id: "course-001", code: "C001", name: "课程一" }];
   expect(selectClassroomCreationCourseId(freshOptions, previousSelection)).toBe("");
 
-  const checked = await readClassroomCreationCourse(previousSelection, async (id) => {
+  const checked = await readClassroomCreationCourse(previousSelection, teacherA, async (id) => {
     reads.push(id);
-    return { data: { id: "course-101", code: "C101", name: "后页课程现名" } };
+    return { data: { id: "course-101", code: "C101", name: "后页课程现名", createdBy: teacherA } };
   });
   expect(reads).toEqual(["course-101"]);
-  expect(checked).toEqual({ id: "course-101", code: "C101", name: "后页课程现名" });
+  expect(checked).toEqual({
+    status: "confirmed",
+    course: { id: "course-101", code: "C101", name: "后页课程现名" },
+  });
 
-  const restoredOptions = mergeClassroomCourseOptions(freshOptions, checked ? [checked] : []);
+  const restoredOptions = mergeClassroomCourseOptions(
+    freshOptions, checked.status === "confirmed" ? [checked.course] : [],
+  );
   expect(selectClassroomCreationCourseId(restoredOptions, previousSelection)).toBe("course-101");
 });
 
 test("a missing or mismatched exact read cannot restore the absent selection", async () => {
   const missingCourse = new BrowserFetchJsonError(404, {});
 
-  await expect(readClassroomCreationCourse("course-101", async () => {
+  await expect(readClassroomCreationCourse("course-101", teacherA, async () => {
     throw missingCourse;
   })).rejects.toBe(missingCourse);
-  await expect(readClassroomCreationCourse("course-101", async () => ({
+  await expect(readClassroomCreationCourse("course-101", teacherA, async () => ({
     id: "course-201",
     name: "另一门课程",
-  }))).resolves.toBeUndefined();
+    createdBy: teacherA,
+  }))).resolves.toEqual({ status: "unverified" });
+  await expect(readClassroomCreationCourse("course-101", teacherA, async () => ({
+    id: "course-101",
+    name: "乙的课程",
+    createdBy: teacherB,
+  }))).resolves.toEqual({ status: "mismatch" });
+  await expect(readClassroomCreationCourse("course-101", teacherA, async () => ({
+    id: "course-101",
+    name: "归属未知",
+  }))).resolves.toEqual({ status: "unverified" });
 });
 
 test("classroom row names take precedence, then use the known-course mapping", () => {

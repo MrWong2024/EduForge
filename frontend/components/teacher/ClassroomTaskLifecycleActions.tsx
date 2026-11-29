@@ -123,7 +123,7 @@ export function ClassroomTaskLifecycleActions({
 }: ClassroomTaskLifecycleActionsProps) {
   const fetchJson = usePageFetch();
   const router = useRouter();
-  const { receipt: [, setPublishReceipt], setDeletionNotice } = useClassroomTaskListInteractions();
+  const { receipt: [, setPublishReceipt], deletions, updateDeletion } = useClassroomTaskListInteractions();
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
   const [runningAction, setRunningAction] = useState<LifecycleAction | null>(null);
   const [isRefreshing, startRefresh] = useTransition();
@@ -138,7 +138,9 @@ export function ClassroomTaskLifecycleActions({
   const statusValue = normalizeClassroomTaskStatus(status);
   const statusBadge = statusValue ? STATUS_BADGE[statusValue] : UNKNOWN_STATUS_BADGE;
   const canRecall = statusValue === "ACTIVE" || statusValue === "CLOSED";
-  const isBusy = runningAction !== null || isRefreshing;
+  const deletionPending = classroomTaskId !== undefined
+    && deletions.get(classroomTaskId)?.kind === "pending";
+  const isBusy = runningAction !== null || isRefreshing || deletionPending;
   const primaryAction = statusValue === "ACTIVE" ? "CLOSED" : "ACTIVE";
 
   useLayoutEffect(() => {
@@ -151,7 +153,7 @@ export function ClassroomTaskLifecycleActions({
   }, [listHeadingId]);
 
   const handleConfirm = async () => {
-    if (!pendingAction || confirmingRef.current) return;
+    if (!pendingAction || isBusy || confirmingRef.current) return;
 
     const { action, classroomTaskId: targetId } = pendingAction;
     const path = `classrooms/${encodeURIComponent(classroomId)}/tasks/${encodeURIComponent(targetId)}`;
@@ -161,7 +163,10 @@ export function ClassroomTaskLifecycleActions({
     setRunningAction(action);
     setSuccessMessage(null);
     setErrorState(null);
-    if (action === "DELETE") setDeletionNotice(null);
+    let deletionNotice: string | null = null;
+    if (action === "DELETE") {
+      updateDeletion({ classroomTaskId: targetId, result: { kind: "pending" } });
+    }
 
     const clearMatchingReceipt = () => {
       setPublishReceipt((receipt) => receipt?.id === targetId ? null : receipt);
@@ -201,9 +206,9 @@ export function ClassroomTaskLifecycleActions({
       if (action === "DELETE" && (httpStatus === 404 || unconfirmed)) {
         clearMatchingReceipt();
         restoreListFocusOnRemoval.current = true;
-        setDeletionNotice(httpStatus === 404
+        deletionNotice = httpStatus === 404
           ? `“${taskTitle}”已不可用，请核对任务列表。`
-          : `无法确认是否已删除“${taskTitle}”，请核对任务列表后再操作。`);
+          : `无法确认是否已删除“${taskTitle}”，请核对任务列表后再操作。`;
       } else {
         setErrorState({
           action,
@@ -215,6 +220,12 @@ export function ClassroomTaskLifecycleActions({
         startRefresh(() => router.refresh());
       }
     } finally {
+      if (action === "DELETE") {
+        updateDeletion({
+          classroomTaskId: targetId,
+          result: deletionNotice === null ? null : { kind: "notice", text: deletionNotice },
+        });
+      }
       confirmingRef.current = false;
       setRunningAction(null);
     }
@@ -268,7 +279,7 @@ export function ClassroomTaskLifecycleActions({
         />
       ) : null}
 
-      {runningAction ? (
+      {runningAction || deletionPending ? (
         <p role="status" className="text-xs text-zinc-600">正在处理…</p>
       ) : successMessage ? (
         <p role="status" className="text-xs text-emerald-700">{successMessage}</p>

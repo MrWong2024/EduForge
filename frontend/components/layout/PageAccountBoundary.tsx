@@ -20,6 +20,7 @@ import {
   readPageAccountId,
 } from "@/lib/api/page-account";
 import { PageAccountContext } from "@/lib/api/use-page-fetch";
+import { useCurrentPage } from "@/lib/routes/use-current-page";
 
 type SubmissionLayoutAccount = {
   accountId: string | null;
@@ -75,10 +76,11 @@ function VerifiedPageAccount({
   children: ReactNode;
 }) {
   const active = useRef<symbol | null>(null);
-  const waitingForConfirmation = useRef(false);
+  const capturePage = useCurrentPage();
+  const waitingForConfirmation = useRef<typeof capturePage | null>(null);
   const writesSuspended = useRef(suspended);
   const [mismatch, setMismatch] = useState(false);
-  const [unconfirmedSuccess, setUnconfirmedSuccess] = useState(false);
+  const [unconfirmedPage, setUnconfirmedPage] = useState<typeof capturePage | null>(null);
   useLayoutEffect(() => {
     active.current = Symbol();
     return () => {
@@ -95,17 +97,18 @@ function VerifiedPageAccount({
         const lifetime = active.current;
         return () => lifetime !== null && active.current === lifetime;
       },
-      canWrite: () => !writesSuspended.current && !waitingForConfirmation.current,
+      capturePage,
+      canWrite: () => !writesSuspended.current && waitingForConfirmation.current !== capturePage,
       onMismatch() {
         active.current = null;
         setMismatch(true);
       },
       onUnconfirmedSuccess() {
-        waitingForConfirmation.current = true;
-        setUnconfirmedSuccess(true);
+        waitingForConfirmation.current = capturePage;
+        setUnconfirmedPage(() => capturePage);
       },
     }),
-    [accountId],
+    [accountId, capturePage],
   );
   const layoutAccount = useMemo<SubmissionLayoutAccount>(
     () => ({ accountId: suspended ? null : accountId, suspended }),
@@ -116,7 +119,7 @@ function VerifiedPageAccount({
   return (
     <PageAccountContext.Provider value={scope}>
       <SubmissionLayoutAccountContext.Provider value={layoutAccount}>
-        {!suspended && unconfirmedSuccess ? (
+        {!suspended && unconfirmedPage === capturePage ? (
           <ReopenPage message={PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE} />
         ) : null}
         {children}

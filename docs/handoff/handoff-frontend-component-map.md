@@ -17,7 +17,7 @@
 | StudentShell | `components/layout/StudentShell.tsx` | 学生端顶栏、主导航、登出与账户入口的组合；窄屏按组换行，短入口保持整词、账户摘要允许收缩截断；不要在业务页重复学生导航 |
 | Teacher Gate | `app/teacher/layout.tsx` | 统一调用教师 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立教师业务页面的账号边界 |
 | Student Gate | `app/student/layout.tsx` | 统一调用学生 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立学生业务页面的账号边界 |
-| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。同一作品详情的布局身份暂态不可读时，仅在原标签内存保留该路径的编辑子树，并暂停写入。恢复展示须由本轮布局和页面读取确认同一访问者。明确拒绝、换号或切换作品结束暂存会话。写入成功后暂时无法确认账号时，保留草稿并提示核对回执 |
+| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。同一作品详情的布局身份暂态不可读时，仅在原标签内存保留该路径的编辑子树，并暂停写入。恢复展示须由本轮布局和页面读取确认同一访问者。明确拒绝、换号或切换作品结束暂存会话。已成功写入的身份核对只在发起该操作的页面访问内提示并限制再次写入。同路径刷新延续该访问，离开再返回建立新的访问。明确换号仍结束旧账号边界 |
 | LogoutButton | `components/auth/LogoutButton.tsx` | 师生 Shell 以服务端页面账号绑定顶栏退出，并单独处理退出回执。账号缺失或不匹配时提示重新打开页面，成功后回首页 |
 
 ## 3) Shared Blocks
@@ -74,7 +74,7 @@
 | TeacherLifecycleList | `components/teacher/TeacherLifecycleList.tsx` | 课程与班级列表共享的页面级结果提示及可聚焦摘要。操作后行离开当前视图时，摘要接回仍位于该行的焦点。页面提供有效页链接时执行同路由替换，保留结果提示 |
 | EditCourseForm | `components/teacher/EditCourseForm.tsx` | 课程基础信息编辑，复用 `lib/course-edit.ts` 判断并只提交字段净变化，无净变化不发请求；课程分类未改省略、明确清空发送空串；失败保留草稿，原页面仍有效时成功返回课程总览并刷新，不承担列表加载 |
 | CourseOverviewPage | `app/teacher/courses/[courseId]/overview/page.tsx` | 服务端加载、窗口/排序/分页及只读班级明细组合；页面摘要只汇总当前页，指标字段适配与含义遵循 API Owner，不把分页摘要当全课程统计 |
-| CreateClassroomForm | `components/teacher/CreateClassroomForm.tsx` | 管理建班选课、班名和提交。提交期间锁住所属课程和班级名称，候选加载结果不替换已提交的选择。结果不明时保留输入，需前往班级列表核对并显式确认后才可再次主动建班。按需加载后续课程并按 ID 去重。新首屏替换旧候选，忽略迟到旧页；原选择缺席时只核对该课程，确认有效则恢复，否则保留班名并提示重选。失败保留草稿，可重试。成功导航及所需刷新只作用于仍有效的原页面，成功后防止旧表单重复发送，仍留在列表时可发起下一次创建。同一课程上下文保留草稿，切换课程上下文时重新初始化。名称示例不自动成为输入值，班级列表由页面加载 |
+| CreateClassroomForm | `components/teacher/CreateClassroomForm.tsx` | 管理建班选课、班名和提交。提交期间锁住所属课程和班级名称，候选加载结果不替换已提交的选择。结果不明时保留输入，需前往班级列表核对并显式确认后才可再次主动建班。首屏、后续课程和按 ID 补读依据响应的 `createdBy` 核对归属，再投影为候选并按 ID 去重。新首屏替换旧候选，过期响应不改变选项。原选择缺席时只核对该课程，确认归属后保留选择。空页、未能确认归属的 404 和普通读取失败分别反馈，保留班名和可用草稿。成功导航及所需刷新只作用于仍有效的原页面，成功后防止旧表单重复发送，仍留在列表时可发起下一次创建。同一课程上下文保留草稿，切换课程上下文时重新初始化。名称示例不自动成为输入值，班级列表由页面加载 |
 | EditClassroomForm | `components/teacher/EditClassroomForm.tsx` | 只编辑班名，合法原文提交，按单行控件去除 CR/LF 后的基准判断净变化，无变化不发请求；失败保留草稿，原页面仍有效时成功返回看板并刷新。所属课程、状态与加入码只读，归档、恢复、删除等生命周期动作归 ClassroomLifecycleActions |
 | ClassroomLifecycleActions | `components/teacher/ClassroomLifecycleActions.tsx` | 班级列表生命周期“更多”菜单：ACTIVE 归档/删除，ARCHIVED 恢复/删除；拥有菜单、pending、确认与结果状态，组合 FloatingMoreMenu 并保留当前列表视图；删除限制由后端判定，不混入基础编辑表单 |
 | CreateLearningTaskForm | `components/teacher/CreateLearningTaskForm.tsx` | 模板内容、课程分类、可见性、可选任务难度及单一“评阅标准（可选）”多行文字输入。描述仅检查非空白并按输入原文发出。difficulty/rubric 请求构造复用各自纯 helper，难度成功创建后重置。描述和评阅标准默认均为10行且可纵向调整。提供草稿和直接发布，创建省略资料引用。两个创建动作共用同步提交锁，结果不明时保留全部输入，前往我的模板核对并显式确认后可再主动创建 |
@@ -85,7 +85,7 @@
 | LearningTaskFilters | `components/teacher/LearningTaskFilters.tsx` | 模板视图/筛选（含难度）的 URL 状态、列表展示与编辑/查看入口；负责空页“返回上一页”及“清空筛选”，清空及活动筛选判断包含难度，导航中的连续筛选以最近选择的组合构造 URL，页面提交或浏览器前进后退后按当前 URL 恢复控件；“评阅标准”列复用纯 helper 显示文字已填写/未填写，“分类”单元格内复用共享难度显示；桌面五列、窄屏纵向条目，无需横向滚动；保留列表返回上下文，筛选后回首屏；复用共享可见性和排序模块，不在当前页伪造完整候选或发起发布/归档 |
 | ClassroomTasksPage | `app/teacher/classrooms/[classroomId]/tasks/page.tsx` | 以班级详情状态决定发布区和学生提交窗口。归档班级保留历史列表与管理入口，跳过候选读取和发布表单，模板导航进入普通模板列表。进行中班级解析并下传候选难度。按权威列表总数计算有效页地址，列表标题作为焦点回退目标 |
 | PublishClassroomTaskForm | `components/teacher/PublishClassroomTaskForm.tsx` | 可见已发布模板的筛选、候选追加加载、选择状态与实例发布；筛选变化重置分页，过期响应不污染新候选。按实际返回的页码、页大小、总数及去重前的条数判断是否继续，展示按 ID 去重，失败可重试同一页。候选取完后才清除确实不存在的选择。发布期间锁住模板、筛选、候选操作、截止和迟交。选模板和修改草稿时保留上一笔成功提示，新请求通过校验并取得提交锁后清除。成功后清空模板选择、保留两项设置，提示使用刚发布实例回执的截止、迟交和详情链接。失败保留本次草稿。课程分类复用共享候选；发布者来源与已选模板摘要由本组件展示，候选及摘要复用共享难度显示；评阅标准摘要复用纯 helper，候选未提供 rubric 时提示到模板详情核对，不宣称未填写。不提供 AI 策略选择，不创建/编辑模板，不自行判定后端候选全集 |
-| ClassroomTaskListInteractions | `components/teacher/ClassroomTaskListInteractions.tsx` | 共享同一班级任务页的发布回执实例 ID、回执设置与列表级删除提示。删除成功、返回 404 或结果不明时仅清除对应实例的发布提示，非空 409 保留提示。404 提示实例已不可用，结果不明提示核对列表，提示在任务行消失后仍可见。列表页越界时按服务端提供的地址执行客户端同页替换，保留发布草稿和列表标题焦点 |
+| ClassroomTaskListInteractions | `components/teacher/ClassroomTaskListInteractions.tsx` | 共享同一班级任务页的发布回执及设置，并按课堂任务实例 ID 保存删除在途状态和待核对提示。开始或完成一笔删除只更新匹配实例。删除成功、返回 404 或结果不明时仅清除对应实例的发布提示，非空 409 保留提示。404 提示实例已不可用，结果不明提示核对列表。待核对提示在列表刷新、暂态读取失败和任务行消失后仍可见。列表页越界时按服务端提供的地址执行客户端同页替换，保留发布草稿和列表标题焦点 |
 | TeacherTaskDetailPage | `app/teacher/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 加载课堂任务正式投影，基础信息展示难度并组合共享 rubric；难度显示复用共享 helper，字段读源见 API Map |
 | ClassroomTaskLifecycleActions | `components/teacher/ClassroomTaskLifecycleActions.tsx` | 展示实例状态，持有本次确认的动作与实例。归档班级对 CLOSED 实例显示「重新开放任务」，确认说明与回执均告知归档期间学生仍不能提交。确认后锁定本次请求并处理结果与刷新；删除行将消失时以列表标题承接行内焦点 |
 | EditClassroomTaskForm | `components/teacher/EditClassroomTaskForm.tsx` | 列表行内展开，截止时间按浏览器本地分钟显示和比较，未改分钟省略，实际改动转换为 UTC 或明确清空。仅保存逐字段净变化，无变化不发请求。保存期间锁住截止、迟交、保存和取消。仅班级与实例匹配的有效回执可收起编辑器。保存后列表刷新交付前，重开采用该次回执；刷新应用后重开采用实际列表设置，包括与保存前相同的值。已展开的编辑器保留打开时的基准与草稿。失败保留草稿及基准，普通 409 提示刷新且不重放。ACTIVE/CLOSED 可编辑，RECALLED 无入口，不修改模板或状态流。部分更新与竞争结果见 [Backend API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) |

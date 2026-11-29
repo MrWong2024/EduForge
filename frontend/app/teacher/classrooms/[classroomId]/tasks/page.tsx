@@ -220,12 +220,22 @@ export default async function ClassroomTasksPage({
   }
 
   if (viewModel.mode === "error") {
-    return (
+    const listError = (
       <ErrorState
         status={viewModel.status}
         title="课堂任务加载失败"
         description={viewModel.description}
       />
+    );
+    if (viewModel.status < 500) return listError;
+
+    return (
+      <ClassroomTaskListInteractions key={classroomId}>
+        <section className="space-y-4">
+          <ClassroomTaskDeletionNotice />
+          {listError}
+        </section>
+      </ClassroomTaskListInteractions>
     );
   }
 
