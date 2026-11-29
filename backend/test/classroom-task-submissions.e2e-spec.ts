@@ -1,13 +1,17 @@
+import {
+  assertAuthTestConnection,
+  authTestEnvironment,
+} from './helpers/auth-test-environment';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { type Connection, Model, Types } from 'mongoose';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
-const previousSubmissionCooldownMs =
-  process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS;
 process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS = '0';
 
 import { AppModule } from '../src/app.module';
@@ -28,14 +32,6 @@ import {
 import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 
 jest.setTimeout(30000);
-
-const ensureMongoUri = () => {
-  if (!process.env.MONGO_URI) {
-    throw new Error(
-      'MONGO_URI is required for classroom task submissions e2e.',
-    );
-  }
-};
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
@@ -89,6 +85,7 @@ type SubmissionDetailResponse = {
 
 describe('Classroom Task Submissions List (e2e)', () => {
   let app: INestApplication<App>;
+  let databaseVerified = false;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -144,8 +141,6 @@ describe('Classroom Task Submissions List (e2e)', () => {
   };
 
   beforeAll(async () => {
-    ensureMongoUri();
-
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -160,6 +155,13 @@ describe('Classroom Task Submissions List (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
+    await assertAuthTestConnection(
+      app.get<Connection>(
+        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+      ),
+    );
+    databaseVerified = true;
     await app.init();
 
     ownerTeacherAgent = request.agent(app.getHttpServer());
@@ -242,25 +244,18 @@ describe('Classroom Task Submissions List (e2e)', () => {
       .expect(201);
     courseId = (createdCourse.body as CreatedCourseResponse).id;
 
-    const [createdClassroomA, createdClassroomB] = await Promise.all([
-      ownerTeacherAgent
-        .post('/api/classrooms')
-        .send({
-          courseId,
-          name: 'Submission List Classroom A',
-        })
-        .expect(201),
-      ownerTeacherAgent
-        .post('/api/classrooms')
-        .send({
-          courseId,
-          name: 'Submission List Classroom B',
-        })
-        .expect(201),
-    ]);
+    const createdClassroomA = await ownerTeacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Submission List Classroom A' })
+      .expect(201);
     const classroomABody = createdClassroomA.body as CreatedClassroomResponse;
-    const classroomBBody = createdClassroomB.body as CreatedClassroomResponse;
     classroomAId = classroomABody.id;
+
+    const createdClassroomB = await ownerTeacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Submission List Classroom B' })
+      .expect(201);
+    const classroomBBody = createdClassroomB.body as CreatedClassroomResponse;
     classroomBId = classroomBBody.id;
 
     const createdTask = await ownerTeacherAgent
@@ -279,19 +274,18 @@ describe('Classroom Task Submissions List (e2e)', () => {
       .send({})
       .expect(201);
 
-    const [createdClassroomTaskA, createdClassroomTaskB] = await Promise.all([
-      ownerTeacherAgent
-        .post(`/api/classrooms/${classroomAId}/tasks`)
-        .send({ taskId })
-        .expect(201),
-      ownerTeacherAgent
-        .post(`/api/classrooms/${classroomBId}/tasks`)
-        .send({ taskId })
-        .expect(201),
-    ]);
+    const createdClassroomTaskA = await ownerTeacherAgent
+      .post(`/api/classrooms/${classroomAId}/tasks`)
+      .send({ taskId })
+      .expect(201);
     classroomTaskAId = (
       createdClassroomTaskA.body as CreatedClassroomTaskResponse
     ).id;
+
+    const createdClassroomTaskB = await ownerTeacherAgent
+      .post(`/api/classrooms/${classroomBId}/tasks`)
+      .send({ taskId })
+      .expect(201);
     classroomTaskBId = (
       createdClassroomTaskB.body as CreatedClassroomTaskResponse
     ).id;
@@ -358,15 +352,8 @@ describe('Classroom Task Submissions List (e2e)', () => {
     expect(submissionBBody.attemptNo).toBe(1);
   });
 
-  afterAll(async () => {
-    if (previousSubmissionCooldownMs === undefined) {
-      delete process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS;
-    } else {
-      process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS =
-        previousSubmissionCooldownMs;
-    }
-
-    const cleanup: Promise<unknown>[] = [];
+  const cleanupOwnedFixtures = async () => {
+    const cleanup: Record<string, () => unknown> = {};
     if (
       submissionAId ||
       submissionAInClassBId ||
@@ -383,56 +370,78 @@ describe('Classroom Task Submissions List (e2e)', () => {
       ]
         .filter(Boolean)
         .map((id) => new Types.ObjectId(id));
-      cleanup.push(
-        feedbackModel.deleteMany({
-          submissionId: { $in: submissionIds },
-        }),
-      );
-      cleanup.push(
-        aiFeedbackJobModel.deleteMany({
-          submissionId: { $in: submissionIds },
-        }),
-      );
-      cleanup.push(submissionModel.deleteMany({ _id: { $in: submissionIds } }));
+      cleanup.feedback = () =>
+        feedbackModel
+          .deleteMany({
+            submissionId: { $in: submissionIds },
+          })
+          .exec();
+      cleanup.jobs = () =>
+        aiFeedbackJobModel
+          .deleteMany({
+            submissionId: { $in: submissionIds },
+          })
+          .exec();
+      cleanup.submissions = () =>
+        submissionModel.deleteMany({ _id: { $in: submissionIds } }).exec();
     }
     if (classroomTaskAId || classroomTaskBId) {
-      cleanup.push(
-        classroomTaskModel.deleteMany({
-          _id: {
-            $in: [classroomTaskAId, classroomTaskBId]
-              .filter(Boolean)
-              .map((id) => new Types.ObjectId(id)),
-          },
-        }),
-      );
+      cleanup.classroomTasks = () =>
+        classroomTaskModel
+          .deleteMany({
+            _id: {
+              $in: [classroomTaskAId, classroomTaskBId]
+                .filter(Boolean)
+                .map((id) => new Types.ObjectId(id)),
+            },
+          })
+          .exec();
     }
     if (classroomAId || classroomBId) {
       const classroomIds = [classroomAId, classroomBId]
         .filter(Boolean)
         .map((id) => new Types.ObjectId(id));
-      cleanup.push(
-        enrollmentModel.deleteMany({
-          classroomId: { $in: classroomIds },
-        }),
-      );
-      cleanup.push(classroomModel.deleteMany({ _id: { $in: classroomIds } }));
+      cleanup.enrollments = () =>
+        enrollmentModel
+          .deleteMany({
+            classroomId: { $in: classroomIds },
+          })
+          .exec();
+      cleanup.classrooms = () =>
+        classroomModel.deleteMany({ _id: { $in: classroomIds } }).exec();
     }
     if (taskId) {
-      cleanup.push(taskModel.deleteOne({ _id: new Types.ObjectId(taskId) }));
+      cleanup.task = () =>
+        taskModel.deleteOne({ _id: new Types.ObjectId(taskId) }).exec();
     }
     if (courseId) {
-      cleanup.push(
-        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }),
-      );
+      cleanup.course = () =>
+        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }).exec();
     }
     if (createdUserIds.length > 0) {
       const userObjectIds = createdUserIds.map((id) => new Types.ObjectId(id));
-      cleanup.push(sessionModel.deleteMany({ userId: { $in: userObjectIds } }));
-      cleanup.push(userModel.deleteMany({ _id: { $in: userObjectIds } }));
+      cleanup.sessions = () =>
+        sessionModel.deleteMany({ userId: { $in: userObjectIds } }).exec();
+      cleanup.users = () =>
+        userModel.deleteMany({ _id: { $in: userObjectIds } }).exec();
     }
-    await Promise.all(cleanup);
+    await runFixtureSteps(cleanup, 'parallel');
+  };
 
-    await app.close();
+  afterAll(async () => {
+    try {
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            if (databaseVerified) await cleanupOwnedFixtures();
+          },
+          closeApp: () => app?.close(),
+        },
+        'serial',
+      );
+    } finally {
+      authTestEnvironment.restore();
+    }
   });
 
   it('owner teacher lists submissions by classroomTaskId only (no cross-class taskId mix)', async () => {

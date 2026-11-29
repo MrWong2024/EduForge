@@ -3,6 +3,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { isDeepStrictEqual } from 'node:util';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -232,93 +233,99 @@ describe('Classroom Weekly Report (e2e)', () => {
   });
 
   afterAll(async () => {
-    try {
-      await app?.close();
-      if (userModel) expect(userModel.db.readyState).toBe(0);
-      if (transactionConnection)
-        expect(transactionConnection.readyState).toBe(0);
-    } finally {
-      try {
-        const db = independentConnection?.db;
-        if (databaseVerified && db && teacherId) {
-          const teacher = new Types.ObjectId(teacherId);
-          const users = [
-            teacherId,
-            studentId,
-            pendingStudentId,
-            removedStudentId,
-          ]
-            .filter(Boolean)
-            .map((id) => new Types.ObjectId(id));
-          const primary = {
-            readPreference: 'primary',
-            timeoutMS: 3000,
-          } as const;
-          const classroomScope = { teacherId: teacher };
-          const rooms = await db
-            .collection<{ _id: Types.ObjectId }>(classroomModel.collection.name)
-            .find(classroomScope, { ...primary, projection: { _id: 1 } })
-            .toArray();
-          const inRooms = {
-            classroomId: { $in: rooms.map((room) => room._id) },
-          };
-          const instances = await db
-            .collection<{ _id: Types.ObjectId }>(
-              classroomTaskModel.collection.name,
-            )
-            .find(inRooms, { ...primary, projection: { _id: 1 } })
-            .toArray();
-          const inInstances = {
-            classroomTaskId: { $in: instances.map((instance) => instance._id) },
-          };
-          const attempts = await db
-            .collection<{ _id: Types.ObjectId }>(
-              submissionModel.collection.name,
-            )
-            .find(inInstances, { ...primary, projection: { _id: 1 } })
-            .toArray();
-          const inAttempts = {
-            submissionId: { $in: attempts.map((attempt) => attempt._id) },
-          };
-          const targets: [string, mongo.Filter<mongo.Document>][] = [
-            [feedbackModel.collection.name, inAttempts],
-            [
-              aiFeedbackJobModel.collection.name,
-              { $or: [inInstances, inAttempts] },
-            ],
-            [submissionModel.collection.name, inInstances],
-            [enrollmentModel.collection.name, inRooms],
-            [classroomTaskModel.collection.name, inRooms],
-            [taskModel.collection.name, { createdBy: teacher }],
-            [classroomModel.collection.name, classroomScope],
-            [courseModel.collection.name, { createdBy: teacher }],
-            [sessionModel.collection.name, { userId: { $in: users } }],
-            [resetTokenModel.collection.name, { userId: { $in: users } }],
-            [userModel.collection.name, { _id: { $in: users } }],
-          ];
-          for (const [collection, filter] of targets) {
-            await db
-              .collection(collection)
-              .deleteMany(filter, { timeoutMS: 3000 });
-            expect(
-              await db.collection(collection).countDocuments(filter, primary),
-            ).toBe(0);
-          }
-          console.info(
-            'Weekly report independent cleanup verified zero owned rows in 11 collections',
-          );
-        }
-      } finally {
-        try {
+    const cleanup = async () => {
+      const db = independentConnection?.db;
+      if (databaseVerified && db && teacherId) {
+        const teacher = new Types.ObjectId(teacherId);
+        const users = [teacherId, studentId, pendingStudentId, removedStudentId]
+          .filter(Boolean)
+          .map((id) => new Types.ObjectId(id));
+        const primary = {
+          readPreference: 'primary',
+          timeoutMS: 3000,
+        } as const;
+        const classroomScope = { teacherId: teacher };
+        const rooms = await db
+          .collection<{ _id: Types.ObjectId }>(classroomModel.collection.name)
+          .find(classroomScope, { ...primary, projection: { _id: 1 } })
+          .toArray();
+        const inRooms = {
+          classroomId: { $in: rooms.map((room) => room._id) },
+        };
+        const instances = await db
+          .collection<{ _id: Types.ObjectId }>(
+            classroomTaskModel.collection.name,
+          )
+          .find(inRooms, { ...primary, projection: { _id: 1 } })
+          .toArray();
+        const inInstances = {
+          classroomTaskId: { $in: instances.map((instance) => instance._id) },
+        };
+        const attempts = await db
+          .collection<{ _id: Types.ObjectId }>(submissionModel.collection.name)
+          .find(inInstances, { ...primary, projection: { _id: 1 } })
+          .toArray();
+        const inAttempts = {
+          submissionId: { $in: attempts.map((attempt) => attempt._id) },
+        };
+        const targets: [string, mongo.Filter<mongo.Document>][] = [
+          [feedbackModel.collection.name, inAttempts],
+          [
+            aiFeedbackJobModel.collection.name,
+            { $or: [inInstances, inAttempts] },
+          ],
+          [submissionModel.collection.name, inInstances],
+          [enrollmentModel.collection.name, inRooms],
+          [classroomTaskModel.collection.name, inRooms],
+          [taskModel.collection.name, { createdBy: teacher }],
+          [classroomModel.collection.name, classroomScope],
+          [courseModel.collection.name, { createdBy: teacher }],
+          [sessionModel.collection.name, { userId: { $in: users } }],
+          [resetTokenModel.collection.name, { userId: { $in: users } }],
+          [userModel.collection.name, { _id: { $in: users } }],
+        ];
+        await runFixtureSteps(
+          Object.fromEntries(
+            targets.map(([collection, filter]) => [
+              `clean ${collection}`,
+              async () => {
+                await db
+                  .collection(collection)
+                  .deleteMany(filter, { timeoutMS: 3000 });
+                expect(
+                  await db
+                    .collection(collection)
+                    .countDocuments(filter, primary),
+                ).toBe(0);
+              },
+            ]),
+          ),
+          'serial',
+        );
+        console.info(
+          'Weekly report independent cleanup verified zero owned rows in 11 collections',
+        );
+      }
+    };
+    await runFixtureSteps(
+      {
+        'close application': async () => {
+          await app?.close();
+          if (userModel) expect(userModel.db.readyState).toBe(0);
+          if (transactionConnection)
+            expect(transactionConnection.readyState).toBe(0);
+        },
+        'clean weekly report fixtures': cleanup,
+        'close independent connection': async () => {
           if (independentConnection) {
             await independentConnection.close();
             expect(independentConnection.readyState).toBe(0);
           }
-        } finally {
-          authTestEnvironment.restore();
-        }
-      }
-    }
+        },
+        'restore test environment': () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   const publishFixture = async (name: string, dueAt?: string) => {

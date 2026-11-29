@@ -4,6 +4,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -238,7 +239,7 @@ describe('Course Overview (e2e)', () => {
   });
 
   afterAll(async () => {
-    try {
+    const cleanup = async () => {
       if (independentConnection && teacherId) {
         await assertAuthTestConnection(independentConnection);
         const db = independentConnection.db;
@@ -369,45 +370,51 @@ describe('Course Overview (e2e)', () => {
           [resetTokenModel.collection.name, 'userId'],
           [userModel.collection.name, '_id'],
         );
-        for (const [collectionName, filter] of targets) {
-          const collection = db.collection(collectionName);
-          const ownedRows = await collection
-            .find(filter, {
-              projection: { _id: 1 },
-              signal: AbortSignal.timeout(5000),
-            })
-            .toArray();
-          if (ownedRows.length) {
-            await deleteFixtureRows(
-              db,
-              collectionName,
-              { _id: { $in: ownedRows.map(({ _id }) => _id) } },
-              0,
-            );
-          }
-          const residual = await collection.countDocuments(filter, {
-            signal: AbortSignal.timeout(5000),
-          });
-          expect(residual).toBe(0);
-        }
+        await runFixtureSteps(
+          Object.fromEntries(
+            targets.map(([collectionName, filter]) => [
+              `clean ${collectionName} by ${Object.keys(filter).join(', ')}`,
+              async () => {
+                const collection = db.collection(collectionName);
+                const ownedRows = await collection
+                  .find(filter, {
+                    projection: { _id: 1 },
+                    signal: AbortSignal.timeout(5000),
+                  })
+                  .toArray();
+                if (ownedRows.length) {
+                  await deleteFixtureRows(
+                    db,
+                    collectionName,
+                    { _id: { $in: ownedRows.map(({ _id }) => _id) } },
+                    0,
+                  );
+                }
+                const residual = await collection.countDocuments(filter, {
+                  signal: AbortSignal.timeout(5000),
+                });
+                expect(residual).toBe(0);
+              },
+            ]),
+          ),
+          'serial',
+        );
         console.info('Course overview fixture cleanup verified zero residual.');
       }
-    } finally {
-      try {
-        await app?.close();
-      } finally {
-        try {
+    };
+    await runFixtureSteps(
+      {
+        'clean course overview fixtures': cleanup,
+        'close application': () => app?.close(),
+        'close default connection': async () => {
           if (connection && connection.readyState !== STATES.disconnected)
             await connection.close();
-        } finally {
-          try {
-            await independentConnection?.close();
-          } finally {
-            authTestEnvironment.restore();
-          }
-        }
-      }
-    }
+        },
+        'close independent connection': () => independentConnection?.close(),
+        'restore test environment': () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('returns course overview with multi-classroom metrics, sorting and pagination', async () => {
@@ -485,24 +492,22 @@ describe('Course Overview (e2e)', () => {
     classroomTaskASecondId = await publishTask(classroomAId, secondaryTaskId);
     classroomTaskCId = await publishTask(classroomCId, taskId);
 
-    await Promise.all([
-      studentAAgent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroomABody.joinCode })
-        .expect(201),
-      studentAAgent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroomBBody.joinCode })
-        .expect(201),
-      studentAAgent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroomCBody.joinCode })
-        .expect(201),
-      studentBAgent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroomABody.joinCode })
-        .expect(201),
-    ]);
+    await studentAAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomABody.joinCode })
+      .expect(201);
+    await studentAAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomBBody.joinCode })
+      .expect(201);
+    await studentAAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomCBody.joinCode })
+      .expect(201);
+    await studentBAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomABody.joinCode })
+      .expect(201);
 
     const createdSubmissionA1 = await studentAAgent
       .post(

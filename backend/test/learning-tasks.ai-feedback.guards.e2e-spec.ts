@@ -1,8 +1,15 @@
+import {
+  assertAuthTestConnection,
+  authTestEnvironment,
+  openAuthTestConnection,
+} from './helpers/auth-test-environment';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { type Connection, Model, Types } from 'mongoose';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import http from 'http';
@@ -25,14 +32,6 @@ import {
 } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 
 jest.setTimeout(30000);
-
-const ensureMongoUri = () => {
-  if (!process.env.MONGO_URI) {
-    throw new Error(
-      'MONGO_URI is required for learning-tasks ai-feedback e2e tests.',
-    );
-  }
-};
 
 type CreatedTaskResponse = {
   id: string;
@@ -143,6 +142,8 @@ const startMockBailian = (itemsCount = 25, delayMs = 50) =>
 
 describe('LearningTasks AI Feedback Guards (e2e)', () => {
   let app: INestApplication<App>;
+  let moduleFixture: TestingModule | undefined;
+  let independentConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -164,15 +165,6 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   let classroomTaskId = '';
   let taskId = '';
   let fixtureWritesAllowed = false;
-  let previousWorkerEnabled: string | undefined;
-  let previousDebugEnabled: string | undefined;
-  let previousProvider: string | undefined;
-  let previousApiKey: string | undefined;
-  let previousBaseUrl: string | undefined;
-  let previousMaxItems: string | undefined;
-  let previousMaxConcurrency: string | undefined;
-  let previousMaxPerMinute: string | undefined;
-  let previousCooldown: string | undefined;
 
   const fixtureNamespace = 'ai-bailian-guards-' + Date.now();
   const teacherEmail = 'teacher.' + fixtureNamespace + '@example.invalid';
@@ -181,6 +173,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   const studentPassword = 'StudentPass123!';
   const describeDefaultMaxPerMinute = '600';
   const submissionIds: string[] = [];
+  const userIds = [new Types.ObjectId(), new Types.ObjectId()];
   const waitMsLocal = (ms: number) =>
     new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -226,30 +219,21 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   };
 
   beforeAll(async () => {
+    independentConnection = await openAuthTestConnection();
     const mock = await startMockBailian(25, 80);
     mockServer = mock.server;
     mockBaseUrl = mock.url;
     getMaxInflightObserved = mock.getMaxInflightObserved;
 
-    previousWorkerEnabled = process.env.AI_FEEDBACK_WORKER_ENABLED;
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
-    previousDebugEnabled = process.env.AI_FEEDBACK_DEBUG_ENABLED;
     process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
-    previousProvider = process.env.AI_FEEDBACK_PROVIDER;
     process.env.AI_FEEDBACK_PROVIDER = 'bailian';
-    previousApiKey = process.env.BAILIAN_API_KEY;
-    previousBaseUrl = process.env.BAILIAN_BASE_URL;
-    previousMaxItems = process.env.AI_FEEDBACK_MAX_ITEMS;
     process.env.AI_FEEDBACK_MAX_ITEMS = '2';
-    previousMaxConcurrency = process.env.AI_FEEDBACK_MAX_CONCURRENCY;
     process.env.AI_FEEDBACK_MAX_CONCURRENCY = '2';
-    previousMaxPerMinute =
-      process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE;
     process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE =
       describeDefaultMaxPerMinute;
     process.env.BAILIAN_API_KEY = 'test-key';
     process.env.BAILIAN_BASE_URL = mockBaseUrl;
-    previousCooldown = process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS;
     process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS = '0';
 
     // Validate this suite's mock configuration before creating the application.
@@ -257,9 +241,8 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
       // eslint-disable-next-line @typescript-eslint/no-require-imports
       require('../src/app.module') as typeof AppModuleExports;
     const { AppModule } = appModuleExports;
-    ensureMongoUri();
 
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+    moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
 
@@ -273,6 +256,17 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    const defaultConnection = app.get<Connection>(getConnectionToken());
+    const transactionConnection = app.get<Connection>(
+      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+    );
+    for (const connection of [
+      defaultConnection,
+      transactionConnection,
+      independentConnection,
+    ]) {
+      await assertAuthTestConnection(connection);
+    }
     await app.init();
 
     teacherAgent = request
@@ -305,7 +299,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
     console.info(
       'Bailian guards E2E: standard_test / ' +
         userModel.db.name +
-        '; namespace=' +
+        ' / local writable rs0 (default, named, independent); namespace=' +
         fixtureNamespace +
         '; mock=' +
         mockBaseUrl,
@@ -318,11 +312,13 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
 
     fixtureWritesAllowed = true;
     await userModel.create({
+      _id: userIds[0],
       email: teacherEmail,
       passwordHash: teacherHash,
       roles: ['teacher'],
     });
     await userModel.create({
+      _id: userIds[1],
       email: studentEmail,
       passwordHash: studentHash,
       roles: ['student'],
@@ -388,148 +384,139 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   });
 
   afterAll(async () => {
-    if (previousWorkerEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_WORKER_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_WORKER_ENABLED = previousWorkerEnabled;
-    }
-    if (previousDebugEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_DEBUG_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_DEBUG_ENABLED = previousDebugEnabled;
-    }
-    if (previousProvider === undefined) {
-      delete process.env.AI_FEEDBACK_PROVIDER;
-    } else {
-      process.env.AI_FEEDBACK_PROVIDER = previousProvider;
-    }
-    if (previousApiKey === undefined) {
-      delete process.env.BAILIAN_API_KEY;
-    } else {
-      process.env.BAILIAN_API_KEY = previousApiKey;
-    }
-    if (previousBaseUrl === undefined) {
-      delete process.env.BAILIAN_BASE_URL;
-    } else {
-      process.env.BAILIAN_BASE_URL = previousBaseUrl;
-    }
-    if (previousMaxItems === undefined) {
-      delete process.env.AI_FEEDBACK_MAX_ITEMS;
-    } else {
-      process.env.AI_FEEDBACK_MAX_ITEMS = previousMaxItems;
-    }
-    if (previousMaxConcurrency === undefined) {
-      delete process.env.AI_FEEDBACK_MAX_CONCURRENCY;
-    } else {
-      process.env.AI_FEEDBACK_MAX_CONCURRENCY = previousMaxConcurrency;
-    }
-    if (previousMaxPerMinute === undefined) {
-      delete process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE;
-    } else {
-      process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE =
-        previousMaxPerMinute;
-    }
-    if (previousCooldown === undefined) {
-      delete process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS;
-    } else {
-      process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS = previousCooldown;
-    }
+    await runFixtureSteps(
+      {
+        fixtures: async () => {
+          if (fixtureWritesAllowed) {
+            const submissionObjectIds = submissionIds.map(
+              (id) => new Types.ObjectId(id),
+            );
+            if (submissionObjectIds.length > 0) {
+              await feedbackModel.deleteMany({
+                submissionId: { $in: submissionObjectIds },
+              });
+              await aiFeedbackJobModel.deleteMany({
+                submissionId: { $in: submissionObjectIds },
+              });
+              await submissionModel.deleteMany({
+                _id: { $in: submissionObjectIds },
+              });
+            }
+            if (classroomTaskId) {
+              await classroomTaskModel.deleteOne({
+                _id: new Types.ObjectId(classroomTaskId),
+              });
+            }
+            if (taskId) {
+              await taskModel.deleteOne({ _id: taskId });
+            }
+            if (classroomId) {
+              await classroomModel.deleteOne({
+                _id: new Types.ObjectId(classroomId),
+              });
+            }
+            if (courseId) {
+              await courseModel.deleteOne({
+                _id: new Types.ObjectId(courseId),
+              });
+            }
+            if (classroomId)
+              await app
+                .get<Model<Enrollment>>(getModelToken(Enrollment.name))
+                .deleteMany({ classroomId: new Types.ObjectId(classroomId) });
 
-    try {
-      if (fixtureWritesAllowed) {
-        const submissionObjectIds = submissionIds.map(
-          (id) => new Types.ObjectId(id),
-        );
-        if (submissionObjectIds.length > 0) {
-          await feedbackModel.deleteMany({
-            submissionId: { $in: submissionObjectIds },
-          });
-          await aiFeedbackJobModel.deleteMany({
-            submissionId: { $in: submissionObjectIds },
-          });
-          await submissionModel.deleteMany({
-            _id: { $in: submissionObjectIds },
-          });
-        }
-        if (classroomTaskId) {
-          await classroomTaskModel.deleteOne({
-            _id: new Types.ObjectId(classroomTaskId),
-          });
-        }
-        if (taskId) {
-          await taskModel.deleteOne({ _id: taskId });
-        }
-        if (classroomId) {
-          await classroomModel.deleteOne({
-            _id: new Types.ObjectId(classroomId),
-          });
-        }
-        if (courseId) {
-          await courseModel.deleteOne({ _id: new Types.ObjectId(courseId) });
-        }
-        if (classroomId)
-          await app
-            .get<Model<Enrollment>>(getModelToken(Enrollment.name))
-            .deleteMany({ classroomId: new Types.ObjectId(classroomId) });
-        const users = await userModel
-          .find({ email: { $in: [teacherEmail, studentEmail] } })
-          .select('_id')
-          .lean<Array<{ _id: Types.ObjectId }>>()
-          .exec();
-        const userIds = users.map((user) => user._id);
-        if (userIds.length > 0) {
-          await sessionModel.deleteMany({ userId: { $in: userIds } });
-          await userModel.deleteMany({ _id: { $in: userIds } });
-        }
-        expect(
-          await feedbackModel.countDocuments({
-            submissionId: { $in: submissionObjectIds },
-          }),
-        ).toBe(0);
-        expect(
-          await aiFeedbackJobModel.countDocuments({
-            submissionId: { $in: submissionObjectIds },
-          }),
-        ).toBe(0);
-        expect(
-          await submissionModel.countDocuments({
-            _id: { $in: submissionObjectIds },
-          }),
-        ).toBe(0);
-        expect(
-          await userModel.countDocuments({
-            email: { $in: [teacherEmail, studentEmail] },
-          }),
-        ).toBe(0);
-        expect(
-          await sessionModel.countDocuments({ userId: { $in: userIds } }),
-        ).toBe(0);
-        if (taskId)
-          expect(await taskModel.countDocuments({ _id: taskId })).toBe(0);
-        if (courseId)
-          expect(await courseModel.countDocuments({ _id: courseId })).toBe(0);
-        if (classroomId)
-          expect(
-            await classroomModel.countDocuments({ _id: classroomId }),
-          ).toBe(0);
-        if (classroomTaskId)
-          expect(
-            await classroomTaskModel.countDocuments({ _id: classroomTaskId }),
-          ).toBe(0);
-        console.info('Fixture cleanup verified: ' + fixtureNamespace);
-      }
-    } finally {
-      try {
-        if (app) await app.close();
-      } finally {
-        if (mockServer?.listening) {
-          mockServer.closeAllConnections();
-          await new Promise<void>((resolve) =>
-            mockServer.close(() => resolve()),
-          );
-        }
-      }
-    }
+            if (userIds.length > 0) {
+              await sessionModel.deleteMany({ userId: { $in: userIds } });
+              if (!independentConnection?.db)
+                throw new Error('Guards independent connection required');
+              await independentConnection.db
+                .collection('passwordresettokens')
+                .deleteMany({ userId: { $in: userIds } }, { timeoutMS: 5000 });
+              await userModel.deleteMany({ _id: { $in: userIds } });
+            }
+            expect(
+              await feedbackModel.countDocuments({
+                submissionId: { $in: submissionObjectIds },
+              }),
+            ).toBe(0);
+            expect(
+              await aiFeedbackJobModel.countDocuments({
+                submissionId: { $in: submissionObjectIds },
+              }),
+            ).toBe(0);
+            expect(
+              await submissionModel.countDocuments({
+                _id: { $in: submissionObjectIds },
+              }),
+            ).toBe(0);
+            expect(
+              await userModel.countDocuments({
+                email: { $in: [teacherEmail, studentEmail] },
+              }),
+            ).toBe(0);
+            expect(
+              await sessionModel.countDocuments({ userId: { $in: userIds } }),
+            ).toBe(0);
+            if (taskId)
+              expect(await taskModel.countDocuments({ _id: taskId })).toBe(0);
+            if (courseId)
+              expect(await courseModel.countDocuments({ _id: courseId })).toBe(
+                0,
+              );
+            if (classroomId)
+              expect(
+                await classroomModel.countDocuments({ _id: classroomId }),
+              ).toBe(0);
+            if (classroomTaskId)
+              expect(
+                await classroomTaskModel.countDocuments({
+                  _id: classroomTaskId,
+                }),
+              ).toBe(0);
+            console.info('Fixture cleanup verified: ' + fixtureNamespace);
+          }
+        },
+        verifyFixtures: async () => {
+          const db = independentConnection?.db;
+          if (!fixtureWritesAllowed || !db) return;
+          const classroomTaskScope = classroomTaskId
+            ? { classroomTaskId: new Types.ObjectId(classroomTaskId) }
+            : { studentId: { $in: userIds } };
+          const userScope = { userId: { $in: userIds } };
+          const filters = {
+            submissions: classroomTaskScope,
+            aifeedbackjobs: classroomTaskScope,
+            enrollments: userScope,
+            sessions: userScope,
+            passwordresettokens: userScope,
+            users: { _id: { $in: userIds } },
+          };
+          for (const [collection, filter] of Object.entries(filters)) {
+            expect(
+              await db.collection(collection).countDocuments(filter, {
+                readPreference: 'primary',
+                timeoutMS: 5000,
+              }),
+            ).toBe(0);
+          }
+        },
+        app: async () => {
+          if (app) await app.close();
+          else await moduleFixture?.close();
+        },
+        independent: () => independentConnection?.close(),
+        mock: async () => {
+          if (mockServer?.listening) {
+            mockServer.closeAllConnections();
+            await new Promise<void>((resolve, reject) =>
+              mockServer.close((error) => (error ? reject(error) : resolve())),
+            );
+          }
+        },
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('process-once remains stable under concurrency and caps items', async () => {
@@ -550,16 +537,14 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
       submissions.push(createdId);
       submissionIds.push(createdId);
     }
-    await Promise.all(
-      submissions.map((submissionId) =>
-        studentAgent
-          .post(
-            `/api/learning-tasks/submissions/${submissionId}/ai-feedback/request`,
-          )
-          .send({ expectedRevision: 0 })
-          .expect(200),
-      ),
-    );
+    for (const submissionId of submissions) {
+      await studentAgent
+        .post(
+          `/api/learning-tasks/submissions/${submissionId}/ai-feedback/request`,
+        )
+        .send({ expectedRevision: 0 })
+        .expect(200);
+    }
 
     const responses = await Promise.all(
       Array.from({ length: 5 }, () => aiFeedbackProcessor.processOnce(1)),
@@ -623,10 +608,8 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
         return createdId;
       };
 
-      const [submissionAId, submissionBId] = await Promise.all([
-        createSubmission('A'),
-        createSubmission('B'),
-      ]);
+      const submissionAId = await createSubmission('A');
+      const submissionBId = await createSubmission('B');
       await studentAgent
         .post(
           `/api/learning-tasks/submissions/${submissionAId}/ai-feedback/request`,

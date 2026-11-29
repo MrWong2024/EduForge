@@ -1,3 +1,7 @@
+import {
+  assertAuthTestConnection,
+  authTestEnvironment,
+} from './helpers/auth-test-environment';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
@@ -13,10 +17,8 @@ import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 
-import {
-  assertLocalStandardTestAuthentication,
-  assertLocalStandardTestEnvironment,
-} from './helpers/local-test-database-auth';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 
 jest.setTimeout(30000);
 
@@ -49,6 +51,7 @@ type ListClassroomStudentsResponse = {
 
 describe('Classroom Students List (e2e)', () => {
   let app: INestApplication<App>;
+  let fixtureWritesAllowed = false;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -113,12 +116,6 @@ describe('Classroom Students List (e2e)', () => {
   };
 
   beforeAll(async () => {
-    assertLocalStandardTestEnvironment({
-      nodeEnv: process.env.NODE_ENV,
-      purpose: process.env.EDUFORGE_DATABASE_PURPOSE,
-      mongoUri: process.env.MONGO_URI,
-    });
-
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -133,23 +130,19 @@ describe('Classroom Students List (e2e)', () => {
       }),
     );
     app.use(cookieParser());
-    await app.init();
-
     const connection = app.get<Connection>(getConnectionToken());
-    const database = connection.db;
-    if (!database) throw new Error('Missing connected test database');
-    const auth = await database.command(
-      { connectionStatus: 1, showPrivileges: false, maxTimeMS: 5000 },
-      { signal: AbortSignal.timeout(5000), readPreference: 'primary' },
+    const transactionConnection = app.get<Connection>(
+      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
     );
-    assertLocalStandardTestAuthentication({
-      nodeEnv: process.env.NODE_ENV,
-      purpose: process.env.EDUFORGE_DATABASE_PURPOSE,
-      mongoUri: process.env.MONGO_URI,
-      databaseName: database.databaseName,
-      connectedHost: connection.host,
-      authInfo: auth.authInfo,
+    await assertAuthTestConnection(connection);
+    await assertAuthTestConnection(transactionConnection);
+    fixtureWritesAllowed = true;
+    console.info('Enrollment fixture database gates passed', {
+      default: connection.db?.databaseName,
+      transaction: transactionConnection.db?.databaseName,
+      topology: 'loopback rs0 PRIMARY',
     });
+    await app.init();
 
     ownerTeacherAgent = request.agent(app.getHttpServer());
     otherTeacherAgent = request.agent(app.getHttpServer());
@@ -290,40 +283,44 @@ describe('Classroom Students List (e2e)', () => {
   });
 
   afterAll(async () => {
-    try {
-      const cleanup: Promise<unknown>[] = [];
-      if (classroomId) {
-        cleanup.push(
-          enrollmentModel.deleteMany({
-            classroomId: new Types.ObjectId(classroomId),
-          }),
-        );
-        cleanup.push(
-          classroomModel.deleteOne({
-            _id: new Types.ObjectId(classroomId),
-          }),
-        );
-      }
-      if (courseId) {
-        cleanup.push(
-          courseModel.deleteOne({
-            _id: new Types.ObjectId(courseId),
-          }),
-        );
-      }
-      if (createdUserIds.length > 0) {
-        const userObjectIds = createdUserIds.map(
-          (id) => new Types.ObjectId(id),
-        );
-        cleanup.push(
-          sessionModel.deleteMany({ userId: { $in: userObjectIds } }),
-        );
-        cleanup.push(userModel.deleteMany({ _id: { $in: userObjectIds } }));
-      }
-      await Promise.all(cleanup);
-    } finally {
-      await app?.close();
-    }
+    await runFixtureSteps(
+      {
+        'delete owned fixtures': async () => {
+          if (!fixtureWritesAllowed) return;
+          const cleanup: Record<string, () => Promise<unknown>> = {};
+          if (classroomId) {
+            const ownedClassroomId = new Types.ObjectId(classroomId);
+            cleanup.enrollments = () =>
+              enrollmentModel
+                .deleteMany({ classroomId: ownedClassroomId })
+                .exec();
+            cleanup.classroom = () =>
+              classroomModel.deleteOne({ _id: ownedClassroomId }).exec();
+          }
+          if (courseId) {
+            cleanup.course = () =>
+              courseModel
+                .deleteOne({ _id: new Types.ObjectId(courseId) })
+                .exec();
+          }
+          if (createdUserIds.length > 0) {
+            const userObjectIds = createdUserIds.map(
+              (id) => new Types.ObjectId(id),
+            );
+            cleanup.sessions = () =>
+              sessionModel
+                .deleteMany({ userId: { $in: userObjectIds } })
+                .exec();
+            cleanup.users = () =>
+              userModel.deleteMany({ _id: { $in: userObjectIds } }).exec();
+          }
+          await runFixtureSteps(cleanup, 'parallel');
+        },
+        'close app': () => app?.close(),
+        'restore test environment': () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('owner teacher can list students with page/limit and response has no sensitive fields', async () => {

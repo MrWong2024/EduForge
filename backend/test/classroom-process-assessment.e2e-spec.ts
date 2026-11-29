@@ -425,99 +425,90 @@ describe('Classroom Process Assessment (e2e)', () => {
     const classroomBody = createdClassroom.body as CreatedClassroomResponse;
     classroomId = classroomBody.id;
 
-    const [createdTaskA, createdTaskB] = await Promise.all([
-      teacherAgent
-        .post('/api/learning-tasks/tasks')
-        .send({
-          title: 'Process Task A',
-          description: 'Task A for process assessment.',
-          knowledgeModule: 'process-assessment',
-          status: 'DRAFT',
-        })
-        .expect(201),
-      teacherAgent
-        .post('/api/learning-tasks/tasks')
-        .send({
-          title: 'Process Task B',
-          description: 'Task B for process assessment.',
-          knowledgeModule: 'process-assessment',
-          status: 'DRAFT',
-        })
-        .expect(201),
-    ]);
+    const createdTaskA = await teacherAgent
+      .post('/api/learning-tasks/tasks')
+      .send({
+        title: 'Process Task A',
+        description: 'Task A for process assessment.',
+        knowledgeModule: 'process-assessment',
+        status: 'DRAFT',
+      })
+      .expect(201);
     taskAId = (createdTaskA.body as CreatedTaskResponse).id;
+    const createdTaskB = await teacherAgent
+      .post('/api/learning-tasks/tasks')
+      .send({
+        title: 'Process Task B',
+        description: 'Task B for process assessment.',
+        knowledgeModule: 'process-assessment',
+        status: 'DRAFT',
+      })
+      .expect(201);
     taskBId = (createdTaskB.body as CreatedTaskResponse).id;
 
-    await Promise.all([
-      teacherAgent
-        .post(`/api/learning-tasks/tasks/${taskAId}/publish`)
-        .send({})
-        .expect(201),
-      teacherAgent
-        .post(`/api/learning-tasks/tasks/${taskBId}/publish`)
-        .send({})
-        .expect(201),
-    ]);
+    await teacherAgent
+      .post(`/api/learning-tasks/tasks/${taskAId}/publish`)
+      .send({})
+      .expect(201);
+    await teacherAgent
+      .post(`/api/learning-tasks/tasks/${taskBId}/publish`)
+      .send({})
+      .expect(201);
 
-    const [createdClassroomTaskA, createdClassroomTaskB] = await Promise.all([
-      teacherAgent
-        .post(`/api/classrooms/${classroomId}/tasks`)
-        .send({
-          taskId: taskAId,
-        })
-        .expect(201),
-      teacherAgent
-        .post(`/api/classrooms/${classroomId}/tasks`)
-        .send({
-          taskId: taskBId,
-        })
-        .expect(201),
-    ]);
+    const createdClassroomTaskA = await teacherAgent
+      .post(`/api/classrooms/${classroomId}/tasks`)
+      .send({
+        taskId: taskAId,
+      })
+      .expect(201);
     classroomTaskAId = (
       createdClassroomTaskA.body as CreatedClassroomTaskResponse
     ).id;
+    const createdClassroomTaskB = await teacherAgent
+      .post(`/api/classrooms/${classroomId}/tasks`)
+      .send({
+        taskId: taskBId,
+      })
+      .expect(201);
     classroomTaskBId = (
       createdClassroomTaskB.body as CreatedClassroomTaskResponse
     ).id;
 
-    await Promise.all([
-      studentAAgent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroomBody.joinCode })
-        .expect(201),
-      studentBAgent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroomBody.joinCode })
-        .expect(201),
-    ]);
+    await studentAAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomBody.joinCode })
+      .expect(201);
+    await studentBAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomBody.joinCode })
+      .expect(201);
 
-    const [submissionA1, submissionA2] = await Promise.all([
-      studentAAgent
-        .post(
-          `/api/classrooms/${classroomId}/tasks/${classroomTaskAId}/submissions`,
-        )
-        .send({
-          content: {
-            codeText: 'function paA1() { return 1; }',
-            language: 'typescript',
-          },
-        })
-        .expect(201),
-      studentAAgent
-        .post(
-          `/api/classrooms/${classroomId}/tasks/${classroomTaskBId}/submissions`,
-        )
-        .send({
-          content: {
-            codeText: 'function paB1() { return 2; }',
-            language: 'typescript',
-          },
-        })
-        .expect(201),
-    ]);
+    const submissionA1 = await studentAAgent
+      .post(
+        `/api/classrooms/${classroomId}/tasks/${classroomTaskAId}/submissions`,
+      )
+      .send({
+        content: {
+          codeText: 'function paA1() { return 1; }',
+          language: 'typescript',
+        },
+      })
+      .expect(201);
     const submissionA1Body = submissionA1.body as CreatedSubmissionResponse;
+    submissionIds.push(submissionA1Body.id);
+    const submissionA2 = await studentAAgent
+      .post(
+        `/api/classrooms/${classroomId}/tasks/${classroomTaskBId}/submissions`,
+      )
+      .send({
+        content: {
+          codeText: 'function paB1() { return 2; }',
+          language: 'typescript',
+        },
+      })
+      .expect(201);
     const submissionA2Body = submissionA2.body as CreatedSubmissionResponse;
-    submissionIds.push(submissionA1Body.id, submissionA2Body.id);
+    submissionIds.push(submissionA2Body.id);
     await studentAAgent
       .post(
         '/api/learning-tasks/submissions/' +

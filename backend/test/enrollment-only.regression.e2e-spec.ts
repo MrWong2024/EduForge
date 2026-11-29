@@ -1,3 +1,7 @@
+import {
+  assertAuthTestConnection,
+  authTestEnvironment,
+} from './helpers/auth-test-environment';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
@@ -14,10 +18,8 @@ import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 
-import {
-  assertLocalStandardTestAuthentication,
-  assertLocalStandardTestEnvironment,
-} from './helpers/local-test-database-auth';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 
 jest.setTimeout(30000);
 
@@ -47,6 +49,7 @@ type CourseOverviewResponse = {
 
 describe('Enrollment Only Regression Lock (e2e)', () => {
   let app: INestApplication<App>;
+  let fixtureWritesAllowed = false;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -150,12 +153,6 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
   };
 
   beforeAll(async () => {
-    assertLocalStandardTestEnvironment({
-      nodeEnv: process.env.NODE_ENV,
-      purpose: process.env.EDUFORGE_DATABASE_PURPOSE,
-      mongoUri: process.env.MONGO_URI,
-    });
-
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -170,23 +167,19 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       }),
     );
     app.use(cookieParser());
-    await app.init();
-
     const connection = app.get<Connection>(getConnectionToken());
-    const database = connection.db;
-    if (!database) throw new Error('Missing connected test database');
-    const auth = await database.command(
-      { connectionStatus: 1, showPrivileges: false, maxTimeMS: 5000 },
-      { signal: AbortSignal.timeout(5000), readPreference: 'primary' },
+    const transactionConnection = app.get<Connection>(
+      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
     );
-    assertLocalStandardTestAuthentication({
-      nodeEnv: process.env.NODE_ENV,
-      purpose: process.env.EDUFORGE_DATABASE_PURPOSE,
-      mongoUri: process.env.MONGO_URI,
-      databaseName: database.databaseName,
-      connectedHost: connection.host,
-      authInfo: auth.authInfo,
+    await assertAuthTestConnection(connection);
+    await assertAuthTestConnection(transactionConnection);
+    fixtureWritesAllowed = true;
+    console.info('Enrollment fixture database gates passed', {
+      default: connection.db?.databaseName,
+      transaction: transactionConnection.db?.databaseName,
+      topology: 'loopback rs0 PRIMARY',
     });
+    await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
     studentAAgent = request.agent(app.getHttpServer());
@@ -272,51 +265,49 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
   });
 
   afterAll(async () => {
-    try {
-      const cleanup: Promise<unknown>[] = [];
-      if (createdClassroomIds.length > 0) {
-        cleanup.push(
-          classroomTaskModel.deleteMany({
-            classroomId: {
+    await runFixtureSteps(
+      {
+        'delete owned fixtures': async () => {
+          if (!fixtureWritesAllowed) return;
+          const cleanup: Record<string, () => Promise<unknown>> = {};
+          if (createdClassroomIds.length > 0) {
+            const ownedClassrooms = {
               $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
-            },
-          }),
-        );
-        cleanup.push(
-          enrollmentModel.deleteMany({
-            classroomId: {
-              $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
-            },
-          }),
-        );
-        cleanup.push(
-          classroomModel.deleteMany({
-            _id: {
-              $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
-            },
-          }),
-        );
-      }
-      if (createdCourseIds.length > 0) {
-        cleanup.push(
-          courseModel.deleteMany({
-            _id: { $in: createdCourseIds.map((id) => new Types.ObjectId(id)) },
-          }),
-        );
-      }
-      if (createdUserIds.length > 0) {
-        const userObjectIds = createdUserIds.map(
-          (id) => new Types.ObjectId(id),
-        );
-        cleanup.push(
-          sessionModel.deleteMany({ userId: { $in: userObjectIds } }),
-        );
-        cleanup.push(userModel.deleteMany({ _id: { $in: userObjectIds } }));
-      }
-      await Promise.all(cleanup);
-    } finally {
-      await app?.close();
-    }
+            };
+            cleanup.classroomTasks = () =>
+              classroomTaskModel
+                .deleteMany({ classroomId: ownedClassrooms })
+                .exec();
+            cleanup.enrollments = () =>
+              enrollmentModel
+                .deleteMany({ classroomId: ownedClassrooms })
+                .exec();
+            cleanup.classrooms = () =>
+              classroomModel.deleteMany({ _id: ownedClassrooms }).exec();
+          }
+          if (createdCourseIds.length > 0) {
+            const ownedCourses = {
+              $in: createdCourseIds.map((id) => new Types.ObjectId(id)),
+            };
+            cleanup.courses = () =>
+              courseModel.deleteMany({ _id: ownedCourses }).exec();
+          }
+          if (createdUserIds.length > 0) {
+            const ownedUsers = {
+              $in: createdUserIds.map((id) => new Types.ObjectId(id)),
+            };
+            cleanup.sessions = () =>
+              sessionModel.deleteMany({ userId: ownedUsers }).exec();
+            cleanup.users = () =>
+              userModel.deleteMany({ _id: ownedUsers }).exec();
+          }
+          await runFixtureSteps(cleanup, 'parallel');
+        },
+        'close app': () => app?.close(),
+        'restore test environment': () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('1) authorization anti-cheat: dirty studentIds must not grant classroom access', async () => {
@@ -433,19 +424,21 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
     const courseId = (createdCourse.body as CreatedCourseResponse).id;
     createdCourseIds.push(courseId);
 
-    const [createdClassroomA, createdClassroomB] = await Promise.all([
-      teacherAgent
-        .post('/api/classrooms')
-        .send({ courseId, name: 'Overview-Enrolled' })
-        .expect(201),
-      teacherAgent
-        .post('/api/classrooms')
-        .send({ courseId, name: 'Overview-Polluted' })
-        .expect(201),
-    ]);
+    const createdClassroomA = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Overview-Enrolled' })
+      .expect(201);
     const classroomABody = createdClassroomA.body as CreatedClassroomResponse;
+    expect(Types.ObjectId.isValid(classroomABody.id)).toBe(true);
+    createdClassroomIds.push(classroomABody.id);
+
+    const createdClassroomB = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Overview-Polluted' })
+      .expect(201);
     const classroomBBody = createdClassroomB.body as CreatedClassroomResponse;
-    createdClassroomIds.push(classroomABody.id, classroomBBody.id);
+    expect(Types.ObjectId.isValid(classroomBBody.id)).toBe(true);
+    createdClassroomIds.push(classroomBBody.id);
 
     await studentDAgent
       .post('/api/classrooms/join')

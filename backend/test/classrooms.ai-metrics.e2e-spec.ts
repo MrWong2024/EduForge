@@ -3,6 +3,7 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -323,19 +324,18 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const courseBody = createdCourse.body as CreatedCourseResponse;
     courseId = courseBody.id;
 
-    const [createdClassroomA, createdClassroomB] = await Promise.all([
-      teacherAgent
-        .post('/api/classrooms')
-        .send({ courseId, name: 'Metrics-A' })
-        .expect(201),
-      teacherAgent
-        .post('/api/classrooms')
-        .send({ courseId, name: 'Metrics-B' })
-        .expect(201),
-    ]);
+    const createdClassroomA = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Metrics-A' })
+      .expect(201);
     const classroomABody = createdClassroomA.body as CreatedClassroomResponse;
-    const classroomBBody = createdClassroomB.body as CreatedClassroomResponse;
     classroomAId = classroomABody.id;
+
+    const createdClassroomB = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Metrics-B' })
+      .expect(201);
+    const classroomBBody = createdClassroomB.body as CreatedClassroomResponse;
     classroomBId = classroomBBody.id;
 
     const createdTask = await teacherAgent
@@ -355,22 +355,21 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .send({})
       .expect(201);
 
-    const [createdClassroomTaskA, createdClassroomTaskB] = await Promise.all([
-      teacherAgent
-        .post(`/api/classrooms/${classroomAId}/tasks`)
-        .send({ taskId })
-        .expect(201),
-      teacherAgent
-        .post(`/api/classrooms/${classroomBId}/tasks`)
-        .send({ taskId })
-        .expect(201),
-    ]);
-    const classroomTaskABody =
-      createdClassroomTaskA.body as CreatedClassroomTaskResponse;
-    const classroomTaskBBody =
-      createdClassroomTaskB.body as CreatedClassroomTaskResponse;
-    classroomTaskAId = classroomTaskABody.id;
-    classroomTaskBId = classroomTaskBBody.id;
+    const createdClassroomTaskA = await teacherAgent
+      .post(`/api/classrooms/${classroomAId}/tasks`)
+      .send({ taskId })
+      .expect(201);
+    classroomTaskAId = (
+      createdClassroomTaskA.body as CreatedClassroomTaskResponse
+    ).id;
+
+    const createdClassroomTaskB = await teacherAgent
+      .post(`/api/classrooms/${classroomBId}/tasks`)
+      .send({ taskId })
+      .expect(201);
+    classroomTaskBId = (
+      createdClassroomTaskB.body as CreatedClassroomTaskResponse
+    ).id;
 
     await studentAgent
       .post('/api/classrooms/join')
@@ -450,11 +449,24 @@ describe('Classrooms AI Metrics (e2e)', () => {
         submissionId: { $in: submissionObjectIds },
       },
       [submissionModel.collection.name]: { _id: { $in: submissionObjectIds } },
-      [classroomTaskModel.collection.name]: { _id: { $in: classroomTaskIds } },
+      [classroomTaskModel.collection.name]: {
+        $or: [
+          { _id: { $in: classroomTaskIds } },
+          { classroomId: { $in: classroomIds } },
+        ],
+      },
       [taskModel.collection.name]: {
         _id: { $in: taskId ? [new Types.ObjectId(taskId)] : [] },
       },
-      [classroomModel.collection.name]: { _id: { $in: classroomIds } },
+      [classroomModel.collection.name]: {
+        $or: [
+          { _id: { $in: classroomIds } },
+          {
+            courseId: { $in: courseId ? [new Types.ObjectId(courseId)] : [] },
+            teacherId,
+          },
+        ],
+      },
       [enrollmentModel.collection.name]: { classroomId: { $in: classroomIds } },
       [courseModel.collection.name]: {
         _id: { $in: courseId ? [new Types.ObjectId(courseId)] : [] },
@@ -462,41 +474,53 @@ describe('Classrooms AI Metrics (e2e)', () => {
       [sessionModel.collection.name]: { userId: { $in: userIds } },
       [userModel.collection.name]: { _id: { $in: userIds } },
     };
-    const residuals = await Promise.all(
-      Object.entries(filters).map(async ([collection, filter]) => {
-        const remaining = await db
-          .collection(collection)
-          .countDocuments(filter, {
-            readPreference: 'primary',
-            maxTimeMS: 5000,
-            signal: AbortSignal.timeout(5000),
-          });
-        return [collection, remaining] as const;
-      }),
+    const residuals = new Map<string, number>();
+    await runFixtureSteps(
+      Object.fromEntries(
+        Object.entries(filters).map(([collection, filter]) => [
+          collection,
+          async () => {
+            const remaining = await db
+              .collection(collection)
+              .countDocuments(filter, {
+                readPreference: 'primary',
+                maxTimeMS: 5000,
+                signal: AbortSignal.timeout(5000),
+              });
+            residuals.set(collection, remaining);
+            expect(remaining).toBe(0);
+          },
+        ]),
+      ),
+      'parallel',
     );
     console.info(
       'AI metrics independent fixture residual',
       Object.fromEntries(residuals),
     );
-    expect(residuals.every(([, remaining]) => remaining === 0)).toBe(true);
   };
 
   afterAll(async () => {
     try {
-      if (databaseVerified) await cleanupOwnedFixtures();
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            if (databaseVerified) await cleanupOwnedFixtures();
+          },
+          closeApp: () => app?.close(),
+          closeConnections: () =>
+            runFixtureSteps(
+              {
+                appConnection: () => appConnection?.close(),
+                readbackConnection: () => readbackConnection?.close(),
+              },
+              'parallel',
+            ),
+        },
+        'serial',
+      );
     } finally {
-      try {
-        await app?.close();
-      } finally {
-        try {
-          await Promise.all([
-            appConnection?.close(),
-            readbackConnection?.close(),
-          ]);
-        } finally {
-          authTestEnvironment.restore();
-        }
-      }
+      authTestEnvironment.restore();
     }
   });
 

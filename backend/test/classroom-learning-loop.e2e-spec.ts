@@ -1,8 +1,14 @@
+import {
+  assertAuthTestConnection,
+  authTestEnvironment,
+} from './helpers/auth-test-environment';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { type Connection, Model, Types } from 'mongoose';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -18,12 +24,6 @@ import { Submission } from '../src/modules/learning-tasks/schemas/submission.sch
 import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
-
-const ensureMongoUri = () => {
-  if (!process.env.MONGO_URI) {
-    throw new Error('MONGO_URI is required for classroom learning loop e2e.');
-  }
-};
 
 type CreatedCourseResponse = {
   id: string;
@@ -59,6 +59,7 @@ type CommonIssuesReport = {
 describe('Classroom Learning Loop (e2e)', () => {
   jest.setTimeout(30000);
   let app: INestApplication<App>;
+  let databaseVerified = false;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -79,8 +80,6 @@ describe('Classroom Learning Loop (e2e)', () => {
   let classroomTaskId = '';
   let taskId = '';
   let submissionId = '';
-  let previousWorkerEnabled: string | undefined;
-  let previousDebugEnabled: string | undefined;
 
   const teacherEmail = `teacher.loop.${Date.now()}@example.com`;
   const studentEmail = `student.loop.${Date.now()}@example.com`;
@@ -105,11 +104,7 @@ describe('Classroom Learning Loop (e2e)', () => {
   };
 
   beforeAll(async () => {
-    ensureMongoUri();
-
-    previousWorkerEnabled = process.env.AI_FEEDBACK_WORKER_ENABLED;
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
-    previousDebugEnabled = process.env.AI_FEEDBACK_DEBUG_ENABLED;
     process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -126,6 +121,13 @@ describe('Classroom Learning Loop (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
+    await assertAuthTestConnection(
+      app.get<Connection>(
+        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+      ),
+    );
+    databaseVerified = true;
     await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
@@ -166,64 +168,82 @@ describe('Classroom Learning Loop (e2e)', () => {
     });
   });
 
-  afterAll(async () => {
-    if (previousWorkerEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_WORKER_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_WORKER_ENABLED = previousWorkerEnabled;
-    }
-    if (previousDebugEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_DEBUG_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_DEBUG_ENABLED = previousDebugEnabled;
-    }
-
-    const cleanup: Promise<unknown>[] = [];
+  const cleanupOwnedFixtures = async () => {
+    const cleanup: Record<string, () => unknown> = {};
     const userIds = [teacherId, studentId]
       .filter(Boolean)
       .map((id) => new Types.ObjectId(id));
 
     if (submissionId) {
       const submissionObjectId = new Types.ObjectId(submissionId);
-      cleanup.push(
-        feedbackModel.deleteMany({ submissionId: submissionObjectId }),
-      );
-      cleanup.push(
-        aiFeedbackJobModel.deleteMany({ submissionId: submissionObjectId }),
-      );
-      cleanup.push(submissionModel.deleteOne({ _id: submissionObjectId }));
+      cleanup.feedback = () =>
+        feedbackModel.deleteMany({ submissionId: submissionObjectId }).exec();
+      cleanup.jobs = () =>
+        aiFeedbackJobModel
+          .deleteMany({ submissionId: submissionObjectId })
+          .exec();
+      cleanup.submissions = () =>
+        submissionModel.deleteOne({ _id: submissionObjectId }).exec();
     }
     if (classroomTaskId) {
-      cleanup.push(
-        classroomTaskModel.deleteOne({
-          _id: new Types.ObjectId(classroomTaskId),
-        }),
-      );
+      cleanup.classroomTask = () =>
+        classroomTaskModel
+          .deleteOne({
+            _id: new Types.ObjectId(classroomTaskId),
+          })
+          .exec();
     }
     if (taskId) {
-      cleanup.push(taskModel.deleteOne({ _id: new Types.ObjectId(taskId) }));
+      cleanup.task = () =>
+        taskModel.deleteOne({ _id: new Types.ObjectId(taskId) }).exec();
     }
     if (classroomId) {
-      cleanup.push(
-        classroomModel.deleteOne({ _id: new Types.ObjectId(classroomId) }),
-      );
+      cleanup.classroom = () =>
+        classroomModel
+          .deleteOne({ _id: new Types.ObjectId(classroomId) })
+          .exec();
     }
     if (courseId) {
-      cleanup.push(
-        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }),
-      );
+      cleanup.course = () =>
+        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }).exec();
     }
     if (userIds.length > 0) {
-      cleanup.push(sessionModel.deleteMany({ userId: { $in: userIds } }));
-      cleanup.push(userModel.deleteMany({ _id: { $in: userIds } }));
+      cleanup.sessions = () =>
+        sessionModel.deleteMany({ userId: { $in: userIds } }).exec();
+      cleanup.users = () =>
+        userModel.deleteMany({ _id: { $in: userIds } }).exec();
     }
 
-    if (classroomId)
-      await app
-        .get<Model<Enrollment>>(getModelToken(Enrollment.name))
-        .deleteMany({ classroomId: new Types.ObjectId(classroomId) });
-    await Promise.all(cleanup);
-    await app.close();
+    await runFixtureSteps(
+      {
+        enrollments: () => {
+          if (classroomId) {
+            return app
+              .get<Model<Enrollment>>(getModelToken(Enrollment.name))
+              .deleteMany({ classroomId: new Types.ObjectId(classroomId) })
+              .exec();
+          }
+        },
+        remainingFixtures: () => runFixtureSteps(cleanup, 'parallel'),
+      },
+      'serial',
+    );
+  };
+
+  afterAll(async () => {
+    try {
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            if (databaseVerified) await cleanupOwnedFixtures();
+          },
+          closeApp: () => app?.close(),
+        },
+        'serial',
+      );
+    } finally {
+      authTestEnvironment.restore();
+    }
   });
 
   it('teacher publishes task to classroom, student joins and submits, report includes tags', async () => {

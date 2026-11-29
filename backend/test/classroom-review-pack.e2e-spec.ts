@@ -3,6 +3,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { assertAuthTestWritesConfirmed } from './helpers/auth-test-writes';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -223,30 +224,33 @@ describe('Classroom Review Pack (e2e)', () => {
       bcrypt.hash(studentPassword, 10),
     ]);
 
-    await userModel.create([
-      {
-        _id: teacherId,
-        email: teacherEmail,
-        passwordHash: teacherHash,
-        roles: ['teacher'],
-      },
-      {
-        _id: studentAId,
-        email: studentAEmail,
-        passwordHash: studentAHash,
-        roles: ['student'],
-        name: 'Student Alpha',
-        studentNo: 'S-A-0001',
-      },
-      {
-        _id: studentBId,
-        email: studentBEmail,
-        passwordHash: studentBHash,
-        roles: ['student'],
-        name: 'Student Beta',
-        studentNo: 'S-B-0001',
-      },
-    ]);
+    await userModel.create(
+      [
+        {
+          _id: teacherId,
+          email: teacherEmail,
+          passwordHash: teacherHash,
+          roles: ['teacher'],
+        },
+        {
+          _id: studentAId,
+          email: studentAEmail,
+          passwordHash: studentAHash,
+          roles: ['student'],
+          name: 'Student Alpha',
+          studentNo: 'S-A-0001',
+        },
+        {
+          _id: studentBId,
+          email: studentBEmail,
+          passwordHash: studentBHash,
+          roles: ['student'],
+          name: 'Student Beta',
+          studentNo: 'S-B-0001',
+        },
+      ],
+      { ordered: true },
+    );
 
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(studentAAgent, studentAEmail, studentPassword);
@@ -268,20 +272,18 @@ describe('Classroom Review Pack (e2e)', () => {
       .expect(201);
     const classroomBody = createdClassroom.body as CreatedClassroomResponse;
     classroomId = classroomBody.id;
-    await Promise.all([
-      studentAAgent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroomBody.joinCode })
-        .expect(201),
-      studentBAgent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroomBody.joinCode })
-        .expect(201),
-    ]);
+    await studentAAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomBody.joinCode })
+      .expect(201);
+    await studentBAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomBody.joinCode })
+      .expect(201);
   });
 
   afterAll(async () => {
-    try {
+    const cleanup = async () => {
       const db = independentConnection?.db;
       if (!databaseVerified || !db) return;
       assertAuthTestWritesConfirmed(db);
@@ -342,32 +344,46 @@ describe('Classroom Review Pack (e2e)', () => {
         [resetTokenModel.collection.name, userScope],
         [userModel.collection.name, { _id: { $in: userIds } }],
       ] as const;
-      for (const [collection, filter] of ownedRows) {
-        await db.collection(collection).deleteMany(filter, { timeoutMS: 5000 });
-      }
-      const residual = await Promise.all(
-        ownedRows.map(async ([collection, filter]) => [
-          collection,
-          await db.collection(collection).countDocuments(filter, {
-            timeoutMS: 5000,
-            readPreference: 'primary',
-          }),
-        ]),
+      const residual: Record<string, number> = {};
+      await runFixtureSteps(
+        Object.fromEntries(
+          ownedRows.map(([collection, filter]) => [
+            `clean ${collection}`,
+            async () => {
+              await db
+                .collection(collection)
+                .deleteMany(filter, { timeoutMS: 5000 });
+              const count = await db
+                .collection(collection)
+                .countDocuments(filter, {
+                  timeoutMS: 5000,
+                  readPreference: 'primary',
+                });
+              residual[collection] = count;
+              expect(count).toBe(0);
+            },
+          ]),
+        ),
+        'serial',
       );
-      console.info(
-        'Review pack scoped residual:',
-        Object.fromEntries(residual),
-      );
-      expect(residual.map(([, count]) => count)).toEqual(
-        Array<number>(ownedRows.length).fill(0),
-      );
-    } finally {
-      try {
-        await Promise.all([app?.close(), independentConnection?.close()]);
-      } finally {
-        authTestEnvironment.restore();
-      }
-    }
+      console.info('Review pack scoped residual:', residual);
+    };
+    await runFixtureSteps(
+      {
+        'clean review pack fixtures': cleanup,
+        'close review pack connections': () =>
+          runFixtureSteps(
+            {
+              'close application': () => app?.close(),
+              'close independent connection': () =>
+                independentConnection?.close(),
+            },
+            'parallel',
+          ),
+        'restore test environment': () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   const publishClassroomTask = async (
@@ -616,45 +632,51 @@ describe('Classroom Review Pack (e2e)', () => {
     const { taskId: taskObjectId, classroomTaskId: classroomTaskObjectId } =
       await publishClassroomTask(taskTitle);
     const classroomTaskId = classroomTaskObjectId.toHexString();
-    const [studentC, studentD, studentE] = await userModel.create([
-      {
-        _id: extraStudentIds[0],
-        email: `studentC.review.pack.${scope}@example.com`,
-        passwordHash: await bcrypt.hash(studentPassword, 10),
-        roles: ['student'],
-        name: 'Student Gamma',
-        studentNo: 'S-C-0001',
-      },
-      {
-        _id: extraStudentIds[1],
-        email: `studentD.review.pack.${scope}@example.com`,
-        passwordHash: await bcrypt.hash(studentPassword, 10),
-        roles: ['student'],
-        name: 'Student Delta',
-        studentNo: 'S-D-0001',
-      },
-      {
-        _id: extraStudentIds[2],
-        email: `studentE.review.pack.${scope}@example.com`,
-        passwordHash: await bcrypt.hash(studentPassword, 10),
-        roles: ['student'],
-      },
-    ]);
+    const [studentC, studentD, studentE] = await userModel.create(
+      [
+        {
+          _id: extraStudentIds[0],
+          email: `studentC.review.pack.${scope}@example.com`,
+          passwordHash: await bcrypt.hash(studentPassword, 10),
+          roles: ['student'],
+          name: 'Student Gamma',
+          studentNo: 'S-C-0001',
+        },
+        {
+          _id: extraStudentIds[1],
+          email: `studentD.review.pack.${scope}@example.com`,
+          passwordHash: await bcrypt.hash(studentPassword, 10),
+          roles: ['student'],
+          name: 'Student Delta',
+          studentNo: 'S-D-0001',
+        },
+        {
+          _id: extraStudentIds[2],
+          email: `studentE.review.pack.${scope}@example.com`,
+          passwordHash: await bcrypt.hash(studentPassword, 10),
+          roles: ['student'],
+        },
+      ],
+      { ordered: true },
+    );
 
-    await enrollmentModel.create([
-      {
-        classroomId: new Types.ObjectId(classroomId),
-        userId: studentC._id,
-      },
-      {
-        classroomId: new Types.ObjectId(classroomId),
-        userId: studentD._id,
-      },
-      {
-        classroomId: new Types.ObjectId(classroomId),
-        userId: studentE._id,
-      },
-    ]);
+    await enrollmentModel.create(
+      [
+        {
+          classroomId: new Types.ObjectId(classroomId),
+          userId: studentC._id,
+        },
+        {
+          classroomId: new Types.ObjectId(classroomId),
+          userId: studentD._id,
+        },
+        {
+          classroomId: new Types.ObjectId(classroomId),
+          userId: studentE._id,
+        },
+      ],
+      { ordered: true },
+    );
 
     const createSubmission = async (
       studentId: string,
@@ -737,70 +759,76 @@ describe('Classroom Review Pack (e2e)', () => {
       Date.now() - 30 * 24 * 60 * 60 * 1000,
     );
 
-    await aiFeedbackJobModel.create([
-      {
-        submissionId: studentAAttempt2._id,
-        taskId: taskObjectId,
-        classroomTaskId: classroomTaskObjectId,
-        studentId: studentAAttempt2.studentId,
-        status: AiFeedbackJobStatus.Succeeded,
-      },
-      {
-        submissionId: studentBLatest._id,
-        taskId: taskObjectId,
-        classroomTaskId: classroomTaskObjectId,
-        studentId: studentBLatest.studentId,
-        status: AiFeedbackJobStatus.Succeeded,
-      },
-      {
-        submissionId: studentCLatest._id,
-        taskId: taskObjectId,
-        classroomTaskId: classroomTaskObjectId,
-        studentId: studentCLatest.studentId,
-        status: AiFeedbackJobStatus.Succeeded,
-      },
-      {
-        submissionId: studentDLatest._id,
-        taskId: taskObjectId,
-        classroomTaskId: classroomTaskObjectId,
-        studentId: studentDLatest.studentId,
-        status: AiFeedbackJobStatus.Succeeded,
-      },
-      {
-        submissionId: studentELatest._id,
-        taskId: taskObjectId,
-        classroomTaskId: classroomTaskObjectId,
-        studentId: studentELatest.studentId,
-        status: AiFeedbackJobStatus.Failed,
-      },
-    ]);
+    await aiFeedbackJobModel.create(
+      [
+        {
+          submissionId: studentAAttempt2._id,
+          taskId: taskObjectId,
+          classroomTaskId: classroomTaskObjectId,
+          studentId: studentAAttempt2.studentId,
+          status: AiFeedbackJobStatus.Succeeded,
+        },
+        {
+          submissionId: studentBLatest._id,
+          taskId: taskObjectId,
+          classroomTaskId: classroomTaskObjectId,
+          studentId: studentBLatest.studentId,
+          status: AiFeedbackJobStatus.Succeeded,
+        },
+        {
+          submissionId: studentCLatest._id,
+          taskId: taskObjectId,
+          classroomTaskId: classroomTaskObjectId,
+          studentId: studentCLatest.studentId,
+          status: AiFeedbackJobStatus.Succeeded,
+        },
+        {
+          submissionId: studentDLatest._id,
+          taskId: taskObjectId,
+          classroomTaskId: classroomTaskObjectId,
+          studentId: studentDLatest.studentId,
+          status: AiFeedbackJobStatus.Succeeded,
+        },
+        {
+          submissionId: studentELatest._id,
+          taskId: taskObjectId,
+          classroomTaskId: classroomTaskObjectId,
+          studentId: studentELatest.studentId,
+          status: AiFeedbackJobStatus.Failed,
+        },
+      ],
+      { ordered: true },
+    );
 
-    await feedbackModel.create([
-      {
-        submissionId: studentAAttempt1._id,
-        source: FeedbackSource.AI,
-        type: FeedbackType.Bug,
-        severity: FeedbackSeverity.Error,
-        message: 'A old attempt has an AI error',
-        tags: ['logic'],
-      },
-      {
-        submissionId: studentDLatest._id,
-        source: FeedbackSource.AI,
-        type: FeedbackType.Bug,
-        severity: FeedbackSeverity.Error,
-        message: 'D latest attempt has a multi-tag AI error',
-        tags: ['correctness', 'bug-risk'],
-      },
-      {
-        submissionId: studentCLatest._id,
-        source: FeedbackSource.Teacher,
-        type: FeedbackType.Style,
-        severity: FeedbackSeverity.Error,
-        message: 'Teacher error feedback should not affect latestErrorCount',
-        tags: ['readability'],
-      },
-    ]);
+    await feedbackModel.create(
+      [
+        {
+          submissionId: studentAAttempt1._id,
+          source: FeedbackSource.AI,
+          type: FeedbackType.Bug,
+          severity: FeedbackSeverity.Error,
+          message: 'A old attempt has an AI error',
+          tags: ['logic'],
+        },
+        {
+          submissionId: studentDLatest._id,
+          source: FeedbackSource.AI,
+          type: FeedbackType.Bug,
+          severity: FeedbackSeverity.Error,
+          message: 'D latest attempt has a multi-tag AI error',
+          tags: ['correctness', 'bug-risk'],
+        },
+        {
+          submissionId: studentCLatest._id,
+          source: FeedbackSource.Teacher,
+          type: FeedbackType.Style,
+          severity: FeedbackSeverity.Error,
+          message: 'Teacher error feedback should not affect latestErrorCount',
+          tags: ['readability'],
+        },
+      ],
+      { ordered: true },
+    );
 
     const reviewPack = await teacherAgent
       .get(

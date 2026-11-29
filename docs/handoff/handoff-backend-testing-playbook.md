@@ -371,9 +371,11 @@ Browser launcher foundation 负责受控启动、正常初始化所需索引元�
 
 `test/submission-edit.e2e-spec.ts`、`test/classroom-ai-learning-analytics.e2e-spec.ts`、`test/classroom-text-task-contract.e2e-spec.ts` 和 `test/learning-tasks.ai-feedback.bailian-context.e2e-spec.ts` 使用独立 `standard_test` 进程，并在真实连接后同时核对 `authenticatedUsers` 与 `authenticatedUserRoles`，按 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理) 确认本机 root 账号，不能只凭 URI 或角色名称通过门禁。按文件串行运行，正常初始化可建立集合和索引元数据；业务写入及 cleanup 限于各 spec 的合成 namespace、记录 ID 和关联资源，清理后核对残留并关闭自有 app/连接，不清空整个数据库。
 
-标准 E2E 在第一笔账号写入前，将预分配 ID 或套件专属邮箱纳入 teardown 使用的归属条件。预分配 ID 只标记可清理的归属。小批量建号顺序等待，保留并行时须等所有已派发写入结束，再传播准备错误。通过数据库门禁后才允许写入及清理，账号和认证数据按套件持有的精确归属处理。
+标准 E2E 在第一笔账号写入前，将预分配 ID 或套件专属邮箱纳入 teardown 使用的归属条件。直接写入 MongoDB 的业务夹具也可在派发前登记精确 `_id`，或使用已知且足以精确界定子记录的专属父资源。正式 HTTP 由服务端产生 ID，每笔成功后立即登记回执 ID。小批量准备逐笔等待。保留并行时，逐项保证归属并等待所有已派发写入结束，再传播原始准备错误和确定清理范围。通过全部实际连接门禁后才允许写入及清理。
 
-故障验收须同时确认 Jest 收到指定准备错误、套件清理结束后已无自有残留、独立对照账号仍在。独立回读在验收方兜底清理前完成，取证后再精确清除残留和对照账号。临时屏障须有超时，退出前先释放并等待在途写入。
+清理保留归属查询与子记录的依赖顺序。某项明确失败后，继续执行归属已知且可独立完成的清理与核验。等待每条连接上的相关操作结束，再关闭连接，所有关闭分支结束后恢复测试环境。Jest 收到单项原错误，多项失败应保留各原始错误及对应操作。
+
+故障验收在外置兜底前，由独立进程按预先已知的精确归属回读业务及认证残留，能发现真实落库却没有登记回执 ID 的记录，并核对不同归属的对照对象仍在。确认原错误抵达 Jest，逐项记录套件清理结果。故意在删除落库前注入失败时记录对应残留，再精确清除残留和对照对象并核验终态。临时屏障须有超时，退出前先释放并等待在途操作。写入或删除结果不明时，先只读核对实际状态再决定后续处理。
 
 fixture、verifier、support 与 Browser infrastructure 的通用复杂度止损遵循 [Codex instruction spec](../codex-instruction-spec.md) §3.10；本节只维护当前 EduForge 测试资产与 lifecycle 事实，不建立额外治理体系。
 

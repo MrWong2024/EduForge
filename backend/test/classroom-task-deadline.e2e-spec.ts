@@ -1,7 +1,13 @@
+import {
+  assertAuthTestConnection,
+  authTestEnvironment,
+} from './helpers/auth-test-environment';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { type Connection, Model, Types } from 'mongoose';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -18,12 +24,6 @@ import { Submission } from '../src/modules/learning-tasks/schemas/submission.sch
 import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 
 jest.setTimeout(30000);
-
-const ensureMongoUri = () => {
-  if (!process.env.MONGO_URI) {
-    throw new Error('MONGO_URI is required for classroom task deadline e2e.');
-  }
-};
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
@@ -43,6 +43,7 @@ type WeeklyReportResponse = {
 
 describe('Classroom Task Deadline Rules (e2e)', () => {
   let app: INestApplication<App>;
+  let databaseVerified = false;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -63,8 +64,6 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   const createdTaskIds: string[] = [];
   const createdClassroomTaskIds: string[] = [];
   const createdSubmissionIds: string[] = [];
-
-  let previousWorkerEnabled: string | undefined;
 
   const teacherEmail = `teacher.deadline.${Date.now()}@example.com`;
   const studentEmail = `student.deadline.${Date.now()}@example.com`;
@@ -136,9 +135,6 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   };
 
   beforeAll(async () => {
-    ensureMongoUri();
-
-    previousWorkerEnabled = process.env.AI_FEEDBACK_WORKER_ENABLED;
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -155,6 +151,13 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
+    await assertAuthTestConnection(
+      app.get<Connection>(
+        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+      ),
+    );
+    databaseVerified = true;
     await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
@@ -222,71 +225,86 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       .expect(201);
   });
 
-  afterAll(async () => {
-    if (previousWorkerEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_WORKER_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_WORKER_ENABLED = previousWorkerEnabled;
-    }
-
-    const cleanup: Promise<unknown>[] = [];
+  const cleanupOwnedFixtures = async () => {
+    const cleanup: Record<string, () => unknown> = {};
     if (createdSubmissionIds.length > 0) {
-      cleanup.push(
-        aiFeedbackJobModel.deleteMany({
-          submissionId: {
-            $in: createdSubmissionIds.map((id) => new Types.ObjectId(id)),
-          },
-        }),
-      );
-      cleanup.push(
-        submissionModel.deleteMany({
-          _id: {
-            $in: createdSubmissionIds.map((id) => new Types.ObjectId(id)),
-          },
-        }),
-      );
+      cleanup.jobs = () =>
+        aiFeedbackJobModel
+          .deleteMany({
+            submissionId: {
+              $in: createdSubmissionIds.map((id) => new Types.ObjectId(id)),
+            },
+          })
+          .exec();
+      cleanup.submissions = () =>
+        submissionModel
+          .deleteMany({
+            _id: {
+              $in: createdSubmissionIds.map((id) => new Types.ObjectId(id)),
+            },
+          })
+          .exec();
     }
     if (createdClassroomTaskIds.length > 0) {
-      cleanup.push(
-        classroomTaskModel.deleteMany({
-          _id: {
-            $in: createdClassroomTaskIds.map((id) => new Types.ObjectId(id)),
-          },
-        }),
-      );
+      cleanup.classroomTasks = () =>
+        classroomTaskModel
+          .deleteMany({
+            _id: {
+              $in: createdClassroomTaskIds.map((id) => new Types.ObjectId(id)),
+            },
+          })
+          .exec();
     }
     if (createdTaskIds.length > 0) {
-      cleanup.push(
-        taskModel.deleteMany({
-          _id: { $in: createdTaskIds.map((id) => new Types.ObjectId(id)) },
-        }),
-      );
+      cleanup.tasks = () =>
+        taskModel
+          .deleteMany({
+            _id: { $in: createdTaskIds.map((id) => new Types.ObjectId(id)) },
+          })
+          .exec();
     }
     if (classroomId) {
-      cleanup.push(
-        enrollmentModel.deleteMany({
-          classroomId: new Types.ObjectId(classroomId),
-        }),
-      );
-      cleanup.push(
-        classroomModel.deleteOne({ _id: new Types.ObjectId(classroomId) }),
-      );
+      cleanup.enrollments = () =>
+        enrollmentModel
+          .deleteMany({
+            classroomId: new Types.ObjectId(classroomId),
+          })
+          .exec();
+      cleanup.classroom = () =>
+        classroomModel
+          .deleteOne({ _id: new Types.ObjectId(classroomId) })
+          .exec();
     }
     if (courseId) {
-      cleanup.push(
-        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }),
-      );
+      cleanup.course = () =>
+        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }).exec();
     }
     const userIds = [teacherId, studentId]
       .filter(Boolean)
       .map((id) => new Types.ObjectId(id));
     if (userIds.length > 0) {
-      cleanup.push(sessionModel.deleteMany({ userId: { $in: userIds } }));
-      cleanup.push(userModel.deleteMany({ _id: { $in: userIds } }));
+      cleanup.sessions = () =>
+        sessionModel.deleteMany({ userId: { $in: userIds } }).exec();
+      cleanup.users = () =>
+        userModel.deleteMany({ _id: { $in: userIds } }).exec();
     }
-    await Promise.all(cleanup);
+    await runFixtureSteps(cleanup, 'parallel');
+  };
 
-    await app.close();
+  afterAll(async () => {
+    try {
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            if (databaseVerified) await cleanupOwnedFixtures();
+          },
+          closeApp: () => app?.close(),
+        },
+        'serial',
+      );
+    } finally {
+      authTestEnvironment.restore();
+    }
   });
 
   it('enforces deadline gate and records late markers', async () => {

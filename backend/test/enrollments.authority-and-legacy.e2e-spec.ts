@@ -19,6 +19,8 @@ import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 
+import { runFixtureSteps } from './helpers/run-fixture-steps';
+
 jest.setTimeout(30000);
 
 type CreatedCourseResponse = {
@@ -56,6 +58,7 @@ type CourseOverviewResponse = {
 
 describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
   let app: INestApplication<App>;
+  let fixtureWritesAllowed = false;
   let readbackConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
@@ -166,6 +169,7 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
     );
     await assertAuthTestConnection(connection);
     await assertAuthTestConnection(transactionConnection);
+    fixtureWritesAllowed = true;
     console.info(
       JSON.stringify({
         stage: 'enrollment-authority-db-gate',
@@ -234,90 +238,91 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
   });
 
   afterAll(async () => {
-    try {
-      const cleanup: Promise<unknown>[] = [];
-      if (createdClassroomIds.length > 0) {
-        cleanup.push(
-          enrollmentModel.deleteMany({
-            classroomId: {
-              $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
+    await runFixtureSteps(
+      {
+        'delete and verify owned fixtures': async () => {
+          if (!fixtureWritesAllowed) return;
+          const ownedClassrooms = {
+            $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
+          };
+          const ownedCourses = {
+            $in: createdCourseIds.map((id) => new Types.ObjectId(id)),
+          };
+          const ownedUsers = {
+            $in: [teacherId, studentId, legacyStudentId]
+              .filter(Boolean)
+              .map((id) => new Types.ObjectId(id)),
+          };
+          const cleanup: Record<string, () => Promise<unknown>> = {};
+          if (createdClassroomIds.length > 0) {
+            cleanup.enrollments = () =>
+              enrollmentModel
+                .deleteMany({ classroomId: ownedClassrooms })
+                .exec();
+            cleanup.classrooms = () =>
+              classroomModel.deleteMany({ _id: ownedClassrooms }).exec();
+          }
+          if (createdCourseIds.length > 0) {
+            cleanup.courses = () =>
+              courseModel.deleteMany({ _id: ownedCourses }).exec();
+          }
+          if (ownedUsers.$in.length > 0) {
+            cleanup.sessions = () =>
+              sessionModel.deleteMany({ userId: ownedUsers }).exec();
+            cleanup.users = () =>
+              userModel.deleteMany({ _id: ownedUsers }).exec();
+          }
+          await runFixtureSteps(cleanup, 'parallel');
+
+          const readback = readbackConnection?.db;
+          if (!readback || ownedUsers.$in.length === 0) return;
+          const teacherObjectId = new Types.ObjectId(teacherId);
+          const scopes = {
+            enrollments: {
+              $or: [{ classroomId: ownedClassrooms }, { userId: ownedUsers }],
             },
-          }),
-        );
-        cleanup.push(
-          classroomModel.deleteMany({
-            _id: {
-              $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
+            classrooms: {
+              $or: [{ _id: ownedClassrooms }, { teacherId: teacherObjectId }],
             },
-          }),
-        );
-      }
-      if (createdCourseIds.length > 0) {
-        cleanup.push(
-          courseModel.deleteMany({
-            _id: { $in: createdCourseIds.map((id) => new Types.ObjectId(id)) },
-          }),
-        );
-      }
-      const userObjectIds = [teacherId, studentId, legacyStudentId]
-        .filter(Boolean)
-        .map((id) => new Types.ObjectId(id));
-      if (userObjectIds.length > 0) {
-        cleanup.push(
-          sessionModel.deleteMany({ userId: { $in: userObjectIds } }),
-        );
-        cleanup.push(userModel.deleteMany({ _id: { $in: userObjectIds } }));
-      }
-      await Promise.all(cleanup);
-      const readback = readbackConnection?.db;
-      if (readback && userObjectIds.length > 0) {
-        const ownedClassrooms = {
-          $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
-        };
-        const ownedUsers = { $in: userObjectIds };
-        const scopes = {
-          enrollments: { classroomId: ownedClassrooms },
-          classrooms: { _id: ownedClassrooms },
-          courses: {
-            _id: { $in: createdCourseIds.map((id) => new Types.ObjectId(id)) },
-          },
-          sessions: { userId: ownedUsers },
-          passwordresettokens: { userId: ownedUsers },
-          users: { _id: ownedUsers },
-        };
-        const options = () => ({
-          maxTimeMS: 5000,
-          signal: AbortSignal.timeout(5000),
-          readPreference: 'primary' as const,
-        });
-        const counts = await Promise.all(
-          Object.entries(scopes).map(
-            async ([name, filter]) =>
-              [
+            courses: {
+              $or: [{ _id: ownedCourses }, { createdBy: teacherObjectId }],
+            },
+            sessions: { userId: ownedUsers },
+            passwordresettokens: { userId: ownedUsers },
+            users: { _id: ownedUsers },
+          };
+          const remaining: Record<string, number> = {};
+          await runFixtureSteps(
+            Object.fromEntries(
+              Object.entries(scopes).map(([name, filter]) => [
                 name,
-                await readback
-                  .collection(name)
-                  .countDocuments(filter, options()),
-              ] as const,
-          ),
-        );
-        const remaining = Object.fromEntries(counts);
-        console.info(
-          JSON.stringify({ stage: 'enrollment-authority-cleanup', remaining }),
-        );
-        for (const [, count] of counts) expect(count).toBe(0);
-      }
-    } finally {
-      try {
-        await app?.close();
-      } finally {
-        try {
-          await readbackConnection?.close();
-        } finally {
-          authTestEnvironment.restore();
-        }
-      }
-    }
+                async () => {
+                  remaining[name] = await readback
+                    .collection(name)
+                    .countDocuments(filter, {
+                      maxTimeMS: 5000,
+                      signal: AbortSignal.timeout(5000),
+                      readPreference: 'primary',
+                    });
+                },
+              ]),
+            ),
+            'parallel',
+          );
+          console.info(
+            JSON.stringify({
+              stage: 'enrollment-authority-cleanup',
+              remaining,
+            }),
+          );
+          for (const count of Object.values(remaining)) expect(count).toBe(0);
+        },
+        'close app': () => app?.close(),
+        'close readback connection': () => readbackConnection?.close(),
+        'restore test environment': () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('A/B: enrollment authority for join/remove with weekly-report counts', async () => {
@@ -480,19 +485,21 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
     const courseId = (createdCourse.body as CreatedCourseResponse).id;
     createdCourseIds.push(courseId);
 
-    const [createdClassroomA, createdClassroomB] = await Promise.all([
-      teacherAgent
-        .post('/api/classrooms')
-        .send({ courseId, name: 'Overview-A' })
-        .expect(201),
-      teacherAgent
-        .post('/api/classrooms')
-        .send({ courseId, name: 'Overview-B' })
-        .expect(201),
-    ]);
+    const createdClassroomA = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Overview-A' })
+      .expect(201);
     const classroomABody = createdClassroomA.body as CreatedClassroomResponse;
+    expect(Types.ObjectId.isValid(classroomABody.id)).toBe(true);
+    createdClassroomIds.push(classroomABody.id);
+
+    const createdClassroomB = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Overview-B' })
+      .expect(201);
     const classroomBBody = createdClassroomB.body as CreatedClassroomResponse;
-    createdClassroomIds.push(classroomABody.id, classroomBBody.id);
+    expect(Types.ObjectId.isValid(classroomBBody.id)).toBe(true);
+    createdClassroomIds.push(classroomBBody.id);
 
     await studentAgent
       .post('/api/classrooms/join')

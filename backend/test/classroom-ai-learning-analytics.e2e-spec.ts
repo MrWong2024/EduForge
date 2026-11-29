@@ -3,11 +3,12 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { Connection, Model, Types } from 'mongoose';
+import { Connection, Model, Types, type mongo } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -823,11 +824,16 @@ describe('Classroom AI learning analytics (e2e)', () => {
       await userModel.create(user);
     }
 
-    await Promise.all([
-      login(teacherAgent, teacherEmail, teacherPassword),
-      login(otherTeacherAgent, otherTeacherEmail, teacherPassword),
-      login(activeStudentAgent, activeStudentEmail, studentPassword),
-    ]);
+    await runFixtureSteps(
+      {
+        teacher: () => login(teacherAgent, teacherEmail, teacherPassword),
+        otherTeacher: () =>
+          login(otherTeacherAgent, otherTeacherEmail, teacherPassword),
+        student: () =>
+          login(activeStudentAgent, activeStudentEmail, studentPassword),
+      },
+      'parallel',
+    );
 
     const course = await courseModel.create({
       code: `AIA-${Date.now()}`,
@@ -839,77 +845,86 @@ describe('Classroom AI learning analytics (e2e)', () => {
     courseId = course._id;
     createdCourseIds.push(courseId);
 
-    const [classroom, otherClassroom] = await classroomModel.create([
-      {
-        courseId,
-        name: 'AI Analytics Classroom',
-        teacherId,
-        joinCode: `AIA${Date.now().toString().slice(-5)}`,
-        status: ClassroomStatus.Active,
-      },
-      {
-        courseId,
-        name: 'Other AI Analytics Classroom',
-        teacherId: otherTeacherId,
-        joinCode: `AIB${Date.now().toString().slice(-5)}`,
-        status: ClassroomStatus.Active,
-      },
-    ]);
-    classroomId = classroom._id;
-    otherClassroomId = otherClassroom._id;
+    classroomId = new Types.ObjectId();
+    otherClassroomId = new Types.ObjectId();
     createdClassroomIds.push(classroomId, otherClassroomId);
+    await classroomModel.create(
+      [
+        // Explicit IDs stay owned if a later row fails.
+        {
+          courseId,
+          _id: classroomId,
+          name: 'AI Analytics Classroom',
+          teacherId,
+          joinCode: `AIA${Date.now().toString().slice(-5)}`,
+          status: ClassroomStatus.Active,
+        },
+        {
+          courseId,
+          _id: otherClassroomId,
+          name: 'Other AI Analytics Classroom',
+          teacherId: otherTeacherId,
+          joinCode: `AIB${Date.now().toString().slice(-5)}`,
+          status: ClassroomStatus.Active,
+        },
+      ],
+      { ordered: true },
+    );
 
-    await enrollmentModel.create([
-      {
-        classroomId,
-        userId: activeStudentId,
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Active,
-      },
-      {
-        classroomId,
-        userId: zeroSubmissionStudentId,
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Active,
-      },
-      {
-        classroomId,
-        userId: submittedWithoutAiStudentId,
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Active,
-      },
-      {
-        classroomId,
-        userId: requestedWithoutDeliveryStudentId,
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Active,
-      },
-      {
-        classroomId,
-        userId: deliveredWithoutResubmissionStudentId,
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Active,
-      },
-      {
-        classroomId,
-        userId: resubmittedWithoutComparableStudentId,
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Active,
-      },
-      {
-        classroomId,
-        userId: removedStudentId,
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Removed,
-        removedAt: new Date(),
-      },
-      {
-        classroomId: otherClassroomId,
-        userId: foreignStudentId,
-        role: EnrollmentRole.Student,
-        status: EnrollmentStatus.Active,
-      },
-    ]);
+    await enrollmentModel.create(
+      [
+        {
+          classroomId,
+          userId: activeStudentId,
+          role: EnrollmentRole.Student,
+          status: EnrollmentStatus.Active,
+        },
+        {
+          classroomId,
+          userId: zeroSubmissionStudentId,
+          role: EnrollmentRole.Student,
+          status: EnrollmentStatus.Active,
+        },
+        {
+          classroomId,
+          userId: submittedWithoutAiStudentId,
+          role: EnrollmentRole.Student,
+          status: EnrollmentStatus.Active,
+        },
+        {
+          classroomId,
+          userId: requestedWithoutDeliveryStudentId,
+          role: EnrollmentRole.Student,
+          status: EnrollmentStatus.Active,
+        },
+        {
+          classroomId,
+          userId: deliveredWithoutResubmissionStudentId,
+          role: EnrollmentRole.Student,
+          status: EnrollmentStatus.Active,
+        },
+        {
+          classroomId,
+          userId: resubmittedWithoutComparableStudentId,
+          role: EnrollmentRole.Student,
+          status: EnrollmentStatus.Active,
+        },
+        {
+          classroomId,
+          userId: removedStudentId,
+          role: EnrollmentRole.Student,
+          status: EnrollmentStatus.Removed,
+          removedAt: new Date(),
+        },
+        {
+          classroomId: otherClassroomId,
+          userId: foreignStudentId,
+          role: EnrollmentRole.Student,
+          status: EnrollmentStatus.Active,
+        },
+      ],
+      { ordered: true },
+    );
 
     const taskDefinitions = [
       'Improved Task',
@@ -920,21 +935,21 @@ describe('Classroom AI learning analytics (e2e)', () => {
       'Early Only Task',
       'Unchanged With Issues Task',
     ];
-    const tasks = await taskModel.create(
-      taskDefinitions.map((title) => ({
-        title,
-        description: `${title} for controlled analytics`,
-        knowledgeModule: 'ai-learning-analytics',
-        status: TaskStatus.Published,
-        createdBy: teacherId,
-        publishedAt: new Date(),
-      })),
-    );
-    createdTaskIds.push(...tasks.map((task) => task._id));
+    const taskRows = taskDefinitions.map((title) => ({
+      _id: new Types.ObjectId(),
+      title,
+      description: `${title} for controlled analytics`,
+      knowledgeModule: 'ai-learning-analytics',
+      status: TaskStatus.Published,
+      createdBy: teacherId,
+      publishedAt: new Date(),
+    }));
+    createdTaskIds.push(...taskRows.map(({ _id }) => _id));
+    const tasks = await taskModel.create(taskRows, { ordered: true });
 
     const now = Date.now();
     const dayMs = 24 * 60 * 60 * 1000;
-    const classroomTasks = await classroomTaskModel.create([
+    const classroomTaskRows = [
       {
         classroomId,
         taskId: tasks[0]._id,
@@ -983,7 +998,9 @@ describe('Classroom AI learning analytics (e2e)', () => {
         publishedAt: new Date(now - 2 * dayMs),
         createdBy: otherTeacherId,
       },
-    ]);
+    ].map((row) => ({ ...row, _id: new Types.ObjectId() }));
+    createdClassroomTaskIds.push(...classroomTaskRows.map(({ _id }) => _id));
+    await classroomTaskModel.create(classroomTaskRows, { ordered: true });
     [
       improvedClassroomTaskId,
       stableClassroomTaskId,
@@ -993,10 +1010,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
       earlyOnlyClassroomTaskId,
       unchangedWithIssuesClassroomTaskId,
       otherClassroomTaskId,
-    ] = classroomTasks.map((classroomTask) => classroomTask._id);
-    createdClassroomTaskIds.push(
-      ...classroomTasks.map((classroomTask) => classroomTask._id),
-    );
+    ] = classroomTaskRows.map(({ _id }) => _id);
 
     const improvedAnchorTime = new Date(now - 46 * 60 * 60 * 1000);
     const improvedCompletedAt = new Date(now - 45 * 60 * 60 * 1000);
@@ -1026,36 +1040,44 @@ describe('Classroom AI learning analytics (e2e)', () => {
       submittedAt: improvedPostTime,
       codeText: 'function improve() { return 2; }',
     });
-    await Promise.all([
-      insertJob({
-        submissionId: improvedAnchor._id,
-        taskId: tasks[0]._id,
-        classroomTaskId: improvedClassroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: improvedCompletedAt,
-      }),
-      insertJob({
-        submissionId: improvedPost._id,
-        taskId: tasks[0]._id,
-        classroomTaskId: improvedClassroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: new Date(improvedPostTime.getTime() + 60 * 60 * 1000),
-      }),
-      insertFeedback({
-        submissionId: improvedAnchor._id,
-        severity: FeedbackSeverity.Error,
-      }),
-      insertFeedback({
-        submissionId: improvedAnchor._id,
-        severity: FeedbackSeverity.Warn,
-      }),
-      insertFeedback({
-        submissionId: improvedPost._id,
-        severity: FeedbackSeverity.Warn,
-      }),
-    ]);
+    await runFixtureSteps(
+      {
+        anchorJob: () =>
+          insertJob({
+            submissionId: improvedAnchor._id,
+            taskId: tasks[0]._id,
+            classroomTaskId: improvedClassroomTaskId,
+            studentId: activeStudentId,
+            status: AiFeedbackJobStatus.Succeeded,
+            updatedAt: improvedCompletedAt,
+          }),
+        postJob: () =>
+          insertJob({
+            submissionId: improvedPost._id,
+            taskId: tasks[0]._id,
+            classroomTaskId: improvedClassroomTaskId,
+            studentId: activeStudentId,
+            status: AiFeedbackJobStatus.Succeeded,
+            updatedAt: new Date(improvedPostTime.getTime() + 60 * 60 * 1000),
+          }),
+        anchorError: () =>
+          insertFeedback({
+            submissionId: improvedAnchor._id,
+            severity: FeedbackSeverity.Error,
+          }),
+        anchorWarning: () =>
+          insertFeedback({
+            submissionId: improvedAnchor._id,
+            severity: FeedbackSeverity.Warn,
+          }),
+        postWarning: () =>
+          insertFeedback({
+            submissionId: improvedPost._id,
+            severity: FeedbackSeverity.Warn,
+          }),
+      },
+      'parallel',
+    );
 
     const stableAnchorTime = new Date(now - 19 * dayMs);
     const stablePostTime = new Date(now - 18 * dayMs);
@@ -1075,29 +1097,35 @@ describe('Classroom AI learning analytics (e2e)', () => {
       submittedAt: stablePostTime,
       codeText: '\nconst stable = 1;\n  console.log(stable);\n',
     });
-    await Promise.all([
-      insertJob({
-        submissionId: stableAnchor._id,
-        taskId: tasks[1]._id,
-        classroomTaskId: stableClassroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: new Date(stableAnchorTime.getTime() + 60 * 60 * 1000),
-      }),
-      insertJob({
-        submissionId: stablePost._id,
-        taskId: tasks[1]._id,
-        classroomTaskId: stableClassroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: new Date(stablePostTime.getTime() + 60 * 60 * 1000),
-      }),
-      insertFeedback({
-        submissionId: stablePost._id,
-        severity: FeedbackSeverity.Error,
-        source: FeedbackSource.Teacher,
-      }),
-    ]);
+    await runFixtureSteps(
+      {
+        anchorJob: () =>
+          insertJob({
+            submissionId: stableAnchor._id,
+            taskId: tasks[1]._id,
+            classroomTaskId: stableClassroomTaskId,
+            studentId: activeStudentId,
+            status: AiFeedbackJobStatus.Succeeded,
+            updatedAt: new Date(stableAnchorTime.getTime() + 60 * 60 * 1000),
+          }),
+        postJob: () =>
+          insertJob({
+            submissionId: stablePost._id,
+            taskId: tasks[1]._id,
+            classroomTaskId: stableClassroomTaskId,
+            studentId: activeStudentId,
+            status: AiFeedbackJobStatus.Succeeded,
+            updatedAt: new Date(stablePostTime.getTime() + 60 * 60 * 1000),
+          }),
+        teacherPostFeedback: () =>
+          insertFeedback({
+            submissionId: stablePost._id,
+            severity: FeedbackSeverity.Error,
+            source: FeedbackSource.Teacher,
+          }),
+      },
+      'parallel',
+    );
 
     await insertFeedback({
       submissionId: stableAnchor._id,
@@ -1126,28 +1154,34 @@ describe('Classroom AI learning analytics (e2e)', () => {
       submittedAt: regressedPostTime,
       codeText: 'const regress = broken;',
     });
-    await Promise.all([
-      insertJob({
-        submissionId: regressedAnchor._id,
-        taskId: tasks[2]._id,
-        classroomTaskId: regressedClassroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: new Date(regressedAnchorTime.getTime() + 60 * 60 * 1000),
-      }),
-      insertJob({
-        submissionId: regressedPost._id,
-        taskId: tasks[2]._id,
-        classroomTaskId: regressedClassroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: new Date(regressedPostTime.getTime() + 60 * 60 * 1000),
-      }),
-      insertFeedback({
-        submissionId: regressedPost._id,
-        severity: FeedbackSeverity.Error,
-      }),
-    ]);
+    await runFixtureSteps(
+      {
+        anchorJob: () =>
+          insertJob({
+            submissionId: regressedAnchor._id,
+            taskId: tasks[2]._id,
+            classroomTaskId: regressedClassroomTaskId,
+            studentId: activeStudentId,
+            status: AiFeedbackJobStatus.Succeeded,
+            updatedAt: new Date(regressedAnchorTime.getTime() + 60 * 60 * 1000),
+          }),
+        postJob: () =>
+          insertJob({
+            submissionId: regressedPost._id,
+            taskId: tasks[2]._id,
+            classroomTaskId: regressedClassroomTaskId,
+            studentId: activeStudentId,
+            status: AiFeedbackJobStatus.Succeeded,
+            updatedAt: new Date(regressedPostTime.getTime() + 60 * 60 * 1000),
+          }),
+        postError: () =>
+          insertFeedback({
+            submissionId: regressedPost._id,
+            severity: FeedbackSeverity.Error,
+          }),
+      },
+      'parallel',
+    );
 
     await insertFeedback({
       submissionId: regressedAnchor._id,
@@ -1222,32 +1256,39 @@ describe('Classroom AI learning analytics (e2e)', () => {
       submittedAt: unchangedPostTime,
       codeText: 'const unchanged = 2;',
     });
-    await Promise.all([
-      insertJob({
-        submissionId: unchangedAnchor._id,
-        taskId: tasks[6]._id,
-        classroomTaskId: unchangedWithIssuesClassroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: new Date(unchangedAnchorTime.getTime() + 60 * 60 * 1000),
-      }),
-      insertJob({
-        submissionId: unchangedPost._id,
-        taskId: tasks[6]._id,
-        classroomTaskId: unchangedWithIssuesClassroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: new Date(unchangedPostTime.getTime() + 60 * 60 * 1000),
-      }),
-      insertFeedback({
-        submissionId: unchangedAnchor._id,
-        severity: FeedbackSeverity.Warn,
-      }),
-      insertFeedback({
-        submissionId: unchangedPost._id,
-        severity: FeedbackSeverity.Warn,
-      }),
-    ]);
+    await runFixtureSteps(
+      {
+        anchorJob: () =>
+          insertJob({
+            submissionId: unchangedAnchor._id,
+            taskId: tasks[6]._id,
+            classroomTaskId: unchangedWithIssuesClassroomTaskId,
+            studentId: activeStudentId,
+            status: AiFeedbackJobStatus.Succeeded,
+            updatedAt: new Date(unchangedAnchorTime.getTime() + 60 * 60 * 1000),
+          }),
+        postJob: () =>
+          insertJob({
+            submissionId: unchangedPost._id,
+            taskId: tasks[6]._id,
+            classroomTaskId: unchangedWithIssuesClassroomTaskId,
+            studentId: activeStudentId,
+            status: AiFeedbackJobStatus.Succeeded,
+            updatedAt: new Date(unchangedPostTime.getTime() + 60 * 60 * 1000),
+          }),
+        anchorWarning: () =>
+          insertFeedback({
+            submissionId: unchangedAnchor._id,
+            severity: FeedbackSeverity.Warn,
+          }),
+        postWarning: () =>
+          insertFeedback({
+            submissionId: unchangedPost._id,
+            severity: FeedbackSeverity.Warn,
+          }),
+      },
+      'parallel',
+    );
 
     await createSubmission({
       classroomTaskId: zeroSubmissionClassroomTaskId,
@@ -1364,15 +1405,17 @@ describe('Classroom AI learning analytics (e2e)', () => {
   });
 
   afterAll(async () => {
-    try {
-      if (app) await app.close();
-      if (userModel) expect(userModel.db.readyState).toBe(0);
-      if (transactionConnection)
-        expect(transactionConnection.readyState).toBe(0);
-    } finally {
-      try {
-        const db = independentConnection?.db;
-        if (databaseVerified && db) {
+    await runFixtureSteps(
+      {
+        app: async () => {
+          if (app) await app.close();
+          if (userModel) expect(userModel.db.readyState).toBe(0);
+          if (transactionConnection)
+            expect(transactionConnection.readyState).toBe(0);
+        },
+        fixtures: async () => {
+          const db = independentConnection?.db;
+          if (!databaseVerified || !db) return;
           const ownedRows = [
             [
               feedbackModel.collection.name,
@@ -1407,32 +1450,83 @@ describe('Classroom AI learning analytics (e2e)', () => {
             ],
             [userModel.collection.name, { _id: { $in: createdUserIds } }],
           ] as const;
-          for (const [collection, filter] of ownedRows) {
-            await db
-              .collection(collection)
-              .deleteMany(filter, { timeoutMS: 5000 });
-            expect(
-              await db.collection(collection).countDocuments(filter, {
-                readPreference: 'primary',
-                timeoutMS: 5000,
-              }),
-            ).toBe(0);
-          }
+
+          const classrooms = {
+            $or: [
+              { _id: { $in: createdClassroomIds } },
+              { courseId: { $in: createdCourseIds } },
+              { teacherId: { $in: createdUserIds } },
+            ],
+          };
+          const classroomTasks = {
+            $or: [
+              { _id: { $in: createdClassroomTaskIds } },
+              { classroomId: { $in: createdClassroomIds } },
+              { createdBy: { $in: createdUserIds } },
+            ],
+          };
+          const tasks = {
+            $or: [
+              { _id: { $in: createdTaskIds } },
+              { createdBy: { $in: createdUserIds } },
+            ],
+          };
+          const submissions = {
+            $or: [
+              { _id: { $in: createdSubmissionIds } },
+              { classroomTaskId: { $in: createdClassroomTaskIds } },
+              { studentId: { $in: createdUserIds } },
+            ],
+          };
+          const jobs = {
+            $or: [
+              { submissionId: { $in: createdSubmissionIds } },
+              { classroomTaskId: { $in: createdClassroomTaskIds } },
+              { studentId: { $in: createdUserIds } },
+            ],
+          };
+          const independentScope = new Map<string, mongo.Document>([
+            [classroomModel.collection.name, classrooms],
+            [classroomTaskModel.collection.name, classroomTasks],
+            [taskModel.collection.name, tasks],
+            [submissionModel.collection.name, submissions],
+            [aiFeedbackJobModel.collection.name, jobs],
+          ]);
+          await runFixtureSteps(
+            Object.fromEntries(
+              ownedRows.map(([collection, filter]) => [
+                collection,
+                async () => {
+                  await db
+                    .collection(collection)
+                    .deleteMany(filter, { timeoutMS: 5000 });
+                  expect(
+                    await db
+                      .collection(collection)
+                      .countDocuments(
+                        independentScope.get(collection) ?? filter,
+                        { readPreference: 'primary', timeoutMS: 5000 },
+                      ),
+                  ).toBe(0);
+                },
+              ]),
+            ),
+            'serial',
+          );
           console.info(
             'Analytics scoped fixture cleanup: 11 collections residual=0 after app close',
           );
-        }
-      } finally {
-        try {
+        },
+        independentConnection: async () => {
           if (independentConnection) {
             await independentConnection.close();
             expect(independentConnection.readyState).toBe(0);
           }
-        } finally {
-          authTestEnvironment.restore();
-        }
-      }
-    }
+        },
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('enforces authentication, TEACHER role and owner-only non-disclosure', async () => {
