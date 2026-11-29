@@ -4,6 +4,7 @@ import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { Tabs } from "@/components/blocks/Tabs";
+import { FormPageAccountBoundary } from "@/components/layout/PageAccountBoundary";
 import { CreateClassroomForm } from "@/components/teacher/CreateClassroomForm";
 import { ClassroomLifecycleActions } from "@/components/teacher/ClassroomLifecycleActions";
 import { TeacherLifecycleList, TeacherLifecycleListSummary } from "@/components/teacher/TeacherLifecycleList";
@@ -253,10 +254,11 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
 
       <Tabs items={tabItems} activeHref={activeTabHref} />
 
-      <CreateClassroomForm
+      <FormPageAccountBoundary
         key={viewModel.selectedCourseId === undefined ? "all-courses" : `course:${viewModel.selectedCourseId}`}
-        {...viewModel.creationCourses}
-      />
+      >
+        <CreateClassroomForm {...viewModel.creationCourses} />
+      </FormPageAccountBoundary>
 
       <TeacherLifecycleListSummary>
         {!validPageHref ? <>共 {totalClassroomsCount} 个班级，当前显示 {displayedClassroomsCount} 个</> : null}

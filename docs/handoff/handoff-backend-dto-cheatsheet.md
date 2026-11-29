@@ -406,17 +406,18 @@ summary、taskTrend 和学生 metrics 均有 `evidenceSummary={sourceUncertainCo
 | DTO | 字段与校验 |
 | --- | --- |
 | `CreateTaskDto` | 必填含非空白内容的字符串 `title/description/knowledgeModule`；可选 `difficulty`（写入值域见下方）、对象 `rubric:Record<string,unknown>`、`courseLabel`、`visibility` 与 `status:DRAFT \| PUBLISHED`；status 默认 DRAFT。 |
-| `UpdateTaskDto` | 上述字段可选；status 的校验集合为 `DRAFT \| PUBLISHED \| ARCHIVED`，其编辑行为见 API；rubric 不静态约束内部 key。 |
+| `UpdateTaskDto` | 上述字段可选。status 的校验集合为 `DRAFT \| PUBLISHED \| ARCHIVED`，其编辑行为见 API。rubric 不静态约束内部 key。可选 `expected` 携带本次编辑的原值条件。 |
 | `QueryTaskDto` | 可选 `scope:mine \| shared \| all`，默认 mine，trim + lowercase，空白视为未传；可选 status、字符串 knowledgeModule、courseLabel、difficulty（见下方查询合同）；分页校验；兼容 `createdBy` 用 IsMongoId。 |
 
 - Task 的创建、更新、模板列表及发布候选查询不接受 `stage`，严格白名单对旧参数返回 400；公开模板、课堂内容、学生详情及教师看板均不投影旧记录中的该字段。新 Task 和新快照不写入该字段；迁移完成状态见[退役运维记录](./handoff-backend-config-matrix.md#taskstage-定向退役运维)。
 - `title/description/knowledgeModule` 的 POST 必须提供，PATCH 省略保留原值，仅 undefined 跳过；显式 null、非字符串、空串或纯空白均返回 400。非空白判断不统一 trim：title/knowledgeModule 沿用 Schema trim，description 的换行、缩进及首尾空白原样保留。knowledgeModule 无枚举白名单。
+- `expected` 仅接受 `description`、`rubric` 和 `aiContextRefs`。省略某条件表示该字段无原值约束，`expected.<字段>: {}` 匹配存储缺省，`{ value: null }` 匹配存储 null。其余 `value` 分别为未格式化的原文、完整 rubric 对象和有序引用数组。空对象与空数组是各自明确的原值。只有同次 PATCH 提供写入值的条件才生效。
 - `courseLabel` 使用 `TASK_COURSE_LABELS` 单选白名单（如未分类、通用编程、Java 程序设计、数据结构、人工智能），不是 Course 外键。创建沿用 trim 后空白视为未设置；PATCH 省略保留原分类，合法分类 trim 后更新，显式空串、纯空白或 null 清空并采用既有可选字段表示；非法枚举或类型返回 400。列表“未分类”查询语义不变。
 - Task 的新写入值域由 CreateTaskDto / UpdateTaskDto 与 Schema 共同约束：字段缺失或空串 `""` 表示未设置，三个准确英文值 `easy/medium/hard` 表示标准档位。创建省略不设置默认档位，PATCH 省略保留原值，显式空串清空；仅 undefined 跳过字段校验，null、空白、未知值、中文标签、大小写或首尾空格变体、数组、对象及数字均拒绝，不做值转换。UI 选项与安全显示约定由 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) 维护。
 - 难度查询合同：`QueryTaskDto` 与 `QueryPublishableTaskTemplateDto` 的可选 `difficulty` 仅接受准确单值 `easy/medium/hard`；省略表示不限制。显式空串、空白、未知值、大小写变体或数组均返回 400，不 trim、不转大小写、不推断别名。写入允许空串不代表查询也允许空串。
 - `visibility: PRIVATE | SHARED`，trim + uppercase，空白视为未传；创建默认 PRIVATE；公开读取旧数据缺省时按 SHARED 兼容。
 - `courseLabel=未分类` 查询兼容匹配字段缺省/空值。`createdBy` 保留输入兼容但不提供越权筛选；scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。`publisher={id,name?}|null`，不返回完整 User。
+- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。`rubric` 和 `aiContextRefs` 的读取保留存储缺省、null 和空值。`publisher={id,name?}|null`，不返回完整 User。
 
 ### ZIP 资料引用配置
 

@@ -161,6 +161,8 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroo
 
 该 spec 同时覆盖模板编辑、发布和归档的请求交错，以及首次发布时间和局部字段的真实写入结果。`src/modules/learning-tasks/services/learning-tasks.service.spec.ts` 负责写入条件、入口权限差异、无写入编辑和原子更新落空后的分流。引用竞争由 [ZIP 定向验收](#zip-资料证据与夹具) 承担。写入条件见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
 
+模板条件 PATCH 在同一 spec 比较真实写入回执、详情 GET 和独立 Mongo 回读，覆盖三种编辑字段的同字段竞争、混合字段的整笔拒绝、不同字段并行合并及原值的缺省和空值。引用顺序和清空复用版本库内已有 ZIP 夹具。
+
 从 `backend` 目录在独立 `standard_test` 进程使用现有 `test:e2e` 入口，先确认 discovery 仅命中该文件，再以相同路径定向执行：
 
 ```powershell

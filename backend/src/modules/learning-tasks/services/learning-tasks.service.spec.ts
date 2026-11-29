@@ -807,6 +807,114 @@ describe('LearningTasksService task template conditional writes (no database)', 
     expect(update).toEqual({ $set: { title: 'Changed title' } });
   });
 
+  it('combines the edited fields’ literal compare conditions with previously validated references', async () => {
+    const h = setup('patch');
+    h.task.description = '$knowledgeModule\n  kept verbatim';
+    h.task.rubric = { notes: 'Original', scoring: { $literal: [2, 1] } };
+    await h.service.updateTask(
+      h.ids.taskId.toString(),
+      {
+        title: 'Changed title',
+        description: 'Changed description',
+        rubric: {},
+        expected: {
+          description: { value: h.task.description },
+          rubric: {
+            value: { scoring: { $literal: [2, 1] }, notes: 'Original' },
+          },
+          aiContextRefs: { value: [] },
+        },
+      },
+      h.ids.teacherId.toString(),
+    );
+    expect(h.validateForSave).toHaveBeenCalledWith(references());
+    expect(h.taskModel.findOneAndUpdate.mock.calls[0]?.slice(0, 2)).toEqual([
+      {
+        _id: h.ids.taskId.toString(),
+        createdBy: h.ids.teacherId,
+        status: { $in: [TaskStatus.Draft, TaskStatus.Published] },
+        $expr: {
+          $eq: [
+            { $ifNull: ['$aiContextRefs', null] },
+            { $literal: references() },
+          ],
+        },
+        $and: [
+          {
+            $expr: {
+              $eq: [
+                { $ifNull: ['$description', null] },
+                { $literal: '$knowledgeModule\n  kept verbatim' },
+              ],
+            },
+          },
+          {
+            $expr: {
+              $eq: [
+                { $ifNull: ['$rubric', null] },
+                {
+                  $literal: {
+                    notes: 'Original',
+                    scoring: { $literal: [2, 1] },
+                  },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        $set: {
+          title: 'Changed title',
+          description: 'Changed description',
+          rubric: {},
+        },
+      },
+    ]);
+  });
+
+  it('keeps a reference validation miss distinct from the protected field conflict', async () => {
+    const h = setup('patch');
+    h.taskModel.findOne
+      .mockReturnValueOnce(makeTaskQuery(h.task))
+      .mockReturnValueOnce(
+        makeTaskQuery({ ...h.task, aiContextRefs: references('unit-b.zip') }),
+      );
+    h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
+    await expect(
+      h.service.updateTask(
+        h.ids.taskId.toString(),
+        {
+          description: 'Changed',
+          expected: { description: { value: 'Description' } },
+        },
+        h.ids.teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({
+      status: 409,
+      message: '任务模板已变化，请刷新后再操作。',
+    });
+    expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes explicit legacy null references when clearing with a matching original', async () => {
+    const h = setup('patch');
+    h.taskModel.findOne.mockReturnValueOnce(
+      makeTaskQuery({ ...h.task, aiContextRefs: null }),
+    );
+    await expect(
+      h.service.updateTask(
+        h.ids.taskId.toString(),
+        { aiContextRefs: [], expected: { aiContextRefs: { value: null } } },
+        h.ids.teacherId.toString(),
+      ),
+    ).resolves.toMatchObject({ aiContextRefs: [] });
+    expect(h.validateForSave).toHaveBeenCalledWith([]);
+    expect(h.taskModel.findOneAndUpdate.mock.calls[0]?.[0]).toMatchObject({
+      $and: [{ $expr: { $eq: [{ $type: '$aiContextRefs' }, 'null'] } }],
+    });
+  });
+
   it('requires explicit status to remain equal at the conditional write', async () => {
     const h = createTaskManagementHarness({ taskStatus: TaskStatus.Draft });
     const reread = { ...h.task, status: TaskStatus.Published };

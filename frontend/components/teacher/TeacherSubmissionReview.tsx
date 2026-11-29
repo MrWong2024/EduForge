@@ -10,7 +10,7 @@ import {
   useTransition,
 } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
-import { useSubmissionLayoutAccount } from "@/components/layout/PageAccountBoundary";
+import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import {
   SubmissionAiReview,
   type SubmissionAiReviewHandle,
@@ -45,7 +45,7 @@ export function TeacherSubmissionReview({
   const router = useRouter();
   const aiReview = useRef<SubmissionAiReviewHandle>(null);
   const [retrying, startRetry] = useTransition();
-  const layout = useSubmissionLayoutAccount();
+  const layout = usePageLayoutAccount();
   const layoutSuspended = layout?.suspended === true;
   const mismatched =
     !!layout && !layoutSuspended && !!context && layout.accountId !== context.viewerId;

@@ -1,5 +1,6 @@
 import { TaskAiContextDto } from './ai-context-ref.dto';
 import {
+  IsArray,
   IsIn,
   IsEnum,
   IsObject,
@@ -7,8 +8,9 @@ import {
   IsString,
   Matches,
   ValidateIf,
+  ValidateNested,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 import { TaskStatus } from '../schemas/task.schema';
 import { TASK_COURSE_LABELS } from '../task-course-labels.constants';
 import type { TaskCourseLabel } from '../task-course-labels.constants';
@@ -31,6 +33,45 @@ const trimVisibilityInput = ({ value }: { value: unknown }): unknown => {
   const trimmed = value.trim().toUpperCase();
   return trimmed ? trimmed : undefined;
 };
+
+class ExpectedDescriptionDto {
+  @IsOptional()
+  @IsString()
+  value?: string | null;
+}
+
+class ExpectedRubricDto {
+  @IsOptional()
+  @IsObject()
+  value?: Record<string, unknown> | null;
+}
+
+class ExpectedAiContextRefsDto {
+  @IsOptional()
+  @IsArray()
+  value?: unknown[] | null;
+}
+
+class ExpectedTaskContentDto {
+  // An empty field object represents absence. Null is an explicit value.
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => ExpectedDescriptionDto)
+  description?: ExpectedDescriptionDto;
+
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => ExpectedRubricDto)
+  rubric?: ExpectedRubricDto;
+
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => ExpectedAiContextRefsDto)
+  aiContextRefs?: ExpectedAiContextRefsDto;
+}
 
 export class UpdateTaskDto extends TaskAiContextDto {
   @ValidateIf((_object, value: unknown) => value !== undefined)
@@ -70,4 +111,10 @@ export class UpdateTaskDto extends TaskAiContextDto {
   @IsOptional()
   @IsEnum(TaskStatus)
   status?: TaskStatus;
+
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @IsObject()
+  @ValidateNested()
+  @Type(() => ExpectedTaskContentDto)
+  expected?: ExpectedTaskContentDto;
 }

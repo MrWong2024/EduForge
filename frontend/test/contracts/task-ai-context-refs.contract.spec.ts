@@ -31,8 +31,11 @@ test("teacher template response adapters retain exact paths and configured order
     expect(adapt(payload).aiContextRefs).toEqual(refs);
     expect(adapt({ data: payload }).aiContextRefs).toEqual(refs);
     expect(adapt({ id: "legacy" }).aiContextRefs).toBeUndefined();
+    const absentDisplay = adapt({ aiContextRefs: null });
+    expect(absentDisplay.aiContextRefs).toBeUndefined();
+    expect(absentDisplay.raw.aiContextRefs).toBeNull();
     expect(adapt({ aiContextRefs: [] }).aiContextRefs).toEqual([]);
-    for (const invalid of [null, {}, [{ ...refs[0], entryPaths: null }]]) {
+    for (const invalid of [{}, [{ ...refs[0], entryPaths: null }]]) {
       expect(() => adapt({ aiContextRefs: invalid })).toThrow();
     }
   }

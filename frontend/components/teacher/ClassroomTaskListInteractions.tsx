@@ -76,6 +76,10 @@ export function useClassroomTaskPublishReceipt() {
   return useClassroomTaskListInteractions().receipt;
 }
 
+export function ClassroomTaskInstanceLabel({ classroomTaskId }: { classroomTaskId: string }) {
+  return <span className="break-all">{`实例 ID：${classroomTaskId}`}</span>;
+}
+
 export function ClassroomTaskDeletionNotice() {
   const { deletions } = useClassroomTaskListInteractions();
   return Array.from(deletions, ([classroomTaskId, result]) => result.kind === "notice" ? (
@@ -84,7 +88,8 @@ export function ClassroomTaskDeletionNotice() {
       role="status"
       className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900"
     >
-      {result.text}
+      {result.text}{" "}
+      <ClassroomTaskInstanceLabel classroomTaskId={classroomTaskId} />
     </p>
   ) : null);
 }

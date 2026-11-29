@@ -12,6 +12,39 @@ const pipe = new ValidationPipe({
   forbidNonWhitelisted: true,
   transform: true,
 });
+
+describe('task template PATCH original values', () => {
+  it('keeps unprocessed description, complete rubric data, and reference order', async () => {
+    const expected = {
+      description: { value: '  first\n    second  ' },
+      rubric: { value: { notes: 'visible', grading: { $literal: [3, 2] } } },
+      aiContextRefs: { value: valid },
+    };
+    await expect(transform({ expected })).resolves.toMatchObject({ expected });
+    await expect(
+      transform({
+        expected: { rubric: {}, aiContextRefs: { value: null } },
+      }),
+    ).resolves.toMatchObject({
+      expected: { rubric: {}, aiContextRefs: { value: null } },
+    });
+  });
+
+  it.each([
+    null,
+    [],
+    { title: { value: 'unprotected' } },
+    { description: null },
+    { description: { value: 1 } },
+    { rubric: { value: [] } },
+    { rubric: { field: 'unexpected' } },
+    { aiContextRefs: { value: {} } },
+  ])('rejects an invalid condition structure %#', async (expected) => {
+    await expect(transform({ expected })).rejects.toMatchObject({
+      status: 400,
+    });
+  });
+});
 const create = {
   title: 'task',
   description: 'desc',

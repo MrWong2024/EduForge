@@ -5,7 +5,7 @@ import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
-import { useSubmissionLayoutAccount } from "@/components/layout/PageAccountBoundary";
+import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import { SubmissionAiReview } from "@/components/submissions/SubmissionAiReview";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
@@ -55,7 +55,7 @@ export function EditSubmissionForm({
   feedback: ReactNode;
   loadError: ReactNode;
 }) {
-  const layout = useSubmissionLayoutAccount();
+  const layout = usePageLayoutAccount();
   const layoutSuspended = layout?.suspended === true;
   const mismatched =
     !!layout && !layoutSuspended && !!context && layout.accountId !== context.viewerId;

@@ -351,6 +351,12 @@ export type CreateLearningTaskRequest = {
   aiContextRefs?: TaskAiContextRef[];
 };
 
+export type TaskTemplateEditExpected = {
+  description?: { value?: string | null };
+  rubric?: { value?: Record<string, unknown> | null };
+  aiContextRefs?: { value?: TaskAiContextRef[] | null };
+};
+
 export type UpdateLearningTaskRequest = {
   difficulty?: string;
   title?: string;
@@ -360,6 +366,7 @@ export type UpdateLearningTaskRequest = {
   visibility?: TaskTemplateVisibility;
   rubric?: Record<string, unknown>;
   aiContextRefs?: TaskAiContextRef[];
+  expected?: TaskTemplateEditExpected;
 };
 
 export type ListLearningTasksRequest = {
@@ -1266,7 +1273,7 @@ export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
     updatedAt: asString(record.updatedAt),
     rubric: Object.keys(rubricRecord).length > 0 ? rubricRecord : undefined,
     aiContextRefs:
-      record.aiContextRefs === undefined
+      record.aiContextRefs == null
         ? undefined
         : readAiContextRefs(record.aiContextRefs),
     raw: record,

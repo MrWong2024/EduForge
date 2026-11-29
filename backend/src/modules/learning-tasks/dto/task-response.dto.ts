@@ -4,7 +4,7 @@ import type { TaskVisibility } from '../task-template-visibility.constants';
 import type { AiContextRef } from '../ai-context/ai-context.types';
 
 export class TaskResponseDto {
-  aiContextRefs?: AiContextRef[];
+  aiContextRefs?: AiContextRef[] | null;
   id!: string;
   title!: string;
   description!: string;
@@ -12,7 +12,7 @@ export class TaskResponseDto {
   courseLabel?: string;
   visibility!: TaskVisibility;
   difficulty?: string;
-  rubric?: Record<string, unknown>;
+  rubric?: Record<string, unknown> | null;
   status!: TaskStatus;
   createdBy!: string;
   publisher?: {

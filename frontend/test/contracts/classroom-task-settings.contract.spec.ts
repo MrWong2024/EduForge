@@ -1,5 +1,10 @@
 import { expect, test } from "@playwright/test";
-import { updateClassroomTaskDeletions } from "../../components/teacher/ClassroomTaskListInteractions";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  ClassroomTaskInstanceLabel,
+  updateClassroomTaskDeletions,
+} from "../../components/teacher/ClassroomTaskListInteractions";
 import {
   buildClassroomTaskSettingsRequest,
   getClassroomTaskSubmissionWindowStatus,
@@ -238,6 +243,18 @@ test("classroom tasks with identical notice text are updated by instance ID", ()
     classroomTaskId: "instance-x",
     result: null,
   })]).toEqual([["instance-y", notice]]);
+});
+
+test("the shared task row and deletion notice label renders the complete instance ID", () => {
+  const first = renderToStaticMarkup(createElement(ClassroomTaskInstanceLabel, {
+    classroomTaskId: "000000000010000000000001",
+  }));
+  const second = renderToStaticMarkup(createElement(ClassroomTaskInstanceLabel, {
+    classroomTaskId: "000000000020000000000001",
+  }));
+
+  expect(first).toContain(">实例 ID：000000000010000000000001<");
+  expect(second).toContain(">实例 ID：000000000020000000000001<");
 });
 
 for (const dueAtLocal of [

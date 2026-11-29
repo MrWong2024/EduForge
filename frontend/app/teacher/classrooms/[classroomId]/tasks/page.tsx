@@ -4,7 +4,11 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { EditClassroomTaskForm } from "@/components/teacher/EditClassroomTaskForm";
 import { ClassroomTaskLifecycleActions } from "@/components/teacher/ClassroomTaskLifecycleActions";
-import { ClassroomTaskDeletionNotice, ClassroomTaskListInteractions } from "@/components/teacher/ClassroomTaskListInteractions";
+import {
+  ClassroomTaskDeletionNotice,
+  ClassroomTaskInstanceLabel,
+  ClassroomTaskListInteractions,
+} from "@/components/teacher/ClassroomTaskListInteractions";
 import { PublishClassroomTaskForm } from "@/components/teacher/PublishClassroomTaskForm";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import {
@@ -450,6 +454,11 @@ export default async function ClassroomTasksPage({
                         <p className="font-medium text-zinc-900">
                           {taskTitle}
                         </p>
+                        {classroomTaskId ? (
+                          <p className="text-xs text-zinc-500">
+                            <ClassroomTaskInstanceLabel classroomTaskId={classroomTaskId} />
+                          </p>
+                        ) : null}
                         {publisherLabel ? (
                           <div>
                             <span className="inline-flex w-fit items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">

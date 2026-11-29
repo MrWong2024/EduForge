@@ -9,6 +9,7 @@ import { assertAuthTestWritesConfirmed } from './helpers/auth-test-writes';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
+import { resolve } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, type TestingModule } from '@nestjs/testing';
@@ -23,6 +24,8 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import type { AiContextRef } from '../src/modules/learning-tasks/ai-context/ai-context.types';
 import { AiContextReaderService } from '../src/modules/learning-tasks/ai-context/ai-context-reader.service';
 import { LearningTasksService } from '../src/modules/learning-tasks/services/learning-tasks.service';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
@@ -39,6 +42,25 @@ const password = 'ResourceWrite123!';
 const timeout = { response: 10000, deadline: 15000 };
 const description = '  第一行\n    第二行保留缩进\n第三行  ';
 const updatedDescription = ' \n更新后的第一行\n    更新后的第二行\n ';
+const references: AiContextRef[] = [
+  {
+    archivePath: 'ai-context/student.zip',
+    entryPaths: ['资料/AI任务委托卡.md', 'src/C++.cpp'],
+  },
+  { archivePath: 'ai-context/teacher.zip', entryPaths: ['teacher/guide.md'] },
+];
+const reorderedReferences: AiContextRef[] = [
+  references[1],
+  { ...references[0], entryPaths: ['src/C++.cpp', '资料/AI任务委托卡.md'] },
+];
+const originalRubric = {
+  notes: 'Visible notes',
+  criteria: [{ name: 'correctness', points: 1, detail: '$description' }],
+};
+const changedHiddenRubric = {
+  ...originalRubric,
+  criteria: [{ ...originalRubric.criteria[0], points: 2 }],
+};
 type Family = 'course' | 'classroom' | 'task';
 type Resource = {
   _id: Types.ObjectId;
@@ -147,6 +169,8 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
   let app: INestApplication<App> | undefined;
   let moduleFixture: TestingModule | undefined;
   let connection: Connection | undefined;
+  let transactionConnection: Connection | undefined;
+  let readbackConnection: Connection | undefined;
   let httpServer: Server | undefined;
   let db: mongo.Db | undefined;
   let agent: ReturnType<typeof request.agent>;
@@ -216,6 +240,11 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     agent.post(`${paths.task}/${id}/${action}`).timeout(timeout).send({});
   const fetchTask = (id: string) =>
     agent.get(`${paths.task}/${id}`).timeout(timeout);
+  const patchTask = (
+    id: string,
+    body: Record<string, unknown>,
+    requestTimeout = timeout,
+  ) => agent.patch(`${paths.task}/${id}`).timeout(requestTimeout).send(body);
   const storedTask = (id: string) =>
     collection('task').findOne(
       { _id: new Types.ObjectId(id), createdBy: teacherId },
@@ -227,6 +256,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
           title: 1,
           description: 1,
           rubric: 1,
+          aiContextRefs: 1,
         },
         maxTimeMS: 5000,
         signal: AbortSignal.timeout(5000),
@@ -317,19 +347,33 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     console.info(
       `Teaching resource fixture: ${namespace}; teacher ID: ${teacherId.toHexString()}`,
     );
-    await prepareAuthSessionIndexes();
     connection = await openAuthTestConnection({ budgetModelReads: true });
-    db = connection.db;
-    if (!db) throw new Error('RESOURCE_WRITE_DATABASE_REQUIRED');
+    readbackConnection = await openAuthTestConnection();
+    const contextReader = new AiContextReaderService();
+    Object.defineProperty(contextReader, 'resourceRoot', {
+      value: resolve(__dirname, 'fixtures'),
+    });
     // Real HTTP/models use the gated real connection without automatic DDL.
     moduleFixture = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(getConnectionToken())
       .useValue(connection)
+      .overrideProvider(AiContextReaderService)
+      .useValue(contextReader)
       .compile();
+    transactionConnection = moduleFixture.get<Connection>(
+      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+    );
+    await assertAuthTestConnection(transactionConnection);
+    await prepareAuthSessionIndexes();
     app = moduleFixture.createNestApplication();
     configureApp(app);
     await app.init();
     await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
+    db = readbackConnection.db;
+    if (!db) throw new Error('RESOURCE_WRITE_DATABASE_REQUIRED');
+    console.info(
+      'Teaching resource connections: default, named transaction and independent Mongo readback each verified on standard_test / eduforge_test / loopback rs0 PRIMARY.',
+    );
     const users = app.get<Model<User>>(getModelToken(User.name));
     await createFixtureUser(users, {
       _id: teacherId,
@@ -357,8 +401,10 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
 
   afterAll(async () => {
     try {
-      if (connection && db) {
+      if (connection?.db && readbackConnection && db) {
         await assertAuthTestConnection(connection);
+        await assertAuthTestConnection(readbackConnection);
+        assertAuthTestWritesConfirmed(connection.db);
         assertAuthTestWritesConfirmed(db);
         const userRows = await db
           .collection<{ _id: Types.ObjectId; email: string; roles: string[] }>(
@@ -385,6 +431,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
           throw new Error('RESOURCE_WRITE_USER_OWNERSHIP_MISMATCH');
         // Ownership remains identifiable even when an invalid POST unexpectedly
         // creates a record with no usable name/code, or its response was lost.
+        const taskIds = (await ownedRows('task')).map((row) => row._id);
         for (const family of ['task', 'classroom', 'course'] as const) {
           for (const row of await ownedRows(family)) {
             await deleteFixtureRows(db, collection(family).collectionName, {
@@ -445,10 +492,16 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
               { $or: [{ _id: teacherId }, { email }] },
               { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
             ),
+          db
+            .collection('aifeedbackjobs')
+            .countDocuments(
+              { taskId: { $in: taskIds } },
+              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+            ),
         ]);
-        expect(residual).toEqual([0, 0, 0, 0, 0, 0]);
+        expect(residual).toEqual([0, 0, 0, 0, 0, 0, 0]);
         console.info(
-          'Teaching resource residual: Task/Classroom/Course/Session/ResetToken/User = 0/0/0/0/0/0.',
+          'Teaching resource residual: Task/Classroom/Course/Session/ResetToken/User/AI Job = 0/0/0/0/0/0/0.',
         );
       }
     } finally {
@@ -457,10 +510,20 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
         else await moduleFixture?.close();
       } finally {
         try {
-          if (connection && connection.readyState !== STATES.disconnected)
-            await connection.close();
-          if (connection)
-            expect(connection.readyState).toBe(STATES.disconnected);
+          const connections = [
+            connection,
+            transactionConnection,
+            readbackConnection,
+          ];
+          await Promise.all(
+            connections.map(async (current) => {
+              if (current && current.readyState !== STATES.disconnected)
+                await current.close();
+            }),
+          );
+          for (const current of connections) {
+            if (current) expect(current.readyState).toBe(STATES.disconnected);
+          }
           if (httpServer) expect(httpServer.listening).toBe(false);
           console.info(
             'Teaching resource cleanup: Mongo connection disconnected; HTTP server closed or not started.',
@@ -993,5 +1056,175 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     } finally {
       await gate.close([delayed]);
     }
+  });
+  it.each([
+    ['description', description, updatedDescription, 'Stale description'],
+    [
+      'rubric',
+      originalRubric,
+      changedHiddenRubric,
+      { ...originalRubric, notes: 'Stale notes' },
+    ],
+    ['aiContextRefs', references, reorderedReferences, []],
+  ] as const)(
+    'rejects a delayed competing %s PATCH without applying its ordinary field',
+    async (field, oldValue, firstValue, staleValue) => {
+      const id = await createLifecycleTask();
+      await patchTask(id, { [field]: oldValue }).expect(200);
+      const initial = (await fetchTask(id).expect(200))
+        .body as ResourceResponse;
+      expect(initial[field]).toEqual(oldValue);
+      const conditions = { [field]: { value: oldValue } };
+      const gate = pauseNextValidatedSave();
+      const delayed = startHttp(
+        patchTask(
+          id,
+          {
+            title: 'Must not be saved with the rejected PATCH',
+            [field]: staleValue,
+            expected: conditions,
+          },
+          { response: 25000, deadline: 30000 },
+        ),
+      );
+      try {
+        await gate.reached();
+        const winner = await patchTask(id, {
+          [field]: firstValue,
+          expected: conditions,
+        }).expect(200);
+        gate.release();
+        const loser = await httpResponse(delayed);
+        const fetched = (await fetchTask(id).expect(200))
+          .body as ResourceResponse;
+        const stored = await storedTask(id);
+        expect(loser.status).toBe(409);
+        expect(loser.body).toMatchObject({
+          code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
+          statusCode: 409,
+        });
+        for (const result of [
+          winner.body as ResourceResponse,
+          fetched,
+          stored,
+        ]) {
+          expect(result).toMatchObject({
+            [field]: firstValue,
+            title: initial.title,
+          });
+        }
+        if (field === 'aiContextRefs') {
+          const invalid = await patchTask(id, {
+            title: 'Must not be saved with invalid materials',
+            aiContextRefs: [
+              { archivePath: 'ai-context/absent.zip', entryPaths: ['x.txt'] },
+            ],
+            expected: { aiContextRefs: { value: firstValue } },
+          }).expect(400);
+          expect(invalid.body).not.toHaveProperty('code');
+          expect(await storedTask(id)).toEqual(stored);
+          await patchTask(id, {
+            aiContextRefs: [],
+            expected: { aiContextRefs: { value: firstValue } },
+          }).expect(200);
+          expect((await fetchTask(id).expect(200)).body).toMatchObject({
+            aiContextRefs: [],
+          });
+          expect(await storedTask(id)).toMatchObject({ aiContextRefs: [] });
+        }
+        console.info(
+          `Template CAS ${field}: two overlapping PATCH requests, APP 200/409, GET and independent Mongo confirmed winner and unchanged ordinary field.`,
+        );
+      } finally {
+        await gate.close([delayed]);
+      }
+    },
+  );
+
+  it('merges overlapping conditional edits to different protected fields', async () => {
+    const id = await createLifecycleTask();
+    await patchTask(id, { rubric: originalRubric }).expect(200);
+    const gate = pauseNextValidatedSave();
+    const delayed = startHttp(
+      patchTask(
+        id,
+        {
+          description: updatedDescription,
+          expected: { description: { value: description } },
+        },
+        { response: 25000, deadline: 30000 },
+      ),
+    );
+    try {
+      await gate.reached();
+      const first = await patchTask(id, {
+        rubric: changedHiddenRubric,
+        expected: { rubric: { value: originalRubric } },
+      }).expect(200);
+      gate.release();
+      const second = await httpResponse(delayed);
+      expect(second.status).toBe(200);
+      expect(first.body).toMatchObject({
+        description,
+        rubric: changedHiddenRubric,
+      });
+      const merged = {
+        description: updatedDescription,
+        rubric: changedHiddenRubric,
+      };
+      expect(second.body).toMatchObject(merged);
+      expect((await fetchTask(id).expect(200)).body).toMatchObject(merged);
+      expect(await storedTask(id)).toMatchObject(merged);
+      console.info(
+        'Template CAS disjoint: two overlapping PATCH requests, APP 200/200, GET and independent Mongo confirmed both changes.',
+      );
+    } finally {
+      await gate.close([delayed]);
+    }
+  });
+
+  it('distinguishes omitted, null, and explicitly empty protected values', async () => {
+    const id = (
+      (await post('task', validCreate('task')).expect(201))
+        .body as ResourceResponse
+    ).id;
+    const initial = (await fetchTask(id).expect(200)).body as ResourceResponse;
+    expect(initial).not.toHaveProperty('rubric');
+    expect(initial).not.toHaveProperty('aiContextRefs');
+    await patchTask(id, {
+      rubric: null,
+      aiContextRefs: [],
+      expected: { rubric: {}, aiContextRefs: {} },
+    }).expect(200);
+    expect((await fetchTask(id).expect(200)).body).toMatchObject({
+      rubric: null,
+      aiContextRefs: [],
+    });
+    expect(await storedTask(id)).toMatchObject({
+      rubric: null,
+      aiContextRefs: [],
+    });
+    for (const expected of [{ rubric: {} }, { rubric: { value: {} } }]) {
+      const rejected = await patchTask(id, { rubric: {}, expected }).expect(
+        409,
+      );
+      expect(rejected.body).toMatchObject({
+        code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
+      });
+    }
+    const rejected = await patchTask(id, {
+      aiContextRefs: references,
+      expected: { aiContextRefs: {} },
+    }).expect(409);
+    expect(rejected.body).toMatchObject({
+      code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
+    });
+    await patchTask(id, {
+      rubric: {},
+      expected: { rubric: { value: null } },
+    }).expect(200);
+    const fields = { rubric: {}, aiContextRefs: [] };
+    expect((await fetchTask(id).expect(200)).body).toMatchObject(fields);
+    expect(await storedTask(id)).toMatchObject(fields);
   });
 });

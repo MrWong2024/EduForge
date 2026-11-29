@@ -93,6 +93,8 @@ type TagStat = {
   count: number;
 };
 type TaskWithMeta = Task & WithId & WithTimestamps;
+const TASK_CONTENT_FIELDS = ['description', 'rubric', 'aiContextRefs'] as const;
+type TaskContentField = (typeof TASK_CONTENT_FIELDS)[number];
 type SubmissionWithMeta = Submission & WithId & WithTimestamps;
 type FeedbackWithMeta = Feedback & WithId & WithTimestamps;
 type ClassroomTaskDeadlineConfig = Pick<
@@ -199,6 +201,11 @@ export class LearningTasksService {
     };
     const task = await this.readTaskTemplateForWrite(scope);
     this.assertTaskTemplateEditable(task.status, dto.status);
+    const protectedFields = TASK_CONTENT_FIELDS.filter(
+      (field) =>
+        dto[field] !== undefined && dto.expected?.[field] !== undefined,
+    );
+    this.assertTaskTemplateExpectedContent(task, dto, protectedFields);
     const usesStoredReferences = dto.aiContextRefs === undefined;
     const references = usesStoredReferences
       ? task.aiContextRefs
@@ -224,6 +231,11 @@ export class LearningTasksService {
     const hasSetFields = Object.keys(set).length > 0;
     const hasWrite = hasSetFields || clearsCourseLabel;
     if (hasWrite) {
+      // Use the persisted values after verifying the request's literals so that
+      // Mongo compares the original document representation and array order.
+      const expectedContent = protectedFields.map((field) =>
+        this.taskTemplateContentCondition(field, task[field]),
+      );
       const updated = await this.writeTaskTemplate(
         {
           ...scope,
@@ -231,7 +243,8 @@ export class LearningTasksService {
             $in: [TaskStatus.Draft, TaskStatus.Published],
           },
           ...(usesStoredReferences &&
-            this.taskTemplateReferencesCondition(references)),
+            this.taskTemplateContentCondition('aiContextRefs', references)),
+          ...(expectedContent.length > 0 && { $and: expectedContent }),
         },
         {
           ...(hasSetFields && { $set: set }),
@@ -243,6 +256,7 @@ export class LearningTasksService {
 
     const current = await this.readTaskTemplateForWrite(scope);
     this.assertTaskTemplateEditable(current.status, dto.status);
+    this.assertTaskTemplateExpectedContent(current, dto, protectedFields);
     if (!hasWrite && isDeepStrictEqual(current.aiContextRefs, references)) {
       return this.toTaskResponse(current);
     }
@@ -262,7 +276,10 @@ export class LearningTasksService {
       {
         ...scope,
         status: TaskStatus.Draft,
-        ...this.taskTemplateReferencesCondition(task.aiContextRefs),
+        ...this.taskTemplateContentCondition(
+          'aiContextRefs',
+          task.aiContextRefs,
+        ),
       },
       { $set: { status: TaskStatus.Published, publishedAt: new Date() } },
     );
@@ -328,16 +345,37 @@ export class LearningTasksService {
       .exec();
   }
 
-  private taskTemplateReferencesCondition(
-    references: Task['aiContextRefs'],
+  private taskTemplateContentCondition(
+    field: TaskContentField,
+    value: Task[TaskContentField],
   ): QueryFilter<Task> {
-    if (references === undefined) return { aiContextRefs: { $exists: false } };
-    // Compare the stored array as a value, preserving archive and entry order.
+    if (value === undefined) return { [field]: { $exists: false } };
+    if (value === null) {
+      return { $expr: { $eq: [{ $type: `$${field}` }, 'null'] } };
+    }
     return {
       $expr: {
-        $eq: [{ $ifNull: ['$aiContextRefs', null] }, { $literal: references }],
+        $eq: [{ $ifNull: [`$${field}`, null] }, { $literal: value }],
       },
     };
+  }
+
+  private assertTaskTemplateExpectedContent(
+    task: TaskWithMeta,
+    dto: UpdateTaskDto,
+    protectedFields: TaskContentField[],
+  ): void {
+    if (
+      protectedFields.some(
+        (field) =>
+          !isDeepStrictEqual(task[field], dto.expected?.[field]?.value),
+      )
+    ) {
+      throw new ConflictException({
+        code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
+        message: '任务模板内容已被修改，请核对当前保存的内容后再保存。',
+      });
+    }
   }
 
   private assertTaskTemplateEditable(
@@ -1084,10 +1122,11 @@ export class LearningTasksService {
       visibility: this.toTaskVisibilityForRead(task.visibility),
       difficulty: task.difficulty,
       rubric: task.rubric,
-      aiContextRefs: task.aiContextRefs?.map((ref) => ({
-        archivePath: ref.archivePath,
-        entryPaths: [...ref.entryPaths],
-      })),
+      aiContextRefs:
+        task.aiContextRefs?.map((ref) => ({
+          archivePath: ref.archivePath,
+          entryPaths: [...ref.entryPaths],
+        })) ?? task.aiContextRefs,
       status: task.status,
       createdBy: task.createdBy.toString(),
       publisher: publisher ?? this.toPublisherSummary(task.createdBy, null),

@@ -8,9 +8,15 @@ import {
 } from "../../lib/api/types-teacher";
 import {
   advanceTaskTemplateLifecycle,
+  buildConditionalTaskTemplateEditRequest,
   buildTaskTemplateEditRequest,
+  confirmTaskTemplateConflict,
   confirmTaskTemplateEditReceipt,
+  getTaskTemplateConflictFields,
+  reconcileTaskTemplateEditSession,
   reconcileTaskTemplatePublishedDraft,
+  resolveTaskTemplateEditRead,
+  startTaskTemplateEditSession,
   toTaskTemplateEditDraft,
   type TaskTemplateEditDraft,
 } from "../../lib/learning-tasks/template-edit";
@@ -84,6 +90,42 @@ test("an archived snapshot advances only the matching edit session and stale pro
     .toBe(archivedTask);
   expect(advanceTaskTemplateLifecycle("task-1", archivedTask, publishedTask))
     .toBe(archivedTask);
+});
+
+test("a late task snapshot cannot downgrade a confirmed publication or replace newer data", () => {
+  const confirmed = toLearningTaskDetailResponse({
+    ...receipt,
+    status: "PUBLISHED",
+    title: "刚确认的标题",
+    updatedAt: "2026-11-29T02:50:05.102Z",
+  });
+  for (const change of [
+    { status: "DRAFT", updatedAt: "2026-11-29T02:50:05.103Z" },
+    { updatedAt: "2026-11-29T02:50:05.101Z" },
+    { createdBy: "other", updatedAt: "2026-11-29T02:50:05.104Z" },
+  ]) {
+    const late = toLearningTaskDetailResponse({ ...confirmed.raw, title: "迟到的标题", ...change });
+    expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, late)).toBe(confirmed);
+  }
+  const latest = toLearningTaskDetailResponse({
+    ...confirmed.raw,
+    title: "新查询标题",
+    updatedAt: "2026-11-29T02:50:05.104Z",
+  });
+  expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, latest)).toBe(latest);
+});
+
+test("definitive access loss ends the edit session even during a simultaneous identity outage", () => {
+  const outage = { status: "rejected", reason: { status: 503 } } as const;
+  const detail = { status: "fulfilled", value: receipt } as const;
+  expect(resolveTaskTemplateEditRead(receipt.id, detail, outage)).toMatchObject({
+    mode: "unavailable", status: 503, identity: true,
+  });
+  expect(resolveTaskTemplateEditRead(receipt.id, { status: "rejected", reason: { status: 404 } }, outage))
+    .toMatchObject({ mode: "denied", status: 404 });
+  expect(resolveTaskTemplateEditRead(receipt.id, detail, {
+    status: "fulfilled", value: { id: "000000000000000000000001", roles: ["TEACHER"] },
+  })).toMatchObject({ mode: "ready", viewerId: "000000000000000000000001", task: { id: receipt.id } });
 });
 const published: TaskTemplateEditDraft = {
   title: "发布时的远端标题",
@@ -849,7 +891,6 @@ test("invalid source fields cannot become a successful receipt through adapter f
     { courseLabel: {} },
     { difficulty: 0 },
     { rubric: [] },
-    { aiContextRefs: null },
     { aiContextRefs: {} },
     { aiContextRefs: [{ ...refs[0], entryPaths: [] }] },
   ]) {
@@ -862,4 +903,129 @@ test("invalid source fields cannot become a successful receipt through adapter f
     expect(result).not.toHaveProperty("draft");
     expect(result).not.toHaveProperty("task");
   }
+});
+
+test("protected conditions use saved literal values and are scoped to the fields being edited", () => {
+  const opened = startTaskTemplateEditSession(
+    toLearningTaskDetailResponse({ ...newlineReceipt, aiContextRefs: refs }),
+  );
+  const nextRefs = [refs[1], refs[0]];
+  const draft = {
+    ...opened.draft,
+    description: "  新说明\n\n",
+    rubricNotes: " ",
+    aiContextText: JSON.stringify(nextRefs),
+    title: "新标题",
+  };
+  expect(buildConditionalTaskTemplateEditRequest({ ...opened, draft })).toStrictEqual({
+    kind: "changed",
+    payload: {
+      title: "新标题",
+      description: "  新说明\n\n",
+      rubric: {},
+      aiContextRefs: nextRefs,
+      expected: {
+        description: { value: newlineReceipt.description },
+        rubric: { value: newlineReceipt.rubric },
+        aiContextRefs: { value: refs },
+      },
+    },
+  });
+  expect(buildConditionalTaskTemplateEditRequest({
+    ...opened,
+    draft: { ...opened.draft, title: draft.title },
+  })).toStrictEqual({ kind: "changed", payload: { title: "新标题" } });
+});
+
+test("missing, null and empty saved fields remain distinct across detail adaptation", () => {
+  for (const { rubric, aiContextRefs, expected } of [
+    { rubric: undefined, aiContextRefs: undefined, expected: { rubric: {}, aiContextRefs: {} } },
+    { rubric: null, aiContextRefs: null, expected: { rubric: { value: null }, aiContextRefs: { value: null } } },
+    { rubric: {}, aiContextRefs: [], expected: { rubric: { value: {} }, aiContextRefs: { value: [] } } },
+  ]) {
+    const task = toLearningTaskDetailResponse({ ...receipt, rubric, aiContextRefs });
+    const opened = startTaskTemplateEditSession(task);
+    expect(buildConditionalTaskTemplateEditRequest({
+      ...opened,
+      draft: { ...opened.draft, rubricNotes: "新评阅", aiContextText: JSON.stringify(refs) },
+    })).toStrictEqual({
+      kind: "changed",
+      payload: { rubric: { notes: "新评阅" }, aiContextRefs: refs, expected },
+    });
+  }
+  expect(confirmTaskTemplateEditReceipt(
+    receipt.id, { ...receipt, aiContextRefs: null }, { title: receipt.title },
+  ).kind).toBe("valid");
+});
+
+test("publication, refresh and field confirmation preserve independent edit origins", () => {
+  const opened = startTaskTemplateEditSession(toLearningTaskDetailResponse(newlineReceipt));
+  const localDescription = "  甲的第一行\n    按原样保留\n\n";
+  const localRefs = '[\n\n  {"archivePath":';
+  const publishedTask = toLearningTaskDetailResponse({
+    ...newlineReceipt,
+    status: "PUBLISHED",
+    description: "乙已保存的描述",
+    title: "乙已保存的标题",
+    aiContextRefs: latestRefs,
+  });
+  const preserved = reconcileTaskTemplateEditSession({
+    ...opened,
+    draft: { ...opened.draft, description: localDescription, aiContextText: localRefs },
+  }, publishedTask);
+  expect(preserved.draft.title).toBe("乙已保存的标题");
+  expect(preserved.draft.description).toBe(localDescription);
+  expect(preserved.draft.aiContextText).toBe(localRefs);
+  expect(preserved.expected.aiContextRefs).toStrictEqual({ value: refs });
+  expect(buildConditionalTaskTemplateEditRequest(preserved)).toMatchObject({
+    kind: "invalid", field: "aiContextText",
+  });
+
+  const changed = { ...preserved, draft: { ...preserved.draft, aiContextText: JSON.stringify(refs) } };
+  expect(buildConditionalTaskTemplateEditRequest(changed)).toStrictEqual({
+    kind: "changed",
+    payload: { description: localDescription, expected: { description: { value: newlineReceipt.description } } },
+  });
+  const fields = getTaskTemplateConflictFields(
+    { description: changed.expected.description }, publishedTask,
+  );
+  expect(fields).toStrictEqual(["description"]);
+  expect(buildConditionalTaskTemplateEditRequest(changed)).toMatchObject({
+    payload: { expected: { description: { value: newlineReceipt.description } } },
+  });
+  const confirmed = confirmTaskTemplateConflict(changed, publishedTask, fields);
+  const laterTask = toLearningTaskDetailResponse({ ...publishedTask.raw, description: "丙后来保存的值" });
+  expect(buildConditionalTaskTemplateEditRequest(reconcileTaskTemplateEditSession(confirmed, laterTask)))
+    .toStrictEqual({
+      kind: "changed",
+      payload: { description: localDescription, expected: { description: { value: "乙已保存的描述" } } },
+    });
+});
+
+test("recovery restores equivalent JSON text exactly while the saved reference value is unchanged", () => {
+  const task = toLearningTaskDetailResponse(receipt);
+  const opened = startTaskTemplateEditSession(task);
+  const aiContextText = `${JSON.stringify(refs, null, 6)}\n\n`;
+  const draft = { ...opened.draft, aiContextText };
+  const recovered = reconcileTaskTemplateEditSession({ ...opened, draft }, task);
+  expect(recovered.draft.aiContextText).toBe(aiContextText);
+  expect(buildConditionalTaskTemplateEditRequest(recovered)).toStrictEqual({ kind: "unchanged" });
+  const changed = toLearningTaskDetailResponse({ ...receipt, aiContextRefs: latestRefs });
+  expect(reconcileTaskTemplateEditSession(recovered, changed).draft.aiContextText)
+    .toBe(JSON.stringify(latestRefs, null, 2));
+});
+
+test("conflict review detects a hidden rubric member and ordered references", () => {
+  const task = toLearningTaskDetailResponse(receipt);
+  const opened = startTaskTemplateEditSession(task);
+  const latest = toLearningTaskDetailResponse({
+    ...receipt,
+    rubric: { ...receipt.rubric, scoring: { correctness: 80 } },
+    aiContextRefs: [refs[1], refs[0]],
+  });
+  expect(getTaskTemplateConflictFields(opened.expected, latest)).toStrictEqual([
+    "rubric", "aiContextRefs",
+  ]);
+  expect(getTaskTemplateConflictFields({ description: opened.expected.description }, latest))
+    .toStrictEqual(["description"]);
 });
