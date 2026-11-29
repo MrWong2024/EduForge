@@ -7,6 +7,7 @@ import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import { EditLearningTaskForm } from "@/components/teacher/EditLearningTaskForm";
 import {
   describeTaskTemplateReadProblem,
+  taskTemplatePageReadProblem,
   type TaskTemplateEditReadProblem,
   type TaskTemplateEditView,
 } from "@/lib/learning-tasks/template-edit";
@@ -15,18 +16,6 @@ type ReadyView = Extract<TaskTemplateEditView, { mode: "ready" }>;
 
 function editSessionKey(view: ReadyView) {
   return `${view.viewerId}:${view.task.createdById}`;
-}
-
-function pageReadProblem(
-  view: TaskTemplateEditView,
-  layout: ReturnType<typeof usePageLayoutAccount>,
-  browserDenial?: TaskTemplateEditReadProblem,
-): TaskTemplateEditReadProblem | null {
-  if (view.mode === "denied") return view;
-  if (browserDenial) return browserDenial;
-  if (!layout || layout.suspended) return { mode: "unavailable", status: 503, identity: true };
-  if (view.mode === "unavailable") return view;
-  return layout.accountId === view.viewerId ? null : { mode: "denied", status: 403 };
 }
 
 export function EditLearningTaskPageContent({
@@ -43,9 +32,14 @@ export function EditLearningTaskPageContent({
     view: TaskTemplateEditView;
     problem: TaskTemplateEditReadProblem;
   } | null>(null);
-  const problem = pageReadProblem(view, layout, browserDenial?.view === view ? browserDenial.problem : undefined);
+  const [retained, setRetained] = useState<ReadyView | null>(null);
+  const problem = taskTemplatePageReadProblem(
+    view,
+    layout,
+    retained?.viewerId,
+    browserDenial?.view === view ? browserDenial.problem : undefined,
+  );
   const current = !problem && view.mode === "ready" ? view : null;
-  const [retained, setRetained] = useState(current);
   if (problem?.mode === "denied" && retained) {
     setRetained(null);
   } else if (current && (!retained || editSessionKey(current) !== editSessionKey(retained))) {

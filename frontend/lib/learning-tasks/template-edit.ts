@@ -61,7 +61,7 @@ export type TaskTemplateEditReadProblem = ({ mode: "unavailable" } | { mode: "de
 
 export type TaskTemplateEditView =
   | { mode: "ready"; task: LearningTaskDetailResponse; viewerId: string }
-  | TaskTemplateEditReadProblem;
+  | (TaskTemplateEditReadProblem & { viewerId?: string });
 
 function taskTemplateReadProblem(reason: unknown, identity = false): TaskTemplateEditReadProblem {
   const status = isRecord(reason) && typeof reason.status === "number" ? reason.status : 503;
@@ -73,24 +73,51 @@ export function resolveTaskTemplateEditRead(
   taskId: string,
   detail: PromiseSettledResult<unknown>,
   identity: PromiseSettledResult<unknown>,
+  expectedViewerId?: string,
 ): TaskTemplateEditView {
-  if (detail.status === "rejected") {
-    const failed = taskTemplateReadProblem(detail.reason);
-    if (failed.mode === "denied" || identity.status === "fulfilled") return failed;
-  }
+  const detailProblem = detail.status === "rejected" ? taskTemplateReadProblem(detail.reason) : null;
+  if (detailProblem?.mode === "denied") return detailProblem;
   if (identity.status === "rejected") return taskTemplateReadProblem(identity.reason, true);
-  if (detail.status === "rejected") return taskTemplateReadProblem(detail.reason);
   const me = identity.value;
   const viewerId = isRecord(me) ? readPageAccountId(me.id) : null;
   if (!viewerId) return { mode: "unavailable", status: 503, identity: true };
-  if (!hasRole(me as RoleAwareMe, "TEACHER")) return { mode: "denied", status: 403 };
+  if ((expectedViewerId && viewerId !== expectedViewerId) || !hasRole(me as RoleAwareMe, "TEACHER")) {
+    return { mode: "denied", status: 403 };
+  }
+  if (detail.status === "rejected") return { ...taskTemplateReadProblem(detail.reason), viewerId };
   try {
     const task = toLearningTaskDetailResponse(detail.value);
     if (task.id === taskId && task.createdById) return { mode: "ready", task, viewerId };
   } catch {
     // A successful HTTP response still needs a usable template before it can replace a draft.
   }
-  return { mode: "unavailable", status: 503 };
+  return { mode: "unavailable", status: 503, viewerId };
+}
+
+export function resolveTaskTemplateReviewRead(
+  scope: { taskId: string; viewerId: string; generation: symbol },
+  currentGeneration: symbol | null,
+  detail: PromiseSettledResult<unknown>,
+  identity: PromiseSettledResult<unknown>,
+): TaskTemplateEditView | null {
+  if (scope.generation !== currentGeneration) return null;
+  return resolveTaskTemplateEditRead(scope.taskId, detail, identity, scope.viewerId);
+}
+
+export function taskTemplatePageReadProblem(
+  view: TaskTemplateEditView,
+  layout: { accountId: string | null; suspended: boolean } | undefined,
+  retainedViewerId: string | undefined,
+  browserDenial?: TaskTemplateEditReadProblem,
+): TaskTemplateEditReadProblem | null {
+  if (view.mode === "denied") return view;
+  if (browserDenial) return browserDenial;
+  if (view.viewerId && (
+    (retainedViewerId && retainedViewerId !== view.viewerId) ||
+    (layout && !layout.suspended && layout.accountId !== view.viewerId)
+  )) return { mode: "denied", status: 403 };
+  if (!layout || layout.suspended) return { mode: "unavailable", status: 503, identity: true };
+  return view.mode === "unavailable" ? view : null;
 }
 
 export function describeTaskTemplateReadProblem(problem: TaskTemplateEditReadProblem) {

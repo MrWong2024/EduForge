@@ -58,6 +58,8 @@ type CreatedSubmissionResponse = {
   aiFeedbackStatus?: string;
 };
 
+type StoredSubmission = Submission & { _id: Types.ObjectId; createdAt: Date };
+
 type TeacherDashboardResponse = {
   summary: { studentsCount: number; publishedTasksCount: number };
   archiveSuggestion: {
@@ -65,7 +67,13 @@ type TeacherDashboardResponse = {
     reason: string | null;
     lastSubmissionAt: string | null;
   };
-  tasks: Array<{ classroomTaskId: string; taskId: string }>;
+  tasks: Array<{
+    classroomTaskId: string;
+    taskId: string;
+    submissionsCount: number;
+    distinctStudentsSubmitted: number;
+    lateSubmissionsCount: number;
+  }>;
 };
 
 async function waitForDashboardBarrier<T>(
@@ -143,6 +151,8 @@ describe('Classroom Dashboards (e2e)', () => {
         createdBy: Types.ObjectId;
       }
     | undefined;
+  let raceSubmissionScope:
+    { classroomTaskId: Types.ObjectId; studentId: Types.ObjectId } | undefined;
   let readbackConnection: Connection | undefined;
   let databaseVerified = false;
 
@@ -258,7 +268,26 @@ describe('Classroom Dashboards (e2e)', () => {
     try {
       if (!databaseVerified) return;
       await assertAuthTestConnection(userModel.db);
+      const db = readbackConnection?.db;
+      if (!db) throw new Error('Missing guarded dashboard cleanup readback');
+      if (raceSubmissionScope) {
+        const submissions = await db
+          .collection(submissionModel.collection.name)
+          .find(raceSubmissionScope, {
+            projection: { _id: 1 },
+            readPreference: 'primary',
+            timeoutMS: 5000,
+          })
+          .toArray();
+        ownedSubmissionIds.push(...submissions.map(({ _id }) => _id));
+      }
       const ownedSubmissionRef = { submissionId: { $in: ownedSubmissionIds } };
+      const ownedSubmissionFilter = {
+        $or: [
+          { _id: { $in: ownedSubmissionIds } },
+          ...(raceSubmissionScope ? [raceSubmissionScope] : []),
+        ],
+      };
       const ownedInstanceFilter = {
         $or: [
           { _id: { $in: ownedInstanceIds } },
@@ -285,12 +314,10 @@ describe('Classroom Dashboards (e2e)', () => {
       await sessionModel.deleteMany(ownedAuthRef);
       await resetTokenModel.deleteMany(ownedAuthRef);
       await userModel.deleteMany({ _id: { $in: ownedUserIds } });
-      const db = readbackConnection?.db;
-      if (!db) throw new Error('Missing guarded dashboard cleanup readback');
       const ownedScopes = [
         [feedbackModel.collection.name, ownedSubmissionRef],
         [aiFeedbackJobModel.collection.name, ownedSubmissionRef],
-        [submissionModel.collection.name, { _id: { $in: ownedSubmissionIds } }],
+        [submissionModel.collection.name, ownedSubmissionFilter],
         [classroomTaskModel.collection.name, ownedInstanceFilter],
         [taskModel.collection.name, { _id: { $in: ownedTaskIds } }],
         [
@@ -549,6 +576,217 @@ describe('Classroom Dashboards (e2e)', () => {
         lastSubmissionAt: legacy.archiveSuggestion.lastSubmissionAt,
       }),
     );
+  });
+
+  it('keeps task submission counts and archive advice on the same read during a late submission', async () => {
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(studentAgent, studentEmail, studentPassword);
+    const courseResponse = await teacherAgent
+      .post('/api/courses')
+      .send({
+        code: `D52-${teacherId.toHexString()}`,
+        name: 'Dashboard submission race',
+        term: 'e2e',
+      })
+      .expect(201);
+    const course = courseResponse.body as CreatedCourseResponse;
+    ownedCourseIds.push(new Types.ObjectId(course.id));
+    const classroomResponse = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId: course.id, name: 'Classroom with an old deadline' })
+      .expect(201);
+    const classroom = classroomResponse.body as CreatedClassroomResponse;
+    const classroomObjectId = new Types.ObjectId(classroom.id);
+    ownedClassroomIds.push(classroomObjectId);
+    const oldDate = new Date(Date.now() - 60 * 24 * 60 * 60 * 1000);
+    const backdated = await classroomModel.collection.updateOne(
+      { _id: classroomObjectId, teacherId },
+      { $set: { createdAt: oldDate } },
+      { timeoutMS: 5000 },
+    );
+    expect(backdated.modifiedCount).toBe(1);
+    await studentAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroom.joinCode })
+      .expect(201);
+    const templateResponse = await teacherAgent
+      .post('/api/learning-tasks/tasks')
+      .send({
+        title: 'First late submission during dashboard read',
+        description: 'Synthetic template for the submission consistency check.',
+        knowledgeModule: 'basics',
+        status: 'PUBLISHED',
+      })
+      .expect(201);
+    const template = templateResponse.body as CreatedTaskResponse;
+    ownedTaskIds.push(new Types.ObjectId(template.id));
+    const publication = await teacherAgent
+      .post(`/api/classrooms/${classroom.id}/tasks`)
+      .send({
+        taskId: template.id,
+        dueAt: oldDate.toISOString(),
+        settings: { allowLate: true },
+      })
+      .expect(201);
+    const instance = publication.body as CreatedClassroomTaskResponse;
+    const instanceId = new Types.ObjectId(instance.id);
+    ownedInstanceIds.push(instanceId);
+    const submissionScope = { classroomTaskId: instanceId, studentId };
+    raceSubmissionScope = submissionScope;
+    const db = readbackConnection?.db;
+    if (!db) throw new Error('Missing guarded dashboard submission readback');
+    const submissions = db.collection<StoredSubmission>(
+      submissionModel.collection.name,
+    );
+    const readOptions = { readPreference: 'primary', timeoutMS: 5000 } as const;
+
+    const getDashboard = () =>
+      teacherAgent
+        .get(`/api/classrooms/${classroom.id}/dashboard`)
+        .timeout({ deadline: 18000 })
+        .expect(200);
+    const summarize = (body: TeacherDashboardResponse) => {
+      const row = body.tasks.find(
+        (task) => task.classroomTaskId === instance.id,
+      );
+      return {
+        submissionsCount: row?.submissionsCount,
+        distinctStudentsSubmitted: row?.distinctStudentsSubmitted,
+        lateSubmissionsCount: row?.lateSubmissionsCount,
+        lastSubmissionAt: body.archiveSuggestion.lastSubmissionAt,
+        suggested: body.archiveSuggestion.suggested,
+      };
+    };
+    const before = summarize(
+      (await getDashboard()).body as TeacherDashboardResponse,
+    );
+    expect(before).toEqual({
+      submissionsCount: 0,
+      distinctStudentsSubmitted: 0,
+      lateSubmissionsCount: 0,
+      lastSubmissionAt: null,
+      suggested: true,
+    });
+    expect(await submissions.countDocuments(submissionScope, readOptions)).toBe(
+      0,
+    );
+
+    let readCompleted!: () => void;
+    const observedRead = new Promise<void>((resolve) => {
+      readCompleted = resolve;
+    });
+    let releaseRead!: () => void;
+    const readReleased = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const aggregate = submissionModel.aggregate.bind(
+      submissionModel,
+    ) as typeof submissionModel.aggregate;
+    let held = false;
+    const readSpy = jest
+      .spyOn(submissionModel, 'aggregate')
+      .mockImplementation((pipeline) => {
+        const query = aggregate<unknown>(pipeline);
+        const match = query.pipeline()[0];
+        const taskIds =
+          match && '$match' in match
+            ? (match.$match.classroomTaskId as { $in?: Types.ObjectId[] })?.$in
+            : undefined;
+        if (!held && taskIds?.length === 1 && instanceId.equals(taskIds[0])) {
+          held = true;
+          const execute = query.exec.bind(query) as typeof query.exec;
+          jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
+            const rows = await execute();
+            expect(rows).toEqual([]);
+            readCompleted();
+            await waitForDashboardBarrier(
+              readReleased,
+              'Release dashboard submission read',
+              12000,
+            );
+            return rows;
+          });
+        }
+        return query;
+      });
+    const pending = getDashboard().then((response) => response);
+
+    let persisted: StoredSubmission | null;
+    let httpStatus: number;
+    try {
+      await waitForDashboardBarrier(
+        Promise.race([
+          observedRead,
+          pending.then(() => {
+            throw new Error(
+              'Dashboard responded before the Submission read was held',
+            );
+          }),
+        ]),
+        'Read actual dashboard submissions from Mongo',
+        5000,
+      );
+      const submission = await studentAgent
+        .post(
+          `/api/classrooms/${classroom.id}/tasks/${instance.id}/submissions`,
+        )
+        .send({ content: { codeText: 'return 52;', language: 'typescript' } })
+        .timeout({ deadline: 6000 })
+        .expect(201);
+      httpStatus = submission.status;
+      const body = submission.body as CreatedSubmissionResponse;
+      const id = new Types.ObjectId(body.id);
+      ownedSubmissionIds.push(id);
+      persisted = await submissions.findOne(
+        { _id: id, ...submissionScope },
+        readOptions,
+      );
+      expect(persisted).toMatchObject({
+        _id: id,
+        taskId: new Types.ObjectId(template.id),
+        ...submissionScope,
+        createdAt: new Date(body.createdAt),
+        isLate: true,
+        attemptNo: 1,
+      });
+    } finally {
+      releaseRead();
+      await Promise.allSettled([pending]);
+      readSpy.mockRestore();
+    }
+    if (!persisted)
+      throw new Error('Missing independently verified late submission');
+    const during = summarize((await pending).body as TeacherDashboardResponse);
+    const after = summarize(
+      (await getDashboard()).body as TeacherDashboardResponse,
+    );
+    const createdAt = persisted.createdAt.toISOString();
+    console.info(
+      'Dashboard submission race:',
+      JSON.stringify({
+        classroomId: classroom.id,
+        before,
+        submission: {
+          httpStatus,
+          id: persisted._id,
+          classroomTaskId: persisted.classroomTaskId,
+          taskId: persisted.taskId,
+          studentId: persisted.studentId,
+          createdAt,
+          isLate: persisted.isLate,
+        },
+        during,
+        after,
+      }),
+    );
+    expect(after).toEqual({
+      submissionsCount: 1,
+      distinctStudentsSubmitted: 1,
+      lateSubmissionsCount: 1,
+      lastSubmissionAt: createdAt,
+      suggested: false,
+    });
+    expect(during).toEqual(before);
   });
 
   it('teacher and student dashboards reflect classroom task and AI status change', async () => {

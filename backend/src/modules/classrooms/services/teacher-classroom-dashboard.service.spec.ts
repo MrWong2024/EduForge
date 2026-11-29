@@ -85,19 +85,6 @@ const makeAggregate = <T>(result: T) => ({
   exec: jest.fn().mockResolvedValue(result),
 });
 
-const makeFindOne = <T>(result: T) => {
-  const chain = {
-    sort: jest.fn(),
-    select: jest.fn(),
-    lean: jest.fn(),
-    exec: jest.fn().mockResolvedValue(result),
-  };
-  chain.sort.mockReturnValue(chain);
-  chain.select.mockReturnValue(chain);
-  chain.lean.mockReturnValue(chain);
-  return chain;
-};
-
 const toIdSet = (values: Types.ObjectId[]) =>
   new Set(values.map((value) => value.toString()));
 
@@ -176,15 +163,16 @@ const createHarness = (data: HarnessData = {}) => {
 
   const getSubmissionStats = (pipeline: unknown[]) => {
     const match = getPipelineMatch(pipeline);
-    if (match._id === null) {
-      return [];
-    }
     const classroomTaskIds = toIdSet(
       (match.classroomTaskId as { $in?: Types.ObjectId[] })?.$in ?? [],
     );
-    const studentIds = toIdSet(
-      (match.studentId as { $in?: Types.ObjectId[] })?.$in ?? [],
-    );
+    type WithinScope = { $in: [string, Types.ObjectId[]] };
+    const scope = pipeline[1] as {
+      $project: { countsTowardTask: { $and: [WithinScope, WithinScope] } };
+    };
+    const [taskScope, studentScope] = scope.$project.countsTowardTask.$and;
+    const visibleTaskIds = toIdSet(taskScope.$in[1]);
+    const studentIds = toIdSet(studentScope.$in[1]);
     const statsByTask = new Map<
       string,
       {
@@ -193,17 +181,12 @@ const createHarness = (data: HarnessData = {}) => {
         studentIds: Set<string>;
         lateSubmissionsCount: number;
         lateStudentIds: Map<string, Types.ObjectId>;
+        latestSubmissionAt: Date | null;
       }
     >();
     for (const submission of submissions) {
       const taskKey = submission.classroomTaskId.toString();
       if (!classroomTaskIds.has(taskKey)) {
-        continue;
-      }
-      if (
-        studentIds.size > 0 &&
-        !studentIds.has(submission.studentId.toString())
-      ) {
         continue;
       }
       const current = statsByTask.get(taskKey) ?? {
@@ -212,15 +195,23 @@ const createHarness = (data: HarnessData = {}) => {
         studentIds: new Set<string>(),
         lateSubmissionsCount: 0,
         lateStudentIds: new Map<string, Types.ObjectId>(),
+        latestSubmissionAt: null,
       };
-      current.submissionsCount += 1;
-      current.studentIds.add(submission.studentId.toString());
-      if (submission.isLate) {
-        current.lateSubmissionsCount += 1;
-        current.lateStudentIds.set(
-          submission.studentId.toString(),
-          submission.studentId,
-        );
+      if (
+        submission.createdAt &&
+        (!current.latestSubmissionAt ||
+          submission.createdAt > current.latestSubmissionAt)
+      ) {
+        current.latestSubmissionAt = submission.createdAt;
+      }
+      const studentId = submission.studentId.toString();
+      if (visibleTaskIds.has(taskKey) && studentIds.has(studentId)) {
+        current.submissionsCount += 1;
+        current.studentIds.add(studentId);
+        if (submission.isLate) {
+          current.lateSubmissionsCount += 1;
+          current.lateStudentIds.set(studentId, submission.studentId);
+        }
       }
       statsByTask.set(taskKey, current);
     }
@@ -230,6 +221,7 @@ const createHarness = (data: HarnessData = {}) => {
       distinctStudentsSubmitted: stat.studentIds.size,
       lateSubmissionsCount: stat.lateSubmissionsCount,
       lateStudentIds: Array.from(stat.lateStudentIds.values()),
+      latestSubmissionAt: stat.latestSubmissionAt,
     }));
   };
 
@@ -350,28 +342,6 @@ const createHarness = (data: HarnessData = {}) => {
       );
     }),
   };
-  const getLastSubmission = (query: Record<string, unknown>) => {
-    const classroomTaskIds = toIdSet(
-      (query.classroomTaskId as { $in?: Types.ObjectId[] })?.$in ?? [],
-    );
-    const candidates = submissions.filter((submission) =>
-      classroomTaskIds.has(submission.classroomTaskId.toString()),
-    );
-    if (candidates.length === 0) {
-      return null;
-    }
-    const latest = candidates.reduce((currentLatest, submission) => {
-      const currentTime = submission.createdAt?.getTime() ?? 0;
-      const latestTime = currentLatest.createdAt?.getTime() ?? 0;
-      return currentTime > latestTime ? submission : currentLatest;
-    });
-    return {
-      createdAt: latest.createdAt,
-    };
-  };
-  const submissionFindOne = jest.fn((query: Record<string, unknown>) =>
-    makeFindOne(getLastSubmission(query)),
-  );
   const submissionAggregate = jest.fn((pipeline: unknown[]) =>
     makeAggregate(getSubmissionStats(pipeline)),
   );
@@ -406,7 +376,6 @@ const createHarness = (data: HarnessData = {}) => {
   };
   const submissionModel = {
     aggregate: submissionAggregate,
-    findOne: submissionFindOne,
     find: jest.fn((filter: Record<string, unknown>) =>
       makeQuery(findActiveSubmissions(filter)),
     ),
@@ -715,7 +684,7 @@ describe('TeacherClassroomDashboardService', () => {
     });
   });
 
-  it('excludes REMOVED student submissions from dashboard stats, ai feedback stats, and top tags', async () => {
+  it('uses removed student submissions for archive advice but excludes them from task row stats', async () => {
     const classroomId = objectId();
     const classroomTaskId = objectId();
     const activeStudentId = objectId();
@@ -741,12 +710,14 @@ describe('TeacherClassroomDashboardService', () => {
           classroomTaskId,
           studentId: activeStudentId,
           isLate: true,
+          createdAt: new Date('2026-04-01T00:00:00.000Z'),
         },
         {
           _id: removedSubmissionId,
           classroomTaskId,
           studentId: removedStudentId,
           isLate: true,
+          createdAt: new Date('2026-04-30T00:00:00.000Z'),
         },
       ],
       aiJobs: [
@@ -772,6 +743,10 @@ describe('TeacherClassroomDashboardService', () => {
       harness.ids.teacherId.toString(),
     );
 
+    expect(harness.submissionModel.aggregate).toHaveBeenCalledTimes(1);
+    expect(dashboard.archiveSuggestion.lastSubmissionAt).toBe(
+      '2026-04-30T00:00:00.000Z',
+    );
     expect(dashboard.summary).toMatchObject({
       studentsCount: 1,
       lateSubmissionsTotal: 1,

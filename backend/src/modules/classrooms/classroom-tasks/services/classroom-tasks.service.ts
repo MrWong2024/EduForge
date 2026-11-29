@@ -151,17 +151,6 @@ type FeedbackSummaryTagAgg = {
   _id: { submissionId: Types.ObjectId; tag: string };
   count: number;
 };
-type FeedbackItemAgg = {
-  _id: Types.ObjectId;
-  items: Array<{
-    source: FeedbackSource;
-    type: string;
-    severity: FeedbackSeverity;
-    message: string;
-    suggestion?: string;
-    tags?: string[];
-  }>;
-};
 type FeedbackCountAgg = {
   _id: Types.ObjectId;
   count: number;
@@ -188,6 +177,10 @@ type SubmissionDetailItem = {
 };
 type LatestSubmissionFeedback = CompletionFeedback &
   Pick<Feedback, 'type' | 'message' | 'suggestion' | 'tags'>;
+type HistoricalSubmissionFeedback = {
+  summaryMap: Map<string, SubmissionFeedbackSummary>;
+  itemsMap?: Map<string, NonNullable<SubmissionDetailItem['feedbackItems']>>;
+};
 type LearningTrajectorySubmissionRow = Pick<
   Submission,
   'studentId' | 'attemptNo' | 'isLate' | 'lateBySeconds'
@@ -1432,19 +1425,12 @@ export class ClassroomTasksService {
     const submissionIds = submissions.map((submission) => submission._id);
     const latestSubmissionId = submissionIds.at(-1);
     const historyIds = submissionIds.slice(0, -1);
-    const [
-      statusMap,
-      { summaryMap: feedbackSummaryMap },
-      feedbackItemsMap,
-      latestFeedbacks,
-    ] = await Promise.all([
+    const [statusMap, historicalFeedback, latestFeedbacks] = await Promise.all([
       this.aiFeedbackJobService.getStatusMapBySubmissionIds(submissionIds),
-      this.getFeedbackStatsBySubmissionIds(historyIds),
-      includeFeedbackItems
-        ? this.getFeedbackItemsPreviewBySubmissionIds(historyIds, feedbackLimit)
-        : Promise.resolve(
-            new Map<string, SubmissionDetailItem['feedbackItems']>(),
-          ),
+      this.getHistoricalFeedbackBySubmissionIds(
+        historyIds,
+        includeFeedbackItems ? feedbackLimit : undefined,
+      ),
       latestSubmissionId
         ? this.getCompletionFeedbacksBySubmissionId(latestSubmissionId)
         : Promise.resolve([]),
@@ -1464,7 +1450,7 @@ export class ClassroomTasksService {
           statusMap.get(submissionId) ?? AiFeedbackStatus.NotRequested,
         feedbackSummary: isLatest
           ? this.summarizeLatestAiFeedback(latestAiFeedbacks)
-          : (feedbackSummaryMap.get(submissionId) ??
+          : (historicalFeedback.summaryMap.get(submissionId) ??
             this.getEmptyFeedbackSummary()),
       };
       if (includeFeedbackItems) {
@@ -1479,7 +1465,7 @@ export class ClassroomTasksService {
                 suggestion,
                 tags,
               }))
-          : (feedbackItemsMap.get(submissionId) ?? []);
+          : (historicalFeedback.itemsMap?.get(submissionId) ?? []);
       }
       return base;
     });
@@ -1643,25 +1629,37 @@ export class ClassroomTasksService {
 
   private summarizeLatestAiFeedback(feedbacks: LatestSubmissionFeedback[]) {
     const summary = this.getEmptyFeedbackSummary();
-    summary.totalItems = feedbacks.length;
     const tagCounts = new Map<string, number>();
-    for (const { severity, tags } of feedbacks) {
-      if (
-        severity === FeedbackSeverity.Info ||
-        severity === FeedbackSeverity.Warn ||
-        severity === FeedbackSeverity.Error
-      ) {
-        summary.severityBreakdown[severity] += 1;
-      }
-      for (const tag of tags ?? []) {
-        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
-      }
+    for (const feedback of feedbacks) {
+      this.addAiFeedbackToSummary(summary, tagCounts, feedback);
     }
-    summary.topTags = [...tagCounts]
+    summary.topTags = this.topFeedbackTags(tagCounts);
+    return summary;
+  }
+
+  private addAiFeedbackToSummary(
+    summary: SubmissionFeedbackSummary,
+    tagCounts: Map<string, number>,
+    { severity, tags }: Pick<LatestSubmissionFeedback, 'severity' | 'tags'>,
+  ) {
+    summary.totalItems += 1;
+    if (
+      severity === FeedbackSeverity.Info ||
+      severity === FeedbackSeverity.Warn ||
+      severity === FeedbackSeverity.Error
+    ) {
+      summary.severityBreakdown[severity] += 1;
+    }
+    for (const tag of tags ?? []) {
+      tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1);
+    }
+  }
+
+  private topFeedbackTags(tagCounts: Map<string, number>) {
+    return [...tagCounts]
       .sort(([, left], [, right]) => right - left)
       .slice(0, 5)
       .map(([tag, count]) => ({ tag, count }));
-    return summary;
   }
 
   private async getFeedbackStatsBySubmissionIds(
@@ -2021,59 +2019,66 @@ export class ClassroomTasksService {
       .exec();
   }
 
-  private async getFeedbackItemsPreviewBySubmissionIds(
+  private async getHistoricalFeedbackBySubmissionIds(
     ids: Types.ObjectId[],
-    feedbackLimit: number,
-  ) {
-    const itemsMap = new Map<string, SubmissionDetailItem['feedbackItems']>();
+    feedbackLimit: number | undefined,
+  ): Promise<HistoricalSubmissionFeedback> {
+    if (feedbackLimit === undefined) {
+      return this.getFeedbackStatsBySubmissionIds(ids);
+    }
+    const summaryMap = new Map<string, SubmissionFeedbackSummary>();
+    const itemsMap = new Map<
+      string,
+      NonNullable<SubmissionDetailItem['feedbackItems']>
+    >();
     if (ids.length === 0) {
-      return itemsMap;
+      return { summaryMap, itemsMap };
     }
-
-    const rows = await this.feedbackModel
-      .aggregate<FeedbackItemAgg>([
-        {
-          $match: {
-            submissionId: { $in: ids },
-            source: FeedbackSource.AI,
-          },
-        },
-        { $sort: { createdAt: -1 } },
-        {
-          $project: {
-            _id: 0,
-            submissionId: 1,
-            source: 1,
-            type: 1,
-            severity: 1,
-            message: 1,
-            suggestion: 1,
-            tags: 1,
-          },
-        },
-        {
-          $group: {
-            _id: '$submissionId',
-            items: {
-              $push: {
-                source: '$source',
-                type: '$type',
-                severity: '$severity',
-                message: '$message',
-                suggestion: '$suggestion',
-                tags: '$tags',
-              },
-            },
-          },
-        },
-        { $project: { items: { $slice: ['$items', feedbackLimit] } } },
-      ] as PipelineStage[])
-      .exec();
-
-    for (const row of rows) {
-      itemsMap.set(row._id.toString(), row.items);
+    const feedbackBySubmission = new Map<
+      string,
+      {
+        summary: SubmissionFeedbackSummary;
+        tagCounts: Map<string, number>;
+        items: NonNullable<SubmissionDetailItem['feedbackItems']>;
+      }
+    >();
+    const cursor = this.feedbackModel
+      .find({ submissionId: { $in: ids }, source: FeedbackSource.AI })
+      .read('primary')
+      .sort({ createdAt: -1 })
+      .select('-_id submissionId source severity type message suggestion tags')
+      .lean<LatestSubmissionFeedback[]>()
+      .cursor();
+    try {
+      // Retain each feedback in the summary, and cap only its preview.
+      for await (const { submissionId, ...item } of cursor) {
+        const id = submissionId.toString();
+        let group = feedbackBySubmission.get(id);
+        if (!group) {
+          group = {
+            summary: this.getEmptyFeedbackSummary(),
+            tagCounts: new Map(),
+            items: [],
+          };
+          feedbackBySubmission.set(id, group);
+        }
+        this.addAiFeedbackToSummary(group.summary, group.tagCounts, item);
+        if (group.items.length < feedbackLimit) {
+          group.items.push(item);
+        }
+      }
+    } catch (error) {
+      await cursor.close().catch(() => undefined);
+      throw error;
     }
-    return itemsMap;
+    await cursor.close();
+
+    for (const [id, { summary, tagCounts, items }] of feedbackBySubmission) {
+      summary.topTags = this.topFeedbackTags(tagCounts);
+      summaryMap.set(id, summary);
+      itemsMap.set(id, items);
+    }
+    return { summaryMap, itemsMap };
   }
 
   private toPublishableTaskTemplateItemResponse(

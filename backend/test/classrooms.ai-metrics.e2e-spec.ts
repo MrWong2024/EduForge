@@ -1,18 +1,20 @@
 import {
   assertAuthTestConnection,
   authTestEnvironment,
+  openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { Course } from '../src/modules/courses/schemas/course.schema';
@@ -20,7 +22,12 @@ import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
 import { Submission } from '../src/modules/learning-tasks/schemas/submission.schema';
-import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
+import {
+  Feedback,
+  FeedbackSeverity,
+  FeedbackSource,
+  FeedbackType,
+} from '../src/modules/learning-tasks/schemas/feedback.schema';
 import { AiFeedbackGuardsService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-guards.service';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
 import {
@@ -95,8 +102,29 @@ type WeeklyAiHealthResponse = {
   };
 };
 
+type FeedbackReadRow = {
+  summary?: Array<{ totalItems: number; submissionsCount: number }>;
+  topTags?: AiMetricsResponse['feedback']['topTags'];
+};
+
+async function waitForFeedbackRead<T>(operation: Promise<T>, name: string) {
+  let timeout: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timeout = setTimeout(() => reject(new Error(name)), 8000);
+      }),
+    ]);
+  } finally {
+    if (timeout) clearTimeout(timeout);
+  }
+}
+
 describe('Classrooms AI Metrics (e2e)', () => {
   let app: INestApplication<App>;
+  let appConnection: Connection | undefined;
+  let readbackConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -119,6 +147,8 @@ describe('Classrooms AI Metrics (e2e)', () => {
   let classroomTaskBId = '';
   let classroomSyntheticId = '';
   let classroomTaskSyntheticId = '';
+  let classroomRaceId = '';
+  let classroomTaskRaceId = '';
   const submissionIds: string[] = [];
   let databaseVerified = false;
 
@@ -213,9 +243,14 @@ describe('Classrooms AI Metrics (e2e)', () => {
       DEFAULT_MAX_PER_MINUTE;
     process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS = '0';
 
+    appConnection = await openAuthTestConnection({ budgetModelReads: true });
+    readbackConnection = await openAuthTestConnection();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(appConnection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api');
@@ -227,6 +262,12 @@ describe('Classrooms AI Metrics (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
+    await assertAuthTestConnection(
+      app.get<Connection>(
+        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+      ),
+    );
     await app.init();
     configService = app.get(ConfigService);
     configService.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
@@ -245,12 +286,11 @@ describe('Classrooms AI Metrics (e2e)', () => {
     aiFeedbackJobModel = app.get(getModelToken(AiFeedbackJob.name));
     aiFeedbackProcessor = app.get(AiFeedbackProcessor);
 
-    await assertAuthTestConnection(userModel.db);
     databaseVerified = true;
     expect(configService.get('AI_FEEDBACK_PROVIDER')).toBe('stub');
     expect(configService.get('AI_FEEDBACK_WORKER_ENABLED')).toBe(false);
     console.info(
-      'AI metrics database gate: standard_test / eduforge_test / local rs0 / root@admin verified',
+      'AI metrics database gate: standard_test / default, named transaction and independent eduforge_test / loopback rs0 PRIMARY / root@admin verified',
     );
 
     const passwordHash = await bcrypt.hash(syntheticPassword, 10);
@@ -368,6 +408,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
       classroomTaskAId,
       classroomTaskBId,
       classroomTaskSyntheticId,
+      classroomTaskRaceId,
     ]
       .filter(Boolean)
       .map((id) => new Types.ObjectId(id));
@@ -377,13 +418,19 @@ describe('Classrooms AI Metrics (e2e)', () => {
     if (taskId) {
       await taskModel.deleteOne({ _id: new Types.ObjectId(taskId) });
     }
-    const classroomIds = [classroomAId, classroomBId, classroomSyntheticId]
+    const classroomIds = [
+      classroomAId,
+      classroomBId,
+      classroomSyntheticId,
+      classroomRaceId,
+    ]
       .filter(Boolean)
       .map((id) => new Types.ObjectId(id));
+    const enrollmentModel = app.get<Model<Enrollment>>(
+      getModelToken(Enrollment.name),
+    );
     if (classroomIds.length > 0) {
-      await app
-        .get<Model<Enrollment>>(getModelToken(Enrollment.name))
-        .deleteMany({ classroomId: { $in: classroomIds } });
+      await enrollmentModel.deleteMany({ classroomId: { $in: classroomIds } });
       await classroomModel.deleteMany({ _id: { $in: classroomIds } });
     }
     if (courseId) {
@@ -392,6 +439,46 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const userIds = [teacherId, studentId];
     await sessionModel.deleteMany({ userId: { $in: userIds } });
     await userModel.deleteMany({ _id: { $in: userIds } });
+
+    const db = readbackConnection?.db;
+    if (!db) throw new Error('Independent AI metrics connection unavailable');
+    const filters = {
+      [feedbackModel.collection.name]: {
+        submissionId: { $in: submissionObjectIds },
+      },
+      [aiFeedbackJobModel.collection.name]: {
+        submissionId: { $in: submissionObjectIds },
+      },
+      [submissionModel.collection.name]: { _id: { $in: submissionObjectIds } },
+      [classroomTaskModel.collection.name]: { _id: { $in: classroomTaskIds } },
+      [taskModel.collection.name]: {
+        _id: { $in: taskId ? [new Types.ObjectId(taskId)] : [] },
+      },
+      [classroomModel.collection.name]: { _id: { $in: classroomIds } },
+      [enrollmentModel.collection.name]: { classroomId: { $in: classroomIds } },
+      [courseModel.collection.name]: {
+        _id: { $in: courseId ? [new Types.ObjectId(courseId)] : [] },
+      },
+      [sessionModel.collection.name]: { userId: { $in: userIds } },
+      [userModel.collection.name]: { _id: { $in: userIds } },
+    };
+    const residuals = await Promise.all(
+      Object.entries(filters).map(async ([collection, filter]) => {
+        const remaining = await db
+          .collection(collection)
+          .countDocuments(filter, {
+            readPreference: 'primary',
+            maxTimeMS: 5000,
+            signal: AbortSignal.timeout(5000),
+          });
+        return [collection, remaining] as const;
+      }),
+    );
+    console.info(
+      'AI metrics independent fixture residual',
+      Object.fromEntries(residuals),
+    );
+    expect(residuals.every(([, remaining]) => remaining === 0)).toBe(true);
   };
 
   afterAll(async () => {
@@ -401,9 +488,249 @@ describe('Classrooms AI Metrics (e2e)', () => {
       try {
         await app?.close();
       } finally {
-        authTestEnvironment.restore();
+        try {
+          await Promise.all([
+            appConnection?.close(),
+            readbackConnection?.close(),
+          ]);
+        } finally {
+          authTestEnvironment.restore();
+        }
       }
     }
+  });
+
+  it('derives feedback total, average and top tags from the same feedback read', async () => {
+    const classroom = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId, name: 'Metrics feedback interleaving' })
+      .expect(201);
+    const classroomBody = classroom.body as CreatedClassroomResponse;
+    classroomRaceId = classroomBody.id;
+    const task = await teacherAgent
+      .post(`/api/classrooms/${classroomRaceId}/tasks`)
+      .send({ taskId })
+      .expect(201);
+    classroomTaskRaceId = (task.body as CreatedClassroomTaskResponse).id;
+    await studentAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroomBody.joinCode })
+      .expect(201);
+
+    const first = new Types.ObjectId(
+      await createSubmissionForClassroomTask(
+        classroomRaceId,
+        classroomTaskRaceId,
+        'export const metricFeedbackSource = 1;',
+      ),
+    );
+    const second = new Types.ObjectId(
+      await createSubmissionForClassroomTask(
+        classroomRaceId,
+        classroomTaskRaceId,
+        'export const metricFeedbackSource = 2;',
+      ),
+    );
+    const foreign = new Types.ObjectId(
+      await createSubmissionForClassroomTask(
+        classroomBId,
+        classroomTaskBId,
+        'export const foreignMetricFeedbackSource = true;',
+      ),
+    );
+    const db = readbackConnection?.db;
+    if (!db) throw new Error('Independent AI metrics connection unavailable');
+    const feedbackReadback = db.collection<Feedback>(
+      feedbackModel.collection.name,
+    );
+    const now = new Date();
+    const outsideWindow = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+    const insertFeedback = (
+      submissionId: Types.ObjectId,
+      message: string,
+      tags: string[],
+      source = FeedbackSource.AI,
+      createdAt = now,
+    ) =>
+      feedbackModel.collection.insertOne(
+        {
+          submissionId,
+          source,
+          type: FeedbackType.Style,
+          severity: FeedbackSeverity.Error,
+          message,
+          tags,
+          createdAt,
+          updatedAt: now,
+        },
+        { timeoutMS: 5000 },
+      );
+    await aiFeedbackJobModel.collection.insertOne({
+      submissionId: second,
+      classroomTaskId: new Types.ObjectId(classroomTaskRaceId),
+      taskId: new Types.ObjectId(taskId),
+      studentId,
+      status: AiFeedbackJobStatus.Succeeded,
+      attempts: 2,
+      maxAttempts: 3,
+      createdAt: outsideWindow,
+      updatedAt: now,
+    });
+    await insertFeedback(
+      first,
+      'Visible to teacher only',
+      ['teacher-only'],
+      FeedbackSource.Teacher,
+    );
+    await insertFeedback(
+      first,
+      'Outside createdAt window',
+      ['outside-window'],
+      FeedbackSource.AI,
+      outsideWindow,
+    );
+    await insertFeedback(foreign, 'Outside classroom task', [
+      'foreign-classroom',
+    ]);
+
+    const getMetrics = (includeTags = true) =>
+      teacherAgent
+        .get(
+          `/api/classrooms/${classroomRaceId}/tasks/${classroomTaskRaceId}/ai-metrics`,
+        )
+        .query({ window: '1h', includeTags })
+        .timeout({ deadline: 20000 })
+        .expect(200)
+        .then(({ body }) => body as AiMetricsResponse);
+    const noFeedback = { totalItems: 0, avgItemsPerSubmission: 0, topTags: [] };
+    const initial = await getMetrics();
+    expect(initial.feedback).toEqual(noFeedback);
+    expect(initial.summary.jobs).toMatchObject({ total: 1, succeeded: 1 });
+    expect(initial.summary.avgAttempts).toBe(2);
+
+    let observeFeedback!: (rows: FeedbackReadRow[]) => void;
+    const feedbackRead = new Promise<FeedbackReadRow[]>((resolve) => {
+      observeFeedback = resolve;
+    });
+    let releaseRead!: () => void;
+    const readReleased = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const aggregate = feedbackModel.aggregate.bind(
+      feedbackModel,
+    ) as typeof feedbackModel.aggregate;
+    const aggregateSpy = jest
+      .spyOn(feedbackModel, 'aggregate')
+      .mockImplementationOnce((pipeline) => {
+        const query = aggregate<FeedbackReadRow>(pipeline);
+        const execute = query.exec.bind(query) as typeof query.exec;
+        jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
+          const rows = await execute();
+          observeFeedback(rows);
+          await waitForFeedbackRead(
+            readReleased,
+            'Release actual feedback result',
+          );
+          return rows;
+        });
+        return query;
+      });
+
+    const pending = getMetrics();
+    let firstFeedbackId: Types.ObjectId;
+    let feedbackReadCount: number;
+    try {
+      const rows = await waitForFeedbackRead(
+        Promise.race([
+          feedbackRead,
+          pending.then(() => {
+            throw new Error(
+              'Metrics responded before the actual Mongo read was held',
+            );
+          }),
+        ]),
+        'Observe actual feedback read',
+      );
+      expect(rows).toEqual([{ summary: [], topTags: [] }]);
+      const inserted = await insertFeedback(
+        first,
+        'First qualifying feedback',
+        ['naming'],
+      );
+      firstFeedbackId = inserted.insertedId;
+      const persisted = await feedbackReadback.findOne(
+        { _id: firstFeedbackId },
+        {
+          readPreference: 'primary',
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+      expect(persisted).toMatchObject({
+        submissionId: first,
+        source: FeedbackSource.AI,
+        tags: ['naming'],
+        createdAt: now,
+      });
+    } finally {
+      releaseRead();
+      await Promise.allSettled([pending]);
+      feedbackReadCount = aggregateSpy.mock.calls.length;
+      aggregateSpy.mockRestore();
+    }
+
+    const during = await pending;
+    const after = await getMetrics();
+    expect(feedbackReadCount).toBe(1);
+    expect(during.feedback).toEqual(noFeedback);
+    expect(after.feedback).toEqual({
+      totalItems: 1,
+      avgItemsPerSubmission: 1,
+      topTags: [{ tag: 'naming', count: 1 }],
+    });
+    expect(during.summary).toEqual(initial.summary);
+    expect(after.summary).toEqual(initial.summary);
+
+    await insertFeedback(first, 'Multiple tags count as one item', [
+      'naming',
+      'readability',
+      'performance',
+      'lint',
+      'design',
+      'accessibility',
+    ]);
+    await insertFeedback(second, 'An item without tags still counts', []);
+    const final = await getMetrics();
+    expect(final.feedback).toEqual({
+      totalItems: 3,
+      avgItemsPerSubmission: 1.5,
+      topTags: [
+        { tag: 'naming', count: 2 },
+        { tag: 'accessibility', count: 1 },
+        { tag: 'design', count: 1 },
+        { tag: 'lint', count: 1 },
+        { tag: 'performance', count: 1 },
+      ],
+    });
+    expect((await getMetrics(false)).feedback).toEqual({
+      ...final.feedback,
+      topTags: [],
+    });
+    expect(final.summary).toEqual(initial.summary);
+    console.info(
+      'AI metrics feedback interleaving',
+      JSON.stringify({
+        classroomId: classroomRaceId,
+        classroomTaskId: classroomTaskRaceId,
+        submissionId: first.toHexString(),
+        feedbackId: firstFeedbackId.toHexString(),
+        feedbackReadCount,
+        during: during.feedback,
+        after: after.feedback,
+        countingControls: final.feedback,
+        jobs: initial.summary.jobs,
+      }),
+    );
   });
 
   it('returns classroomTask-scoped AI runtime metrics', async () => {

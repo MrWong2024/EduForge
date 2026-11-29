@@ -78,7 +78,7 @@
 | EditClassroomForm | `components/teacher/EditClassroomForm.tsx` | 只编辑班名，合法原文提交，按单行控件去除 CR/LF 后的基准判断净变化，无变化不发请求；失败保留草稿，原页面仍有效时成功返回看板并刷新。所属课程、状态与加入码只读，归档、恢复、删除等生命周期动作归 ClassroomLifecycleActions |
 | ClassroomLifecycleActions | `components/teacher/ClassroomLifecycleActions.tsx` | 班级列表生命周期“更多”菜单：ACTIVE 归档/删除，ARCHIVED 恢复/删除；拥有菜单、pending、确认与结果状态，组合 FloatingMoreMenu 并保留当前列表视图；删除限制由后端判定，不混入基础编辑表单 |
 | CreateLearningTaskForm | `components/teacher/CreateLearningTaskForm.tsx` | 模板内容、课程分类、可见性、可选任务难度及单一“评阅标准（可选）”多行文字输入。描述仅检查非空白并按输入原文发出。difficulty/rubric 请求构造复用各自纯 helper，难度成功创建后重置。描述和评阅标准默认均为10行且可纵向调整。提供草稿和直接发布，创建省略资料引用。两个创建动作共用同步提交锁，结果不明时保留全部输入，前往我的模板核对并显式确认后可再主动创建 |
-| EditLearningTaskPageContent | `components/teacher/EditLearningTaskPageContent.tsx` | 将模板详情和当前教师的确认结果交给编辑器。同一身份和模板的必需读取暂不可用时，仅在本标签内保留编辑会话，隐藏模板和操作并提供页内重试。重新确认后恢复草稿，明确拒绝或更换访问者、模板时结束会话 |
+| EditLearningTaskPageContent | `components/teacher/EditLearningTaskPageContent.tsx` | 将模板详情和当前教师的确认结果交给编辑器。同一身份和模板的必需读取暂不可用时，仅在本标签内保留编辑会话，隐藏模板和操作并提供页内重试。重新确认后恢复草稿。明确拒绝、更换访问者或切换模板时结束会话。当前核对已确认换号或角色不符时，即使详情暂态失败也结束旧会话，换回原账号后从已保存内容开始。迟到的旧核对不作用于新会话 |
 | EditLearningTaskForm | `components/teacher/EditLearningTaskForm.tsx` | 描述和“评阅标准（可选）”默认均为10行，编辑态可纵向调整，只读长文本可滚动。保存确认后按正式回执同步字段与状态。发布回执与详情刷新同步未改字段，保留有净修改字段的原始比较值和草稿，包括未完成的引用 JSON。内容冲突时展示草稿与正式已保存值，重新读取与明确确认后提供主动保存入口。普通 409 仍提示刷新。本页主动归档后展示正式结果，外部归档后保留本人可复制草稿。引用栏显隐取首次成功读取，清空保存及刷新保留已显示栏目。保存和生命周期操作共用同步门禁，保留列表返回上下文。字段写入见 [API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) |
 | TaskAiContextRefs | `components/teacher/TaskAiContextRefs.tsx` | 普通多行引用 JSON 编辑、就近结构错误与格式化；只读时有引用才按包展示全部路径，无 JSON/复制控件或空配置占位；不渲染路径链接/HTML，不读 ZIP，不进入学生或课堂实例页 |
 | ai-context-refs | `lib/learning-tasks/ai-context-refs.ts` | 引用基本结构解析、稳定格式化、语义差异与局部作者编辑判断；保持路径及数组顺序，不复制后端 ZIP 安全校验 |

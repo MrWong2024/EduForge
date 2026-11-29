@@ -16,7 +16,9 @@ import {
   reconcileTaskTemplateEditSession,
   reconcileTaskTemplatePublishedDraft,
   resolveTaskTemplateEditRead,
+  resolveTaskTemplateReviewRead,
   startTaskTemplateEditSession,
+  taskTemplatePageReadProblem,
   toTaskTemplateEditDraft,
   type TaskTemplateEditDraft,
 } from "../../lib/learning-tasks/template-edit";
@@ -126,6 +128,54 @@ test("definitive access loss ends the edit session even during a simultaneous id
   expect(resolveTaskTemplateEditRead(receipt.id, detail, {
     status: "fulfilled", value: { id: "000000000000000000000001", roles: ["TEACHER"] },
   })).toMatchObject({ mode: "ready", viewerId: "000000000000000000000001", task: { id: receipt.id } });
+});
+
+test("confirmed role loss or a different teacher ends a current review despite a detail outage", () => {
+  const owner = "000000000000000000000001";
+  const otherTeacher = "000000000000000000000002";
+  const detailOutage = { status: "rejected", reason: { status: 503 } } as const;
+  const student = { status: "fulfilled", value: { id: owner, roles: ["student"] } } as const;
+  const teacher = { status: "fulfilled", value: { id: otherTeacher, roles: ["teacher"] } } as const;
+  const generation = Symbol();
+  const scope = { taskId: receipt.id, viewerId: owner, generation };
+
+  expect(resolveTaskTemplateEditRead(receipt.id, detailOutage, student))
+    .toMatchObject({ mode: "denied", status: 403 });
+  expect(resolveTaskTemplateReviewRead(scope, generation, detailOutage, teacher))
+    .toMatchObject({ mode: "denied", status: 403 });
+  const serverView = resolveTaskTemplateEditRead(receipt.id, detailOutage, teacher);
+  expect(serverView).toMatchObject({ mode: "unavailable", status: 503, viewerId: otherTeacher });
+  expect(taskTemplatePageReadProblem(serverView, { accountId: null, suspended: true }, owner))
+    .toEqual({ mode: "denied", status: 403 });
+});
+
+test("a current review retains the session during genuine read outages", () => {
+  const viewerId = "000000000000000000000001";
+  const generation = Symbol();
+  const scope = { taskId: receipt.id, viewerId, generation };
+  const outage = { status: "rejected", reason: { status: 503 } } as const;
+  const teacher = { status: "fulfilled", value: { id: viewerId, roles: ["teacher"] } } as const;
+  const detail = { status: "fulfilled", value: receipt } as const;
+
+  expect(resolveTaskTemplateReviewRead(scope, generation, outage, teacher))
+    .toMatchObject({ mode: "unavailable", status: 503, viewerId });
+  expect(resolveTaskTemplateReviewRead(scope, generation, detail, outage))
+    .toEqual({ mode: "unavailable", status: 503, identity: true });
+  expect(resolveTaskTemplateReviewRead(scope, generation, outage, { status: "rejected", reason: { status: 401 } }))
+    .toMatchObject({ mode: "denied", status: 401 });
+});
+
+test("a late lookup from an older view cannot deny the new edit session", () => {
+  const viewerId = "000000000000000000000001";
+  const oldScope = { taskId: receipt.id, viewerId, generation: Symbol() };
+  const current = Symbol();
+  const outage = { status: "rejected", reason: { status: 503 } } as const;
+  const intruder = { status: "fulfilled", value: { id: viewerId, roles: ["student"] } } as const;
+
+  expect(resolveTaskTemplateReviewRead(oldScope, current, outage, intruder)).toBeNull();
+  expect(resolveTaskTemplateReviewRead(oldScope, null, outage, intruder)).toBeNull();
+  expect(resolveTaskTemplateReviewRead({ ...oldScope, generation: current }, current, outage, intruder))
+    .toMatchObject({ mode: "denied", status: 403 });
 });
 const published: TaskTemplateEditDraft = {
   title: "发布时的远端标题",

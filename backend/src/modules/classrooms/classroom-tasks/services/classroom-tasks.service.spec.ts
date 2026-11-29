@@ -237,18 +237,32 @@ const createHarness = (options: HarnessOptions = {}) => {
     model: jest.fn((name: string) => transactionModels[name]),
   };
   const feedbackModel = {
-    find: jest.fn((filter: Record<string, unknown>) => {
-      const submissionId = filter.submissionId as Types.ObjectId;
-      const sourceFilter = filter.source as { $in?: FeedbackSource[] };
-      const sources = new Set(sourceFilter.$in ?? []);
-      return makeQuery(
-        feedbacks.filter(
+    find: jest.fn(
+      (filter: {
+        submissionId: Types.ObjectId | { $in: Types.ObjectId[] };
+        source: FeedbackSource | { $in: FeedbackSource[] };
+      }) => {
+        const submissionIds =
+          filter.submissionId instanceof Types.ObjectId
+            ? [filter.submissionId]
+            : filter.submissionId.$in;
+        const sources =
+          typeof filter.source === 'string'
+            ? [filter.source]
+            : filter.source.$in;
+        const matched = feedbacks.filter(
           (feedback) =>
-            feedback.submissionId.toString() === submissionId.toString() &&
-            sources.has(feedback.source),
-        ),
-      );
-    }),
+            submissionIds.some((id) => id.equals(feedback.submissionId)) &&
+            sources.includes(feedback.source),
+        );
+        return Object.assign(makeQuery(matched), {
+          cursor: jest.fn(() => ({
+            [Symbol.iterator]: () => matched[Symbol.iterator](),
+            close: jest.fn().mockResolvedValue(undefined),
+          })),
+        });
+      },
+    ),
     aggregate: jest.fn(() => ({ exec: jest.fn().mockResolvedValue([]) })),
   };
   const userModel = {
@@ -1617,6 +1631,24 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
       submissions: [earlier, latest],
       feedbacks: [
         {
+          submissionId: earlier._id,
+          source: FeedbackSource.AI,
+          severity: FeedbackSeverity.Info,
+          tags: ['style'],
+        },
+        {
+          submissionId: earlier._id,
+          source: FeedbackSource.AI,
+          severity: FeedbackSeverity.Error,
+          tags: ['style'],
+        },
+        {
+          submissionId: earlier._id,
+          source: FeedbackSource.Teacher,
+          severity: FeedbackSeverity.Error,
+          tags: ['teacher'],
+        },
+        {
           submissionId: latest._id,
           source: FeedbackSource.AI,
           severity: FeedbackSeverity.Info,
@@ -1662,22 +1694,26 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
       aiFeedbackCount: 2,
       aiWorstSeverity: FeedbackSeverity.Error,
     });
-    expect(harness.feedbackModel.find).toHaveBeenCalledTimes(1);
-    expect(harness.feedbackModel.aggregate).toHaveBeenCalledTimes(2);
-    const historyOnly = {
-      $match: {
-        submissionId: { $in: [earlier._id] },
-        source: FeedbackSource.AI,
+    expect(detail.submissions[0]).toMatchObject({
+      feedbackSummary: {
+        totalItems: 2,
+        severityBreakdown: { INFO: 1, WARN: 0, ERROR: 1 },
+        topTags: [{ tag: 'style', count: 2 }],
       },
-    };
-    expect(harness.feedbackModel.aggregate).toHaveBeenNthCalledWith(
-      1,
-      expect.arrayContaining([historyOnly]),
-    );
-    expect(harness.feedbackModel.aggregate).toHaveBeenNthCalledWith(
-      2,
-      expect.arrayContaining([historyOnly]),
-    );
+      feedbackItems: [
+        { source: FeedbackSource.AI, severity: FeedbackSeverity.Info },
+      ],
+    });
+    expect(harness.feedbackModel.find.mock.calls).toEqual([
+      [{ submissionId: { $in: [earlier._id] }, source: FeedbackSource.AI }],
+      [
+        {
+          submissionId: latest._id,
+          source: { $in: [FeedbackSource.Teacher, FeedbackSource.AI] },
+        },
+      ],
+    ]);
+    expect(harness.feedbackModel.aggregate).not.toHaveBeenCalled();
   });
 });
 

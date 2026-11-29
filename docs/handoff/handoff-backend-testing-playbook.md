@@ -199,7 +199,8 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-report-tas
 
 - `./test/learning-tasks.ai-feedback.ops.e2e-spec.ts` 以真实定时 Worker 在途时触发 Nest `app.close()`，验证已认领 Job 能收尾、下一条仍待处理。Worker 和 Processor 单测覆盖旧 Job 检查、在途认领及手工调用的关闭边界。应用生命周期验收与实际系统信号分别报告，宿主强停不作正常关闭证据。
 - `./test/classroom-ai-learning-analytics.e2e-spec.ts` 通过正式教师 GET 验证评阅原子提交与报告读取交错，并保留真正空反馈和 stub 排除的对照。
-- `./test/classroom-student-task-detail.e2e-spec.ts` 通过正式学生 GET 对照最新任务作品的反馈摘要、完成态、可选预览和教师反馈优先级。
+- `./test/classroom-student-task-detail.e2e-spec.ts` 通过正式学生 GET 对照最新任务作品的反馈摘要、完成态、可选预览和教师反馈优先级。历史尝试用真实批量读取屏障和独立首条 AI 反馈写入，对照在途响应、再次读取、预览上限和关闭预览。
+- `./test/classrooms.ai-metrics.e2e-spec.ts` 在真实反馈聚合完成、结果交付前暂停，期间独立写入首条 AI 反馈。通过正式 HTTP 和独立回读核对在途结果、再次读取及多标签计数。
 
 ### 课程删除与建班定向验收
 
@@ -237,7 +238,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-lifecycle.
 
 ### 教师班级看板定向验收
 
-`test/classroom-dashboard.e2e-spec.ts` 在真实任务和模板查询读出结果后暂停交付，使用正式发布请求与独立 Mongo 回读确认新实例，再比较在途和再次读取的任务列表、计数和归档建议。历史缺模板、任务状态与时间阈值继续覆盖。跨班隔离另由 `test/classroom-dashboard-isolation.e2e-spec.ts` 回归。沿第 4 节以 `--runTestsByPath` 逐文件 discovery 后分别执行。业务口径见 [Service Card 05](./handoff-backend-service-map.md#service-card-05)。
+`test/classroom-dashboard.e2e-spec.ts` 在真实任务和模板查询读出结果后暂停交付，使用正式发布请求与独立 Mongo 回读确认新实例，再比较在途和再次读取的任务列表、计数和归档建议。同一套件还在真实作品聚合完成后暂停，期间经正式入口首次迟交并由独立 Mongo 回读，再比较在途及再次读取的行统计和归档建议。历史缺模板、任务状态与时间阈值继续覆盖。跨班隔离另由 `test/classroom-dashboard-isolation.e2e-spec.ts` 回归。沿第 4 节以 `--runTestsByPath` 逐文件 discovery 后分别执行。业务口径见 [Service Card 05](./handoff-backend-service-map.md#service-card-05)。
 
 ### 课堂提交冷却定向验收
 

@@ -528,6 +528,188 @@ describe('Classroom Student Task Detail (e2e)', () => {
     expect(secondFinalStatus).toBe('SUCCEEDED');
   });
 
+  it('49 keeps a historical feedback summary and preview together across the first AI write', async () => {
+    const submit = async (codeText: string) => {
+      const result = await studentAgent
+        .post(
+          `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
+        )
+        .send({ content: { codeText, language: 'typescript' } })
+        .expect(201);
+      const { id } = result.body as CreatedSubmissionResponse;
+      submissionIds.push(id);
+      return id;
+    };
+    const historicalId = await submit('return "historical attempt";');
+    const latestId = await submit('return "latest attempt";');
+    const historicalObjectId = new Types.ObjectId(historicalId);
+    const database = independentConnection.db;
+    if (!database) throw new Error('Student task detail verifier missing');
+    const feedbackCollection = database.collection<
+      Feedback & { createdAt: Date }
+    >(feedbackModel.collection.name);
+    const mongoRead = { readPreference: 'primary', timeoutMS: 5000 } as const;
+    const latestFilter = { submissionId: new Types.ObjectId(latestId) };
+    const historicalFilter = { submissionId: historicalObjectId };
+    const readDetail = (includeFeedbackItems = true) =>
+      studentAgent
+        .get(
+          `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/my-task-detail`,
+        )
+        .query({ includeFeedbackItems, feedbackLimit: 1 })
+        .expect(200)
+        .then(({ body }) => body as MyTaskDetailResponse);
+    const readHistoricalRow = (detail: MyTaskDetailResponse) => {
+      const row = detail.submissions.find(({ id }) => id === historicalId);
+      if (!row) throw new Error('Historical submission missing from detail');
+      expect(detail.latest?.submissionId).toBe(latestId);
+      expect(detail.completionStatus.latestSubmissionId).toBe(latestId);
+      expect(detail.latest?.feedbackSummary.totalItems).toBe(0);
+      return row;
+    };
+    const sample = (row: SubmissionDetailItem) => ({
+      total: row.feedbackSummary.totalItems,
+      errors: row.feedbackSummary.severityBreakdown.ERROR,
+      preview: row.feedbackItems?.length,
+    });
+    const empty = { total: 0, errors: 0, preview: 0 };
+    const written = { total: 1, errors: 1, preview: 1 };
+    expect(sample(readHistoricalRow(await readDetail()))).toEqual(empty);
+
+    const service = app.get<{
+      getHistoricalFeedbackBySubmissionIds(
+        ids: Types.ObjectId[],
+        limit: number | undefined,
+      ): Promise<{
+        summaryMap: Map<string, SubmissionDetailItem['feedbackSummary']>;
+        itemsMap?: Map<string, SubmissionDetailItem['feedbackItems']>;
+      }>;
+    }>(ClassroomTasksService);
+    const readHistoricalFeedback =
+      service.getHistoricalFeedbackBySubmissionIds.bind(
+        service,
+      ) as typeof service.getHistoricalFeedbackBySubmissionIds;
+    let reportRead!: (sample: { total: number; preview: number }) => void;
+    const reached = new Promise<{ total: number; preview: number }>(
+      (resolve) => {
+        reportRead = resolve;
+      },
+    );
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const historySpy = jest
+      .spyOn(service, 'getHistoricalFeedbackBySubmissionIds')
+      .mockImplementation(async (ids, limit) => {
+        const result = await readHistoricalFeedback(ids, limit);
+        reportRead({
+          total: result.summaryMap.get(historicalId)?.totalItems ?? 0,
+          preview: result.itemsMap?.get(historicalId)?.length ?? 0,
+        });
+        await withinDeadline(
+          released,
+          'Historical feedback read was never released',
+        );
+        return result;
+      });
+    const response = readDetail();
+    void response.catch(() => undefined);
+    const firstFeedback = {
+      ...historicalFilter,
+      source: FeedbackSource.AI,
+      type: FeedbackType.Design,
+      severity: FeedbackSeverity.Error,
+      message: 'Check the historical attempt input',
+      tags: ['correctness'],
+      createdAt: new Date('2024-01-01T00:00:00.000Z'),
+    };
+    try {
+      const readSample = await withinDeadline(
+        Promise.race([
+          reached,
+          response.then(() => {
+            throw new Error(
+              'Student detail completed before the historical read barrier',
+            );
+          }),
+        ]),
+        'Historical feedback did not reach its real read barrier',
+      );
+      expect(readSample).toEqual({ total: 0, preview: 0 });
+      expect(
+        await feedbackCollection.countDocuments(historicalFilter, mongoRead),
+      ).toBe(0);
+      const { insertedId } = await feedbackCollection.insertOne(
+        { ...firstFeedback },
+        { timeoutMS: 5000 },
+      );
+      expect(
+        await feedbackCollection.findOne({ _id: insertedId }, mongoRead),
+      ).toMatchObject(firstFeedback);
+      expect(
+        await feedbackCollection.countDocuments(latestFilter, mongoRead),
+      ).toBe(0);
+      console.info('49 historical Mongo barrier and commit', {
+        historicalId,
+        latestId,
+        historicalFeedbackId: insertedId.toString(),
+        readSample,
+      });
+    } finally {
+      release();
+      await response.catch(() => undefined);
+      historySpy.mockRestore();
+    }
+
+    const during = sample(readHistoricalRow(await response));
+    const next = sample(readHistoricalRow(await readDetail()));
+    console.info('49 historical HTTP samples', {
+      historicalId,
+      latestId,
+      during,
+      next,
+    });
+    expect([empty, written]).toContainEqual(during);
+    expect(next).toEqual(written);
+
+    await feedbackCollection.insertMany(
+      [
+        {
+          ...firstFeedback,
+          severity: FeedbackSeverity.Info,
+          message: 'A newer historical AI remark',
+          createdAt: new Date('2024-01-02T00:00:00.000Z'),
+        },
+        {
+          ...firstFeedback,
+          source: FeedbackSource.Teacher,
+          createdBy: teacherId,
+          message: 'Teacher feedback is not historical AI feedback',
+          tags: ['teacher-only'],
+          createdAt: new Date('2024-01-03T00:00:00.000Z'),
+        },
+      ],
+      { timeoutMS: 5000 },
+    );
+    const limited = readHistoricalRow(await readDetail());
+    expect(limited.feedbackSummary).toEqual({
+      totalItems: 2,
+      severityBreakdown: { INFO: 1, WARN: 0, ERROR: 1 },
+      topTags: [{ tag: 'correctness', count: 2 }],
+    });
+    expect(limited.feedbackItems).toEqual([
+      expect.objectContaining({
+        source: FeedbackSource.AI,
+        severity: FeedbackSeverity.Info,
+        message: 'A newer historical AI remark',
+      }),
+    ]);
+    const withoutPreview = readHistoricalRow(await readDetail(false));
+    expect(withoutPreview.feedbackSummary).toEqual(limited.feedbackSummary);
+    expect(withoutPreview).not.toHaveProperty('feedbackItems');
+  });
+
   it('31 keeps latest feedback and completion together across a committed AI result', async () => {
     const created = await studentAgent
       .post(

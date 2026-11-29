@@ -45,7 +45,7 @@ import {
   describeTaskTemplateReadProblem,
   getTaskTemplateConflictFields,
   reconcileTaskTemplateEditSession,
-  resolveTaskTemplateEditRead,
+  resolveTaskTemplateReviewRead,
   startTaskTemplateEditSession,
   taskTemplateConflictText,
   type TaskTemplateEditDraft,
@@ -230,7 +230,7 @@ export function EditLearningTaskForm({
   useLayoutEffect(() => {
     readView.current = Symbol();
     return () => { readView.current = null; };
-  }, [observedTask]);
+  }, [currentUserId, observedTask, taskId]);
 
   if (lastObservedTask !== observedTask) {
     setLastObservedTask(observedTask);
@@ -477,8 +477,13 @@ export function EditLearningTaskForm({
         fetchJson<unknown>(taskPath, options),
         fetchJson<unknown>("users/me", options),
       ]);
-      if (readView.current !== startedFor) return;
-      const latest = resolveTaskTemplateEditRead(taskId, detail, identity);
+      const latest = resolveTaskTemplateReviewRead(
+        { taskId, viewerId: currentUserId, generation: startedFor },
+        readView.current,
+        detail,
+        identity,
+      );
+      if (!latest) return;
       if (latest.mode === "denied") {
         onAccessDenied(latest);
         return;
@@ -487,7 +492,7 @@ export function EditLearningTaskForm({
         setReadProblem(latest);
         return;
       }
-      if (latest.viewerId !== currentUserId || latest.task.createdById !== lifecycleTask.createdById) {
+      if (latest.task.createdById !== lifecycleTask.createdById) {
         onAccessDenied({ mode: "denied", status: 403 });
         return;
       }

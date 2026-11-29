@@ -24,7 +24,6 @@ import { User } from '../../users/schemas/user.schema';
 
 type ClassroomLean = Classroom & WithId & WithTimestamps;
 
-type SubmissionLean = Submission & WithTimestamps;
 type ActiveSubmissionRef = Pick<Submission, 'classroomTaskId'> & WithId;
 
 type ClassroomTaskDashboardRow = {
@@ -60,6 +59,7 @@ type SubmissionStats = {
   distinctStudentsSubmitted: number;
   lateSubmissionsCount: number;
   lateStudentIds: Types.ObjectId[];
+  latestSubmissionAt: Date | null;
 };
 
 type AiFeedbackStats = {
@@ -99,6 +99,7 @@ export class TeacherClassroomDashboardService {
   ) {}
 
   async getDashboard(id: string, userId: string, includeClosedTasks = false) {
+    const now = new Date();
     const classroom = await this.classroomModel
       .findOne({ _id: id, teacherId: new Types.ObjectId(userId) })
       .lean<ClassroomLean>()
@@ -154,12 +155,6 @@ export class TeacherClassroomDashboardService {
     const classroomTasks = await this.classroomTaskModel
       .aggregate<ClassroomTaskDashboardRow>(classroomTaskPipeline)
       .exec();
-    // Archive advice uses every instance, including those with a missing template.
-    const archiveSuggestion = await this.buildArchiveSuggestion(
-      classroom,
-      classroomTasks,
-      new Date(),
-    );
     const visibleStatusSet = new Set<string>(visibleStatuses);
     const visibleClassroomTasks = classroomTasks.filter(
       (task) =>
@@ -174,6 +169,32 @@ export class TeacherClassroomDashboardService {
       ),
     ]);
     const studentsCount = activeStudentIds.length;
+    const activeStudentObjectIds = activeStudentIds.map(
+      (studentId) => new Types.ObjectId(studentId),
+    );
+    const submissionStats =
+      classroomTasks.length > 0
+        ? await this.readSubmissionStats(
+            classroomTasks.map((task) => task._id),
+            classroomTaskIds,
+            activeStudentObjectIds,
+          )
+        : [];
+    const lastSubmissionAt = submissionStats.reduce<Date | null>(
+      (latest, stat) => {
+        const candidate = this.toValidDate(stat.latestSubmissionAt);
+        return candidate && (!latest || candidate > latest)
+          ? candidate
+          : latest;
+      },
+      null,
+    );
+    const archiveSuggestion = this.buildArchiveSuggestion(
+      classroom,
+      classroomTasks,
+      lastSubmissionAt,
+      now,
+    );
     if (classroomTaskIds.length === 0) {
       return {
         classroom: {
@@ -194,9 +215,6 @@ export class TeacherClassroomDashboardService {
       };
     }
 
-    const activeStudentObjectIds = activeStudentIds.map(
-      (studentId) => new Types.ObjectId(studentId),
-    );
     const activeSubmissionFilter =
       activeStudentObjectIds.length === 0
         ? null
@@ -204,40 +222,6 @@ export class TeacherClassroomDashboardService {
             classroomTaskId: { $in: classroomTaskIds },
             studentId: { $in: activeStudentObjectIds },
           };
-    const submissionStatsPipeline: PipelineStage[] = [
-      { $match: activeSubmissionFilter ?? { _id: null } },
-      {
-        $group: {
-          _id: '$classroomTaskId',
-          submissionsCount: { $sum: 1 },
-          studentIds: { $addToSet: '$studentId' },
-          lateSubmissionsCount: {
-            $sum: {
-              $cond: [{ $ifNull: ['$isLate', false] }, 1, 0],
-            },
-          },
-          lateStudentIdsRaw: {
-            $addToSet: {
-              $cond: [{ $ifNull: ['$isLate', false] }, '$studentId', null],
-            },
-          },
-        },
-      },
-      {
-        $project: {
-          submissionsCount: 1,
-          distinctStudentsSubmitted: { $size: '$studentIds' },
-          lateSubmissionsCount: 1,
-          lateStudentIds: {
-            $filter: {
-              input: '$lateStudentIdsRaw',
-              as: 'studentId',
-              cond: { $ne: ['$$studentId', null] },
-            },
-          },
-        },
-      },
-    ];
     const activeSubmissions = activeSubmissionFilter
       ? await this.submissionModel
           .find(activeSubmissionFilter)
@@ -307,10 +291,7 @@ export class TeacherClassroomDashboardService {
       },
     ];
 
-    const [submissionStats, aiFeedbackStats, tagStats] = await Promise.all([
-      this.submissionModel
-        .aggregate<SubmissionStats>(submissionStatsPipeline)
-        .exec(),
+    const [aiFeedbackStats, tagStats] = await Promise.all([
       this.aiFeedbackJobModel
         .aggregate<AiFeedbackStats>(aiFeedbackStatsPipeline)
         .exec(),
@@ -436,6 +417,60 @@ export class TeacherClassroomDashboardService {
     };
   }
 
+  private readSubmissionStats(
+    allClassroomTaskIds: Types.ObjectId[],
+    visibleClassroomTaskIds: Types.ObjectId[],
+    activeStudentIds: Types.ObjectId[],
+  ) {
+    // The maximum spans the entire class. Only eligible rows contribute to task counters.
+    const countedLate = {
+      $and: ['$countsTowardTask', { $ifNull: ['$isLate', false] }],
+    };
+    const pipeline: PipelineStage[] = [
+      { $match: { classroomTaskId: { $in: allClassroomTaskIds } } },
+      {
+        $project: {
+          classroomTaskId: 1,
+          createdAt: 1,
+          studentId: 1,
+          isLate: 1,
+          countsTowardTask: {
+            $and: [
+              { $in: ['$classroomTaskId', visibleClassroomTaskIds] },
+              { $in: ['$studentId', activeStudentIds] },
+            ],
+          },
+        },
+      },
+      {
+        $group: {
+          _id: '$classroomTaskId',
+          latestSubmissionAt: { $max: '$createdAt' },
+          submissionsCount: { $sum: { $cond: ['$countsTowardTask', 1, 0] } },
+          studentIds: {
+            $addToSet: { $cond: ['$countsTowardTask', '$studentId', null] },
+          },
+          lateSubmissionsCount: { $sum: { $cond: [countedLate, 1, 0] } },
+          lateStudentIdsRaw: {
+            $addToSet: { $cond: [countedLate, '$studentId', null] },
+          },
+        },
+      },
+      {
+        $project: {
+          latestSubmissionAt: 1,
+          submissionsCount: 1,
+          distinctStudentsSubmitted: {
+            $size: { $setDifference: ['$studentIds', [null]] },
+          },
+          lateSubmissionsCount: 1,
+          lateStudentIds: { $setDifference: ['$lateStudentIdsRaw', [null]] },
+        },
+      },
+    ];
+    return this.submissionModel.aggregate<SubmissionStats>(pipeline).exec();
+  }
+
   private getVisibleClassroomTaskStatuses(includeClosedTasks: boolean) {
     return includeClosedTasks
       ? [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED]
@@ -512,14 +547,12 @@ export class TeacherClassroomDashboardService {
     return trimmed.length > 0 ? trimmed : undefined;
   }
 
-  private async buildArchiveSuggestion(
+  private buildArchiveSuggestion(
     classroom: ClassroomLean,
     candidates: ClassroomTaskDashboardRow[],
+    lastSubmissionAt: Date | null,
     now: Date,
-  ): Promise<ArchiveSuggestion> {
-    const allClassroomTaskIds = candidates.map((candidate) => candidate._id);
-    const lastSubmissionAt =
-      await this.findLastSubmissionAt(allClassroomTaskIds);
+  ): ArchiveSuggestion {
     const activeTasks = candidates.filter((candidate) =>
       this.isCurrentActiveTask(candidate, now),
     );
@@ -554,19 +587,6 @@ export class TeacherClassroomDashboardService {
       message: '该班级近期无活跃任务和学生提交，建议归档。',
       ...base,
     };
-  }
-
-  private async findLastSubmissionAt(classroomTaskIds: Types.ObjectId[]) {
-    if (classroomTaskIds.length === 0) {
-      return null;
-    }
-    const latestSubmission = await this.submissionModel
-      .findOne({ classroomTaskId: { $in: classroomTaskIds } })
-      .sort({ createdAt: -1 })
-      .select({ createdAt: 1 })
-      .lean<SubmissionLean>()
-      .exec();
-    return latestSubmission?.createdAt ?? null;
   }
 
   private isCurrentActiveTask(candidate: ClassroomTaskDashboardRow, now: Date) {

@@ -25,6 +25,7 @@ type FeedbackSummaryAgg = {
 
 type FeedbackAggregationResult = {
   summary: FeedbackSummaryAgg[];
+  topTags?: Array<{ tag: string; count: number }>;
 };
 
 @Injectable()
@@ -83,7 +84,7 @@ export class AiMetricsService {
       throw new NotFoundException('Classroom task not found');
     }
 
-    const [{ jobs, avgAttempts, errors }, feedbackAggregate, topTags] =
+    const [{ jobs, avgAttempts, errors }, [feedbackAggregate]] =
       await Promise.all([
         this.aiFeedbackMetricsAggregator.aggregateJobsByClassroomTaskIds(
           [classroomTaskObjectId],
@@ -92,22 +93,16 @@ export class AiMetricsService {
         ),
         this.feedbackModel
           .aggregate<FeedbackAggregationResult>(
-            this.buildFeedbackSummaryPipeline(
+            this.buildFeedbackPipeline(
               classroomTaskObjectId,
               lowerBound,
+              includeTags,
             ),
           )
           .exec(),
-        includeTags
-          ? this.aiFeedbackMetricsAggregator.aggregateTopTagsByClassroomTaskIds(
-              [classroomTaskObjectId],
-              lowerBound,
-              AiMetricsService.TOP_TAGS_LIMIT,
-            )
-          : Promise.resolve([]),
       ]);
 
-    const feedbackSummary = feedbackAggregate[0]?.summary[0];
+    const feedbackSummary = feedbackAggregate?.summary[0];
     const totalItems = feedbackSummary?.totalItems ?? 0;
     const submissionsCount = feedbackSummary?.submissionsCount ?? 0;
     const avgItemsPerSubmission =
@@ -128,15 +123,38 @@ export class AiMetricsService {
       feedback: {
         avgItemsPerSubmission,
         totalItems,
-        topTags: includeTags ? topTags : [],
+        topTags: feedbackAggregate?.topTags ?? [],
       },
     };
   }
 
-  private buildFeedbackSummaryPipeline(
+  private buildFeedbackPipeline(
     classroomTaskId: Types.ObjectId,
     lowerBound: Date,
-  ) {
+    includeTags: boolean,
+  ): PipelineStage[] {
+    const facet: PipelineStage.Facet['$facet'] = {
+      summary: [
+        { $group: { _id: '$submissionId', items: { $sum: 1 } } },
+        {
+          $group: {
+            _id: null,
+            totalItems: { $sum: '$items' },
+            submissionsCount: { $sum: 1 },
+          },
+        },
+      ],
+    };
+    if (includeTags) {
+      facet.topTags = [
+        { $unwind: '$tags' },
+        { $group: { _id: '$tags', count: { $sum: 1 } } },
+        { $sort: { count: -1, _id: 1 } },
+        { $limit: AiMetricsService.TOP_TAGS_LIMIT },
+        { $project: { _id: 0, tag: '$_id', count: 1 } },
+      ];
+    }
+
     return [
       {
         $match: {
@@ -154,21 +172,8 @@ export class AiMetricsService {
         },
       },
       { $match: { submission: { $ne: [] } } },
-      {
-        $facet: {
-          summary: [
-            { $group: { _id: '$submissionId', items: { $sum: 1 } } },
-            {
-              $group: {
-                _id: null,
-                totalItems: { $sum: '$items' },
-                submissionsCount: { $sum: 1 },
-              },
-            },
-          ],
-        },
-      },
-    ] as PipelineStage[];
+      { $facet: facet },
+    ];
   }
 
   private parseObjectId(value: string, fieldName: string) {

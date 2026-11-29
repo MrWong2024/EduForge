@@ -145,10 +145,10 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: `ClassroomsService.getDashboard`。
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`SubmissionModel`、`FeedbackModel`、`AiFeedbackJobModel`、`UserModel`、`EnrollmentService`。
 - Consistency / State / Idempotency:
-  - 一次批量读取班级 ClassroomTask 与关联模板，展示列表、已发布任务数和归档建议均从这批数据派生。展示只纳入状态符合筛选且有模板的实例，模板当前状态不参与展示筛选。建议计算最近提交时覆盖本批全部实例，包括缺模板的历史实例。
+  - 一次批量读取班级 ClassroomTask 与关联模板，展示列表、已发布任务数和归档建议均从这批数据派生。展示只纳入状态符合筛选且有模板的实例，模板当前状态不参与展示筛选。同一次作品聚合派生归档建议的最近提交时间与可见任务行的提交、迟交统计。最近时间覆盖本班全部实例，包括不可见、缺模板和学生已不在班的历史作品。
   - 默认教学统计只纳入当前 ACTIVE Enrollment 学生的提交、迟交、AI 与 tags；移除学生的历史记录保留，但不进入这些统计。tags 仅取 AI 来源并保留 top 5；未请求数为 `max(0, submissionsCount-requestedCount)`，缺失聚合补零。
   - 归档建议只针对 ACTIVE 班级，要求无当前活跃任务、最近 30 天无学生提交且通过 30 天新班级保护；建议专用的活跃任务判定要求实例 ACTIVE、模板 PUBLISHED，且截止未超 30 天缓冲，或无截止但发布在 90 天内。该判定不受是否包含关闭任务影响。
-- Isolation: 先校验班级 `teacherId`；后续提交/AI/tags 全部限定最终可见 `classroomTaskIds`。
+- Isolation: 先校验班级 `teacherId`。最近提交限定本班全部实例，行统计、AI 和 tags 限定最终可见 `classroomTaskIds`。
 - Side Effects: 只读聚合；归档建议不执行归档或其他写操作。
 - Important Performance / Recovery: 多个 aggregate 并行并用 Map 合并；模板发布者按 `Task.createdBy` 批量查 User；无任务返回空聚合。
 - SoT: `backend/src/modules/classrooms/services/teacher-classroom-dashboard.service.ts`；`backend/src/modules/classrooms/enrollments/services/enrollment.service.ts`。
@@ -271,7 +271,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 关闭反馈明细或截断 preview 不影响完成态计算；无 Job 为 NOT_REQUESTED，不能推成正在执行。
 - Isolation: 校验学生及 Enrollment ACTIVE；全链路按 classroomTaskId，完成态只绑定 `latest.submissionId`，不混用历史 submissions 或其他实例。
 - Side Effects: 只读。
-- Important Performance / Recovery: 最新提交的 AI 摘要、完成态及可选预览来自同一次完整的 AI/TEACHER 反馈读取。最新项在 `submissions` 与 `latest` 复用该摘要。历史提交继续批量读取，`feedbackLimit` 只裁剪预览。
+- Important Performance / Recovery: 最新提交的 AI 摘要、完成态及可选预览来自同一次完整的 AI/TEACHER 反馈读取。最新项在 `submissions` 与 `latest` 复用该摘要。历史尝试从同一次批量 AI 反馈读取按作品派生全量摘要和可选预览，`feedbackLimit` 只裁剪每件作品的预览。
 - SoT: `backend/src/modules/classrooms/classroom-tasks/services/classroom-tasks.service.ts`；`backend/src/modules/classrooms/classroom-tasks/dto/query-my-task-detail.dto.ts`。
 - Boundary / Non-responsibility: 不把展示 preview 当成状态计算 SoT；公开 participationStatus 与动作边界见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)，本卡只维护完成态推导与查询隔离。
 
@@ -395,10 +395,10 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 聚合实例 AI Job、错误及 AI 反馈运行指标。
 - Upstream: 课堂任务 AI metrics 入口。
 - Downstream / Dependencies: 直接依赖 `ClassroomModel`、`ClassroomTaskModel`、`FeedbackModel`、`AiFeedbackMetricsAggregator`；Job 数量、状态、attempts 与 error 聚合通过 `AiFeedbackMetricsAggregator` 完成，后者直接持有 `AiFeedbackJobModel`。
-- Consistency / State / Idempotency: Job 按 updatedAt、AI 反馈按 createdAt 分别过滤窗口。共享聚合器从 lastError 为每条 Job 归类一次，识别 Worker 持久化的失败码并保留 Provider 的细分码。当前 schema 缺少延迟计算所需数据，不以伪造值填充延迟指标。
+- Consistency / State / Idempotency: Job 按 updatedAt、AI 反馈按 createdAt 分别过滤窗口。同一任务及反馈时间窗内，反馈总数、作品均值和热门标签由同一次 Feedback 聚合产生，均值分母为该范围内实际有 AI 反馈的作品数。共享聚合器从 lastError 为每条 Job 归类一次，识别 Worker 持久化的失败码并保留 Provider 的细分码。当前 schema 缺少延迟计算所需数据，不以伪造值填充延迟指标。
 - Isolation: 校验 classroom.teacherId 与实例归属；所有统计按 classroomTaskId，反馈必要时通过 submissions 关联隔离。
 - Side Effects: 只读 aggregate。
-- Important Performance / Recovery: 前置 `$match`；Job 与 Feedback 分别聚合，关闭 includeTags 时跳过 tags 分支，避免 N+1。
+- Important Performance / Recovery: 前置 `$match`。Job 与 Feedback 分别聚合，仅反馈标签分支展开数组，关闭 includeTags 时省略标签分支。
 - SoT: `backend/src/modules/classrooms/classroom-tasks/services/ai-metrics.service.ts`；`backend/src/modules/classrooms/classroom-tasks/services/ai-feedback-metrics-aggregator.service.ts`。
 - Boundary / Non-responsibility: 不返回 Provider 原始响应或重建推理链；公开窗口与接口见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)，字段映射从上述源码定位。
 
