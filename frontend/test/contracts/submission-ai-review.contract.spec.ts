@@ -573,6 +573,48 @@ test("page recovery cannot replace a later local read or confirmed request", () 
   });
 });
 
+test("each failed page refresh settles before retry accepts the next complete result", () => {
+  const operations = new SubmissionAiOperations(
+    "s",
+    "PENDING",
+    makeDetail("PENDING", false).aiReview,
+    0,
+  );
+  let order = 0;
+  const refresh = () => {
+    const issued = ++order;
+    operations.beginPageRecovery(() => issued === order);
+  };
+
+  refresh();
+  expect(operations.finishPageRecovery(null)).toBeNull();
+  refresh();
+  expect(operations.finishPageRecovery(null)).toBeNull();
+  refresh();
+  expect(operations.finishPageRecovery(makeDetail("SUCCEEDED", false))).toBe(true);
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    review: { canRequest: false },
+    canRequest: false,
+  });
+  expect(operations.finishPageRecovery(makeDetail("PENDING", false))).toBeNull();
+  expect(operations.view.status).toBe("SUCCEEDED");
+});
+
+test("a page refresh issued before a later accepted local read cannot replace it", () => {
+  const operations = makeOperations();
+  operations.beginPageRecovery(() => true);
+  const newerRead = operations.beginRead(true)!;
+  expect(operations.finishRead(newerRead, makeDetail("SUCCEEDED", false))).toBe(true);
+
+  expect(operations.finishPageRecovery(makeDetail("PENDING", false))).toBeNull();
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    review: { canRequest: false },
+    needsConfirmation: false,
+  });
+});
+
 test("latest incomplete page recovery closes old eligibility pending explicit detail read", () => {
   const operations = makeOperations();
   expect(operations.view.canRequest).toBe(true);

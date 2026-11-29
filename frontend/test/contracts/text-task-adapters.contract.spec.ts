@@ -18,6 +18,7 @@ import {
 } from "../../lib/learning-tasks/ai-review";
 import {
   acceptSubmissionEditingRead,
+  acceptSubmissionEditingSnapshot,
   buildTextSubmissionRequest,
   canCreateTextSubmission,
   getSavedSubmissionHref,
@@ -741,6 +742,73 @@ test("reads the displayed version, editing eligibility, AI review and ordered fe
       signal: expect.any(AbortSignal),
     });
   }
+});
+
+test("a student refresh adopts restored editing eligibility for the confirmed work at the same revision", async () => {
+  const closed = await submissionReadFixture({
+    detail: {
+      ...openSubmission,
+      editing: {
+        canEdit: false,
+        reason: "CLASSROOM_TASK_CLOSED",
+        message: "课堂任务已关闭，不能修改本次提交。",
+      },
+    },
+    feedback: [],
+  }).read;
+  const reopened = await submissionReadFixture({
+    detail: openSubmission,
+    feedback: [],
+  }).read;
+  const previous = { snapshot: closed, saved: closed.detail };
+  expect(
+    captureSubmissionEditBaseline(
+      selectSubmissionDisplayDetail(closed.detail, previous.saved),
+    ),
+  ).toBeNull();
+
+  const next = acceptSubmissionEditingSnapshot(previous, reopened);
+  const current = selectSubmissionDisplayDetail(reopened.detail, next.saved);
+  expect(next.snapshot).toBe(reopened);
+  expect(current).toBe(reopened.detail);
+  expect(captureSubmissionEditBaseline(current)).toMatchObject({
+    expectedRevision: 2,
+    content: { codeText: "version A" },
+  });
+  expect(captureSubmissionEditBaseline(current, true)).toBeNull();
+});
+
+test("accepting the paired refresh preserves a later save and a same-version review lock", async () => {
+  const old = await submissionReadFixture({ detail: openSubmission, feedback: [] })
+    .read;
+  const saved = toSubmissionDetailResponse({
+    ...openSubmission,
+    contentRevision: 3,
+    content: { codeText: "newly saved revision" },
+  });
+  const readStartedBeforeSave = acceptSubmissionEditingRead(
+    saved,
+    old.detail,
+    1,
+    2,
+  );
+  const afterSave = acceptSubmissionEditingSnapshot(
+    { snapshot: old, saved: readStartedBeforeSave },
+    old,
+  );
+  expect(selectSubmissionDisplayDetail(old.detail, afterSave.saved)).toBe(saved);
+
+  const reviewed = await submissionReadFixture({
+    detail: { ...reviewedSubmission, contentRevision: 2 },
+    feedback: [teacherFeedback],
+  }).read;
+  const afterRead = acceptSubmissionEditingSnapshot(
+    { snapshot: reviewed, saved: reviewed.detail },
+    old,
+  );
+  const current = selectSubmissionDisplayDetail(old.detail, afterRead.saved);
+  expect(current).toBe(reviewed.detail);
+  expect(captureSubmissionEditBaseline(current)).toBeNull();
 });
 
 test("preserves legitimate status and history combinations without guessing from feedback", async () => {

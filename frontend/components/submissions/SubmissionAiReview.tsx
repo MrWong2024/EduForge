@@ -56,6 +56,7 @@ type Props = {
   suspended?: boolean;
   viewer: SubmissionViewer;
   pageResult: SubmissionWithFeedback | null;
+  pageRecoveryPending: boolean;
   beginDetailRead?: () => (() => boolean) | null;
   onReadAccepted: (result: SubmissionWithFeedback) => void;
   onReadUnavailable: (status?: number) => void;
@@ -74,6 +75,7 @@ function SubmissionAiReviewPanel({
   suspended = false,
   viewer: { id: viewerId, role },
   pageResult,
+  pageRecoveryPending,
   beginDetailRead,
   onReadAccepted,
   onReadUnavailable,
@@ -98,10 +100,6 @@ function SubmissionAiReviewPanel({
   >(null);
   const activeAbort = useRef<AbortController | null>(null);
   const suspendedRef = useRef(suspended);
-  const pageRecoveryCheckpoint = useRef<{
-    sequence: number;
-    isCurrent?: () => boolean;
-  } | null>(null);
   useImperativeHandle(
     ref,
     () => ({
@@ -111,10 +109,7 @@ function SubmissionAiReviewPanel({
           activeAbort.current?.abort();
           setView(operations.view);
         }
-        const sequence = operations.capturePageRecovery();
-        if (sequence !== null && !pageRecoveryCheckpoint.current) {
-          pageRecoveryCheckpoint.current = { sequence, isCurrent };
-        }
+        operations.beginPageRecovery(isCurrent);
       },
       capturePageRead() {
         const sequence = operations.capturePageRecovery();
@@ -125,21 +120,17 @@ function SubmissionAiReviewPanel({
   );
   const lastPageResult = useRef(pageResult);
   useLayoutEffect(() => {
-    if (lastPageResult.current === pageResult) return;
+    if (pageRecoveryPending) return;
+    const result = lastPageResult.current === pageResult ? null : pageResult;
     lastPageResult.current = pageResult;
-    if (!pageResult) return;
-    const checkpoint = pageRecoveryCheckpoint.current;
-    pageRecoveryCheckpoint.current = null;
-    if (!checkpoint || checkpoint.isCurrent?.() === false) return;
-    const accepted = operations.acceptPageRecovery(
-      checkpoint.sequence,
-      pageResult.detail,
-    );
-    if (accepted === null) return;
+    // A settled refresh consumes its checkpoint even when two failures both
+    // render a null page result.
+    const accepted = operations.finishPageRecovery(result?.detail ?? null);
+    if (!result || accepted === null) return;
     setView(operations.view);
     setError(accepted ? null : { message: incompleteDetailMessage });
-    if (accepted) onReadAccepted(pageResult);
-  }, [operations, pageResult, onReadAccepted]);
+    if (accepted) onReadAccepted(result);
+  }, [operations, pageResult, pageRecoveryPending, onReadAccepted]);
   useLayoutEffect(() => {
     suspendedRef.current = suspended;
   }, [suspended]);

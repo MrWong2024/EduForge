@@ -6,6 +6,8 @@ import {
   type UpdateTeacherFeedbackRequest,
 } from "@/lib/api/types-teacher";
 import { toMultilineInputValue } from "@/lib/form-text-values";
+import type { SubmissionWithFeedback } from "./read-submission-with-feedback";
+import { isValidContentRevision } from "./text-submission";
 import {
   normalizeFeedbackSeverity,
   normalizeFeedbackType,
@@ -64,6 +66,54 @@ export const sameTeacherFeedbackValues = (
   left.severity === right.severity &&
   left.tags.length === right.tags.length &&
   left.tags.every((tag, index) => tag === right.tags[index]);
+
+export type TeacherFeedbackDraftCheck = {
+  result: SubmissionWithFeedback;
+  page: SubmissionWithFeedback | null;
+};
+
+export function getCheckedFeedbackRevision(
+  check: TeacherFeedbackDraftCheck | null,
+  page: SubmissionWithFeedback | null,
+): number | null {
+  if (!check || !page) return null;
+  const { detail, feedback } = check.result;
+  const current = page.detail;
+  if (
+    !isValidContentRevision(detail.contentRevision) ||
+    detail.id !== current.id ||
+    detail.contentRevision !== current.contentRevision ||
+    detail.content.language !== current.content.language ||
+    detail.content.codeText !== current.content.codeText ||
+    detail.content.submissionNote !== current.content.submissionNote ||
+    detail.meta?.aiUsageDeclaration !== current.meta?.aiUsageDeclaration ||
+    detail.taskSnapshotAvailable !== current.taskSnapshotAvailable ||
+    feedback.items.length !== page.feedback.items.length
+  ) {
+    return null;
+  }
+
+  const byId = new Map(page.feedback.items.map((item) => [item.id, item]));
+  const sameFeedback = feedback.items.every((item) => {
+    const currentItem = byId.get(item.id);
+    return (
+      currentItem &&
+      currentItem.source === item.source &&
+      sameTeacherFeedbackValues(item, currentItem)
+    );
+  });
+  return sameFeedback ? detail.contentRevision : null;
+}
+
+export function applyTeacherFeedbackDraftPage(
+  check: TeacherFeedbackDraftCheck | null,
+  page: SubmissionWithFeedback | null,
+): TeacherFeedbackDraftCheck | null {
+  if (!check || !page || check.page === page) return check;
+  return getCheckedFeedbackRevision(check, page) === null
+    ? null
+    : { ...check, page };
+}
 
 export function resolveTeacherFeedbackHistoryItem(
   item: TeacherFeedbackItem,

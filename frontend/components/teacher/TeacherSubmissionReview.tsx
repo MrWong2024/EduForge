@@ -121,6 +121,7 @@ function TeacherSubmissionReviewContent({
     else setUnavailable(status ?? 500);
   }, [endReview]);
   const refreshPage = () => {
+    if (retrying) return;
     const order = ++readOrder.current;
     aiReview.current?.beginPageRecovery(() => order === readOrder.current);
     startRetry(() => router.refresh());
@@ -176,6 +177,7 @@ function TeacherSubmissionReviewContent({
         suspended={suspended}
         viewer={{ id: viewerId, role: "TEACHER" }}
         pageResult={context}
+        pageRecoveryPending={retrying}
         onReadAccepted={acceptSnapshot}
         onReadUnavailable={suspendRead}
       />
@@ -188,8 +190,9 @@ function TeacherSubmissionReviewContent({
       )}
       <TeacherFeedbackForm
         submissionId={submissionId}
-        contentRevision={detail?.contentRevision}
+        current={snapshot}
         suspended={suspended}
+        refreshing={retrying}
         viewerId={viewerId}
         captureRead={() => {
           const order = readOrder.current;

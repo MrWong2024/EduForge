@@ -19,6 +19,7 @@ import {
 import type { SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
   acceptSubmissionEditingRead,
+  acceptSubmissionEditingSnapshot,
   canEditSubmission,
   captureSubmissionEditBaseline,
   countCodePoints,
@@ -31,6 +32,7 @@ import {
   isValidContentRevision,
   planSubmissionEdit,
   selectSubmissionDisplayDetail,
+  type SubmissionEditingReadState,
 } from "@/lib/learning-tasks/text-submission";
 import {
   SUBMISSION_LANGUAGE_OPTIONS,
@@ -113,9 +115,9 @@ function SubmissionEditor({
   const fetchJson = usePageFetch();
   const aiReview = useRef<SubmissionAiReviewHandle>(null);
   const [viewerId] = useState(() => context?.viewerId ?? "");
-  const [snapshot, setSnapshot] = useState<SubmissionWithFeedback | null>(context);
+  const [{ snapshot, saved }, setEditingRead] =
+    useState<SubmissionEditingReadState>(() => ({ snapshot: context, saved: null }));
   const [unavailable, setUnavailable] = useState<number | null>(null);
-  const [saved, setSaved] = useState<SubmissionDetailResponse | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [checked, setChecked] = useState<SubmissionDetailResponse | null>(null);
@@ -129,9 +131,15 @@ function SubmissionEditor({
     (result: SubmissionDetailResponse, sequence: number) => {
       if (result.id !== submissionId) return;
       const latestSequence = readSequence.current;
-      setSaved((local) =>
-        acceptSubmissionEditingRead(local, result, sequence, latestSequence),
-      );
+      setEditingRead((previous) => ({
+        ...previous,
+        saved: acceptSubmissionEditingRead(
+          previous.saved,
+          result,
+          sequence,
+          latestSequence,
+        ),
+      }));
     },
     [submissionId],
   );
@@ -141,7 +149,9 @@ function SubmissionEditor({
     return () => sequence === readSequence.current;
   }, []);
   const acceptSnapshot = useCallback((result: SubmissionWithFeedback) => {
-    setSnapshot(result);
+    setEditingRead((previous) =>
+      acceptSubmissionEditingSnapshot(previous, result),
+    );
     setUnavailable(null);
   }, []);
   const suspendRead = useCallback((status?: number) => {
@@ -149,6 +159,7 @@ function SubmissionEditor({
     if (status === 401) router.replace(paths.home);
   }, [router]);
   const refreshPage = () => {
+    if (refreshing) return;
     const sequence = readSequence.current;
     aiReview.current?.beginPageRecovery(() => sequence === readSequence.current);
     startTransition(() => router.refresh());
@@ -162,6 +173,10 @@ function SubmissionEditor({
   const isReviewLocked = reviewLocked || observedReview;
   const canEdit =
     current !== null && !isReviewLocked && canEditSubmission(current);
+  const startBaseline =
+    current && !isReviewLocked
+      ? captureSubmissionEditBaseline(current, blocked)
+      : null;
   const revisionChanged =
     current !== null &&
     draft !== null &&
@@ -189,10 +204,9 @@ function SubmissionEditor({
   const path = `learning-tasks/submissions/${encodeURIComponent(submissionId)}`;
 
   const startEdit = () => {
-    const baseline = current && captureSubmissionEditBaseline(current);
-    if (blocked || busy || refreshing || inFlight.current || !canEdit || !baseline)
+    if (!startBaseline || busy || refreshing || inFlight.current)
       return;
-    setDraft({ baseline, ...baseline.content });
+    setDraft({ baseline: startBaseline, ...startBaseline.content });
     setBlocked(false);
     setChecked(null);
     setMessage(null);
@@ -314,7 +328,7 @@ function SubmissionEditor({
         );
         return;
       }
-      setSaved(result);
+      setEditingRead((previous) => ({ ...previous, saved: result }));
       setDraft(null);
       setMessage("本次提交已修改；提交编号和尝试次数保持不变。");
       refreshPage();
@@ -367,7 +381,7 @@ function SubmissionEditor({
           <button
             type="button"
             onClick={startEdit}
-            disabled={blocked || !canEdit || busy || refreshing}
+            disabled={!startBaseline || busy || refreshing}
             className="rounded-md bg-zinc-900 px-4 py-2 text-white disabled:bg-zinc-400"
           >
             修改本次提交
@@ -559,6 +573,7 @@ function SubmissionEditor({
         suspended={!current}
         viewer={{ id: viewerId, role: "STUDENT" }}
         pageResult={context}
+        pageRecoveryPending={refreshing}
         beginDetailRead={beginDetailRead}
         onReadAccepted={acceptSnapshot}
         onReadUnavailable={suspendRead}

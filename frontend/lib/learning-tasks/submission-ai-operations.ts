@@ -27,6 +27,7 @@ export class SubmissionAiOperations {
   private needsConfirmation = false;
   private accepted: Snapshot;
   private displayedRevision: number | undefined;
+  private pageRecovery: { sequence: number; isCurrent?: () => boolean } | null = null;
 
   constructor(
     readonly submissionId: string,
@@ -82,6 +83,18 @@ export class SubmissionAiOperations {
   }
   capturePageRecovery(): number | null {
     return this.active ? null : this.sequence;
+  }
+  beginPageRecovery(isCurrent?: () => boolean): void {
+    const sequence = this.capturePageRecovery();
+    if (sequence !== null && !this.pageRecovery) {
+      this.pageRecovery = { sequence, isCurrent };
+    }
+  }
+  finishPageRecovery(detail: SubmissionDetailResponse | null): boolean | null {
+    const recovery = this.pageRecovery;
+    this.pageRecovery = null;
+    if (!detail || !recovery || recovery.isCurrent?.() === false) return null;
+    return this.acceptPageRecovery(recovery.sequence, detail);
   }
   isPageReadCurrent(checkpoint: number | null): boolean {
     return checkpoint === this.sequence && this.active === null;

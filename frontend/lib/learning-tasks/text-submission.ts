@@ -6,6 +6,7 @@ import type {
   SubmissionDetailResponse,
   UpdateSubmissionRequest,
 } from "../api/types-student";
+import type { SubmissionWithFeedback } from "./read-submission-with-feedback";
 export const SUBMISSION_NOTE_MAX_CODE_POINTS = 20_000;
 export const countCodePoints = (value: string): number =>
   Array.from(value).length;
@@ -47,11 +48,30 @@ export function acceptSubmissionEditingRead(
   readSequence: number,
   currentSequence: number,
 ): SubmissionDetailResponse | null {
-  if (
-    readSequence !== currentSequence ||
-    !isValidContentRevision(received.contentRevision)
-  )
-    return local;
+  if (readSequence !== currentSequence) return local;
+  return mergeSubmissionEditingDetail(local, received);
+}
+
+export type SubmissionEditingReadState = {
+  snapshot: SubmissionWithFeedback | null;
+  saved: SubmissionDetailResponse | null;
+};
+
+export function acceptSubmissionEditingSnapshot(
+  previous: SubmissionEditingReadState,
+  received: SubmissionWithFeedback,
+): SubmissionEditingReadState {
+  return {
+    snapshot: received,
+    saved: mergeSubmissionEditingDetail(previous.saved, received.detail),
+  };
+}
+
+function mergeSubmissionEditingDetail(
+  local: SubmissionDetailResponse | null,
+  received: SubmissionDetailResponse,
+): SubmissionDetailResponse | null {
+  if (!isValidContentRevision(received.contentRevision)) return local;
   if (
     local &&
     isValidContentRevision(local.contentRevision) &&
@@ -96,9 +116,14 @@ export function buildUpdateSubmissionRequest(
 
 export function captureSubmissionEditBaseline(
   detail: SubmissionDetailResponse,
+  requiresConfirmation = false,
 ): UpdateSubmissionRequest | null {
   const revision = detail.contentRevision;
-  if (!isValidContentRevision(revision) || !canEditSubmission(detail))
+  if (
+    requiresConfirmation ||
+    !isValidContentRevision(revision) ||
+    !canEditSubmission(detail)
+  )
     return null;
 
   return buildUpdateSubmissionRequest(

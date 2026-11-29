@@ -9,9 +9,16 @@ import {
   extractRawDetail,
 } from "@/lib/api/error-presenter";
 import type { CreateTeacherFeedbackRequest } from "@/lib/api/types-teacher";
-import type { SubmissionDetailResponse } from "@/lib/api/types-student";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
-import { readSubmissionForViewer } from "@/lib/learning-tasks/read-submission-with-feedback";
+import {
+  readSubmissionForViewer,
+  type SubmissionWithFeedback,
+} from "@/lib/learning-tasks/read-submission-with-feedback";
+import {
+  applyTeacherFeedbackDraftPage,
+  getCheckedFeedbackRevision,
+  type TeacherFeedbackDraftCheck,
+} from "@/lib/learning-tasks/teacher-feedback-edit";
 import {
   getSubmissionRevisionError,
   isDraftRevisionCurrent,
@@ -34,8 +41,9 @@ import {
 
 type TeacherFeedbackFormProps = {
   submissionId: string;
-  contentRevision?: number | null;
+  current: SubmissionWithFeedback | null;
   suspended: boolean;
+  refreshing: boolean;
   viewerId: string;
   captureRead: () => () => boolean;
   onRefresh: () => void;
@@ -53,21 +61,23 @@ const INVALID_TAGS_MESSAGE =
 
 export function TeacherFeedbackForm({
   submissionId,
-  contentRevision,
+  current,
   suspended,
+  refreshing,
   viewerId,
   captureRead,
   onRefresh,
   onAccessDenied,
 }: TeacherFeedbackFormProps) {
   const fetchJson = usePageFetch();
+  const contentRevision = current?.detail.contentRevision;
   // New props never rebind an existing feedback draft to unseen work.
   const [baseRevision, setBaseRevision] = useState(contentRevision);
   const [needsReview, setNeedsReview] = useState(false);
-  const [checked, setChecked] = useState<SubmissionDetailResponse | null>(null);
+  const [checked, setChecked] = useState<TeacherFeedbackDraftCheck | null>(null);
+  const [checkOutdated, setCheckOutdated] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [feedbackCheck, setFeedbackCheck] = useState<string | null>(null);
-  const [isRefreshing, startTransition] = useTransition();
+  const [refreshingAfterCheck, startTransition] = useTransition();
   const inFlight = useRef(false);
   const [type, setType] = useState<FeedbackTypeValue>("OTHER");
   const [message, setMessage] = useState("");
@@ -78,6 +88,14 @@ export function TeacherFeedbackForm({
   const [successText, setSuccessText] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<FeedbackErrorState | null>(null);
+
+  const currentCheck = applyTeacherFeedbackDraftPage(checked, current);
+  if (currentCheck !== checked) {
+    setChecked(currentCheck);
+    if (!currentCheck) setCheckOutdated(true);
+  }
+  const checkedRevision = getCheckedFeedbackRevision(currentCheck, current);
+  const isRefreshing = refreshing || refreshingAfterCheck;
 
   const toggleTag = (tagValue: FeedbackTagValue) => {
     setSelectedTags((prev) =>
@@ -91,6 +109,7 @@ export function TeacherFeedbackForm({
     event.preventDefault();
     if (
       suspended ||
+      isRefreshing ||
       inFlight.current ||
       needsReview ||
       !isDraftRevisionCurrent(baseRevision, contentRevision) ||
@@ -185,41 +204,30 @@ export function TeacherFeedbackForm({
   };
 
   const checkCurrent = async () => {
-    if (suspended || inFlight.current) return;
+    if (suspended || isRefreshing || inFlight.current) return;
     const isCurrent = captureRead();
     inFlight.current = true;
     setChecking(true);
     setNeedsReview(true);
     setChecked(null);
-    setFeedbackCheck(null);
+    setCheckOutdated(false);
     try {
-      const { detail: latest, feedback: history } =
-        await readSubmissionForViewer(
-          submissionId,
-          { id: viewerId, role: "TEACHER" },
-          fetchJson,
-        );
+      const result = await readSubmissionForViewer(
+        submissionId,
+        { id: viewerId, role: "TEACHER" },
+        fetchJson,
+      );
       if (!isCurrent()) {
         setErrorState({
           summary: "作品或反馈已刷新。评语草稿已保留，请重新核对当前结果。",
         });
         return;
       }
-      if (!isValidContentRevision(latest.contentRevision)) {
+      if (!isValidContentRevision(result.detail.contentRevision)) {
         throw new Error("Incomplete detail");
       }
-      setChecked(latest);
-      setFeedbackCheck(
-        history.items.length === 0
-          ? "当前尚无反馈。"
-          : "当前反馈：\n" +
-              history.items
-                .map(
-                  (item) =>
-                    `${getFeedbackSourceLabel(item.source)}：${item.message ?? "（无内容）"}`,
-                )
-                .join("\n"),
-      );
+      setChecked({ result, page: current });
+      setErrorState(null);
       startTransition(onRefresh);
     } catch (error) {
       if (
@@ -238,6 +246,16 @@ export function TeacherFeedbackForm({
       inFlight.current = false;
       setChecking(false);
     }
+  };
+
+  const confirmCheck = () => {
+    if (suspended || isRefreshing || inFlight.current) return;
+    const revision = getCheckedFeedbackRevision(currentCheck, current);
+    if (revision === null) return;
+    setBaseRevision(revision);
+    setNeedsReview(false);
+    setChecked(null);
+    setErrorState(null);
   };
 
   if (suspended) return null;
@@ -261,24 +279,21 @@ export function TeacherFeedbackForm({
           >
             {checking ? "核对中…" : "刷新查看当前作品与反馈"}
           </button>
-          {checked ? (
+          {checkOutdated ? <p>当前作品或反馈已变化，请重新核对。</p> : null}
+          {currentCheck ? (
             <>
-              <SubmissionContent detail={checked} />
-              <p className="whitespace-pre-wrap break-words">{feedbackCheck}</p>
+              <SubmissionContent detail={currentCheck.result.detail} />
+              <p className="whitespace-pre-wrap break-words">
+                {currentCheck.result.feedback.items.length === 0
+                  ? "当前尚无反馈。"
+                  : "当前反馈：\n" + currentCheck.result.feedback.items
+                    .map((item) => `${getFeedbackSourceLabel(item.source)}：${item.message ?? "（无内容）"}`)
+                    .join("\n")}
+              </p>
               <button
                 type="button"
-                disabled={checking || isRefreshing}
-                onClick={() => {
-                  if (
-                    !isValidContentRevision(checked.contentRevision) ||
-                    checked.contentRevision !== contentRevision
-                  )
-                    return;
-                  setBaseRevision(checked.contentRevision);
-                  setNeedsReview(false);
-                  setChecked(null);
-                  setErrorState(null);
-                }}
+                disabled={checking || isRefreshing || checkedRevision === null}
+                onClick={confirmCheck}
                 className="text-blue-700 underline"
               >
                 已查看当前作品并核对反馈，保留评语继续

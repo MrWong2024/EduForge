@@ -4,14 +4,18 @@ import {
   toTeacherFeedbackListResponse,
   toUpdateTeacherFeedbackResponse,
 } from "../../lib/api/types-teacher";
+import { toSubmissionDetailResponse } from "../../lib/api/types-student";
 import {
+  applyTeacherFeedbackDraftPage,
   applyTeacherFeedbackConflictRead,
   buildTeacherFeedbackEditPatch,
   findTeacherFeedbackForReview,
+  getCheckedFeedbackRevision,
   rebaseTeacherFeedbackDraft,
   resolveTeacherFeedbackHistoryItem,
   toTeacherFeedbackEditValues,
   type TeacherFeedbackHistoryState,
+  type TeacherFeedbackDraftCheck,
 } from "../../lib/learning-tasks/teacher-feedback-edit";
 
 const feedbackId = "teacher-feedback-contract";
@@ -31,6 +35,55 @@ const feedback = {
 
 const [openingItem] = toTeacherFeedbackListResponse([feedback]).items;
 const openingValues = toTeacherFeedbackEditValues(openingItem);
+
+const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) => ({
+  detail: toSubmissionDetailResponse({
+    id: submissionId,
+    contentRevision,
+    content: { language: "javascript", codeText: "const answer = 1;", submissionNote: "原文" },
+  }),
+  feedback: toTeacherFeedbackListResponse(feedbackRows),
+});
+
+test("a draft's same-version review is invalidated when the accepted page adds or removes feedback", () => {
+  const initial = reviewedPage([feedback]);
+  const additional = { ...feedback, id: "new-feedback", message: "同版本新增反馈" };
+  const newer = reviewedPage([feedback, additional]);
+  const checked: TeacherFeedbackDraftCheck = { result: initial, page: initial };
+  expect(getCheckedFeedbackRevision(checked, initial)).toBe(4);
+
+  expect(applyTeacherFeedbackDraftPage(checked, newer)).toBeNull();
+  expect(getCheckedFeedbackRevision(checked, newer)).toBeNull();
+  const rechecked: TeacherFeedbackDraftCheck = { result: newer, page: newer };
+  const equalRefresh = reviewedPage([{ ...feedback }, { ...additional }]);
+  const current = applyTeacherFeedbackDraftPage(rechecked, equalRefresh);
+  expect(getCheckedFeedbackRevision(current, equalRefresh)).toBe(4);
+
+  const removed = reviewedPage([additional]);
+  expect(applyTeacherFeedbackDraftPage(current, removed)).toBeNull();
+  expect(getCheckedFeedbackRevision(current, removed)).toBeNull();
+  expect(applyTeacherFeedbackDraftPage(null, equalRefresh)).toBeNull();
+});
+
+test("a same-count body edit invalidates confirmation even when feedback time and work revision match", () => {
+  const initial = reviewedPage([feedback]);
+  const direct = reviewedPage([feedback], 5);
+  const waitingForRefresh: TeacherFeedbackDraftCheck = { result: direct, page: initial };
+  expect(applyTeacherFeedbackDraftPage(waitingForRefresh, initial)).toBe(waitingForRefresh);
+  expect(getCheckedFeedbackRevision(waitingForRefresh, initial)).toBeNull();
+
+  const equalPage = reviewedPage([{ ...feedback, updatedAt: "2026-11-25T08:02:00.000Z" }], 5);
+  const checked = applyTeacherFeedbackDraftPage(waitingForRefresh, equalPage);
+  expect(getCheckedFeedbackRevision(checked, equalPage)).toBe(5);
+
+  const changedPage = reviewedPage([{
+    ...feedback,
+    updatedAt: "2026-11-25T08:02:00.000Z",
+    message: "\r\n  正文 B\r\n\t检查变量名\r末行  \r\n",
+  }], 5);
+  expect(applyTeacherFeedbackDraftPage(checked, changedPage)).toBeNull();
+  expect(getCheckedFeedbackRevision(checked, changedPage)).toBeNull();
+});
 
 test("the teacher feedback list preserves raw multiline text and keeps normalized metadata", () => {
   const [item, empty, missing] = toTeacherFeedbackListResponse({
