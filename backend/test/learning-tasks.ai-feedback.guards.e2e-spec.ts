@@ -4,6 +4,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
+import { isFixtureDeleteUnconfirmed } from './helpers/is-fixture-delete-unconfirmed';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -384,121 +385,153 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   });
 
   afterAll(async () => {
+    const confirmedDeletes = new Set<string>();
+    let deletionUnconfirmed = false;
     await runFixtureSteps(
       {
         fixtures: async () => {
-          if (fixtureWritesAllowed) {
-            const submissionObjectIds = submissionIds.map(
-              (id) => new Types.ObjectId(id),
-            );
-            if (submissionObjectIds.length > 0) {
-              await feedbackModel.deleteMany({
-                submissionId: { $in: submissionObjectIds },
-              });
-              await aiFeedbackJobModel.deleteMany({
-                submissionId: { $in: submissionObjectIds },
-              });
-              await submissionModel.deleteMany({
-                _id: { $in: submissionObjectIds },
-              });
-            }
-            if (classroomTaskId) {
-              await classroomTaskModel.deleteOne({
-                _id: new Types.ObjectId(classroomTaskId),
-              });
-            }
-            if (taskId) {
-              await taskModel.deleteOne({ _id: taskId });
-            }
-            if (classroomId) {
-              await classroomModel.deleteOne({
-                _id: new Types.ObjectId(classroomId),
-              });
-            }
-            if (courseId) {
-              await courseModel.deleteOne({
-                _id: new Types.ObjectId(courseId),
-              });
-            }
-            if (classroomId)
-              await app
-                .get<Model<Enrollment>>(getModelToken(Enrollment.name))
-                .deleteMany({ classroomId: new Types.ObjectId(classroomId) });
-
-            if (userIds.length > 0) {
-              await sessionModel.deleteMany({ userId: { $in: userIds } });
+          if (!fixtureWritesAllowed) return;
+          const submissionObjectIds = submissionIds.map(
+            (id) => new Types.ObjectId(id),
+          );
+          const relatedSubmissions = {
+            submissionId: { $in: submissionObjectIds },
+          };
+          const submissions = { _id: { $in: submissionObjectIds } };
+          const users = { _id: { $in: userIds } };
+          const userScope = { userId: { $in: userIds } };
+          const deletes = {
+            feedbacks: () => {
+              if (submissionObjectIds.length > 0)
+                return feedbackModel.deleteMany(relatedSubmissions);
+            },
+            aifeedbackjobs: () => {
+              if (submissionObjectIds.length > 0)
+                return aiFeedbackJobModel.deleteMany(relatedSubmissions);
+            },
+            submissions: () => {
+              if (submissionObjectIds.length > 0)
+                return submissionModel.deleteMany(submissions);
+            },
+            classroomtasks: () => {
+              if (classroomTaskId)
+                return classroomTaskModel.deleteOne({
+                  _id: new Types.ObjectId(classroomTaskId),
+                });
+            },
+            tasks: () => {
+              if (taskId) return taskModel.deleteOne({ _id: taskId });
+            },
+            classrooms: () => {
+              if (classroomId)
+                return classroomModel.deleteOne({
+                  _id: new Types.ObjectId(classroomId),
+                });
+            },
+            courses: () => {
+              if (courseId)
+                return courseModel.deleteOne({
+                  _id: new Types.ObjectId(courseId),
+                });
+            },
+            enrollments: () => {
+              if (classroomId)
+                return app
+                  .get<Model<Enrollment>>(getModelToken(Enrollment.name))
+                  .deleteMany({ classroomId: new Types.ObjectId(classroomId) });
+            },
+            sessions: () => sessionModel.deleteMany(userScope),
+            passwordresettokens: () => {
               if (!independentConnection?.db)
                 throw new Error('Guards independent connection required');
-              await independentConnection.db
+              return independentConnection.db
                 .collection('passwordresettokens')
-                .deleteMany({ userId: { $in: userIds } }, { timeoutMS: 5000 });
-              await userModel.deleteMany({ _id: { $in: userIds } });
-            }
-            expect(
-              await feedbackModel.countDocuments({
-                submissionId: { $in: submissionObjectIds },
-              }),
-            ).toBe(0);
-            expect(
-              await aiFeedbackJobModel.countDocuments({
-                submissionId: { $in: submissionObjectIds },
-              }),
-            ).toBe(0);
-            expect(
-              await submissionModel.countDocuments({
-                _id: { $in: submissionObjectIds },
-              }),
-            ).toBe(0);
-            expect(
-              await userModel.countDocuments({
-                email: { $in: [teacherEmail, studentEmail] },
-              }),
-            ).toBe(0);
-            expect(
-              await sessionModel.countDocuments({ userId: { $in: userIds } }),
-            ).toBe(0);
-            if (taskId)
-              expect(await taskModel.countDocuments({ _id: taskId })).toBe(0);
-            if (courseId)
-              expect(await courseModel.countDocuments({ _id: courseId })).toBe(
-                0,
-              );
-            if (classroomId)
-              expect(
-                await classroomModel.countDocuments({ _id: classroomId }),
-              ).toBe(0);
-            if (classroomTaskId)
-              expect(
-                await classroomTaskModel.countDocuments({
-                  _id: classroomTaskId,
-                }),
-              ).toBe(0);
-            console.info('Fixture cleanup verified: ' + fixtureNamespace);
-          }
+                .deleteMany(userScope, { timeoutMS: 5000 });
+            },
+            users: () => userModel.deleteMany(users),
+          };
+          await runFixtureSteps(
+            Object.fromEntries(
+              Object.entries(deletes).map(([collection, remove]) => [
+                `delete ${collection}`,
+                async () => {
+                  if (deletionUnconfirmed) return;
+                  try {
+                    const result = await remove();
+                    if (result?.acknowledged === false) {
+                      deletionUnconfirmed = true;
+                      throw new Error(
+                        `Fixture delete was not acknowledged for ${collection}`,
+                      );
+                    }
+                    confirmedDeletes.add(collection);
+                  } catch (error: unknown) {
+                    deletionUnconfirmed ||= isFixtureDeleteUnconfirmed(error);
+                    throw error;
+                  }
+                },
+              ]),
+            ),
+            'serial',
+          );
         },
         verifyFixtures: async () => {
+          if (!fixtureWritesAllowed) return;
           const db = independentConnection?.db;
-          if (!fixtureWritesAllowed || !db) return;
+          if (!db) throw new Error('Guards independent connection required');
           const classroomTaskScope = classroomTaskId
             ? { classroomTaskId: new Types.ObjectId(classroomTaskId) }
             : { studentId: { $in: userIds } };
+          const submissionObjectIds = submissionIds.map(
+            (id) => new Types.ObjectId(id),
+          );
+          const relatedSubmissions = {
+            submissionId: { $in: submissionObjectIds },
+          };
           const userScope = { userId: { $in: userIds } };
+          const byId = (id: string) => ({
+            _id: { $in: id ? [new Types.ObjectId(id)] : [] },
+          });
           const filters = {
-            submissions: classroomTaskScope,
-            aifeedbackjobs: classroomTaskScope,
+            feedbacks: relatedSubmissions,
+            submissions: {
+              $or: [{ _id: { $in: submissionObjectIds } }, classroomTaskScope],
+            },
+            aifeedbackjobs: { $or: [relatedSubmissions, classroomTaskScope] },
             enrollments: userScope,
             sessions: userScope,
             passwordresettokens: userScope,
-            users: { _id: { $in: userIds } },
+            users: {
+              $or: [
+                { _id: { $in: userIds } },
+                { email: { $in: [teacherEmail, studentEmail] } },
+              ],
+            },
+            tasks: byId(taskId),
+            courses: byId(courseId),
+            classrooms: byId(classroomId),
+            classroomtasks: byId(classroomTaskId),
           };
-          for (const [collection, filter] of Object.entries(filters)) {
-            expect(
-              await db.collection(collection).countDocuments(filter, {
-                readPreference: 'primary',
-                timeoutMS: 5000,
-              }),
-            ).toBe(0);
-          }
+          await runFixtureSteps(
+            Object.fromEntries(
+              Object.entries(filters).map(([collection, filter]) => [
+                `read ${collection} residual independently`,
+                async () => {
+                  const remaining = await db
+                    .collection(collection)
+                    .countDocuments(filter, {
+                      readPreference: 'primary',
+                      timeoutMS: 5000,
+                    });
+                  if (confirmedDeletes.has(collection))
+                    expect(remaining).toBe(0);
+                },
+              ]),
+            ),
+            'serial',
+          );
+          if (confirmedDeletes.size === Object.keys(filters).length)
+            console.info('Fixture cleanup verified: ' + fixtureNamespace);
         },
         app: async () => {
           if (app) await app.close();

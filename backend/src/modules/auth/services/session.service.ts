@@ -1,9 +1,14 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { Model, type mongo, Types } from 'mongoose';
 import { createHash, randomBytes } from 'crypto';
 import { Session } from '../schemas/session.schema';
 import { SESSION_TTL_MS } from '../auth.constants';
+import { User, UserStatus } from '../../users/schemas/user.schema';
+import {
+  runMongoTransaction,
+  type MongoTransaction,
+} from '../../../lib/mongo-transaction';
 
 type SessionId = { _id: Types.ObjectId };
 
@@ -21,37 +26,80 @@ export class SessionService {
 
   constructor(
     @InjectModel(Session.name) private readonly sessionModel: Model<Session>,
+    @InjectModel(User.name) private readonly userModel: Model<User>,
   ) {}
 
   async createUserSession(
     userId: Types.ObjectId,
     credentialVersion: number,
-  ): Promise<string> {
+  ): Promise<string | null> {
     const sessionToken = randomBytes(32).toString('hex');
-    const expiresAt = new Date(Date.now() + SESSION_TTL_MS);
-    await this.sessionModel.create({
-      userId,
-      tokenHash: hashSessionToken(sessionToken),
-      credentialVersion,
-      expiresAt,
-    });
+    const sessionId = new Types.ObjectId();
+    const tokenHash = hashSessionToken(sessionToken);
+    return runMongoTransaction(
+      this.sessionModel.db,
+      async (transaction) => {
+        if (
+          !(await this.coordinateQuota(userId, credentialVersion, transaction))
+        ) {
+          return null;
+        }
+        const insertOptions = {
+          session: transaction.session,
+          timeoutMS: transaction.remainingMs(),
+        } satisfies mongo.BulkWriteOptions;
+        await this.sessionModel.insertMany(
+          [
+            {
+              _id: sessionId,
+              userId,
+              tokenHash,
+              credentialVersion,
+              expiresAt: new Date(Date.now() + SESSION_TTL_MS),
+            },
+          ],
+          insertOptions,
+        );
+        await this.pruneUserSessions(userId, credentialVersion, transaction);
+        return sessionToken;
+      },
+      { snapshot: true },
+    );
+  }
 
-    await this.pruneUserSessions(userId, credentialVersion);
-    return sessionToken;
+  private async coordinateQuota(
+    userId: Types.ObjectId,
+    credentialVersion: number,
+    transaction: MongoTransaction,
+  ): Promise<boolean> {
+    // A real write to the User serializes quota changes and conflicts with
+    // credential changes, without changing the account's business timestamp.
+    const result = await this.userModel
+      .updateOne(
+        { _id: userId, status: UserStatus.Active, credentialVersion },
+        { $inc: { __v: 1 } },
+        {
+          session: transaction.session,
+          timeoutMS: transaction.remainingMs(),
+          timestamps: false,
+        },
+      )
+      .exec();
+    return result.matchedCount === 1;
   }
 
   private async pruneUserSessions(
     userId: Types.ObjectId,
     credentialVersion: number,
+    transaction: MongoTransaction,
   ): Promise<void> {
     const scope = {
       userId,
       credentialVersion,
       expiresAt: { $gt: new Date(Date.now()) },
     };
-    // These timestamps stay fixed within a credential version, so overlapping
-    // trims agree. A promotion wins ties with new sessions created in the same
-    // millisecond even if its original ObjectId is older.
+    // A promotion wins ties with new sessions created in the same millisecond
+    // even if its original ObjectId is older.
     const staleSessions = await this.sessionModel
       .aggregate<SessionId>([
         { $match: scope },
@@ -71,13 +119,21 @@ export class SessionService {
         { $project: { _id: 1 } },
       ])
       .read('primary')
+      .session(transaction.session)
+      .option(transaction.readOptions())
       .exec();
     if (staleSessions.length > 0) {
       await this.sessionModel
-        .deleteMany({
-          ...scope,
-          _id: { $in: staleSessions.map((session) => session._id) },
-        })
+        .deleteMany(
+          {
+            ...scope,
+            _id: { $in: staleSessions.map((session) => session._id) },
+          },
+          {
+            session: transaction.session,
+            timeoutMS: transaction.remainingMs(),
+          },
+        )
         .exec();
     }
   }
@@ -113,22 +169,39 @@ export class SessionService {
   ): Promise<boolean> {
     const normalizedUserId =
       typeof userId === 'string' ? new Types.ObjectId(userId) : userId;
-    const result = await this.sessionModel
-      .updateOne(
-        {
-          _id: sessionId,
-          userId: normalizedUserId,
-          credentialVersion: oldVersion,
-          expiresAt: { $gt: new Date() },
-        },
-        { $set: { credentialVersion: newVersion } },
-        { upsert: false },
-      )
-      .exec();
-    if (result.matchedCount !== 1) {
-      return false;
-    }
-    await this.pruneUserSessions(normalizedUserId, newVersion);
-    return true;
+    return runMongoTransaction(
+      this.sessionModel.db,
+      async (transaction) => {
+        if (
+          !(await this.coordinateQuota(
+            normalizedUserId,
+            newVersion,
+            transaction,
+          ))
+        ) {
+          return false;
+        }
+        const result = await this.sessionModel
+          .updateOne(
+            {
+              _id: sessionId,
+              userId: normalizedUserId,
+              credentialVersion: oldVersion,
+              expiresAt: { $gt: new Date() },
+            },
+            { $set: { credentialVersion: newVersion } },
+            {
+              session: transaction.session,
+              timeoutMS: transaction.remainingMs(),
+              upsert: false,
+            },
+          )
+          .exec();
+        if (result.matchedCount !== 1) return false;
+        await this.pruneUserSessions(normalizedUserId, newVersion, transaction);
+        return true;
+      },
+      { snapshot: true },
+    );
   }
 }

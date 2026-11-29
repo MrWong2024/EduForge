@@ -548,6 +548,30 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   it('rejects a delayed login that verified the previous password', async () => {
     const user = await makeUser();
     const cookie = cookieFrom(await login(user).expect(201));
+    const readback = importConnection?.db;
+    if (!readback) throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');
+    const readSessionVersions = async () =>
+      (
+        await readback
+          .collection<Pick<Session, 'userId' | 'credentialVersion'>>(
+            sessions.collection.name,
+          )
+          .find(
+            { userId: user.id },
+            {
+              projection: { _id: 1, credentialVersion: 1 },
+              signal: AbortSignal.timeout(5000),
+            },
+          )
+          .toArray()
+      ).map(({ _id, credentialVersion }) => ({
+        id: _id.toHexString(),
+        credentialVersion,
+      }));
+    const originalVersions = await readSessionVersions();
+    expect(originalVersions).toHaveLength(1);
+    expect(originalVersions[0].credentialVersion).toBe(0);
+    const migrated = [{ id: originalVersions[0].id, credentialVersion: 1 }];
     const gate = barrier();
     const original = sessionService.createUserSession.bind(
       sessionService,
@@ -563,10 +587,13 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     try {
       await gate.wait();
       await change(cookie).expect(200);
+      expect(await readSessionVersions()).toEqual(migrated);
     } finally {
       gate.release();
+      await Promise.allSettled([pending]);
     }
     expect((await pending).status).toBe(401);
+    expect(await readSessionVersions()).toEqual(migrated);
     await probe(cookie).expect(200);
   });
 

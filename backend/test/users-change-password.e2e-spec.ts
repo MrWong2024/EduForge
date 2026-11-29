@@ -129,18 +129,37 @@ describe('Users change password (e2e)', () => {
       .toArray();
   }
 
+  async function readCredentialVersion(account: FixtureAccount) {
+    const row = await readback()
+      .collection<Pick<User, 'credentialVersion'>>(userModel.collection.name)
+      .findOne(
+        { _id: account.id },
+        {
+          projection: { _id: 0, credentialVersion: 1 },
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+    return row?.credentialVersion;
+  }
+
+  async function readEffectiveSessions(
+    account: FixtureAccount,
+    credentialVersion: number,
+  ) {
+    const now = Date.now();
+    return (await readSessions(account)).filter(
+      (row) =>
+        row.credentialVersion === credentialVersion &&
+        row.expiresAt.getTime() > now,
+    );
+  }
+
   async function effectiveLabels(
     account: FixtureAccount,
     credentialVersion: number,
     labels: Map<string, string>,
   ) {
-    const now = Date.now();
-    return (await readSessions(account))
-      .filter(
-        (row) =>
-          row.credentialVersion === credentialVersion &&
-          row.expiresAt.getTime() > now,
-      )
+    return (await readEffectiveSessions(account, credentialVersion))
       .map((row) => labels.get(row.tokenHash) ?? 'unregistered')
       .sort();
   }
@@ -284,14 +303,19 @@ describe('Users change password (e2e)', () => {
   });
 
   it('changes password, keeps current session, and invalidates other sessions', async () => {
-    const primaryAgent = request.agent(app.getHttpServer());
-    const secondaryAgent = request.agent(app.getHttpServer());
-    await loginExpectSuccess(primaryAgent, currentPassword);
-    await loginExpectSuccess(secondaryAgent, currentPassword);
+    const account = { id: new Types.ObjectId(createdUserId), email: userEmail };
+    const current = await issue(account, currentPassword);
+    const other = await issue(account, currentPassword);
+    const original = (await readSessions(account)).find(
+      (row) => row.tokenHash === current.tokenHash,
+    );
+    expect(original?.credentialVersion).toBe(0);
+    expect(await readCredentialVersion(account)).toBe(0);
 
     const nextPassword = 'TeacherPass456!';
-    await primaryAgent
+    await request(app.getHttpServer())
       .post('/api/users/me/change-password')
+      .set('Cookie', current.cookie)
       .send({
         currentPassword,
         newPassword: nextPassword,
@@ -301,7 +325,10 @@ describe('Users change password (e2e)', () => {
         expect(body).toEqual({ ok: true });
       });
 
-    const profile = await primaryAgent.get('/api/users/me').expect(200);
+    const profile = await request(app.getHttpServer())
+      .get('/api/users/me')
+      .set('Cookie', current.cookie)
+      .expect(200);
     const profileBody = profile.body as Record<string, unknown>;
     for (const field of [
       'passwordHash',
@@ -312,12 +339,27 @@ describe('Users change password (e2e)', () => {
     ]) {
       expect(Object.hasOwn(profileBody, field)).toBe(false);
     }
-    await secondaryAgent.get('/api/users/me').expect(401);
+    await request(app.getHttpServer())
+      .get('/api/users/me')
+      .set('Cookie', other.cookie)
+      .expect(401);
 
-    const sessionCount = await sessionModel
-      .countDocuments({ userId: new Types.ObjectId(createdUserId) })
-      .exec();
-    expect(sessionCount).toBe(1);
+    expect(await readCredentialVersion(account)).toBe(1);
+    expect(
+      (await readSessions(account)).map((row) => ({
+        id: row._id,
+        userId: row.userId,
+        sameSessionToken: row.tokenHash === current.tokenHash,
+        credentialVersion: row.credentialVersion,
+      })),
+    ).toEqual([
+      {
+        id: original?._id,
+        userId: account.id,
+        sameSessionToken: true,
+        credentialVersion: 1,
+      },
+    ]);
 
     await request(app.getHttpServer())
       .post('/api/auth/login')
@@ -332,7 +374,7 @@ describe('Users change password (e2e)', () => {
     currentPassword = nextPassword;
   });
 
-  it('converges overlapping login trims to the same five active sessions', async () => {
+  it('counts committed sessions while another login is still in admission', async () => {
     const password = 'SyntheticLimit123!';
     const account = await createFixtureAccount(password);
     const other = await createFixtureAccount(password);
@@ -395,7 +437,11 @@ describe('Users change password (e2e)', () => {
         'undated',
       ]);
 
-      const gate = requestBarrier();
+      const originalIds = (await readEffectiveSessions(account, 0))
+        .map((row) => row._id.toHexString())
+        .sort();
+      const insideAdmission = requestBarrier();
+      const laterAdmission = requestBarrier();
       const remove = sessionModel.deleteMany.bind(
         sessionModel,
       ) as typeof sessionModel.deleteMany;
@@ -405,25 +451,79 @@ describe('Users change password (e2e)', () => {
           const query = remove(...args);
           const execute = query.exec.bind(query) as typeof query.exec;
           jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
-            gate.enter();
-            await gate.released;
+            const admission = query.getOptions().session;
+            if (!admission?.inTransaction()) {
+              throw new Error('SESSION_LIMIT_TRANSACTION_REQUIRED');
+            }
+            const visibleInTransaction = await sessionModel
+              .find({
+                userId: account.id,
+                credentialVersion: 0,
+                expiresAt: { $gt: new Date(Date.now()) },
+              })
+              .select('_id')
+              .session(admission)
+              .read('primary')
+              .setOptions({ signal: AbortSignal.timeout(5000) })
+              .lean<{ _id: Types.ObjectId }[]>()
+              .exec();
+            const ids = visibleInTransaction
+              .map((row) => row._id.toHexString())
+              .sort();
+            expect(ids).toHaveLength(6);
+            expect(ids).toEqual(expect.arrayContaining(originalIds));
+            insideAdmission.enter();
+            await insideAdmission.released;
             return execute();
           });
           return query;
         });
+      const admit = sessionService.createUserSession.bind(
+        sessionService,
+      ) as SessionService['createUserSession'];
       const pending = issue(account, password);
       void pending.catch(() => undefined);
+      let heldAdmission: jest.SpyInstance | undefined;
+      let later: ReturnType<typeof issue> | undefined;
       let second: Awaited<typeof pending>;
       try {
-        await gate.wait();
-        second = await issue(account, password);
+        await insideAdmission.wait();
+        heldAdmission = jest
+          .spyOn(sessionService, 'createUserSession')
+          .mockImplementationOnce(async (...args) => {
+            laterAdmission.enter();
+            await laterAdmission.released;
+            return admit(...args);
+          });
+        later = issue(account, password);
+        void later.catch(() => undefined);
+        await laterAdmission.wait();
+        expect(
+          (await readEffectiveSessions(account, 0))
+            .map((row) => row._id.toHexString())
+            .sort(),
+        ).toEqual(originalIds);
+
+        insideAdmission.release();
+        labels.set((await pending).tokenHash, 'login-held');
+        expect(await effectiveLabels(account, 0, labels)).toEqual([
+          'login-first',
+          'login-held',
+          'tie-high',
+          'tie-low',
+          'tie-mid',
+        ]);
+
+        laterAdmission.release();
+        second = await later;
         labels.set(second.tokenHash, 'login-later');
       } finally {
-        gate.release();
-        await Promise.allSettled([pending]);
+        insideAdmission.release();
+        laterAdmission.release();
+        await Promise.allSettled(later ? [pending, later] : [pending]);
+        heldAdmission?.mockRestore();
         heldDelete.mockRestore();
       }
-      labels.set((await pending).tokenHash, 'login-held');
       const retained = [
         'login-first',
         'login-held',
@@ -463,7 +563,7 @@ describe('Users change password (e2e)', () => {
         .set('Cookie', second.cookie)
         .expect(401);
       console.info(
-        'Session limit login: active 4→5→5→4→5; overlapping trims kept the three logins and the two higher-ranked tied rows; expired and both isolation controls stayed outside the trim.',
+        'Session limit login: active 4→5, then the sixth admission evicted the undated row while the other request waited. The final five kept the three logins and two higher-ranked tied rows; expired and both isolation controls remained outside the trim.',
       );
     } finally {
       clock.mockRestore();
@@ -509,6 +609,7 @@ describe('Users change password (e2e)', () => {
       .then((response) => response);
     try {
       await gate.wait();
+      expect(await readCredentialVersion(account)).toBe(1);
       await request(app.getHttpServer())
         .get('/api/users/me')
         .set('Cookie', current.cookie)
@@ -563,11 +664,21 @@ describe('Users change password (e2e)', () => {
       'before-5',
       'promoted',
     ]);
-    expect(
-      (await readSessions(account)).find(
-        (row) => row.tokenHash === current.tokenHash,
-      )?.updatedAt,
-    ).toEqual(admissionTime);
+    expect(await readCredentialVersion(account)).toBe(1);
+    const promoted = (await readSessions(account)).find(
+      (row) => row.tokenHash === current.tokenHash,
+    );
+    expect({
+      id: promoted?._id,
+      userId: promoted?.userId,
+      credentialVersion: promoted?.credentialVersion,
+      updatedAt: promoted?.updatedAt,
+    }).toEqual({
+      id: currentRow._id,
+      userId: account.id,
+      credentialVersion: 1,
+      updatedAt: admissionTime,
+    });
 
     for (let index = 1; index <= 5; index += 1) {
       const fresh = await issue(account, next);

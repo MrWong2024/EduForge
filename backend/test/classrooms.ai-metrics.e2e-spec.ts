@@ -4,6 +4,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
+import { isFixtureDeleteUnconfirmed } from './helpers/is-fixture-delete-unconfirmed';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -394,15 +395,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const submissionObjectIds = submissionIds.map(
       (id) => new Types.ObjectId(id),
     );
-    if (submissionObjectIds.length > 0) {
-      await feedbackModel.deleteMany({
-        submissionId: { $in: submissionObjectIds },
-      });
-      await aiFeedbackJobModel.deleteMany({
-        submissionId: { $in: submissionObjectIds },
-      });
-      await submissionModel.deleteMany({ _id: { $in: submissionObjectIds } });
-    }
     const classroomTaskIds = [
       classroomTaskAId,
       classroomTaskBId,
@@ -411,12 +403,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
     ]
       .filter(Boolean)
       .map((id) => new Types.ObjectId(id));
-    if (classroomTaskIds.length > 0) {
-      await classroomTaskModel.deleteMany({ _id: { $in: classroomTaskIds } });
-    }
-    if (taskId) {
-      await taskModel.deleteOne({ _id: new Types.ObjectId(taskId) });
-    }
     const classroomIds = [
       classroomAId,
       classroomBId,
@@ -428,19 +414,56 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const enrollmentModel = app.get<Model<Enrollment>>(
       getModelToken(Enrollment.name),
     );
-    if (classroomIds.length > 0) {
-      await enrollmentModel.deleteMany({ classroomId: { $in: classroomIds } });
-      await classroomModel.deleteMany({ _id: { $in: classroomIds } });
-    }
-    if (courseId) {
-      await courseModel.deleteOne({ _id: new Types.ObjectId(courseId) });
-    }
     const userIds = [teacherId, studentId];
-    await sessionModel.deleteMany({ userId: { $in: userIds } });
-    await userModel.deleteMany({ _id: { $in: userIds } });
+    const deletes = {
+      [feedbackModel.collection.name]: () => {
+        if (submissionObjectIds.length > 0)
+          return feedbackModel.deleteMany({
+            submissionId: { $in: submissionObjectIds },
+          });
+      },
+      [aiFeedbackJobModel.collection.name]: () => {
+        if (submissionObjectIds.length > 0)
+          return aiFeedbackJobModel.deleteMany({
+            submissionId: { $in: submissionObjectIds },
+          });
+      },
+      [submissionModel.collection.name]: () => {
+        if (submissionObjectIds.length > 0)
+          return submissionModel.deleteMany({
+            _id: { $in: submissionObjectIds },
+          });
+      },
+      [classroomTaskModel.collection.name]: () => {
+        if (classroomTaskIds.length > 0)
+          return classroomTaskModel.deleteMany({
+            _id: { $in: classroomTaskIds },
+          });
+      },
+      [taskModel.collection.name]: () => {
+        if (taskId)
+          return taskModel.deleteOne({ _id: new Types.ObjectId(taskId) });
+      },
+      [enrollmentModel.collection.name]: () => {
+        if (classroomIds.length > 0)
+          return enrollmentModel.deleteMany({
+            classroomId: { $in: classroomIds },
+          });
+      },
+      [classroomModel.collection.name]: () => {
+        if (classroomIds.length > 0)
+          return classroomModel.deleteMany({ _id: { $in: classroomIds } });
+      },
+      [courseModel.collection.name]: () => {
+        if (courseId)
+          return courseModel.deleteOne({ _id: new Types.ObjectId(courseId) });
+      },
+      [sessionModel.collection.name]: () =>
+        sessionModel.deleteMany({ userId: { $in: userIds } }),
+      [userModel.collection.name]: () =>
+        userModel.deleteMany({ _id: { $in: userIds } }),
+    };
 
-    const db = readbackConnection?.db;
-    if (!db) throw new Error('Independent AI metrics connection unavailable');
     const filters = {
       [feedbackModel.collection.name]: {
         submissionId: { $in: submissionObjectIds },
@@ -474,29 +497,67 @@ describe('Classrooms AI Metrics (e2e)', () => {
       [sessionModel.collection.name]: { userId: { $in: userIds } },
       [userModel.collection.name]: { _id: { $in: userIds } },
     };
-    const residuals = new Map<string, number>();
+    const confirmedDeletes = new Set<string>();
+    let deletionUnconfirmed = false;
     await runFixtureSteps(
-      Object.fromEntries(
-        Object.entries(filters).map(([collection, filter]) => [
-          collection,
-          async () => {
-            const remaining = await db
-              .collection(collection)
-              .countDocuments(filter, {
-                readPreference: 'primary',
-                maxTimeMS: 5000,
-                signal: AbortSignal.timeout(5000),
-              });
-            residuals.set(collection, remaining);
-            expect(remaining).toBe(0);
-          },
-        ]),
-      ),
-      'parallel',
-    );
-    console.info(
-      'AI metrics independent fixture residual',
-      Object.fromEntries(residuals),
+      {
+        deleteFixtures: () =>
+          runFixtureSteps(
+            Object.fromEntries(
+              Object.entries(deletes).map(([collection, remove]) => [
+                `delete ${collection}`,
+                async () => {
+                  try {
+                    if (deletionUnconfirmed) return;
+                    const result = await remove();
+                    if (result?.acknowledged === false) {
+                      deletionUnconfirmed = true;
+                      throw new Error(
+                        `Fixture delete was not acknowledged for ${collection}`,
+                      );
+                    }
+                    confirmedDeletes.add(collection);
+                  } catch (error: unknown) {
+                    deletionUnconfirmed ||= isFixtureDeleteUnconfirmed(error);
+                    throw error;
+                  }
+                },
+              ]),
+            ),
+            'serial',
+          ),
+        verifyFixtures: async () => {
+          const db = readbackConnection?.db;
+          if (!db)
+            throw new Error('Independent AI metrics connection unavailable');
+          const residuals = new Map<string, number>();
+          await runFixtureSteps(
+            Object.fromEntries(
+              Object.entries(filters).map(([collection, filter]) => [
+                `read ${collection} residual`,
+                async () => {
+                  const remaining = await db
+                    .collection(collection)
+                    .countDocuments(filter, {
+                      readPreference: 'primary',
+                      maxTimeMS: 5000,
+                      signal: AbortSignal.timeout(5000),
+                    });
+                  residuals.set(collection, remaining);
+                  if (confirmedDeletes.has(collection))
+                    expect(remaining).toBe(0);
+                },
+              ]),
+            ),
+            'parallel',
+          );
+          console.info(
+            'AI metrics independent fixture residual',
+            Object.fromEntries(residuals),
+          );
+        },
+      },
+      'serial',
     );
   };
 

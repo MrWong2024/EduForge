@@ -47,21 +47,12 @@ export class AuthService {
       throw new UnauthorizedException('Unauthorized');
     }
 
-    const credentialVersion = user.credentialVersion;
     const sessionToken = await this.sessionService.createUserSession(
       user._id,
-      credentialVersion,
+      user.credentialVersion,
     );
-    try {
-      const userStillValid = await this.userModel
-        .exists({ _id: user._id, status: UserStatus.Active, credentialVersion })
-        .exec();
-      if (!userStillValid) {
-        throw new UnauthorizedException('Unauthorized');
-      }
-    } catch (error) {
-      await this.sessionService.deleteSession(sessionToken);
-      throw error;
+    if (!sessionToken) {
+      throw new UnauthorizedException('Unauthorized');
     }
 
     return {

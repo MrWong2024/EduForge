@@ -9,6 +9,7 @@ import {
 } from './helpers/auth-test-writes';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
+import { observeResourceDecisionReads } from './helpers/observe-resource-decision-reads';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
@@ -263,8 +264,13 @@ describe('Classroom Lifecycle (e2e)', () => {
     ) as typeof collection.findOneAndUpdate;
     const beforeWrite = checkpoint();
     const releaseWrite = checkpoint();
+    const decision = observeResourceDecisionReads(
+      classroomModel.collection,
+      classroom._id,
+    );
     const attemptedUpdatedAt: string[] = [];
     let pausedMethod: 'updateOne' | 'findOneAndUpdate' | undefined;
+    let delayedWriteResult: mongo.Document | null | undefined;
 
     async function pauseTargetWrite(
       method: NonNullable<typeof pausedMethod>,
@@ -288,6 +294,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       pausedMethod = method;
       beforeWrite.signal();
       await releaseWrite.reached;
+      return true;
     }
 
     // Hook only the default model's writes. The deletion transaction uses a
@@ -301,8 +308,14 @@ describe('Classroom Lifecycle (e2e)', () => {
     const updateSpy = jest
       .spyOn(collection, 'findOneAndUpdate')
       .mockImplementation(async (filter, update, options) => {
-        await pauseTargetWrite('findOneAndUpdate', filter._id, update);
-        return findOneAndUpdate(filter, update, options);
+        const delayed = await pauseTargetWrite(
+          'findOneAndUpdate',
+          filter._id,
+          update,
+        );
+        const result = await findOneAndUpdate(filter, update, options);
+        if (delayed) delayedWriteResult = result;
+        return result;
       });
     const delayed = (
       delayedBody === 'archive'
@@ -319,12 +332,20 @@ describe('Classroom Lifecycle (e2e)', () => {
       aheadRequest = ahead().then((response) => response);
       const first = await aheadRequest;
       releaseWrite.signal();
-      return { first, second: await delayed, pausedMethod, attemptedUpdatedAt };
+      return {
+        first,
+        second: await delayed,
+        pausedMethod,
+        attemptedUpdatedAt,
+        delayedWriteResult,
+        reads: decision.reads,
+      };
     } finally {
       releaseWrite.signal();
       try {
         await Promise.allSettled([delayed, aheadRequest]);
       } finally {
+        decision.restore();
         legacySpy.mockRestore();
         updateSpy.mockRestore();
       }
@@ -742,6 +763,84 @@ describe('Classroom Lifecycle (e2e)', () => {
     };
   }
 
+  it('writes the explicit original classroom name despite a controlled stale default read', async () => {
+    const classroom = await createClassroom('primary-explicit-name');
+    const stale = await storedClassroom(classroom._id);
+    if (!stale) throw new Error('CLASSROOM_LIFECYCLE_PARENT_MISSING');
+    const changedName = assignEditedName(classroom);
+    await patch(classroom, { name: changedName }).expect(200);
+    expect(await storedClassroom(classroom._id)).toMatchObject({
+      name: changedName,
+    });
+
+    const reads = observeResourceDecisionReads(
+      classroomModel.collection,
+      classroom._id,
+      stale,
+    );
+    const write = jest.spyOn(classroomModel.collection, 'findOneAndUpdate');
+    try {
+      const control = await fetch(classroom).expect(200);
+      expectClassroomReceipt(
+        control,
+        classroom,
+        classroom.name,
+        ClassroomStatus.Active,
+      );
+      expect(write).not.toHaveBeenCalled();
+      const receipt = await patch(classroom, { name: classroom.name }).expect(
+        200,
+      );
+      const final = await storedClassroom(classroom._id);
+      expect(write).toHaveBeenCalledTimes(1);
+      const result = write.mock.results[0];
+      if (result.type !== 'return') {
+        throw new Error('CLASSROOM_WRITE_RECEIPT_MISSING');
+      }
+      expect(await result.value).toMatchObject({
+        name: classroom.name,
+        status: ClassroomStatus.Active,
+      });
+      expectClassroomReceipt(
+        receipt,
+        classroom,
+        classroom.name,
+        ClassroomStatus.Active,
+      );
+      expect(final).toMatchObject({
+        name: classroom.name,
+        status: ClassroomStatus.Active,
+      });
+      expect(receipt.body).toHaveProperty(
+        'updatedAt',
+        final?.updatedAt.toISOString(),
+      );
+      expect(reads.reads).toEqual([
+        {
+          preference: 'default',
+          simulated: true,
+          name: classroom.name,
+          status: ClassroomStatus.Active,
+        },
+        {
+          preference: 'primary',
+          simulated: false,
+          name: changedName,
+          status: ClassroomStatus.Active,
+        },
+      ]);
+      console.info('Classroom #59 controlled default and real primary:', {
+        reads: reads.reads,
+        writes: write.mock.calls.length,
+        patch: receiptState(receipt),
+        mongo: final?.name,
+      });
+    } finally {
+      write.mockRestore();
+      reads.restore();
+    }
+  });
+
   it.each(['archive', 'rename', 'rename-explicit-name', 'delete'] as const)(
     'classroom update race: %s completes first',
     async (firstWriter) => {
@@ -757,15 +856,12 @@ describe('Classroom Lifecycle (e2e)', () => {
           : firstWriter === 'delete'
             ? 'archive'
             : archiveBody;
-      const { first, second, pausedMethod } = await interleaveClassroomUpdate(
-        classroom,
-        delayedBody,
-        () => {
+      const { first, second, pausedMethod, delayedWriteResult, reads } =
+        await interleaveClassroomUpdate(classroom, delayedBody, () => {
           if (firstWriter === 'archive') return archive(classroom);
           if (firstWriter === 'delete') return remove(classroom);
           return patch(classroom, { name });
-        },
-      );
+        });
       const fetched = await fetch(classroom);
       const stored = await storedClassroom(classroom._id);
       console.info(
@@ -773,6 +869,8 @@ describe('Classroom Lifecycle (e2e)', () => {
           stage: 'classroom-lifecycle-update-race',
           firstWriter,
           pausedMethod,
+          conditionalMiss: delayedWriteResult === null,
+          reads,
           originalName: classroom.name,
           editedName: name,
           firstRequest:
@@ -791,6 +889,25 @@ describe('Classroom Lifecycle (e2e)', () => {
           mongo: stored && { name: stored.name, status: stored.status },
         }),
       );
+      expect(pausedMethod).toBe('findOneAndUpdate');
+      expect(reads[0]).toMatchObject({
+        preference: 'primary',
+        name: classroom.name,
+        status: ClassroomStatus.Active,
+      });
+      if (firstWriter === 'archive' || firstWriter === 'delete') {
+        expect(delayedWriteResult).toBeNull();
+        expect(reads.map(({ preference }) => preference)).toEqual(
+          firstWriter === 'archive'
+            ? ['primary', 'primary', 'primary']
+            : ['primary', 'primary'],
+        );
+        expect(reads.at(-1)).toMatchObject(
+          firstWriter === 'archive'
+            ? { name: classroom.name, status: ClassroomStatus.Archived }
+            : { name: null, status: null },
+        );
+      }
       if (firstWriter === 'delete') {
         expect(first.status).toBe(200);
         expect(first.body).toEqual({ ok: true });
@@ -845,11 +962,17 @@ describe('Classroom Lifecycle (e2e)', () => {
     const clock = jest.spyOn(classroomModel.base, 'now');
     clock.mockReturnValue(delayedTime);
     try {
-      const { first, second, pausedMethod, attemptedUpdatedAt } =
-        await interleaveClassroomUpdate(classroom, 'archive', () => {
-          clock.mockReturnValue(winningTime);
-          return archive(classroom);
-        });
+      const {
+        first,
+        second,
+        pausedMethod,
+        attemptedUpdatedAt,
+        delayedWriteResult,
+        reads,
+      } = await interleaveClassroomUpdate(classroom, 'archive', () => {
+        clock.mockReturnValue(winningTime);
+        return archive(classroom);
+      });
       const fetched = await fetch(classroom);
       const stored = await storedClassroom(classroom._id);
       console.info(
@@ -858,6 +981,8 @@ describe('Classroom Lifecycle (e2e)', () => {
           pausedMethod,
           request: { method: 'POST', body: null },
           attemptedUpdatedAt,
+          conditionalMiss: delayedWriteResult === null,
+          reads,
           first: receiptState(first),
           second: receiptState(second),
           get: receiptState(fetched),
@@ -871,6 +996,14 @@ describe('Classroom Lifecycle (e2e)', () => {
       expect(attemptedUpdatedAt).toEqual([
         delayedTime.toISOString(),
         winningTime.toISOString(),
+      ]);
+      expect(delayedWriteResult).toBeNull();
+      expect(
+        reads.map(({ preference, status }) => [preference, status]),
+      ).toEqual([
+        ['primary', ClassroomStatus.Active],
+        ['primary', ClassroomStatus.Active],
+        ['primary', ClassroomStatus.Archived],
       ]);
       for (const response of [first, second, fetched]) {
         expectClassroomReceipt(

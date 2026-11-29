@@ -88,6 +88,8 @@ npm run test:e2e -- --runInBand --runTestsByPath ./test/users-me.e2e-spec.ts
 
 离线 unit 的用途为 `none`：`src/modules/users/password.utils.spec.ts` 负责 Unicode 码点、trim/原文、UTF-8 字节边界及超限输入不进入 bcrypt；`src/common/filters/all-exceptions.filter.spec.ts` 负责公开 code 白名单和 5xx 脱敏。配置与 AuthController 单测证明 Cookie Secure 的 boolean 来源及消费；PasswordResetService 单测证明占位失败、时钟倒退及邮件失败只影响本次 token；现有 auth-index-initialization 单测继续证明 Service 初始化零主动 DDL。导入与索引离线证据仍按下节分工，不以 fake 结果代替 Mongo 终态。
 
+会话准入合同的离线入口为 `npm.cmd run test -- --listTests --runInBand --runTestsByPath ./src/modules/auth/services/session.service.spec.ts`。确认只命中该文件后去掉 `--listTests` 执行。
+
 `test/auth-security.e2e-spec.ts` 与既有 `users-me/users-change-password` HTTP E2E 使用正式 configureApp、Cookie parser、ValidationPipe、SessionAuthGuard 和异常过滤器。认证安全 spec 以真实 HTTP/Mongo 及受控 Promise 屏障证明 tokenHash 存储、Cookie 输入边界、active/版本认证、改密当前会话保留、重置/找回竞争和正式导入 Store 的凭据轮换；不以 sleep 排程，不发送真实邮件或调用真实模型，也不证明第二批前端交互。
 
 `auth-security` 还验证页面预期账号与真实会话不一致时，响应为公开 409 且业务处理器未执行。同一账号的新会话、原有直连请求、未认证及角色拒绝分别保留各自结果。`users-change-password` 在真实写入边界交错登录和改密迁入，核对有效会话上限、实际保留对象及旧会话失效。较早重置申请的作废由 HTTP 用例复核，邮件到达顺序属于产品约定。

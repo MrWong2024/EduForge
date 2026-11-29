@@ -1,0 +1,268 @@
+import { Model, mongo, Types } from 'mongoose';
+import { User, UserStatus } from '../../users/schemas/user.schema';
+import { Session } from '../schemas/session.schema';
+import { hashSessionToken, SessionService } from './session.service';
+
+type Row = Pick<Session, 'userId' | 'credentialVersion' | 'expiresAt'> & {
+  _id: Types.ObjectId;
+  tokenHash: string;
+};
+
+function barrier() {
+  let release!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { reached, release };
+}
+
+function fixture() {
+  const userId = new Types.ObjectId();
+  const otherAccount = new Types.ObjectId();
+  const version = 3;
+  const expires = new Date(Date.now() + 60_000);
+  const row = (
+    userId: Types.ObjectId,
+    version: number,
+    expiresAt: Date,
+  ): Row => ({
+    _id: new Types.ObjectId(),
+    userId,
+    credentialVersion: version,
+    expiresAt,
+    tokenHash: '',
+  });
+  const original = Array.from({ length: 5 }, () =>
+    row(userId, version, expires),
+  );
+  const excluded = [
+    row(otherAccount, version, expires),
+    row(userId, version - 1, expires),
+    row(userId, version, new Date(0)),
+  ];
+  const committed = [...original, ...excluded];
+  const observed: Array<Types.ObjectId[]> = [];
+
+  function actor() {
+    const inserts: Row[] = [];
+    let deletes: Types.ObjectId[] = [];
+    let pending: Row | undefined;
+    const end = barrier();
+    const session = {
+      startTransaction: jest.fn(),
+      commitTransaction: jest.fn(async () => {
+        for (const id of deletes) {
+          const index = committed.findIndex((doc) => doc._id.equals(id));
+          if (index >= 0) committed.splice(index, 1);
+        }
+        if (pending) committed.push(pending);
+        pending = undefined;
+        deletes = [];
+        await Promise.resolve();
+      }),
+      abortTransaction: jest.fn(() => {
+        pending = undefined;
+        deletes = [];
+        return Promise.resolve();
+      }),
+      inTransaction: () => true,
+      endSession: jest.fn(() => {
+        pending = undefined;
+        end.release();
+        return Promise.resolve();
+      }),
+    };
+    const acquire = jest.fn(() => Promise.resolve());
+    const beforeAggregate = jest.fn(() => Promise.resolve());
+    const updateOne = jest.fn(
+      (
+        filter: {
+          _id: Types.ObjectId;
+          status: UserStatus;
+          credentialVersion: number;
+        },
+        update: object,
+        options: object,
+      ) => ({
+        exec: async () => {
+          expect(update).toEqual({ $inc: { __v: 1 } });
+          expect(options).toMatchObject({ session, timestamps: false });
+          await acquire();
+          const matched =
+            filter._id.equals(userId) &&
+            filter.status === UserStatus.Active &&
+            filter.credentialVersion === version;
+          return { matchedCount: matched ? 1 : 0 };
+        },
+      }),
+    );
+    const insertMany = jest.fn(([candidate]: Row[], options: object) => {
+      expect(options).toMatchObject({ session });
+      inserts.push(candidate);
+      pending = candidate;
+      return Promise.resolve();
+    });
+    const aggregate = jest.fn((pipeline: unknown[]) => {
+      const query = {
+        read: jest.fn().mockReturnThis(),
+        session: (actual: unknown) => {
+          expect(actual).toBe(session);
+          return query;
+        },
+        option: jest.fn().mockReturnThis(),
+        exec: async () => {
+          expect(pipeline[0]).toEqual({
+            $match: {
+              userId,
+              credentialVersion: version,
+              expiresAt: { $gt: expect.any(Date) as unknown },
+            },
+          });
+          expect(pipeline).toContainEqual({ $skip: 5 });
+          const visible = [
+            ...committed.filter(
+              (doc) =>
+                doc.userId.equals(userId) &&
+                doc.credentialVersion === version &&
+                doc.expiresAt.getTime() > Date.now(),
+            ),
+            ...(pending ? [pending] : []),
+          ];
+          observed.push(visible.map((doc) => doc._id));
+          await beforeAggregate();
+          // Fixture rows become older in their insertion order. The candidate is last.
+          return visible.slice(0, Math.max(0, visible.length - 5));
+        },
+      };
+      return query;
+    });
+    const deleteMany = jest.fn(
+      (filter: { _id: { $in: Types.ObjectId[] } }, options: object) => {
+        expect(options).toMatchObject({ session });
+        deletes = filter._id.$in;
+        return { exec: () => Promise.resolve() };
+      },
+    );
+    const service = new SessionService(
+      {
+        db: { startSession: () => Promise.resolve(session) },
+        insertMany,
+        aggregate,
+        deleteMany,
+      } as unknown as Model<Session>,
+      { updateOne } as unknown as Model<User>,
+    );
+    return {
+      service,
+      session,
+      inserts,
+      insertMany,
+      aggregate,
+      deleteMany,
+      acquire,
+      beforeAggregate,
+      end,
+    };
+  }
+
+  return { userId, version, original, excluded, committed, observed, actor };
+}
+
+describe('SessionService quota admission', () => {
+  it('does not create or evict any exact session IDs after the credential check fails', async () => {
+    const data = fixture();
+    const attempt = data.actor();
+    const originalIds = data.committed.map((doc) => doc._id);
+
+    await expect(
+      attempt.service.createUserSession(data.userId, data.version - 1),
+    ).resolves.toBeNull();
+
+    expect(data.committed.map((doc) => doc._id)).toEqual(originalIds);
+    expect(attempt.insertMany).not.toHaveBeenCalled();
+    expect(attempt.aggregate).not.toHaveBeenCalled();
+    expect(attempt.deleteMany).not.toHaveBeenCalled();
+  });
+
+  it('preserves exact committed sessions while one candidate is pending and excludes it from the next trim after rollback', async () => {
+    const data = fixture();
+    const first = data.actor();
+    const second = data.actor();
+    const firstInTrim = barrier();
+    const secondAtAccount = barrier();
+    const settleFirst = barrier();
+    const denied = new Error('admission rolled back before commit');
+    first.beforeAggregate.mockImplementationOnce(async () => {
+      firstInTrim.release();
+      await settleFirst.reached;
+      throw denied;
+    });
+    second.acquire.mockImplementationOnce(async () => {
+      secondAtAccount.release();
+      await first.end.reached;
+    });
+    const rejected = first.service.createUserSession(data.userId, data.version);
+    const failure = expect(rejected).rejects.toBe(denied);
+    let accepted: Promise<string | null> | undefined;
+    try {
+      await firstInTrim.reached;
+      accepted = second.service.createUserSession(data.userId, data.version);
+      void accepted.catch(() => undefined);
+      await secondAtAccount.reached;
+      expect(data.committed).toEqual([...data.original, ...data.excluded]);
+      expect(data.observed).toEqual([
+        [...data.original.map((doc) => doc._id), first.inserts[0]._id],
+      ]);
+      expect(second.insertMany).not.toHaveBeenCalled();
+    } finally {
+      settleFirst.release();
+      await Promise.allSettled([failure, accepted]);
+    }
+    await failure;
+    const token = await accepted;
+    if (!token) throw new Error('expected one admitted session');
+    expect(data.observed[1]).toEqual([
+      ...data.original.map((doc) => doc._id),
+      second.inserts[0]._id,
+    ]);
+    expect(data.committed).toEqual([
+      ...data.original.slice(1),
+      ...data.excluded,
+      { ...second.inserts[0], tokenHash: hashSessionToken(token) },
+    ]);
+  });
+
+  it('reuses the candidate identity and hash on a confirmed transient rollback', async () => {
+    const data = fixture();
+    const attempt = data.actor();
+    const conflict = new mongo.MongoServerError({
+      message: 'write conflict',
+      code: 112,
+    });
+    conflict.addErrorLabel(mongo.MongoErrorLabel.TransientTransactionError);
+    attempt.beforeAggregate.mockRejectedValueOnce(conflict);
+
+    const token = await attempt.service.createUserSession(
+      data.userId,
+      data.version,
+    );
+
+    if (!token)
+      throw new Error('expected transaction retry to admit one session');
+    expect(attempt.session.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(attempt.session.commitTransaction).toHaveBeenCalledTimes(1);
+    expect(
+      attempt.inserts.map(({ _id, tokenHash }) => ({ _id, tokenHash })),
+    ).toEqual(
+      Array.from({ length: 2 }, () => ({
+        _id: attempt.inserts[0]._id,
+        tokenHash: hashSessionToken(token),
+      })),
+    );
+    expect(data.committed.map((doc) => doc._id)).toEqual([
+      ...data.original.slice(1).map((doc) => doc._id),
+      ...data.excluded.map((doc) => doc._id),
+      attempt.inserts[0]._id,
+    ]);
+  });
+});

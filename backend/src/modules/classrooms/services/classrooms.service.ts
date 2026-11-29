@@ -209,7 +209,10 @@ export class ClassroomsService {
         : { [field]: { $ne: value } },
     );
 
-    let classroom = await this.classroomModel.findOne(scope).exec();
+    let classroom = await this.classroomModel
+      .findOne(scope)
+      .read('primary')
+      .exec();
     while (classroom) {
       if (classroom.status === ClassroomStatus.Archived && hasName) {
         throw new BadRequestException('Archived classrooms cannot be updated');
@@ -233,7 +236,10 @@ export class ClassroomsService {
         )
         .exec();
       if (updated) return this.toClassroomResponse(updated);
-      classroom = await this.classroomModel.findOne(scope).exec();
+      classroom = await this.classroomModel
+        .findOne(scope)
+        .read('primary')
+        .exec();
     }
     throw new NotFoundException('Classroom not found');
   }

@@ -94,7 +94,7 @@ export class CoursesService {
     }
 
     try {
-      let course = await this.courseModel.findOne(scope).exec();
+      let course = await this.courseModel.findOne(scope).read('primary').exec();
       while (course) {
         if (course.status === CourseStatus.Archived && hasBaseFieldUpdate) {
           throw new BadRequestException('Archived courses cannot be updated');
@@ -125,7 +125,7 @@ export class CoursesService {
           .exec();
         if (updated) return this.toCourseResponse(updated);
         // A miss can mean the patch is already satisfied or the scope changed.
-        course = await this.courseModel.findOne(scope).exec();
+        course = await this.courseModel.findOne(scope).read('primary').exec();
       }
       throw new NotFoundException('Course not found');
     } catch (error) {

@@ -9,6 +9,7 @@ import {
 } from './helpers/auth-test-writes';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
+import { observeResourceDecisionReads } from './helpers/observe-resource-decision-reads';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
@@ -246,8 +247,13 @@ describe('Course Lifecycle (e2e)', () => {
     const reachedWrite = checkpoint();
     const releaseWrite = checkpoint();
     const target = new Types.ObjectId(courseId);
+    const decision = observeResourceDecisionReads(
+      courseModel.collection,
+      target,
+    );
     let delayedMethod: CourseWriteMethod | undefined;
     let delayedUpdatedAt: unknown;
+    let delayedWriteResult: unknown;
 
     async function beforeWrite<Result>(
       method: CourseWriteMethod,
@@ -266,6 +272,9 @@ describe('Course Lifecycle (e2e)', () => {
         delayedUpdatedAt = update.$set?.updatedAt;
         reachedWrite.signal();
         await releaseWrite.reached;
+        const result = await execute();
+        delayedWriteResult = result;
+        return result;
       }
       return execute();
     }
@@ -301,7 +310,14 @@ describe('Course Lifecycle (e2e)', () => {
       );
       const first = await start(firstRequest);
       releaseWrite.signal();
-      return { first, delayed: await delayed, delayedMethod, delayedUpdatedAt };
+      return {
+        first,
+        delayed: await delayed,
+        delayedMethod,
+        delayedUpdatedAt,
+        delayedWriteResult,
+        reads: decision.reads,
+      };
     } finally {
       releaseWrite.signal();
       try {
@@ -314,6 +330,7 @@ describe('Course Lifecycle (e2e)', () => {
         );
         await Promise.allSettled(pendingHandlers);
       } finally {
+        decision.restore();
         for (const spy of [...spies, ...handlers]) spy.mockRestore();
       }
     }
@@ -672,6 +689,64 @@ describe('Course Lifecycle (e2e)', () => {
     expect(restored.body).toMatchObject({ status: 'ACTIVE' });
   });
 
+  it('writes the explicit original course name despite a controlled stale default read', async () => {
+    const courseId = await createCourse('primary-explicit-name', { name: 'A' });
+    const stale = await storedCourse(courseId);
+    if (!stale) throw new Error('COURSE_LIFECYCLE_PARENT_MISSING');
+    await patch(courseId, { name: 'B' }).expect(200);
+    expect(await storedCourse(courseId)).toMatchObject({ name: 'B' });
+
+    const reads = observeResourceDecisionReads(
+      courseModel.collection,
+      stale._id,
+      stale,
+    );
+    const write = jest.spyOn(courseModel.collection, 'findOneAndUpdate');
+    try {
+      const control = await get(courseId).expect(200);
+      expect(control.body).toMatchObject({ name: 'A' });
+      expect(write).not.toHaveBeenCalled();
+      const receipt = await patch(courseId, { name: 'A' }).expect(200);
+      const final = await storedCourse(courseId);
+      const expected = { name: 'A', status: CourseStatus.Active };
+      expect(write).toHaveBeenCalledTimes(1);
+      const result = write.mock.results[0];
+      if (result.type !== 'return') {
+        throw new Error('COURSE_WRITE_RECEIPT_MISSING');
+      }
+      expect(await result.value).toMatchObject(expected);
+      expect(receipt.body).toMatchObject(expected);
+      expect(final).toMatchObject(expected);
+      expect(receipt.body).toHaveProperty(
+        'updatedAt',
+        final?.updatedAt.toISOString(),
+      );
+      expect(reads.reads).toEqual([
+        {
+          preference: 'default',
+          simulated: true,
+          name: 'A',
+          status: CourseStatus.Active,
+        },
+        {
+          preference: 'primary',
+          simulated: false,
+          name: 'B',
+          status: CourseStatus.Active,
+        },
+      ]);
+      console.info('Course #59 controlled default and real primary:', {
+        reads: reads.reads,
+        writes: write.mock.calls.length,
+        patch: summarizeCourseResponse(receipt),
+        mongo: final?.name,
+      });
+    } finally {
+      write.mockRestore();
+      reads.restore();
+    }
+  });
+
   it.each(['archive', 'delete'] as const)(
     'keeps course write results consistent when %s finishes first',
     async (first) => {
@@ -686,6 +761,8 @@ describe('Course Lifecycle (e2e)', () => {
         first: winner,
         delayed,
         delayedMethod,
+        delayedWriteResult,
+        reads,
       } = await raceCourseUpdate(
         courseId,
         { field: 'name', value: newName },
@@ -699,6 +776,8 @@ describe('Course Lifecycle (e2e)', () => {
           stage: 'course-update-interleaving',
           first,
           delayedMethod,
+          conditionalMiss: delayedWriteResult === null,
+          reads,
           originalName: before.name,
           newName,
           firstReceipt: summarizeCourseResponse(winner),
@@ -706,6 +785,22 @@ describe('Course Lifecycle (e2e)', () => {
           get: summarizeCourseResponse(fetched),
           mongo: row ? { name: row.name, status: row.status } : null,
         }),
+      );
+      expect(delayedMethod).toBe('findOneAndUpdate');
+      expect(delayedWriteResult).toBeNull();
+      expect(reads.map(({ preference }) => preference)).toEqual(
+        first === 'archive'
+          ? ['primary', 'primary', 'primary']
+          : ['primary', 'primary'],
+      );
+      expect(reads[0]).toMatchObject({
+        name: before.name,
+        status: CourseStatus.Active,
+      });
+      expect(reads.at(-1)).toMatchObject(
+        first === 'archive'
+          ? { name: before.name, status: CourseStatus.Archived }
+          : { name: null, status: null },
       );
       if (first === 'delete') {
         expect(winner.status).toBe(200);
@@ -871,16 +966,22 @@ describe('Course Lifecycle (e2e)', () => {
     const now = jest
       .spyOn(courseModel.base, 'now')
       .mockReturnValue(delayedTime);
-    const { first, delayed, delayedMethod, delayedUpdatedAt } =
-      await raceCourseUpdate(
-        courseId,
-        { field: 'status', value: CourseStatus.Archived },
-        () => archive(courseId),
-        () => {
-          now.mockReturnValue(firstTime);
-          return archive(courseId);
-        },
-      ).finally(() => now.mockRestore());
+    const {
+      first,
+      delayed,
+      delayedMethod,
+      delayedUpdatedAt,
+      delayedWriteResult,
+      reads,
+    } = await raceCourseUpdate(
+      courseId,
+      { field: 'status', value: CourseStatus.Archived },
+      () => archive(courseId),
+      () => {
+        now.mockReturnValue(firstTime);
+        return archive(courseId);
+      },
+    ).finally(() => now.mockRestore());
     const fetched = await get(courseId);
     const row = await storedCourse(courseId);
     console.info(
@@ -889,6 +990,8 @@ describe('Course Lifecycle (e2e)', () => {
         method: 'POST archive',
         delayedMethod,
         delayedUpdatedAt,
+        conditionalMiss: delayedWriteResult === null,
+        reads,
         first: summarizeCourseResponse(first),
         delayed: summarizeCourseResponse(delayed),
         get: summarizeCourseResponse(fetched),
@@ -896,6 +999,14 @@ describe('Course Lifecycle (e2e)', () => {
       }),
     );
     expect(delayedUpdatedAt).toEqual(delayedTime);
+    expect(delayedWriteResult).toBeNull();
+    expect(reads.map(({ preference, status }) => [preference, status])).toEqual(
+      [
+        ['primary', CourseStatus.Active],
+        ['primary', CourseStatus.Active],
+        ['primary', CourseStatus.Archived],
+      ],
+    );
     expect(first.status).toBe(201);
     expect(delayed.status).toBe(201);
     expect(fetched.status).toBe(200);

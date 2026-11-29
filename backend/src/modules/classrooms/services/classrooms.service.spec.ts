@@ -12,6 +12,7 @@ const makeQuery = <T>(result: T) => {
     skip: jest.fn(),
     limit: jest.fn(),
     lean: jest.fn(),
+    read: jest.fn(),
     exec: jest.fn().mockResolvedValue(result),
   };
   chain.select.mockReturnValue(chain);
@@ -19,6 +20,7 @@ const makeQuery = <T>(result: T) => {
   chain.skip.mockReturnValue(chain);
   chain.limit.mockReturnValue(chain);
   chain.lean.mockReturnValue(chain);
+  chain.read.mockReturnValue(chain);
   return chain;
 };
 
@@ -42,6 +44,8 @@ const createService = ({
     modelName: Classroom.name,
     find: jest.fn().mockReturnValue(classroomFindQuery),
     findById: jest.fn().mockReturnValue(classroomFindByIdQuery),
+    findOne: jest.fn(),
+    findOneAndUpdate: jest.fn(),
     countDocuments: jest.fn().mockResolvedValue(classrooms.length),
   };
   const courseModel = {
@@ -236,6 +240,46 @@ describe('ClassroomsService createClassroom transaction', () => {
     expect(sessions[0].commitTransaction).toHaveBeenCalledTimes(2);
     expect(startSession).toHaveBeenCalledTimes(1);
     expect(insertClassroom).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('ClassroomsService updateClassroom', () => {
+  it('reads the owned classroom on primary before the write and after a miss', async () => {
+    const teacherId = objectId();
+    const classroomId = objectId();
+    const initial = {
+      _id: classroomId,
+      courseId: objectId(),
+      name: 'A',
+      teacherId,
+      joinCode: 'ABC123',
+      status: ClassroomStatus.Active,
+    };
+    const updatedAt = new Date('2026-01-01T01:00:00.000Z');
+    const firstQuery = makeQuery(initial);
+    const secondQuery = makeQuery({ ...initial, name: 'B', updatedAt });
+    const { service, classroomModel } = createService({});
+    classroomModel.findOne
+      .mockReturnValueOnce(firstQuery)
+      .mockReturnValueOnce(secondQuery);
+    classroomModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
+
+    await expect(
+      service.updateClassroom(
+        classroomId.toHexString(),
+        { name: 'B' },
+        teacherId.toHexString(),
+      ),
+    ).resolves.toMatchObject({ name: 'B', updatedAt });
+    expect(classroomModel.findOne.mock.calls).toEqual([
+      [{ _id: classroomId.toHexString(), teacherId }],
+      [{ _id: classroomId.toHexString(), teacherId }],
+    ]);
+    expect(classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    for (const query of [firstQuery, secondQuery]) {
+      expect(query.read).toHaveBeenCalledWith('primary');
+      expect(query.exec).toHaveBeenCalledTimes(1);
+    }
   });
 });
 

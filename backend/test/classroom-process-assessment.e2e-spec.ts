@@ -9,6 +9,7 @@ import {
 } from './helpers/auth-test-writes';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -303,108 +304,124 @@ describe('Classroom Process Assessment (e2e)', () => {
   });
 
   afterAll(async () => {
-    try {
-      await app?.close();
-    } finally {
-      try {
-        if (independentConnection?.db && teacherId) {
-          await assertAuthTestConnection(independentConnection);
-          const db = independentConnection.db;
-          assertAuthTestWritesConfirmed(db);
+    await runFixtureSteps(
+      {
+        closeApp: () => app?.close(),
+        cleanupFixtures: async () => {
+          if (independentConnection?.db && teacherId) {
+            await assertAuthTestConnection(independentConnection);
+            const db = independentConnection.db;
+            assertAuthTestWritesConfirmed(db);
 
-          const objectIds = (...ids: string[]) =>
-            ids.filter(Boolean).map((id) => new Types.ObjectId(id));
-          const classroomIds = objectIds(
-            classroomId,
-            emptyClassroomId,
-            ...overlapFixtures.classrooms,
-          );
-          const userIds = [
-            ...objectIds(teacherId, studentAId, studentBId),
-            ...addedStudentIds,
-          ];
-          const submissionObjectIds = objectIds(...submissionIds);
-          const targets: Array<[string, mongo.Document]> = [
-            [
-              feedbackModel.collection.name,
-              { submissionId: { $in: submissionObjectIds } },
-            ],
-            [
-              aiFeedbackJobModel.collection.name,
-              { submissionId: { $in: submissionObjectIds } },
-            ],
-            [
-              submissionModel.collection.name,
-              { _id: { $in: submissionObjectIds } },
-            ],
-            [
-              classroomTaskModel.collection.name,
-              {
-                _id: {
-                  $in: objectIds(
-                    classroomTaskAId,
-                    classroomTaskBId,
-                    ...overlapFixtures.classroomTasks,
-                  ),
+            const objectIds = (...ids: string[]) =>
+              ids.filter(Boolean).map((id) => new Types.ObjectId(id));
+            const classroomIds = objectIds(
+              classroomId,
+              emptyClassroomId,
+              ...overlapFixtures.classrooms,
+            );
+            const userIds = [
+              ...objectIds(teacherId, studentAId, studentBId),
+              ...addedStudentIds,
+            ];
+            const submissionObjectIds = objectIds(...submissionIds);
+            const targets: Array<[string, mongo.Document]> = [
+              [
+                feedbackModel.collection.name,
+                { submissionId: { $in: submissionObjectIds } },
+              ],
+              [
+                aiFeedbackJobModel.collection.name,
+                { submissionId: { $in: submissionObjectIds } },
+              ],
+              [
+                submissionModel.collection.name,
+                { _id: { $in: submissionObjectIds } },
+              ],
+              [
+                classroomTaskModel.collection.name,
+                {
+                  _id: {
+                    $in: objectIds(
+                      classroomTaskAId,
+                      classroomTaskBId,
+                      ...overlapFixtures.classroomTasks,
+                    ),
+                  },
                 },
-              },
-            ],
-            [
-              taskModel.collection.name,
-              {
-                _id: {
-                  $in: objectIds(taskAId, taskBId, ...overlapFixtures.tasks),
+              ],
+              [
+                taskModel.collection.name,
+                {
+                  _id: {
+                    $in: objectIds(taskAId, taskBId, ...overlapFixtures.tasks),
+                  },
                 },
-              },
-            ],
-            [
-              enrollmentModel.collection.name,
-              { classroomId: { $in: classroomIds }, userId: { $in: userIds } },
-            ],
-            [classroomModel.collection.name, { _id: { $in: classroomIds } }],
-            [
-              courseModel.collection.name,
-              { _id: { $in: objectIds(courseId, ...overlapFixtures.courses) } },
-            ],
-            [sessionModel.collection.name, { userId: { $in: userIds } }],
-            [resetTokenModel.collection.name, { userId: { $in: userIds } }],
-            [userModel.collection.name, { _id: { $in: userIds } }],
-          ];
+              ],
+              [
+                enrollmentModel.collection.name,
+                {
+                  classroomId: { $in: classroomIds },
+                  userId: { $in: userIds },
+                },
+              ],
+              [classroomModel.collection.name, { _id: { $in: classroomIds } }],
+              [
+                courseModel.collection.name,
+                {
+                  _id: { $in: objectIds(courseId, ...overlapFixtures.courses) },
+                },
+              ],
+              [sessionModel.collection.name, { userId: { $in: userIds } }],
+              [resetTokenModel.collection.name, { userId: { $in: userIds } }],
+              [userModel.collection.name, { _id: { $in: userIds } }],
+            ];
 
-          for (const [collectionName, filter] of targets) {
-            const collection = db.collection(collectionName);
-            const rows = await collection
-              .find(filter, { projection: { _id: 1 }, ...readFixtureOptions() })
-              .toArray();
-            if (rows.length) {
-              await deleteFixtureRows(
-                db,
-                collectionName,
-                { _id: { $in: rows.map(({ _id }) => _id) } },
-                0,
-              );
-            }
-            expect(
-              await collection.countDocuments(filter, readFixtureOptions()),
-            ).toBe(0);
+            await runFixtureSteps(
+              Object.fromEntries(
+                targets.map(([collectionName, filter]) => [
+                  collectionName,
+                  async () => {
+                    const collection = db.collection(collectionName);
+                    const rows = await collection
+                      .find(filter, {
+                        projection: { _id: 1 },
+                        ...readFixtureOptions(),
+                      })
+                      .toArray();
+                    if (rows.length) {
+                      await deleteFixtureRows(
+                        db,
+                        collectionName,
+                        { _id: { $in: rows.map(({ _id }) => _id) } },
+                        0,
+                      );
+                    }
+                    expect(
+                      await collection.countDocuments(
+                        filter,
+                        readFixtureOptions(),
+                      ),
+                    ).toBe(0);
+                  },
+                ]),
+              ),
+              'serial',
+            );
+            console.info(
+              'Process assessment fixture cleanup verified zero residual.',
+            );
           }
-          console.info(
-            'Process assessment fixture cleanup verified zero residual.',
-          );
-        }
-      } finally {
-        try {
+        },
+        closeConnection: async () => {
           if (connection && connection.readyState !== STATES.disconnected)
             await connection.close();
-        } finally {
-          try {
-            await independentConnection?.close();
-          } finally {
-            authTestEnvironment.restore();
-          }
-        }
-      }
-    }
+        },
+        closeIndependent: () => independentConnection?.close(),
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('returns process-assessment panel and csv export', async () => {

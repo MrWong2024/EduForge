@@ -45,7 +45,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: Auth 与 Session 协作，校验登录凭据、注销会话并为认证 Guard 解析会话。
 - Upstream: 认证入口；`SessionAuthGuard` 的登录态校验。
 - Downstream / Dependencies: `UserModel`、`SessionModel`、`SessionService` 与共享密码 helper。
-- Consistency / State / Idempotency: 仅 active 用户可登录，签发 Session 使用本次密码校验时读取的 `credentialVersion`；创建后复核用户仍 active 且版本未变，失败撤销本次 Session。验证前将 Cookie 视为 unknown，只有当前 token 格式的字符串可哈希查询；会话须未过期且与 active User 的版本严格一致，成功后向 Guard 提供内部 `sessionId/credentialVersion`。
+- Consistency / State / Idempotency: 密码校验在事务外完成。`SessionService` 使用该次校验读取的 `credentialVersion` 做最终准入，事务提交确认后才返回登录 Cookie。验证前将 Cookie 视为 unknown，只有当前 token 格式的字符串可哈希查询。会话须未过期且与 active User 的版本严格一致，成功后向 Guard 提供内部 `sessionId/credentialVersion`。
 - Isolation: 会话与用户身份按 `userId` 关联，不使用课堂任务隔离键。
 - Side Effects: 登录/注销通过 SessionService 写入或删除会话；验证过程可删除过期会话。
 - 师生顶栏注销复用 `SessionAuthGuard` 的页面账号检查。真实会话匹配后才进入注销处理。账号冲突在 Guard 返回，注销服务和清 Cookie 均未执行。退出成功仍以注销回执为准。
@@ -57,11 +57,11 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Service: `backend/src/modules/auth/services/session.service.ts`
 - Domain / Responsibility: Session 创建、单个注销与按用户批量失效。
 - Upstream: `AuthService` 登录/注销，`UsersService` 改密，`PasswordResetService` 重置密码。
-- Downstream / Dependencies: `SessionModel`、`randomBytes`、SHA-256。
-- Consistency / State / Idempotency: 32 个安全随机字节形成外部 token，数据库仅存不可逆 `tokenHash` 及显式凭据版本。登录创建和改密迁入在写入后执行同一裁剪，同一账号、同一凭据版本的未过期会话在请求收尾后最多保留 5 个。注销先校验 token 格式，再按 hash 删除。
+- Downstream / Dependencies: 默认连接的 `UserModel`、`SessionModel`、共用 Mongo 事务执行器、`randomBytes` 与 SHA-256。
+- Consistency / State / Idempotency: 登录与改密迁入在事务内按用户 ID、active 状态和目标凭据版本执行 User 版本键协调写，保留 User 的 `updatedAt`。同一 Mongo 客户端及 session 内完成候选写入与裁剪。事务提交生效时会话正式计入额度，同账号同版本最多保留 5 个未过期会话。准入条件不满足时不创建或裁剪，其他事务也看不到未提交候选。改密先提交凭据版本 CAS，当前会话按既有过渡窗口随后迁入。注销先校验 token 格式，再按 hash 删除。
 - Isolation: 按 `userId + credentialVersion` 隔离淘汰与清理。改密仅将指定当前 Session 从精确旧版本晋升到新版本，条件含 `_id/userId/旧版本/未过期`，不 upsert、不重建、不续期；其它旧凭据清理只处理 `< 新版本`。
 - Side Effects: 创建、晋升或删除会话；Service 初始化不主动执行索引 DDL，索引生命周期见 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理)。
-- Important Performance / Recovery: 以会话进入当前凭据版本的时间降序保留前 5 个。创建和迁入更新 `updatedAt`，历史记录回退到 `createdAt`。同毫秒优先保留迁入的会话，其余并列以 `_id` 降序决定。裁剪删除同账号、同版本条件下选中的有效尾部会话。后续登录仍可按正常额度淘汰迁入会话。逻辑有效性由版本及过期校验保障。
+- Important Performance / Recovery: 以会话进入当前凭据版本的时间降序保留前 5 个。创建和迁入更新 `updatedAt`，历史记录回退到 `createdAt`。同毫秒优先保留迁入的会话，其余并列以 `_id` 降序决定。后续登录仍可按正常额度淘汰迁入会话。登录 token 由 32 个随机字节生成，数据库保存不可逆 `tokenHash`。事务重试沿用候选 `_id` 和 hash。提交结果不明时只确认原事务。
 - SoT: `backend/src/modules/auth/services/session.service.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。
 - Boundary / Non-responsibility: 不校验业务角色或课堂权限；会话有效期与 Cookie 配置见 [Config Matrix](./handoff-backend-config-matrix.md)。
 
@@ -102,7 +102,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: `UserModel`、`PasswordResetTokenModel`、`SessionService` 与共享密码 helper。
 - Consistency / State / Idempotency: 改密校验原文当前密码并复用新密码策略；以 Guard 内部上下文的版本为预期，User 单次 CAS 匹配 `_id/active/预期版本`，同次写 hash 并递增版本。仅将 Guard 指定的当前 Session 从精确旧版本晋升，不续期或重建；其余 Session/reset token 仅清理 `< 新版本`。资料更新仍只写白名单及已提交值。
 - Isolation: 所有操作绑定当前会话用户；公开资料读取采用 `lean + select` 最小投影。
-- Side Effects: 写资料、CAS 更新密码及版本、晋升当前 Session、清理旧凭据；不新增事务或协调框架。
+- Side Effects: 写资料、CAS 更新密码及版本、由 [Card 01A](#service-card-01a) 在会话额度事务内晋升当前 Session、清理旧凭据。
 - SoT: `backend/src/modules/users/services/users.service.ts`；`backend/src/modules/users/schemas/user.schema.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。
 - Boundary / Non-responsibility: 公开可写字段、密码 validation 与安全暴露见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#users)；公开行为见 [API Map](./handoff-backend-api-map.md#users)。
 
@@ -112,7 +112,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 课程持久化、状态动作及空课程删除。
 - Upstream: 课程管理入口。
 - Downstream / Dependencies: `CourseModel`、`ClassroomModel`、`UserModel`，删除复用既有课堂事务连接。
-- Consistency / State / Idempotency: `unique(createdBy,code)` 防重复课程。资料与状态更新按课程 ID 和 `createdBy` 条件写入，请求含基础字段时还要求写入当时未归档。存在实际变化时一次应用全部显式字段，含显式清空分类。省略名称的纯归档保留并发改名。以写后文档构造回执。条件未命中时复核所属资源，目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。删除在事务内先按课程 ID 和归属删除父文档，再用同一 session 检查全部班级引用，有引用即回滚。删除与 [Card 04](#service-card-04) 的建班协调写竞争同一 Course，遵循 [Card 07](#service-card-07) 的事务期限与重试规则。
+- Consistency / State / Idempotency: `unique(createdBy,code)` 防重复课程。资料与状态更新按课程 ID 和 `createdBy` 条件写入，请求含基础字段时还要求写入当时未归档。首次决策读取及条件写未命中后的复核均显式使用 `primary`。存在实际变化时一次应用全部显式字段，含显式清空分类。省略名称的纯归档保留并发改名。以写后文档构造回执，目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。删除在事务内先按课程 ID 和归属删除父文档，再用同一 session 检查全部班级引用，有引用即回滚。删除与 [Card 04](#service-card-04) 的建班协调写竞争同一 Course，遵循 [Card 07](#service-card-07) 的事务期限与重试规则。
 - Isolation: Service 内 `ensureTeacher` 校验及 `createdBy` 归属过滤；课程分类只是分类坐标，不是额外实体绑定。
 - Side Effects: 写入、更新或删除课程记录。
 - Important Performance / Recovery: 分页查询与计数并行；重复键转为受控业务拒绝，不绕过唯一约束。
@@ -128,7 +128,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Consistency / State / Idempotency:
   - 建班在同一事务内按课程 ID 和作者递增 Course 的现有版本键，关闭该操作的时间戳更新，再写入 Classroom。与 [Card 03](#service-card-03) 的课程删除竞争同一文档，遵循 [Card 07](#service-card-07) 的事务规则。
   - joinCode 分配最多尝试 8 次。仅本轮 Classroom 插入明确命中 joinCode 唯一键且事务已结束时才换码开启新事务。提交结果不明时只按共用规则确认原事务。
-  - 资料与状态更新按班级 ID 和 `teacherId` 条件写入，请求含名称时还要求写入当时未归档。混合请求存在实际变化时一次应用全部显式字段，省略名称的纯归档保留并发改名。以写后文档构造回执，课程摘要按原入口读取。条件未命中时复核所属资源，目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。
+  - 资料与状态更新按班级 ID 和 `teacherId` 条件写入，请求含名称时还要求写入当时未归档。首次决策读取及条件写未命中后的复核均显式使用 `primary`。混合请求存在实际变化时一次应用全部显式字段，省略名称的纯归档保留并发改名。以写后文档构造回执，课程摘要按原入口读取。目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。
   - 删班在事务内按班级 ID 和归属删除 Classroom，再用同一 session 顺序检查 Enrollment 和 ClassroomTask 引用。任一关联都会回滚删除，包括 REMOVED 历史和任意任务状态。旧成员数组不参与判断。
   - 入班先将加入码绑定到班级 ID，在事务内以同一 ID 与加入码校验可入班状态，递增 Classroom 版本键并关闭该次时间戳更新，再由 EnrollmentService 在同一 session upsert。重复加入收敛到一条 ACTIVE 关系，保留首次 `joinedAt`，恢复已移除成员时清空 `removedAt`。
   - 删班、入班与 [Card 07](#service-card-07) 的发布协调写竞争同一 Classroom。入班与移出均不维护或回填旧成员数组。
