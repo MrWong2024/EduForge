@@ -3,8 +3,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage, Types } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { type Connection, Model, PipelineStage, Types } from 'mongoose';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomReadSnapshot,
+  type ClassroomReadSnapshot,
+} from '../../../lib/classroom-task-transaction';
 import { Course } from '../schemas/course.schema';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
@@ -88,12 +93,25 @@ export class CourseOverviewService {
     private readonly submissionModel: Model<Submission>,
     private readonly enrollmentService: EnrollmentService,
     private readonly aiFeedbackMetricsAggregator: AiFeedbackMetricsAggregator,
+    @InjectConnection(CLASSROOM_TASK_TRANSACTION_CONNECTION)
+    private readonly transactionConnection: Connection,
   ) {}
 
   async getCourseOverview(
     courseId: string,
     query: QueryCourseOverviewDto,
     teacherId: string,
+  ) {
+    return runClassroomReadSnapshot(this.transactionConnection, (snapshot) =>
+      this.readCourseOverview(courseId, query, teacherId, snapshot),
+    );
+  }
+
+  private async readCourseOverview(
+    courseId: string,
+    query: QueryCourseOverviewDto,
+    teacherId: string,
+    snapshot: ClassroomReadSnapshot,
   ) {
     const courseObjectId = this.parseObjectId(courseId, 'courseId');
     const page = query.page ?? CourseOverviewService.DEFAULT_PAGE;
@@ -116,15 +134,22 @@ export class CourseOverviewService {
     const lowerBound =
       window === 'all'
         ? null
-        : new Date(Date.now() - CourseOverviewService.WINDOW_MS_MAP[window]);
+        : new Date(
+            snapshot.referenceTime.getTime() -
+              CourseOverviewService.WINDOW_MS_MAP[window],
+          );
+    const generatedAt = snapshot.referenceTime.toISOString();
 
-    const course = await this.courseModel
+    const course = await snapshot
+      .model(this.courseModel)
       .findOne({
         _id: courseObjectId,
         createdBy: new Types.ObjectId(teacherId),
       })
       .select('_id code name term courseLabel status')
       .lean<CourseLean>()
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .exec();
     if (!course) {
       throw new NotFoundException('Course not found');
@@ -134,17 +159,22 @@ export class CourseOverviewService {
       courseId: courseObjectId,
       teacherId: new Types.ObjectId(teacherId),
     };
-    const [total, classrooms] = await Promise.all([
-      this.classroomModel.countDocuments(classroomFilter),
-      this.classroomModel
-        .find(classroomFilter)
-        .sort({ createdAt: -1, _id: 1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .select('_id name')
-        .lean<ClassroomLean[]>()
-        .exec(),
-    ]);
+    const classroomModel = snapshot.model(this.classroomModel);
+    const total = await classroomModel
+      .countDocuments(classroomFilter)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .exec();
+    const classrooms = await classroomModel
+      .find(classroomFilter)
+      .sort({ createdAt: -1, _id: 1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .select('_id name')
+      .lean<ClassroomLean[]>()
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .exec();
 
     const classroomIds = classrooms.map((classroom) => classroom._id);
     if (classroomIds.length === 0) {
@@ -158,7 +188,7 @@ export class CourseOverviewService {
           status: course.status,
         },
         window,
-        generatedAt: new Date().toISOString(),
+        generatedAt,
         page,
         limit,
         total,
@@ -169,6 +199,7 @@ export class CourseOverviewService {
     const activeStudentIdsByClassroomId =
       await this.enrollmentService.listActiveStudentIdsGroupedByClassroomIds(
         classroomIds,
+        snapshot,
       );
 
     // AB metric contract:
@@ -180,7 +211,8 @@ export class CourseOverviewService {
     if (lowerBound) {
       classroomTaskMatch.createdAt = { $gte: lowerBound };
     }
-    const classroomTaskAgg = await this.classroomTaskModel
+    const classroomTaskAgg = await snapshot
+      .model(this.classroomTaskModel)
       .aggregate<ClassroomTasksAgg>([
         {
           $match: classroomTaskMatch,
@@ -193,6 +225,8 @@ export class CourseOverviewService {
           },
         },
       ] as PipelineStage[])
+      .session(snapshot.session)
+      .option(snapshot.readOptions())
       .exec();
 
     const publishedTasksMap = new Map<string, number>();
@@ -217,7 +251,8 @@ export class CourseOverviewService {
     const submissionPairs =
       classroomTaskIds.length === 0
         ? []
-        : await this.submissionModel
+        : await snapshot
+            .model(this.submissionModel)
             .aggregate<SubmissionDistinctPairAgg>([
               {
                 $match: submissionMatch,
@@ -241,6 +276,8 @@ export class CourseOverviewService {
                 },
               },
             ] as PipelineStage[])
+            .session(snapshot.session)
+            .option(snapshot.readOptions())
             .exec();
 
     const distinctStudentsMap = new Map<string, Set<string>>();
@@ -286,6 +323,8 @@ export class CourseOverviewService {
         classroomTaskIds,
         lowerBound,
         'createdAt',
+        undefined,
+        snapshot,
       );
 
     const aiByClassroomId = new Map<
@@ -375,7 +414,7 @@ export class CourseOverviewService {
         status: course.status,
       },
       window,
-      generatedAt: new Date().toISOString(),
+      generatedAt,
       page,
       limit,
       total,

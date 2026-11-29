@@ -1,13 +1,19 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { assertAuthTestWritesConfirmed } from './helpers/auth-test-writes';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { Connection, Model, Types } from 'mongoose';
+import {
+  Connection,
+  Model,
+  Types,
+  type AggregateOptions,
+  type PipelineStage,
+} from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -15,6 +21,7 @@ import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  getClassroomTaskTransactionModel,
   runClassroomTaskTransaction,
 } from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
@@ -40,6 +47,7 @@ import {
   AiFeedbackJobStatus,
 } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
+import { AiFeedbackMetricsAggregator } from '../src/modules/classrooms/classroom-tasks/services/ai-feedback-metrics-aggregator.service';
 
 jest.setTimeout(30000);
 
@@ -74,6 +82,7 @@ type ReviewPackResponse = {
     studentsCount: number;
     submittedStudentsCount: number;
     submissionRate: number;
+    ai: { jobsTotal: number };
   };
   commonIssues: {
     topTags: Array<{ tag: string; count: number }>;
@@ -141,14 +150,17 @@ describe('Classroom Review Pack (e2e)', () => {
   const scope = new Types.ObjectId().toHexString();
   const courseCode = `RP${scope}`;
   const classroomName = `Review Pack Classroom ${scope}`;
+  const snapshotClassroomName = `Review Pack Snapshot ${scope}`;
   const taskTitle = `Review Pack Task ${scope}`;
   const raceTaskTitle = `Review Pack Race ${scope}`;
+  const snapshotTaskTitle = `Review Pack Snapshot ${scope}`;
   const teacherEmail = `teacher.review.pack.${scope}@example.com`;
   const studentAEmail = `studentA.review.pack.${scope}@example.com`;
   const studentBEmail = `studentB.review.pack.${scope}@example.com`;
   const teacherPassword = 'TeacherPass123!';
   const studentPassword = 'StudentPass123!';
   let classroomId: string;
+  let testCourseId: string;
 
   const login = async (
     agent: ReturnType<typeof request.agent>,
@@ -195,51 +207,11 @@ describe('Classroom Review Pack (e2e)', () => {
     feedbackModel = app.get(getModelToken(Feedback.name));
     aiFeedbackJobModel = app.get(getModelToken(AiFeedbackJob.name));
 
-    const appConnection = app.get<Connection>(getConnectionToken());
     transactionConnection = app.get<Connection>(
       getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
     );
-    const models = [
-      userModel,
-      sessionModel,
-      resetTokenModel,
-      courseModel,
-      classroomModel,
-      classroomTaskModel,
-      enrollmentModel,
-      taskModel,
-      submissionModel,
-      feedbackModel,
-      aiFeedbackJobModel,
-    ];
-    const connections = new Set([
-      appConnection,
-      transactionConnection,
-      independentConnection,
-      ...models.map(({ db }) => db),
-    ]);
-    for (const connection of connections) {
-      await assertAuthTestConnection(connection);
-      expect(connection.getClient().options.readPreference.mode).toBe(
-        'primary',
-      );
-    }
-    await runClassroomTaskTransaction(transactionConnection, (transaction) =>
-      transaction
-        .model(feedbackModel)
-        .exists({ _id: new Types.ObjectId() })
-        .session(transaction.session)
-        .setOptions(transaction.readOptions())
-        .exec(),
-    );
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     databaseVerified = true;
-    console.info('Review pack DB gates passed.', {
-      app: appConnection.db?.databaseName,
-      transaction: transactionConnection.db?.databaseName,
-      independent: independentConnection.db?.databaseName,
-      readOnlyTransaction: 'committed',
-      worker: 'disabled',
-    });
     await app.init();
     teacherAgent = request.agent(app.getHttpServer());
     studentAAgent = request.agent(app.getHttpServer());
@@ -289,6 +261,7 @@ describe('Classroom Review Pack (e2e)', () => {
       })
       .expect(201);
     const { id: courseId } = createdCourse.body as CreatedCourseResponse;
+    testCourseId = courseId;
     const createdClassroom = await teacherAgent
       .post('/api/classrooms')
       .send({ courseId, name: classroomName })
@@ -321,11 +294,11 @@ describe('Classroom Review Pack (e2e)', () => {
       ];
       const courseFilter = { code: courseCode, createdBy: teacherObjectId };
       const classroomFilter = {
-        name: classroomName,
+        name: { $in: [classroomName, snapshotClassroomName] },
         teacherId: teacherObjectId,
       };
       const taskFilter = {
-        title: { $in: [taskTitle, raceTaskTitle] },
+        title: { $in: [taskTitle, raceTaskTitle, snapshotTaskTitle] },
         createdBy: teacherObjectId,
       };
       const ownedClassrooms = await classroomModel
@@ -397,7 +370,10 @@ describe('Classroom Review Pack (e2e)', () => {
     }
   });
 
-  const publishClassroomTask = async (title: string) => {
+  const publishClassroomTask = async (
+    title: string,
+    targetClassroomId = classroomId,
+  ) => {
     const createdTask = await teacherAgent
       .post('/api/learning-tasks/tasks')
       .send({
@@ -415,7 +391,7 @@ describe('Classroom Review Pack (e2e)', () => {
       .expect(201);
 
     const createdClassroomTask = await teacherAgent
-      .post(`/api/classrooms/${classroomId}/tasks`)
+      .post(`/api/classrooms/${targetClassroomId}/tasks`)
       .send({ taskId })
       .expect(201);
     return {
@@ -425,6 +401,216 @@ describe('Classroom Review Pack (e2e)', () => {
       ),
     };
   };
+
+  it('53C keeps submissions, student tiers and Job totals at one read point', async () => {
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent review pack connection');
+    const created = (
+      await teacherAgent
+        .post('/api/classrooms')
+        .send({ courseId: testCourseId, name: snapshotClassroomName })
+        .expect(201)
+    ).body as CreatedClassroomResponse;
+    await studentAAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: created.joinCode })
+      .expect(201);
+    const { classroomTaskId, taskId } = await publishClassroomTask(
+      snapshotTaskTitle,
+      created.id,
+    );
+    const studentId = new Types.ObjectId(studentAId);
+    const scoped = { classroomTaskId };
+    const options = { readPreference: 'primary', timeoutMS: 5000 } as const;
+    const submissions = db.collection<Submission>(
+      submissionModel.collection.name,
+    );
+    const jobs = db.collection<AiFeedbackJob>(
+      aiFeedbackJobModel.collection.name,
+    );
+    const feedback = db.collection<Feedback>(feedbackModel.collection.name);
+    expect(await submissions.countDocuments(scoped, options)).toBe(0);
+    expect(await jobs.countDocuments(scoped, options)).toBe(0);
+
+    const base = `/api/classrooms/${created.id}/tasks/${classroomTaskId.toHexString()}`;
+    const readPack = () =>
+      teacherAgent
+        .get(`${base}/review-pack`)
+        .query({ window: 'all' })
+        .timeout({ deadline: 18000 })
+        .expect(200);
+    const present = ({ overview, studentTiers }: ReviewPackResponse) => ({
+      studentsCount: overview.studentsCount,
+      submitted: overview.submittedStudentsCount,
+      rate: overview.submissionRate,
+      jobs: overview.ai.jobsTotal,
+      good: studentTiers.good.map((row) => row.studentId),
+      watch: studentTiers.watch.map(
+        ({ studentId, attemptsCount, latestErrorCount }) => ({
+          studentId,
+          attemptsCount,
+          latestErrorCount,
+        }),
+      ),
+      notSubmitted: studentTiers.notSubmitted.map((row) => row.studentId),
+    });
+    const before = present((await readPack()).body as ReviewPackResponse);
+    const oldPack = {
+      studentsCount: 1,
+      submitted: 0,
+      rate: 0,
+      jobs: 0,
+      good: [],
+      watch: [],
+      notSubmitted: [studentAId],
+    };
+    expect(before).toEqual(oldPack);
+
+    let reportRead!: (count: number) => void;
+    const read = new Promise<number>((resolve) => {
+      reportRead = resolve;
+    });
+    let releaseRead!: () => void;
+    const released = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const readModel = getClassroomTaskTransactionModel(
+      transactionConnection,
+      submissionModel,
+    );
+    expect(readModel.db).toBe(transactionConnection);
+    const find = readModel.find.bind(readModel) as typeof readModel.find;
+    const submissionSpy = jest
+      .spyOn(readModel, 'find')
+      .mockImplementationOnce((filter) => {
+        const query = find(filter);
+        expect(query.getFilter()).toEqual({
+          ...scoped,
+          studentId: { $in: [studentId] },
+        });
+        const execute = query.exec.bind(query) as typeof query.exec;
+        jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
+          expect(query.getOptions().session?.inTransaction()).toBe(true);
+          const rows = await execute();
+          reportRead(rows.length);
+          await waitForBarrier(
+            released,
+            'release review pack submissions',
+            8000,
+          );
+          return rows;
+        });
+        return query;
+      });
+    const jobSpy = jest.spyOn(
+      app.get(AiFeedbackMetricsAggregator),
+      'aggregateJobsByClassroomTaskIds',
+    );
+    const inFlight = readPack().then((response) => response);
+    let evidence: { submissionId: string; jobId: string } | undefined;
+    try {
+      const readCount = await Promise.race([
+        waitForBarrier(read, 'read actual review pack submissions'),
+        inFlight.then(() => {
+          throw new Error(
+            'Review pack returned before the submission read was paused.',
+          );
+        }),
+      ]);
+      expect(readCount).toBe(0);
+      expect(jobSpy).not.toHaveBeenCalled();
+
+      const submitted = (
+        await studentAAgent
+          .post(`${base}/submissions`)
+          .send({
+            content: { codeText: 'const answer = 53;', language: 'typescript' },
+          })
+          .timeout({ deadline: 5000 })
+          .expect(201)
+      ).body as { id: string; attemptNo: number; contentRevision: number };
+      expect(submitted).toMatchObject({ attemptNo: 1, contentRevision: 0 });
+      await studentAAgent
+        .post(
+          `/api/learning-tasks/submissions/${submitted.id}/ai-feedback/request`,
+        )
+        .send({ expectedRevision: 0 })
+        .timeout({ deadline: 5000 })
+        .expect(200);
+      const submissionId = new Types.ObjectId(submitted.id);
+      expect(await submissions.countDocuments(scoped, options)).toBe(1);
+      expect(
+        await submissions.findOne(
+          { _id: submissionId, ...scoped, taskId, studentId },
+          options,
+        ),
+      ).toMatchObject({ attemptNo: 1, contentRevision: 0 });
+      expect(await jobs.countDocuments(scoped, options)).toBe(1);
+      const job = await jobs.findOne(
+        { submissionId, ...scoped, taskId, studentId },
+        options,
+      );
+      expect(job?.status).toBe(AiFeedbackJobStatus.Pending);
+      expect(
+        await feedback.countDocuments(
+          { submissionId, source: FeedbackSource.AI },
+          options,
+        ),
+      ).toBe(0);
+      if (!job) throw new Error('Missing the independently read PENDING Job');
+      evidence = { submissionId: submitted.id, jobId: job._id.toHexString() };
+    } finally {
+      releaseRead();
+      await Promise.allSettled([inFlight]);
+      submissionSpy.mockRestore();
+      jobSpy.mockRestore();
+    }
+
+    const during = present((await inFlight).body as ReviewPackResponse);
+    const after = present((await readPack()).body as ReviewPackResponse);
+    await teacherAgent
+      .post(`/api/classrooms/${created.id}/students/${studentAId}/remove`)
+      .expect(201);
+    const afterRemoval = present((await readPack()).body as ReviewPackResponse);
+    console.info(
+      '53C review pack submission/Job read:',
+      JSON.stringify({
+        classroomId: created.id,
+        classroomTaskId: classroomTaskId.toHexString(),
+        studentId: studentAId,
+        readConnection:
+          readModel.db === transactionConnection ? 'named' : 'default',
+        submissionReadCount: 0,
+        jobsStartedBeforeRelease: false,
+        http: { before: 200, submit: 201, apply: 200, during: 200, after: 200 },
+        database: {
+          ...evidence,
+          submissions: 1,
+          pendingJobs: 1,
+          aiFeedback: 0,
+        },
+        before,
+        during,
+        after,
+        afterRemoval,
+      }),
+    );
+    expect(after).toEqual({
+      ...oldPack,
+      submitted: 1,
+      rate: 1,
+      jobs: 1,
+      watch: [{ studentId: studentAId, attemptsCount: 1, latestErrorCount: 0 }],
+      notSubmitted: [],
+    });
+    expect(afterRemoval).toEqual({
+      ...oldPack,
+      studentsCount: 0,
+      jobs: 1,
+      notSubmitted: [],
+    });
+    expect(during).toEqual(oldPack);
+  });
 
   it('builds stable student tiers by latest submission with AI status and AI error count', async () => {
     const { taskId: taskObjectId, classroomTaskId: classroomTaskObjectId } =
@@ -854,29 +1040,37 @@ describe('Classroom Review Pack (e2e)', () => {
         releaseFacet = resolve;
       });
 
-      const aggregate = feedbackModel.aggregate.bind(
+      const readModel = getClassroomTaskTransactionModel(
+        transactionConnection,
         feedbackModel,
-      ) as typeof feedbackModel.aggregate;
+      );
+      expect(readModel.db).toBe(transactionConnection);
+      const aggregate = readModel.aggregate.bind(
+        readModel,
+      ) as typeof readModel.aggregate;
       const aggregateSpy = jest
-        .spyOn(feedbackModel, 'aggregate')
-        .mockImplementationOnce((pipeline) => {
-          const query = aggregate<ErrorFacet>(pipeline);
-          expect(query.pipeline()[0]).toEqual({
-            $match: { submissionId: { $in: [submission._id] } },
-          });
-          const execute = query.exec.bind(query) as typeof query.exec;
-          jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
-            const rows = await execute();
-            reportFacet(rows);
-            await waitForBarrier(
-              released,
-              'release feedback aggregation',
-              12000,
-            );
-            return rows;
-          });
-          return query;
-        });
+        .spyOn(readModel, 'aggregate')
+        .mockImplementationOnce(
+          (pipeline?: PipelineStage[], options?: AggregateOptions) => {
+            const query = aggregate<ErrorFacet>(pipeline, options);
+            expect(query.pipeline()[0]).toEqual({
+              $match: { submissionId: { $in: [submission._id] } },
+            });
+            const execute = query.exec.bind(query) as typeof query.exec;
+            jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
+              expect(query.options.session?.inTransaction()).toBe(true);
+              const rows = await execute();
+              reportFacet(rows);
+              await waitForBarrier(
+                released,
+                'release feedback aggregation',
+                12000,
+              );
+              return rows;
+            });
+            return query;
+          },
+        );
       const pending = getReviewPack().then((response) => response);
       try {
         const rows = await Promise.race([
@@ -941,9 +1135,11 @@ describe('Classroom Review Pack (e2e)', () => {
       const duringTiers = readStudentTiers(during.body as ReviewPackResponse);
       const afterTiers = readStudentTiers(after.body as ReviewPackResponse);
       const observed = {
+        classroomTaskId: classroomTaskId.toHexString(),
         studentId: studentAId,
         submissionId: submission._id.toHexString(),
         jobId: job._id.toHexString(),
+        feedbackReadConnection: 'named',
         before: {
           status: before.status,
           tiers: readStudentTiers(before.body as ReviewPackResponse),

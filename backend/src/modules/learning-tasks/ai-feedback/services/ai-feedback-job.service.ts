@@ -10,6 +10,7 @@ import { AiFeedbackStatus } from '../interfaces/ai-feedback-status.enum';
 import { AiReviewJob } from '../lib/ai-review-summary';
 import { WithId } from '../../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
+import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
 
 export type AiFeedbackJobListItem = {
   id: string;
@@ -119,16 +120,23 @@ export class AiFeedbackJobService {
   async getStatusMapBySubmissionIds(
     ids: Types.ObjectId[],
     readPreference?: 'primary',
+    snapshot?: ClassroomReadSnapshot,
   ): Promise<Map<string, AiFeedbackStatus>> {
     const statusMap = new Map<string, AiFeedbackStatus>();
     if (ids.length === 0) {
       return statusMap;
     }
-    const query = this.aiFeedbackJobModel
+    const model = snapshot
+      ? snapshot.model(this.aiFeedbackJobModel)
+      : this.aiFeedbackJobModel;
+    const query = model
       .find({ submissionId: { $in: ids } })
       .select('submissionId status')
       .lean<Pick<AiFeedbackJob, 'submissionId' | 'status'>[]>();
     if (readPreference) query.read(readPreference);
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
     const jobs = await query.exec();
 
     for (const job of jobs) {

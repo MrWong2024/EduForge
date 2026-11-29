@@ -1,14 +1,21 @@
+import {
+  authTestEnvironment,
+  openAuthTestConnection,
+} from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { isDeepStrictEqual } from 'node:util';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { Aggregate, type Connection, Model, type mongo, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
-import { AppModule } from '../src/app.module';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
+import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
 import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import {
@@ -16,6 +23,7 @@ import {
   EnrollmentStatus,
 } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { EnrollmentService } from '../src/modules/classrooms/enrollments/services/enrollment.service';
+import { AiFeedbackMetricsAggregator } from '../src/modules/classrooms/classroom-tasks/services/ai-feedback-metrics-aggregator.service';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
 import {
@@ -29,13 +37,21 @@ import {
 } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
 
-jest.setTimeout(30000);
+jest.setTimeout(90000);
 
-const ensureMongoUri = () => {
-  if (!process.env.MONGO_URI) {
-    throw new Error('MONGO_URI is required for classroom weekly report e2e.');
+async function waitFor<T>(operation: Promise<T>, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      operation,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), 8000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
   }
-};
+}
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
@@ -50,6 +66,7 @@ type WeeklyReportJob = Pick<
 
 type WeeklyReportResponse = {
   window: string;
+  generatedAt: string;
   progress: {
     studentsCount: number;
     publishedClassroomTasks: number;
@@ -82,6 +99,7 @@ describe('Classroom Weekly Report (e2e)', () => {
   let app: INestApplication<App>;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
+  let resetTokenModel: Model<PasswordResetToken>;
   let courseModel: Model<Course>;
   let classroomModel: Model<Classroom>;
   let enrollmentModel: Model<Enrollment>;
@@ -93,19 +111,14 @@ describe('Classroom Weekly Report (e2e)', () => {
   let aiFeedbackProcessor: AiFeedbackProcessor;
   let teacherAgent: ReturnType<typeof request.agent>;
   let studentAgent: ReturnType<typeof request.agent>;
+  let independentConnection: Connection;
+  let transactionConnection: Connection;
+  let databaseVerified = false;
 
-  let courseId = '';
-  let classroomId = '';
-  let classroomTaskId = '';
-  let taskId = '';
-  let submissionId = '';
-  let removedSubmissionId = '';
   let teacherId = '';
   let studentId = '';
   let pendingStudentId = '';
   let removedStudentId = '';
-  let previousWorkerEnabled: string | undefined;
-  let previousDebugEnabled: string | undefined;
 
   const stamp = Date.now();
   const teacherEmail = `teacher.weekly.${stamp}@example.com`;
@@ -131,13 +144,11 @@ describe('Classroom Weekly Report (e2e)', () => {
   };
 
   beforeAll(async () => {
-    ensureMongoUri();
-
-    previousWorkerEnabled = process.env.AI_FEEDBACK_WORKER_ENABLED;
-    process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
-    previousDebugEnabled = process.env.AI_FEEDBACK_DEBUG_ENABLED;
-    process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
-
+    independentConnection = await openAuthTestConnection();
+    const { AppModule } =
+      jest.requireActual<typeof import('../src/app.module')>(
+        '../src/app.module',
+      );
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -152,13 +163,13 @@ describe('Classroom Weekly Report (e2e)', () => {
       }),
     );
     app.use(cookieParser());
-    await app.init();
-
-    teacherAgent = request.agent(app.getHttpServer());
-    studentAgent = request.agent(app.getHttpServer());
-
+    await assertReportSnapshotE2eConnections(app, independentConnection);
+    transactionConnection = app.get<Connection>(
+      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+    );
     userModel = app.get(getModelToken(User.name));
     sessionModel = app.get(getModelToken(Session.name));
+    resetTokenModel = app.get(getModelToken(PasswordResetToken.name));
     courseModel = app.get(getModelToken(Course.name));
     classroomModel = app.get(getModelToken(Classroom.name));
     enrollmentModel = app.get(getModelToken(Enrollment.name));
@@ -168,6 +179,15 @@ describe('Classroom Weekly Report (e2e)', () => {
     feedbackModel = app.get(getModelToken(Feedback.name));
     aiFeedbackJobModel = app.get(getModelToken(AiFeedbackJob.name));
     aiFeedbackProcessor = app.get(AiFeedbackProcessor);
+    databaseVerified = true;
+    await app.init();
+
+    teacherAgent = request
+      .agent(app.getHttpServer())
+      .timeout({ response: 10000, deadline: 15000 });
+    studentAgent = request
+      .agent(app.getHttpServer())
+      .timeout({ response: 10000, deadline: 15000 });
 
     const [teacherHash, studentHash] = await Promise.all([
       bcrypt.hash(teacherPassword, 10),
@@ -212,132 +232,126 @@ describe('Classroom Weekly Report (e2e)', () => {
   });
 
   afterAll(async () => {
-    if (previousWorkerEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_WORKER_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_WORKER_ENABLED = previousWorkerEnabled;
-    }
-    if (previousDebugEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_DEBUG_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_DEBUG_ENABLED = previousDebugEnabled;
-    }
-
-    const cleanupErrors: unknown[] = [];
     try {
-      const cleanup: Promise<unknown>[] = [];
-      const userIds = [teacherId, studentId, pendingStudentId, removedStudentId]
-        .filter(Boolean)
-        .map((id) => new Types.ObjectId(id));
-      const submissionIds = [submissionId, removedSubmissionId]
-        .filter(Boolean)
-        .map((id) => new Types.ObjectId(id));
-      if (submissionIds.length > 0) {
-        cleanup.push(
-          feedbackModel.deleteMany({ submissionId: { $in: submissionIds } }),
-        );
-        cleanup.push(
-          aiFeedbackJobModel.deleteMany({
-            submissionId: { $in: submissionIds },
-          }),
-        );
-        cleanup.push(
-          submissionModel.deleteMany({ _id: { $in: submissionIds } }),
-        );
-      }
-      if (classroomTaskId) {
-        cleanup.push(
-          classroomTaskModel.deleteOne({
-            _id: new Types.ObjectId(classroomTaskId),
-          }),
-        );
-      }
-      if (taskId) {
-        cleanup.push(taskModel.deleteOne({ _id: new Types.ObjectId(taskId) }));
-      }
-      if (classroomId) {
-        cleanup.push(
-          enrollmentModel.deleteMany({
-            classroomId: new Types.ObjectId(classroomId),
-          }),
-        );
-        cleanup.push(
-          classroomModel.deleteOne({ _id: new Types.ObjectId(classroomId) }),
-        );
-      }
-      if (courseId) {
-        cleanup.push(
-          courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }),
-        );
-      }
-      if (userIds.length > 0) {
-        cleanup.push(sessionModel.deleteMany({ userId: { $in: userIds } }));
-        cleanup.push(userModel.deleteMany({ _id: { $in: userIds } }));
-      }
-      const results = await Promise.allSettled(cleanup);
-      for (const result of results) {
-        if (result.status === 'rejected') cleanupErrors.push(result.reason);
-      }
-      if (classroomId) {
-        expect(
-          await enrollmentModel.countDocuments({
-            classroomId: new Types.ObjectId(classroomId),
-          }),
-        ).toBe(0);
-      }
-      if (userIds.length > 0) {
-        expect(
-          await sessionModel.countDocuments({ userId: { $in: userIds } }),
-        ).toBe(0);
-      }
-    } catch (error) {
-      cleanupErrors.push(error);
+      await app?.close();
+      if (userModel) expect(userModel.db.readyState).toBe(0);
+      if (transactionConnection)
+        expect(transactionConnection.readyState).toBe(0);
     } finally {
       try {
-        await app?.close();
-      } catch (error) {
-        cleanupErrors.push(error);
+        const db = independentConnection?.db;
+        if (databaseVerified && db && teacherId) {
+          const teacher = new Types.ObjectId(teacherId);
+          const users = [
+            teacherId,
+            studentId,
+            pendingStudentId,
+            removedStudentId,
+          ]
+            .filter(Boolean)
+            .map((id) => new Types.ObjectId(id));
+          const primary = {
+            readPreference: 'primary',
+            timeoutMS: 3000,
+          } as const;
+          const classroomScope = { teacherId: teacher };
+          const rooms = await db
+            .collection<{ _id: Types.ObjectId }>(classroomModel.collection.name)
+            .find(classroomScope, { ...primary, projection: { _id: 1 } })
+            .toArray();
+          const inRooms = {
+            classroomId: { $in: rooms.map((room) => room._id) },
+          };
+          const instances = await db
+            .collection<{ _id: Types.ObjectId }>(
+              classroomTaskModel.collection.name,
+            )
+            .find(inRooms, { ...primary, projection: { _id: 1 } })
+            .toArray();
+          const inInstances = {
+            classroomTaskId: { $in: instances.map((instance) => instance._id) },
+          };
+          const attempts = await db
+            .collection<{ _id: Types.ObjectId }>(
+              submissionModel.collection.name,
+            )
+            .find(inInstances, { ...primary, projection: { _id: 1 } })
+            .toArray();
+          const inAttempts = {
+            submissionId: { $in: attempts.map((attempt) => attempt._id) },
+          };
+          const targets: [string, mongo.Filter<mongo.Document>][] = [
+            [feedbackModel.collection.name, inAttempts],
+            [
+              aiFeedbackJobModel.collection.name,
+              { $or: [inInstances, inAttempts] },
+            ],
+            [submissionModel.collection.name, inInstances],
+            [enrollmentModel.collection.name, inRooms],
+            [classroomTaskModel.collection.name, inRooms],
+            [taskModel.collection.name, { createdBy: teacher }],
+            [classroomModel.collection.name, classroomScope],
+            [courseModel.collection.name, { createdBy: teacher }],
+            [sessionModel.collection.name, { userId: { $in: users } }],
+            [resetTokenModel.collection.name, { userId: { $in: users } }],
+            [userModel.collection.name, { _id: { $in: users } }],
+          ];
+          for (const [collection, filter] of targets) {
+            await db
+              .collection(collection)
+              .deleteMany(filter, { timeoutMS: 3000 });
+            expect(
+              await db.collection(collection).countDocuments(filter, primary),
+            ).toBe(0);
+          }
+          console.info(
+            'Weekly report independent cleanup verified zero owned rows in 11 collections',
+          );
+        }
+      } finally {
+        try {
+          if (independentConnection) {
+            await independentConnection.close();
+            expect(independentConnection.readyState).toBe(0);
+          }
+        } finally {
+          authTestEnvironment.restore();
+        }
       }
-    }
-    if (cleanupErrors.length > 0) {
-      throw new AggregateError(cleanupErrors, 'Weekly report cleanup failed.');
     }
   });
 
-  it('uses a single active roster for weekly progress and carries it into the snapshot', async () => {
-    await login(teacherAgent, teacherEmail, teacherPassword);
-    await login(studentAgent, studentEmail, studentPassword);
-
+  const publishFixture = async (name: string, dueAt?: string) => {
     const createdCourse = await teacherAgent
       .post('/api/courses')
       .send({
-        code: `WEEKLY${Date.now()}`,
-        name: 'Weekly Report Course',
+        code: `WEEKLY${name}${stamp}`,
+        name: `Weekly Report ${name} Course`,
         term: '2026-Spring',
       })
       .expect(201);
-    courseId = (createdCourse.body as CreatedCourseResponse).id;
+    const courseId = (createdCourse.body as CreatedCourseResponse).id;
 
     const createdClassroom = await teacherAgent
       .post('/api/classrooms')
       .send({
         courseId,
-        name: 'Weekly-Report-Classroom',
+        name: `Weekly Report ${name} Classroom`,
       })
       .expect(201);
     const classroomBody = createdClassroom.body as CreatedClassroomResponse;
-    classroomId = classroomBody.id;
+    const classroomId = classroomBody.id;
 
     const createdTask = await teacherAgent
       .post('/api/learning-tasks/tasks')
       .send({
-        title: 'Weekly Report Task',
+        title: `Weekly Report ${name} Task`,
         description: 'Task for classroom weekly report e2e.',
         knowledgeModule: 'weekly-report',
         status: 'DRAFT',
       })
       .expect(201);
-    taskId = (createdTask.body as CreatedTaskResponse).id;
+    const taskId = (createdTask.body as CreatedTaskResponse).id;
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
@@ -348,12 +362,29 @@ describe('Classroom Weekly Report (e2e)', () => {
       .post(`/api/classrooms/${classroomId}/tasks`)
       .send({
         taskId,
-        dueAt: new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
+        dueAt,
       })
       .expect(201);
-    classroomTaskId = (
+    const classroomTaskId = (
       createdClassroomTask.body as CreatedClassroomTaskResponse
     ).id;
+    return {
+      courseId,
+      classroomId,
+      classroomTaskId,
+      taskId,
+      joinCode: classroomBody.joinCode,
+    };
+  };
+
+  it('uses a single active roster for weekly progress and carries it into the snapshot', async () => {
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(studentAgent, studentEmail, studentPassword);
+    const { classroomId, classroomTaskId, taskId, joinCode } =
+      await publishFixture(
+        'ROSTER',
+        new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
+      );
 
     const emptyReport = await teacherAgent
       .get(`/api/classrooms/${classroomId}/weekly-report`)
@@ -372,7 +403,7 @@ describe('Classroom Weekly Report (e2e)', () => {
 
     await studentAgent
       .post('/api/classrooms/join')
-      .send({ joinCode: classroomBody.joinCode })
+      .send({ joinCode })
       .expect(201);
 
     const createdSubmission = await studentAgent
@@ -386,7 +417,8 @@ describe('Classroom Weekly Report (e2e)', () => {
         },
       })
       .expect(201);
-    submissionId = (createdSubmission.body as CreatedSubmissionResponse).id;
+    const submissionId = (createdSubmission.body as CreatedSubmissionResponse)
+      .id;
 
     const classroomObjectId = new Types.ObjectId(classroomId);
     const removedStudentObjectId = new Types.ObjectId(removedStudentId);
@@ -403,7 +435,6 @@ describe('Classroom Weekly Report (e2e)', () => {
       },
     ]);
     const removedSubmissionObjectId = new Types.ObjectId();
-    removedSubmissionId = removedSubmissionObjectId.toString();
     await submissionModel.create({
       _id: removedSubmissionObjectId,
       classroomTaskId: new Types.ObjectId(classroomTaskId),
@@ -457,7 +488,22 @@ describe('Classroom Weekly Report (e2e)', () => {
     expect(jobs[0].studentId.toString()).toBe(studentId);
     expect(jobs[0].status).toBe(AiFeedbackJobStatus.Pending);
 
-    const processed = await aiFeedbackProcessor.processOnce(5);
+    expect(
+      await aiFeedbackJobModel
+        .exists({
+          _id: { $ne: jobs[0]._id },
+          status: {
+            $in: [
+              AiFeedbackJobStatus.Pending,
+              AiFeedbackJobStatus.Failed,
+              AiFeedbackJobStatus.Running,
+            ],
+          },
+        })
+        .maxTimeMS(5000)
+        .exec(),
+    ).toBeNull();
+    const processed = await aiFeedbackProcessor.processOnce(1);
     expect(processed.succeeded).toBe(1);
     const completedJob = await aiFeedbackJobModel
       .findById(jobs[0]._id)
@@ -479,7 +525,10 @@ describe('Classroom Weekly Report (e2e)', () => {
         .query({ window: '7d', includeRiskStudentIds: true })
         .expect(200);
       expect(listActiveStudentIds).toHaveBeenCalledTimes(1);
-      expect(listActiveStudentIds).toHaveBeenCalledWith(classroomObjectId);
+      const [observedClassroomId, snapshot] =
+        listActiveStudentIds.mock.calls[0];
+      expect(observedClassroomId).toEqual(classroomObjectId);
+      expect(snapshot?.session).toBeDefined();
       expect(countStudents).not.toHaveBeenCalled();
       body = report.body as WeeklyReportResponse;
     } finally {
@@ -538,5 +587,214 @@ describe('Classroom Weekly Report (e2e)', () => {
     expect(defaultWindowBody.aiHealth.jobs).toEqual(
       allWindowBody.aiHealth.jobs,
     );
+  });
+
+  it('53A keeps the weekly submission, risk roster and Job counts on one read snapshot', async () => {
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(studentAgent, studentEmail, studentPassword);
+    const fixture = await publishFixture('RACE');
+    await studentAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: fixture.joinCode })
+      .expect(201);
+
+    const classroomTaskId = new Types.ObjectId(fixture.classroomTaskId);
+    const studentObjectId = new Types.ObjectId(studentId);
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent weekly report connection');
+    const primary = { readPreference: 'primary', timeoutMS: 3000 } as const;
+    const submissions = db.collection<Submission>(
+      submissionModel.collection.name,
+    );
+    const jobs = db.collection<AiFeedbackJob>(
+      aiFeedbackJobModel.collection.name,
+    );
+    const feedback = db.collection<Feedback>(feedbackModel.collection.name);
+    expect(await submissions.countDocuments({ classroomTaskId }, primary)).toBe(
+      0,
+    );
+    expect(await jobs.countDocuments({ classroomTaskId }, primary)).toBe(0);
+
+    const read = async () => {
+      const result = await teacherAgent
+        .get(`/api/classrooms/${fixture.classroomId}/weekly-report`)
+        .query({ window: 'all', includeRiskStudentIds: true })
+        .expect(200);
+      return result.body as WeeklyReportResponse;
+    };
+    const counts = (report: WeeklyReportResponse) => ({
+      submitted: report.progress.distinctStudentsSubmitted,
+      rate: report.progress.submissionRate,
+      risk: report.atRisk.notSubmittedStudentsCount,
+      sample: report.atRisk.sampleStudentIds,
+      jobs: report.aiHealth.jobs.total,
+    });
+    const empty = {
+      submitted: 0,
+      rate: 0,
+      risk: 1,
+      sample: [studentId],
+      jobs: 0,
+    };
+    const before = await read();
+    expect(before.progress.studentsCount).toBe(1);
+    expect(before.progress.publishedClassroomTasks).toBe(1);
+    expect(counts(before)).toEqual(empty);
+
+    type ReadObservation = {
+      connection: string;
+      rows: unknown;
+      session: boolean;
+    };
+    let observe: (observation: ReadObservation) => void = () => undefined;
+    const observed = new Promise<ReadObservation>((resolve) => {
+      observe = resolve;
+    });
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    const originalExec = Object.getOwnPropertyDescriptor(
+      Aggregate.prototype,
+      'exec',
+    )?.value as (this: Aggregate<unknown>) => Promise<unknown>;
+    const submissionRead = jest
+      .spyOn(Aggregate.prototype, 'exec')
+      .mockImplementation(async function (this: Aggregate<unknown>) {
+        const rows: unknown = await originalExec.call(this);
+        const [stage] = this.pipeline();
+        const model = this.model();
+        if (
+          !held &&
+          model.modelName === Submission.name &&
+          stage &&
+          '$match' in stage &&
+          isDeepStrictEqual(stage.$match, {
+            classroomTaskId: { $in: [classroomTaskId] },
+            studentId: { $in: [studentObjectId] },
+          })
+        ) {
+          held = true;
+          observe({
+            connection:
+              model.db === transactionConnection ? 'named' : 'default',
+            rows,
+            session: Boolean(this.options.session),
+          });
+          await waitFor(released, 'Timed out releasing weekly submission read');
+        }
+        return rows;
+      });
+    const aggregateJobs = jest.spyOn(
+      app.get(AiFeedbackMetricsAggregator),
+      'aggregateJobsByClassroomTaskIds',
+    );
+    const pending = read();
+    let inFlight: WeeklyReportResponse;
+    let barrier: ReadObservation;
+    let submissionId: Types.ObjectId;
+    let jobId: Types.ObjectId;
+    try {
+      barrier = await waitFor(
+        Promise.race([
+          observed,
+          pending.then(() => {
+            throw new Error('Weekly report returned before submission barrier');
+          }),
+        ]),
+        'Timed out observing the real weekly submission aggregation',
+      );
+      expect(barrier.rows).toEqual([]);
+      expect(aggregateJobs).not.toHaveBeenCalled();
+      const created = await studentAgent
+        .post(
+          `/api/classrooms/${fixture.classroomId}/tasks/${fixture.classroomTaskId}/submissions`,
+        )
+        .send({
+          content: {
+            codeText: 'const weeklyRace = true;',
+            language: 'typescript',
+          },
+        })
+        .expect(201);
+      submissionId = new Types.ObjectId(
+        (created.body as CreatedSubmissionResponse).id,
+      );
+      await studentAgent
+        .post(
+          `/api/learning-tasks/submissions/${submissionId.toString()}/ai-feedback/request`,
+        )
+        .send({ expectedRevision: 0 })
+        .expect(200);
+      const ownership = {
+        classroomTaskId,
+        taskId: new Types.ObjectId(fixture.taskId),
+        studentId: studentObjectId,
+      };
+      const ownSubmissions = await submissions
+        .find({ classroomTaskId }, primary)
+        .toArray();
+      const ownJobs = await jobs.find({ classroomTaskId }, primary).toArray();
+      expect(ownSubmissions).toHaveLength(1);
+      expect(ownSubmissions[0]).toMatchObject({
+        _id: submissionId,
+        ...ownership,
+        contentRevision: 0,
+      });
+      expect(ownJobs).toHaveLength(1);
+      expect(ownJobs[0]).toMatchObject({
+        submissionId,
+        ...ownership,
+        status: AiFeedbackJobStatus.Pending,
+      });
+      expect(await feedback.countDocuments({ submissionId }, primary)).toBe(0);
+      jobId = ownJobs[0]._id;
+      release();
+      inFlight = await pending;
+    } finally {
+      release();
+      await Promise.allSettled([pending]);
+      aggregateJobs.mockRestore();
+      submissionRead.mockRestore();
+    }
+
+    const next = await read();
+    await teacherAgent
+      .post(
+        `/api/classrooms/${fixture.classroomId}/students/${studentId}/remove`,
+      )
+      .expect(201);
+    const removed = await read();
+    console.info('53A weekly report interleave', {
+      courseId: fixture.courseId,
+      classroomId: fixture.classroomId,
+      classroomTaskId: fixture.classroomTaskId,
+      studentId,
+      submissionId: submissionId.toString(),
+      jobId: jobId.toString(),
+      independent: { submissions: 1, pendingJobs: 1, aiFeedback: 0 },
+      barrier,
+      before: counts(before),
+      inFlight: counts(inFlight),
+      next: counts(next),
+      removed: counts(removed),
+    });
+    expect(counts(inFlight)).toEqual(empty);
+    expect(barrier).toEqual({ connection: 'named', rows: [], session: true });
+    expect(counts(next)).toEqual({
+      submitted: 1,
+      rate: 1,
+      risk: 0,
+      sample: [],
+      jobs: 1,
+    });
+    expect(counts(removed)).toEqual({
+      submitted: 0,
+      rate: 0,
+      risk: 0,
+      sample: [],
+      jobs: 1,
+    });
   });
 });

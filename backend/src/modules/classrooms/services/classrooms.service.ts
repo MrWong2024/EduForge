@@ -421,7 +421,6 @@ export class ClassroomsService {
     query: QueryClassroomWeeklyReportDto,
     userId: string,
   ) {
-    await this.ensureTeacher(userId);
     return this.teacherClassroomWeeklyReportService.getWeeklyReport(
       classroomId,
       query.window,

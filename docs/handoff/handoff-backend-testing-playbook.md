@@ -144,6 +144,18 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/process-
 
 导出用正式学生迟交和教师发布交错验证汇总、逐任务及内嵌评分。评分用真实事务在读取期间同时提交 Job 成功与首条 AI ERROR，经正式 JSON 和 CSV 验证在途与再次读取。屏障设在测试侧，按本轮资源匹配，结束后独立回读和精确清理。事务选项、参考时间及重试另由 `src/lib/classroom-task-transaction.spec.ts` 覆盖。读取合同见 [Card 08G](./handoff-backend-service-map.md#service-card-08g) 和 [Card 08H](./handoff-backend-service-map.md#service-card-08h)。
 
+### 独立周报、课程总览和课堂复盘包读取时点
+
+从 `backend` 按第 4 节配置 `standard_test`，逐文件核对 discovery，再去掉 `--listTests` 串行执行。首次夹具写入前通过默认、命名事务及独立连接的库名、本机主节点和只读快照提交检查。关闭自动评阅消费。
+
+```powershell
+npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroom-weekly-report.e2e-spec.ts
+npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/course-overview.e2e-spec.ts
+npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroom-review-pack.e2e-spec.ts
+```
+
+三套测试各在真实作品读取返回空集后暂停，期间经正式入口提交并申请评阅。独立回读核对唯一作品、PENDING Job 及空反馈，再放行并核对在途响应和再次读取。保留移出成员的历史 Job、课程页内排序与复盘原子评阅完成对照。导出与任务状态的直接回归分别使用 `classroom-export-snapshot.e2e-spec.ts` 和 `classroom-report-task-status.e2e-spec.ts`。读取范围见 Service Map 的 [周报](./handoff-backend-service-map.md#service-card-08b)、[课程总览](./handoff-backend-service-map.md#service-card-08c) 和 [复盘包](./handoff-backend-service-map.md#service-card-08f)。
+
 ### 学习轨迹与模板报表读取交错
 
 从 `backend` 目录按第 4 节使用独立 `standard_test` 进程，关闭定时 Worker。分别确认 discovery 只命中目标文件，再去掉 `--listTests` 串行执行。

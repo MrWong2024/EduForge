@@ -237,9 +237,9 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Service: `backend/src/modules/classrooms/services/teacher-classroom-weekly-report.service.ts`
 - Domain / Responsibility: 计算班级进度、风险未提交成员及 AI 健康汇总。
 - Upstream: `ClassroomsService`；Snapshot 通过 `getWeeklyReportByLowerBound` 复用聚合。
-- Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`SubmissionModel`、`EnrollmentService`、`AiFeedbackMetricsAggregator`。
-- Consistency / State / Idempotency: 窗口过滤统一使用 createdAt；all 不拼 lowerBound；任务范围按班级和时间窗口确定，包含窗口内已撤回实例，后续活动沿用各自的时间窗口。每次仅读取一份 ACTIVE 学生名单，用于总人数、提交、迟交和未提交人数；风险样本来自名单中尚未提交的学生。空任务或空成员返回零值聚合。
-- 教学快照调用本服务时，班级、任务、成员、提交和 AI 汇总沿用外层读取快照，到期判断沿用外层请求的参考时间。独立周报保持原有读取方式。
+- Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`SubmissionModel`、`UserModel`、`EnrollmentService`、`AiFeedbackMetricsAggregator`。
+- Consistency / State / Idempotency: 独立周报在命名事务连接开启一次 `runClassroomReadSnapshot`。教师复核、班级归属、任务、成员、提交、Job 与反馈读取使用同一 session，并串行发起数据库操作。窗口下界、`generatedAt` 和到期判断使用该请求的 `referenceTime`，事务重试沿用该时间。
+- 教学快照中的周报沿用外层 session、窗口下界和参考时间。任务、作品、Job 和反馈各按原有 `createdAt` 窗口读取，all 不拼下界。提交、迟交和未提交风险共用一份 ACTIVE 学生名单，按任务统计的 Job 仍保留符合范围的已移出学生历史申请。
 - Isolation: 校验班级 owner；成员全集来自 Enrollment ACTIVE，任务/提交/AI 统计按 classroomId 与 classroomTaskId。
 - Side Effects: 只读。
 - Important Performance / Recovery: 以 classroomTaskIds 批次聚合，避免逐 task 查询。
@@ -252,7 +252,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 将班级进度、提交、迟交和 AI 指标归并为课程总览。
 - Upstream: 课程总览入口。
 - Downstream / Dependencies: `CourseModel`、`ClassroomModel`、`ClassroomTaskModel`、`SubmissionModel`、`EnrollmentService`、`AiFeedbackMetricsAggregator`。
-- Consistency / State / Idempotency: 先按课堂任务关联统计再归并到班级；all 时任务、提交与 Job 不拼时间下界；保留迟交统计。空班级页返回空聚合。
+- Consistency / State / Idempotency: 每个请求在命名事务连接开启一次 `runClassroomReadSnapshot`，课程归属、班级总数及当页班级、分班 ACTIVE 成员、任务、提交和 Job 均用该快照串行读取。窗口下界与 `generatedAt` 采用同一个 `referenceTime`。all 时任务、提交和 Job 使用完整时间范围。当前成员用于提交和迟交统计，按任务实例汇总的 Job 仍包含符合窗口的历史申请。空班级页返回空聚合。
 - Isolation: 校验 course.createdBy 与当前教师一致；仅纳入该教师名下 classrooms；从 EnrollmentService 一次批量取得当前页各班有效学生名单，同一批名单用于班级人数和提交归并，禁止跨班 taskId 兜底。
 - Side Effects: 只读。
 - Important Performance / Recovery: 先分页 classrooms，再做 page-scope 聚合与页内排序，非全量排序。
@@ -294,7 +294,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 构造复盘聚合、典型样例及 ACTIVE 学生分层；提供按 submissionIds/classroomTaskIds 聚合 common issues 的复用入口。
 - Upstream: 教师课堂复盘入口；`ClassroomExportSnapshotService`。
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`SubmissionModel`、`FeedbackModel`、`UserModel`、`EnrollmentService`、`AiFeedbackJobService`、`AiFeedbackMetricsAggregator`。
-- Consistency / State / Idempotency: all 不为提交/Job/tags 拼 lowerBound；topTags 按标签展开计数，典型样例按 feedbackId 去重并保留标签归属。学生分层覆盖完整 ACTIVE 集合，不按预览条数截断。先读完每名学生窗口内最新作品的 Job 状态，再通过现有反馈聚合统计 AI ERROR。评阅在两次读取之间完成时，该学生可按本次已读 Job 状态暂列 `watch`。
+- Consistency / State / Idempotency: 独立复盘包在命名事务连接开启一次 `runClassroomReadSnapshot`，班级与实例归属、ACTIVE 成员及公开资料、作品、各人最新作品 Job 状态、实例 Job 汇总和反馈共用该快照，数据库操作串行。窗口下界与 `generatedAt` 使用该请求的 `referenceTime`，all 使用完整时间范围。学生提交统计与分层覆盖完整 ACTIVE 集合，任务 Job 汇总仍包含符合窗口的历史申请。共性问题保留原反馈来源范围，topTags 按标签展开计数，典型样例按 feedbackId 去重并保留标签归属。最新作品的 ERROR 仅统计 AI 来源。
 - Isolation: 校验班级 owner；成员取 Enrollment ACTIVE，任务统计严格按 classroomTaskId。
 - Side Effects: 只读。
 - Important Performance / Recovery: 样例先按 `severityRank desc, createdAt desc` 排序并按 examplesPerTag 截断候选，再按 feedbackId 去重。

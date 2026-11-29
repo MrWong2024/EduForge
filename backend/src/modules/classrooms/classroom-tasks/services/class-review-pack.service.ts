@@ -3,9 +3,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage, Types } from 'mongoose';
-import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Model, PipelineStage, Types, type Connection } from 'mongoose';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomReadSnapshot,
+  type ClassroomReadSnapshot,
+} from '../../../../lib/classroom-task-transaction';
 import { Classroom } from '../../schemas/classroom.schema';
 import { ClassroomTask } from '../schemas/classroom-task.schema';
 import {
@@ -144,13 +148,33 @@ export class ClassReviewPackService {
     private readonly enrollmentService: EnrollmentService,
     private readonly aiFeedbackJobService: AiFeedbackJobService,
     private readonly aiFeedbackMetricsAggregator: AiFeedbackMetricsAggregator,
+    @InjectConnection(CLASSROOM_TASK_TRANSACTION_CONNECTION)
+    private readonly transactionConnection: Connection,
   ) {}
 
-  async getReviewPack(
+  getReviewPack(
     classroomId: string,
     classroomTaskId: string,
     query: QueryClassReviewPackDto,
     teacherId: string,
+  ) {
+    return runClassroomReadSnapshot(this.transactionConnection, (snapshot) =>
+      this.buildReviewPack(
+        classroomId,
+        classroomTaskId,
+        query,
+        teacherId,
+        snapshot,
+      ),
+    );
+  }
+
+  private async buildReviewPack(
+    classroomId: string,
+    classroomTaskId: string,
+    query: QueryClassReviewPackDto,
+    teacherId: string,
+    snapshot: ClassroomReadSnapshot,
   ) {
     const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
     const classroomTaskObjectId = this.parseObjectId(
@@ -168,44 +192,56 @@ export class ClassReviewPackService {
     const lowerBound =
       window === 'all'
         ? null
-        : new Date(Date.now() - ClassReviewPackService.WINDOW_MS_MAP[window]);
+        : new Date(
+            snapshot.referenceTime.getTime() -
+              ClassReviewPackService.WINDOW_MS_MAP[window],
+          );
 
     // Z5 metric contract:
     // 1) All task-bound metrics are isolated by classroomTaskId.
     // 2) Membership source is Enrollment ACTIVE only.
     // 3) Window filtering is based on submissions.createdAt for review semantics.
-    const [classroom, classroomTask] = await Promise.all([
-      this.classroomModel
-        .findOne({
-          _id: classroomObjectId,
-          teacherId: new Types.ObjectId(teacherId),
-        })
-        .select('_id')
-        .lean<WithId>()
-        .exec(),
-      this.classroomTaskModel
-        .findOne({ _id: classroomTaskObjectId, classroomId: classroomObjectId })
-        .select('_id classroomId')
-        .lean<ReviewClassroomTaskLean>()
-        .exec(),
-    ]);
+    const classroom = await snapshot
+      .model(this.classroomModel)
+      .findOne({
+        _id: classroomObjectId,
+        teacherId: new Types.ObjectId(teacherId),
+      })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .select('_id')
+      .lean<WithId>()
+      .exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
+    const classroomTask = await snapshot
+      .model(this.classroomTaskModel)
+      .findOne({ _id: classroomTaskObjectId, classroomId: classroomObjectId })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .select('_id classroomId')
+      .lean<ReviewClassroomTaskLean>()
+      .exec();
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
     }
 
-    const activeStudentIds =
-      await this.enrollmentService.listActiveStudentIds(classroomObjectId);
+    const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
+      classroomObjectId,
+      snapshot,
+    );
     const studentsCount = activeStudentIds.length;
     const activeStudentObjectIds = activeStudentIds.map(
       (studentId) => new Types.ObjectId(studentId),
     );
     const studentPublicMap = new Map<string, ReviewPackStudentPublic>();
     if (activeStudentObjectIds.length > 0) {
-      const students = await this.userModel
+      const students = await snapshot
+        .model(this.userModel)
         .find({ _id: { $in: activeStudentObjectIds } })
+        .session(snapshot.session)
+        .setOptions(snapshot.readOptions())
         .select('name studentNo')
         .lean<ReviewPackStudentLean[]>()
         .exec();
@@ -227,8 +263,11 @@ export class ClassReviewPackService {
     const submissions =
       activeStudentObjectIds.length === 0
         ? []
-        : await this.submissionModel
+        : await snapshot
+            .model(this.submissionModel)
             .find(submissionMatch)
+            .session(snapshot.session)
+            .setOptions(snapshot.readOptions())
             .select('_id studentId attemptNo createdAt isLate')
             .sort({ studentId: 1, attemptNo: 1, createdAt: 1 })
             .lean<ReviewSubmissionLean[]>()
@@ -280,32 +319,26 @@ export class ClassReviewPackService {
       latestSubmissionByStudentId.values(),
       (submission) => submission._id,
     );
-    const latestAiStatusRead =
-      latestSubmissionIds.length > 0
-        ? this.aiFeedbackJobService.getStatusMapBySubmissionIds(
-            latestSubmissionIds,
-            'primary',
-          )
-        : Promise.resolve(new Map<string, AiFeedbackStatus>());
-
-    const [{ jobs, errors }, latestAiStatusMap, feedbackFacets] =
-      await Promise.all([
-        this.aiFeedbackMetricsAggregator.aggregateJobsByClassroomTaskIds(
-          [classroomTaskObjectId],
-          lowerBound,
-          'createdAt',
-        ),
-        latestAiStatusRead,
-        // Avoid pairing a new SUCCEEDED status with feedback read before its commit.
-        latestAiStatusRead.then(() =>
-          this.aggregateReviewFeedbackFacets(
-            submissionIds,
-            topK,
-            examplesPerTag,
-            'primary',
-          ),
-        ),
-      ]);
+    const latestAiStatusMap =
+      await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+        latestSubmissionIds,
+        'primary',
+        snapshot,
+      );
+    const { jobs, errors } =
+      await this.aiFeedbackMetricsAggregator.aggregateJobsByClassroomTaskIds(
+        [classroomTaskObjectId],
+        lowerBound,
+        'createdAt',
+        snapshot,
+      );
+    const feedbackFacets = await this.aggregateReviewFeedbackFacets(
+      submissionIds,
+      topK,
+      examplesPerTag,
+      'primary',
+      snapshot,
+    );
     const feedbackFacet = feedbackFacets[0] ?? {
       topTags: [],
       topTypes: [],
@@ -337,7 +370,7 @@ export class ClassReviewPackService {
       classroomId,
       classroomTaskId,
       window,
-      generatedAt: new Date().toISOString(),
+      generatedAt: snapshot.referenceTime.toISOString(),
       overview: {
         studentsCount,
         submittedStudentsCount,

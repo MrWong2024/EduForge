@@ -3,12 +3,20 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { Model, STATES, Types, type Connection, type mongo } from 'mongoose';
+import {
+  Aggregate,
+  Model,
+  STATES,
+  Types,
+  type Connection,
+  type mongo,
+} from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -16,13 +24,18 @@ import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
+import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
+import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
 import { Submission } from '../src/modules/learning-tasks/schemas/submission.schema';
-import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
+import {
+  Feedback,
+  FeedbackSource,
+} from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
@@ -63,11 +76,28 @@ type CourseOverviewResponse = {
   }>;
 };
 
+async function waitForCourseOverview<T>(promise: Promise<T>, phase: string) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(phase)), 6000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 describe('Course Overview (e2e)', () => {
   let app: INestApplication<App>;
   let connection: Connection | undefined;
+  let independentConnection: Connection | undefined;
+  let transactionConnection: Connection;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
+  let resetTokenModel: Model<PasswordResetToken>;
   let courseModel: Model<Course>;
   let classroomModel: Model<Classroom>;
   let enrollmentModel: Model<Enrollment>;
@@ -97,6 +127,13 @@ describe('Course Overview (e2e)', () => {
   let classroomTaskBId = '';
   let classroomTaskCId = '';
   const submissionIds: string[] = [];
+  const interleave = {
+    code: `RACE53B-${new Types.ObjectId().toString()}`,
+    courseId: '',
+    classroomId: '',
+    templateId: '',
+    classroomTaskId: '',
+  };
 
   const teacherEmail = `teacher.course.overview.${Date.now()}@example.com`;
   const studentAEmail = `studentA.course.overview.${Date.now()}@example.com`;
@@ -126,6 +163,7 @@ describe('Course Overview (e2e)', () => {
     process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
 
     connection = await openAuthTestConnection();
+    independentConnection = await openAuthTestConnection();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     })
@@ -134,7 +172,10 @@ describe('Course Overview (e2e)', () => {
       .compile();
 
     app = moduleFixture.createNestApplication();
-    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
+    await assertReportSnapshotE2eConnections(app, independentConnection);
+    transactionConnection = app.get<Connection>(
+      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+    );
     app.setGlobalPrefix('api');
     app.useGlobalPipes(
       new ValidationPipe({
@@ -152,6 +193,7 @@ describe('Course Overview (e2e)', () => {
 
     userModel = app.get(getModelToken(User.name));
     sessionModel = app.get(getModelToken(Session.name));
+    resetTokenModel = app.get(getModelToken(PasswordResetToken.name));
     courseModel = app.get(getModelToken(Course.name));
     classroomModel = app.get(getModelToken(Classroom.name));
     enrollmentModel = app.get(getModelToken(Enrollment.name));
@@ -197,32 +239,93 @@ describe('Course Overview (e2e)', () => {
 
   afterAll(async () => {
     try {
-      if (connection && teacherId) {
-        await assertAuthTestConnection(connection);
-        const db = connection.db;
+      if (independentConnection && teacherId) {
+        await assertAuthTestConnection(independentConnection);
+        const db = independentConnection.db;
         if (!db) throw new Error('Course overview cleanup requires MongoDB.');
 
+        const lookupOptions = () => ({
+          projection: { _id: 1 },
+          signal: AbortSignal.timeout(5000),
+        });
+        const owner = new Types.ObjectId(teacherId);
+        const raceCourse = await db
+          .collection(courseModel.collection.name)
+          .findOne(
+            { createdBy: owner, code: interleave.code },
+            lookupOptions(),
+          );
+        const raceClassroom =
+          raceCourse &&
+          (await db.collection(classroomModel.collection.name).findOne(
+            {
+              teacherId: owner,
+              courseId: raceCourse._id,
+              name: '53B classroom',
+            },
+            lookupOptions(),
+          ));
+        const raceTemplate = await db
+          .collection(taskModel.collection.name)
+          .findOne(
+            { createdBy: owner, title: interleave.code },
+            lookupOptions(),
+          );
+        const raceClassroomTask =
+          raceClassroom &&
+          raceTemplate &&
+          (await db
+            .collection(classroomTaskModel.collection.name)
+            .findOne(
+              { classroomId: raceClassroom._id, taskId: raceTemplate._id },
+              lookupOptions(),
+            ));
+        const raceClassroomTaskId =
+          raceClassroomTask?._id.toString() ?? interleave.classroomTaskId;
         const objectIds = (ids: string[]) =>
-          ids.filter(Boolean).map((id) => new Types.ObjectId(id));
+          [...new Set(ids.filter(Boolean))].map((id) => new Types.ObjectId(id));
         const classroomIds = objectIds([
           classroomAId,
           classroomBId,
           classroomCId,
+          raceClassroom?._id.toString() ?? interleave.classroomId,
         ]);
         const classroomTaskIds = objectIds([
           classroomTaskAId,
           classroomTaskASecondId,
           classroomTaskBId,
           classroomTaskCId,
+          raceClassroomTaskId,
         ]);
-        const taskIds = objectIds([taskId, secondaryTaskId]);
+        const taskIds = objectIds([
+          taskId,
+          secondaryTaskId,
+          raceTemplate?._id.toString() ?? interleave.templateId,
+        ]);
         const userIds = objectIds([
           teacherId,
           studentAId,
           studentBId,
           studentCId,
         ]);
-        const submissionObjectIds = objectIds(submissionIds);
+        const lateInterleaveRows = raceClassroomTaskId
+          ? await db
+              .collection<{ _id: Types.ObjectId }>(
+                submissionModel.collection.name,
+              )
+              .find(
+                {
+                  classroomTaskId: new Types.ObjectId(raceClassroomTaskId),
+                  studentId: new Types.ObjectId(studentAId),
+                },
+                { projection: { _id: 1 }, signal: AbortSignal.timeout(5000) },
+              )
+              .toArray()
+          : [];
+        const submissionObjectIds = objectIds([
+          ...submissionIds,
+          ...lateInterleaveRows.map(({ _id }) => _id.toString()),
+        ]);
         const targets: Array<[string, mongo.Document]> = [];
         const addTargets = (
           ids: Types.ObjectId[],
@@ -239,6 +342,10 @@ describe('Course Overview (e2e)', () => {
           [aiFeedbackJobModel.collection.name, 'submissionId'],
           [submissionModel.collection.name, '_id'],
         );
+        addTargets(objectIds([raceClassroomTaskId]), [
+          aiFeedbackJobModel.collection.name,
+          'classroomTaskId',
+        ]);
         addTargets(classroomTaskIds, [
           classroomTaskModel.collection.name,
           '_id',
@@ -249,10 +356,17 @@ describe('Course Overview (e2e)', () => {
           [enrollmentModel.collection.name, 'classroomId'],
           [classroomModel.collection.name, '_id'],
         );
-        addTargets(objectIds([courseId]), [courseModel.collection.name, '_id']);
+        addTargets(
+          objectIds([
+            courseId,
+            raceCourse?._id.toString() ?? interleave.courseId,
+          ]),
+          [courseModel.collection.name, '_id'],
+        );
         addTargets(
           userIds,
           [sessionModel.collection.name, 'userId'],
+          [resetTokenModel.collection.name, 'userId'],
           [userModel.collection.name, '_id'],
         );
         for (const [collectionName, filter] of targets) {
@@ -286,7 +400,11 @@ describe('Course Overview (e2e)', () => {
           if (connection && connection.readyState !== STATES.disconnected)
             await connection.close();
         } finally {
-          authTestEnvironment.restore();
+          try {
+            await independentConnection?.close();
+          } finally {
+            authTestEnvironment.restore();
+          }
         }
       }
     }
@@ -827,5 +945,265 @@ describe('Course Overview (e2e)', () => {
       'Course overview membership metrics',
       JSON.stringify({ before, afterFirstRemoval, afterSecondRemoval }),
     );
+  });
+
+  it('53B keeps the first submission and pending AI request in the same course overview snapshot', async () => {
+    const createdCourse = await teacherAgent
+      .post('/api/courses')
+      .send({ code: interleave.code, name: '53B course', term: '2026-Spring' })
+      .expect(201);
+    interleave.courseId = (createdCourse.body as CreatedCourseResponse).id;
+    const createdClassroom = await teacherAgent
+      .post('/api/classrooms')
+      .send({ courseId: interleave.courseId, name: '53B classroom' })
+      .expect(201);
+    const classroom = createdClassroom.body as CreatedClassroomResponse;
+    interleave.classroomId = classroom.id;
+    const createdTask = await teacherAgent
+      .post('/api/learning-tasks/tasks')
+      .send({
+        title: interleave.code,
+        description: 'Course overview first submission and AI request.',
+        knowledgeModule: 'course-overview',
+        status: 'DRAFT',
+      })
+      .expect(201);
+    interleave.templateId = (createdTask.body as CreatedTaskResponse).id;
+    await teacherAgent
+      .post(`/api/learning-tasks/tasks/${interleave.templateId}/publish`)
+      .send({})
+      .expect(201);
+    const published = await teacherAgent
+      .post(`/api/classrooms/${classroom.id}/tasks`)
+      .send({ taskId: interleave.templateId })
+      .expect(201);
+    interleave.classroomTaskId = (
+      published.body as CreatedClassroomTaskResponse
+    ).id;
+    await studentAAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroom.joinCode })
+      .expect(201);
+
+    const overview = async () => {
+      const response = await teacherAgent
+        .get(`/api/courses/${interleave.courseId}/overview`)
+        .query({ window: 'all' })
+        .timeout({ response: 10000, deadline: 14000 })
+        .expect(200);
+      const { items, total } = response.body as CourseOverviewResponse;
+      expect(total).toBe(1);
+      expect(items).toHaveLength(1);
+      const item = items[0];
+      expect(item).toMatchObject({
+        classroomId: classroom.id,
+        studentsCount: 1,
+        publishedClassroomTasks: 1,
+      });
+      return {
+        distinctStudentsSubmitted: item.distinctStudentsSubmitted,
+        submissionRate: item.submissionRate,
+        overallSubmissionCoverage: item.overallSubmissionCoverage,
+        jobsTotal: item.ai.jobsTotal,
+        pendingJobs: item.ai.pendingJobs,
+      };
+    };
+    const empty = {
+      distinctStudentsSubmitted: 0,
+      submissionRate: 0,
+      overallSubmissionCoverage: 0,
+      jobsTotal: 0,
+      pendingJobs: 0,
+    };
+    const before = await overview();
+    expect(before).toEqual(empty);
+
+    const db = independentConnection?.db;
+    if (!db)
+      throw new Error('53B requires the independent readback connection');
+    const opts = () => ({ maxTimeMS: 3500, signal: AbortSignal.timeout(4000) });
+    const classroomTaskId = new Types.ObjectId(interleave.classroomTaskId);
+    const member = new Types.ObjectId(studentAId);
+    const scope = { classroomTaskId };
+    expect(
+      await db
+        .collection(submissionModel.collection.name)
+        .countDocuments(scope, opts()),
+    ).toBe(0);
+    expect(
+      await db
+        .collection(aiFeedbackJobModel.collection.name)
+        .countDocuments(scope, opts()),
+    ).toBe(0);
+
+    let observeSubmission: (data: {
+      rows: unknown;
+      named: boolean;
+      session: boolean;
+    }) => void = () => undefined;
+    const observed = new Promise<{
+      rows: unknown;
+      named: boolean;
+      session: boolean;
+    }>((resolve) => {
+      observeSubmission = resolve;
+    });
+    let releaseSubmission: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      releaseSubmission = resolve;
+    });
+    let held = false;
+    let jobReadStarted = false;
+    const originalExec = Object.getOwnPropertyDescriptor(
+      Aggregate.prototype,
+      'exec',
+    )?.value as (this: Aggregate<unknown>) => Promise<unknown>;
+    const spy = jest
+      .spyOn(Aggregate.prototype, 'exec')
+      .mockImplementation(async function (this: Aggregate<unknown>) {
+        const [match, group] = this.pipeline();
+        const taskIds =
+          match && '$match' in match
+            ? (match.$match as { classroomTaskId?: { $in?: unknown[] } })
+                .classroomTaskId?.$in
+            : undefined;
+        const target =
+          taskIds?.length === 1 &&
+          String(taskIds[0]) === classroomTaskId.toString();
+        const model = this.model();
+        if (target && model.modelName === AiFeedbackJob.name) {
+          jobReadStarted = true;
+        }
+        const rows: unknown = await originalExec.call(this);
+        if (
+          !held &&
+          target &&
+          model.modelName === Submission.name &&
+          group &&
+          '$group' in group &&
+          'hasLate' in group.$group
+        ) {
+          held = true;
+          observeSubmission({
+            rows,
+            named: model.db === transactionConnection,
+            session: !!this.options.session,
+          });
+          await waitForCourseOverview(released, 'Release 53B submission read');
+        }
+        return rows;
+      });
+    const inFlight = overview();
+    void inFlight.catch(() => undefined);
+    let during: Awaited<typeof inFlight>;
+    let barrier: Awaited<typeof observed>;
+    let submitted: mongo.WithId<Submission>;
+    let pending: mongo.WithId<AiFeedbackJob>;
+    try {
+      barrier = await waitForCourseOverview(
+        Promise.race([
+          observed,
+          inFlight.then(() => {
+            throw new Error(
+              '53B overview completed before the real submission aggregate',
+            );
+          }),
+        ]),
+        'Read the first 53B submission aggregate',
+      );
+      expect(barrier.rows).toEqual([]);
+      expect(jobReadStarted).toBe(false);
+
+      const submittedResponse = await studentAAgent
+        .post(
+          `/api/classrooms/${classroom.id}/tasks/${interleave.classroomTaskId}/submissions`,
+        )
+        .send({
+          content: { codeText: 'const report53B = 1;', language: 'typescript' },
+        })
+        .timeout({ response: 5000, deadline: 6000 })
+        .expect(201);
+      const submission = submittedResponse.body as CreatedSubmissionResponse;
+      submissionIds.push(submission.id);
+      expect(submission.contentRevision).toBe(0);
+      await studentAAgent
+        .post(
+          `/api/learning-tasks/submissions/${submission.id}/ai-feedback/request`,
+        )
+        .send({ expectedRevision: 0 })
+        .timeout({ response: 5000, deadline: 6000 })
+        .expect(200);
+
+      const submissionObjectId = new Types.ObjectId(submission.id);
+      const records = await db
+        .collection<Submission>(submissionModel.collection.name)
+        .find(scope, opts())
+        .toArray();
+      const jobs = await db
+        .collection<AiFeedbackJob>(aiFeedbackJobModel.collection.name)
+        .find(scope, opts())
+        .toArray();
+      expect(records).toHaveLength(1);
+      expect(jobs).toHaveLength(1);
+      [submitted] = records;
+      [pending] = jobs;
+      expect(submitted).toMatchObject({
+        _id: submissionObjectId,
+        studentId: member,
+        classroomTaskId,
+        attemptNo: 1,
+        contentRevision: 0,
+      });
+      expect(pending).toMatchObject({
+        submissionId: submissionObjectId,
+        studentId: member,
+        classroomTaskId,
+        status: AiFeedbackJobStatus.Pending,
+      });
+      expect(
+        await db
+          .collection(feedbackModel.collection.name)
+          .countDocuments(
+            { submissionId: submissionObjectId, source: FeedbackSource.AI },
+            opts(),
+          ),
+      ).toBe(0);
+      expect(jobReadStarted).toBe(false);
+      releaseSubmission();
+      during = await inFlight;
+      expect(jobReadStarted).toBe(true);
+    } finally {
+      releaseSubmission();
+      await Promise.allSettled([inFlight]);
+      spy.mockRestore();
+    }
+    const next = await overview();
+    console.info(
+      '53B course snapshot interleave',
+      JSON.stringify({
+        courseId: interleave.courseId,
+        classroomId: classroom.id,
+        classroomTaskId,
+        studentId: studentAId,
+        submissionId: submitted._id,
+        attemptNo: submitted.attemptNo,
+        contentRevision: submitted.contentRevision,
+        jobId: pending._id,
+        status: pending.status,
+        barrier,
+        before,
+        during,
+        next,
+      }),
+    );
+    expect(next).toEqual({
+      distinctStudentsSubmitted: 1,
+      submissionRate: 1,
+      overallSubmissionCoverage: 1,
+      jobsTotal: 1,
+      pendingJobs: 1,
+    });
+    expect(during).toEqual(empty);
+    expect(barrier).toMatchObject({ named: true, session: true });
   });
 });

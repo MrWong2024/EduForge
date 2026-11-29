@@ -6,6 +6,7 @@ import {
 } from './helpers/auth-test-environment';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
 import { assertAuthTestWritesConfirmed } from './helpers/auth-test-writes';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
@@ -103,7 +104,9 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
   let app: INestApplication<App> | undefined;
   let moduleFixture: TestingModule | undefined;
   let connection: Connection | undefined;
+  let independentConnection: Connection | undefined;
   let db: mongo.Db | undefined;
+  let databaseGatesPassed = false;
   let httpServer: Server | undefined;
   let teacher: Agent;
   let student: Agent;
@@ -346,7 +349,8 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     );
     await prepareAuthSessionIndexes();
     connection = await openAuthTestConnection({ budgetModelReads: true });
-    db = connection.db;
+    independentConnection = await openAuthTestConnection();
+    db = independentConnection.db;
     if (!db) throw new Error('REPORT_STATUS_DATABASE_REQUIRED');
     moduleFixture = await Test.createTestingModule({ imports: [AppModule] })
       .overrideProvider(getConnectionToken())
@@ -354,8 +358,9 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       .compile();
     app = moduleFixture.createNestApplication();
     configureApp(app);
+    await assertReportSnapshotE2eConnections(app, independentConnection);
+    databaseGatesPassed = true;
     await app.init();
-    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
     const users = app.get<Model<User>>(getModelToken(User.name));
     const passwordHash = await hashPassword(password);
     for (const account of accounts)
@@ -410,8 +415,9 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
 
   afterAll(async () => {
     try {
-      if (connection && db) {
-        await assertAuthTestConnection(connection);
+      if (databaseGatesPassed && independentConnection && db) {
+        await assertAuthTestConnection(independentConnection);
+        if (connection?.db) assertAuthTestWritesConfirmed(connection.db);
         assertAuthTestWritesConfirmed(db);
         const userIds = accounts.map(({ id }) => id);
         const userFilter = {
@@ -681,10 +687,16 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
         else await moduleFixture?.close();
       } finally {
         try {
-          if (connection && connection.readyState !== STATES.disconnected)
-            await connection.close();
-          if (connection)
-            expect(connection.readyState).toBe(STATES.disconnected);
+          try {
+            if (connection && connection.readyState !== STATES.disconnected)
+              await connection.close();
+            if (connection)
+              expect(connection.readyState).toBe(STATES.disconnected);
+          } finally {
+            await independentConnection?.close();
+          }
+          if (independentConnection)
+            expect(independentConnection.readyState).toBe(STATES.disconnected);
           if (httpServer) expect(httpServer.listening).toBe(false);
           console.info(
             'Classroom report cleanup: Mongo disconnected; HTTP server closed or not started.',

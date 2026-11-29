@@ -226,21 +226,28 @@ export class EnrollmentService {
 
   async listActiveStudentIdsGroupedByClassroomIds(
     classroomIds: Types.ObjectId[],
+    snapshot?: ClassroomReadSnapshot,
   ) {
     const result = new Map<string, Set<string>>();
     if (classroomIds.length === 0) {
       return result;
     }
 
-    const rows = await this.enrollmentModel
+    const model = snapshot
+      ? snapshot.model(this.enrollmentModel)
+      : this.enrollmentModel;
+    const query = model
       .find({
         classroomId: { $in: classroomIds },
         role: EnrollmentRole.Student,
         status: EnrollmentStatus.Active,
       })
       .select({ _id: 0, classroomId: 1, userId: 1 })
-      .lean<EnrollmentClassroomStudentRow[]>()
-      .exec();
+      .lean<EnrollmentClassroomStudentRow[]>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const rows = await query.exec();
 
     for (const row of rows) {
       const classroomId = row.classroomId.toString();

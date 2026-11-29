@@ -1,14 +1,24 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage, Types } from 'mongoose';
-import type { ClassroomReadSnapshot } from '../../../lib/classroom-task-transaction';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { Connection, Model, PipelineStage, Types } from 'mongoose';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomReadSnapshot,
+  type ClassroomReadSnapshot,
+} from '../../../lib/classroom-task-transaction';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
+import { User } from '../../users/schemas/user.schema';
+import {
+  TEACHER_ROLES,
+  hasAnyRole,
+} from '../../users/schemas/user-roles.constants';
 import {
   CLASSROOM_WEEKLY_REPORT_WINDOWS,
   ClassroomWeeklyReportWindow,
@@ -45,12 +55,16 @@ export class TeacherClassroomWeeklyReportService {
   };
 
   constructor(
+    @InjectConnection(CLASSROOM_TASK_TRANSACTION_CONNECTION)
+    private readonly transactionConnection: Connection,
     @InjectModel(Classroom.name)
     private readonly classroomModel: Model<Classroom>,
     @InjectModel(ClassroomTask.name)
     private readonly classroomTaskModel: Model<ClassroomTask>,
     @InjectModel(Submission.name)
     private readonly submissionModel: Model<Submission>,
+    @InjectModel(User.name)
+    private readonly userModel: Model<User>,
     private readonly enrollmentService: EnrollmentService,
     private readonly aiFeedbackMetricsAggregator: AiFeedbackMetricsAggregator,
   ) {}
@@ -61,17 +75,43 @@ export class TeacherClassroomWeeklyReportService {
     includeRiskStudentIdsQuery: string | undefined,
     teacherId: string,
   ) {
-    const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
-    const includeRiskStudentIds = this.parseIncludeRiskStudentIds(
-      includeRiskStudentIdsQuery,
-    );
-    const { window: resolvedWindow, lowerBound } = this.resolveWindow(window);
-    return this.buildWeeklyReport(
-      classroomObjectId,
-      lowerBound,
-      resolvedWindow,
-      includeRiskStudentIds,
-      teacherId,
+    return runClassroomReadSnapshot(
+      this.transactionConnection,
+      async (snapshot) => {
+        const user = await snapshot
+          .model(this.userModel)
+          .findById(teacherId)
+          .select('roles')
+          .session(snapshot.session)
+          .setOptions(snapshot.readOptions())
+          .lean<Pick<User, 'roles'>>()
+          .exec();
+        if (!user) {
+          throw new ForbiddenException('Not allowed');
+        }
+        if (!hasAnyRole(user.roles ?? [], TEACHER_ROLES)) {
+          throw new ForbiddenException('Not allowed to manage classrooms');
+        }
+        const classroomObjectId = this.parseObjectId(
+          classroomId,
+          'classroomId',
+        );
+        const includeRiskStudentIds = this.parseIncludeRiskStudentIds(
+          includeRiskStudentIdsQuery,
+        );
+        const { window: resolvedWindow, lowerBound } = this.resolveWindow(
+          window,
+          snapshot.referenceTime,
+        );
+        return this.buildWeeklyReport(
+          classroomObjectId,
+          lowerBound,
+          resolvedWindow,
+          includeRiskStudentIds,
+          teacherId,
+          snapshot,
+        );
+      },
     );
   }
 
@@ -179,7 +219,7 @@ export class TeacherClassroomWeeklyReportService {
       (studentId) => !submittedStudentIdSet.has(studentId),
     );
 
-    const jobMetricsRead =
+    const readJobMetrics = () =>
       this.aiFeedbackMetricsAggregator.aggregateJobsByClassroomTaskIds(
         classroomTaskIds,
         lowerBound,
@@ -194,8 +234,8 @@ export class TeacherClassroomWeeklyReportService {
         snapshot,
       );
     const [{ jobs, errors }, topTags] = snapshot
-      ? ([await jobMetricsRead, await readTopTags()] as const)
-      : await Promise.all([jobMetricsRead, readTopTags()]);
+      ? ([await readJobMetrics(), await readTopTags()] as const)
+      : await Promise.all([readJobMetrics(), readTopTags()]);
 
     const rateLimitErrorCount = errors
       .filter(
@@ -330,7 +370,10 @@ export class TeacherClassroomWeeklyReportService {
     return value.toLowerCase() === 'true';
   }
 
-  private resolveWindow(window: ClassroomWeeklyReportWindow | undefined) {
+  private resolveWindow(
+    window: ClassroomWeeklyReportWindow | undefined,
+    referenceTime: Date,
+  ) {
     const resolved = CLASSROOM_WEEKLY_REPORT_WINDOWS.includes(
       window as ClassroomWeeklyReportWindow,
     )
@@ -340,7 +383,8 @@ export class TeacherClassroomWeeklyReportService {
       return { window: resolved, lowerBound: null };
     }
     const lowerBound = new Date(
-      Date.now() - TeacherClassroomWeeklyReportService.WINDOW_MS_MAP[resolved],
+      referenceTime.getTime() -
+        TeacherClassroomWeeklyReportService.WINDOW_MS_MAP[resolved],
     );
     return { window: resolved, lowerBound };
   }
