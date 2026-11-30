@@ -1,4 +1,4 @@
-import { Model, Types } from 'mongoose';
+import { type Connection, Model, Types } from 'mongoose';
 import { Classroom } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
@@ -325,11 +325,13 @@ const createHarness = (data: HarnessData = {}) => {
     ),
   };
   const aiFeedbackJobModel = {
+    modelName: AiFeedbackJob.name,
     aggregate: jest.fn((pipeline: unknown[]) =>
       makeAggregate(getAiFeedbackStats(pipeline)),
     ),
   };
   const feedbackModel = {
+    modelName: Feedback.name,
     aggregate: jest.fn((pipeline: unknown[]) =>
       makeAggregate(getTagStats(pipeline)),
     ),
@@ -357,6 +359,22 @@ const createHarness = (data: HarnessData = {}) => {
   const submissionModel = {
     aggregate: submissionAggregate,
   };
+  const session = {
+    startTransaction: jest.fn(),
+    inTransaction: jest.fn().mockReturnValue(true),
+    commitTransaction: jest.fn().mockResolvedValue(undefined),
+    abortTransaction: jest.fn().mockResolvedValue(undefined),
+    endSession: jest.fn().mockResolvedValue(undefined),
+  };
+  const transactionModels = {
+    [AiFeedbackJob.name]: aiFeedbackJobModel,
+    [Feedback.name]: feedbackModel,
+  };
+  const transactionConnection = {
+    models: transactionModels,
+    model: jest.fn((name: string) => transactionModels[name]),
+    startSession: jest.fn().mockResolvedValue(session),
+  };
 
   const service = new TeacherClassroomDashboardService(
     classroomModel as unknown as Model<Classroom>,
@@ -366,6 +384,7 @@ const createHarness = (data: HarnessData = {}) => {
     aiFeedbackJobModel as unknown as Model<AiFeedbackJob>,
     userModel as unknown as Model<User>,
     enrollmentService as unknown as EnrollmentService,
+    transactionConnection as unknown as Connection,
   );
 
   return {

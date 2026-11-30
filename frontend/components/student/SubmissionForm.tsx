@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { createContext, useContext, useRef, useState, useTransition } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -15,6 +15,7 @@ import { toSubmissionDetailResponse } from "@/lib/api/types-student";
 import { SUBMISSION_LANGUAGE_OPTIONS } from "@/lib/learning-tasks/submission-language";
 import {
   buildTextSubmissionRequest,
+  canConfirmSubmissionHistory,
   canCreateTextSubmission,
   getSavedSubmissionHref,
   getTextSubmissionError,
@@ -32,6 +33,7 @@ type SubmissionEligibility = {
 export type SubmissionFormDetail = SubmissionEligibility & {
   identity: string;
   viewerId: string;
+  historyAvailable: boolean;
 };
 
 type SubmissionTarget = {
@@ -50,12 +52,32 @@ type SubmissionErrorState = {
   summary: string;
 };
 
+const SubmissionHistoryRefresh = createContext<{
+  refreshing: boolean;
+  refresh: () => void;
+} | null>(null);
+
+export function SubmissionHistoryRefreshButton({ label }: { label: string }) {
+  const historyRefresh = useContext(SubmissionHistoryRefresh);
+  return (
+    <button
+      type="button"
+      disabled={!historyRefresh || historyRefresh.refreshing}
+      onClick={historyRefresh?.refresh}
+      className="text-sm text-blue-700 underline disabled:text-zinc-500"
+    >
+      {label}
+    </button>
+  );
+}
+
 export function SubmissionForm({
   detail,
   overview,
   history,
   ...target
 }: SubmissionFormProps) {
+  const router = useRouter();
   const layout = usePageLayoutAccount();
   const suspended = layout?.suspended === true;
   const mismatched =
@@ -64,19 +86,54 @@ export function SubmissionForm({
   const [lastConfirmedIdentity, setLastConfirmedIdentity] = useState(
     verified?.identity ?? null,
   );
+  const [refreshing, startRefresh] = useTransition();
+  const [historyBeforeRefresh, setHistoryBeforeRefresh] = useState<
+    SubmissionFormDetail | null | undefined
+  >();
+  const historyBeforeRefreshRef = useRef(historyBeforeRefresh);
   const identity = mismatched ? null : verified?.identity ?? lastConfirmedIdentity;
   if (identity !== lastConfirmedIdentity) {
     setLastConfirmedIdentity(identity);
   }
   if (mismatched) return <ErrorState status={403} />;
 
+  const acceptedHistory = verified?.historyAvailable ? verified : null;
+  const refreshHistory = () => {
+    if (refreshing) return;
+    const previous = acceptedHistory ?? historyBeforeRefreshRef.current ?? null;
+    historyBeforeRefreshRef.current = previous;
+    setHistoryBeforeRefresh(previous);
+    startRefresh(() => router.refresh());
+  };
+  const canConfirmHistory = canConfirmSubmissionHistory(
+    historyBeforeRefresh,
+    acceptedHistory,
+    refreshing,
+  );
+
   return (
     <section className="min-w-0 space-y-4">
-      {suspended ? <LayoutIdentityUnavailable /> : overview}
-      {identity !== null ? (
-        <SubmissionEditor key={identity} {...target} eligibility={verified} />
-      ) : null}
-      {verified ? history : null}
+      <SubmissionHistoryRefresh.Provider
+        value={{ refreshing, refresh: refreshHistory }}
+      >
+        {suspended ? <LayoutIdentityUnavailable /> : overview}
+        {identity !== null ? (
+          <SubmissionEditor
+            key={identity}
+            {...target}
+            eligibility={verified}
+            canConfirmHistory={canConfirmHistory}
+            mayConfirmHistory={() =>
+              canConfirmSubmissionHistory(
+                historyBeforeRefreshRef.current,
+                acceptedHistory,
+                refreshing,
+              )
+            }
+          />
+        ) : null}
+        {verified ? history : null}
+      </SubmissionHistoryRefresh.Provider>
     </section>
   );
 }
@@ -85,7 +142,13 @@ function SubmissionEditor({
   classroomId,
   classroomTaskId,
   eligibility,
-}: SubmissionTarget & { eligibility: SubmissionEligibility | null }) {
+  canConfirmHistory,
+  mayConfirmHistory,
+}: SubmissionTarget & {
+  eligibility: SubmissionEligibility | null;
+  canConfirmHistory: boolean;
+  mayConfirmHistory: () => boolean;
+}) {
   const router = useRouter();
   const fetchJson = usePageFetch();
   const captureCurrentPage = useCurrentPage();
@@ -365,20 +428,16 @@ function SubmissionEditor({
 
       {resultUncertain ? (
         <div className="mt-3 flex flex-wrap gap-3 text-sm">
+          <SubmissionHistoryRefreshButton label="刷新任务提交历史" />
           <button
             type="button"
-            onClick={() => router.refresh()}
-            className="text-blue-700 underline"
-          >
-            刷新任务提交历史
-          </button>
-          <button
-            type="button"
+            disabled={!canConfirmHistory}
             onClick={() => {
+              if (!mayConfirmHistory()) return;
               setResultUncertain(false);
               setErrorState(null);
             }}
-            className="text-zinc-700 underline"
+            className="text-zinc-700 underline disabled:text-zinc-500"
           >
             已核对历史，继续编辑
           </button>

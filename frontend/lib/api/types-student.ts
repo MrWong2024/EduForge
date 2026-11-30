@@ -169,6 +169,7 @@ export type MyTaskDetailResponse = {
   task: UnknownRecord;
   me: UnknownRecord;
   submissions: UnknownRecord[];
+  submissionsAvailable: boolean;
   latest: UnknownRecord | null;
   completionStatus?: StudentTaskCompletionStatus;
   participationStatus?: StudentTaskParticipationStatus;
@@ -490,7 +491,8 @@ export const toMyTaskDetailResponse = (
   const latest = safeGet<unknown>(record, "latest", null);
   const classroomTask = asRecord(record.classroomTask);
   const settings = asRecord(classroomTask.settings);
-  const submissions = asRecordArray(safeGet(record, "submissions", undefined))
+  const rawSubmissions = record.submissions;
+  const submissions = asRecordArray(rawSubmissions)
     .map((submission) => ({
       submission,
       createdAtMs:
@@ -522,6 +524,9 @@ export const toMyTaskDetailResponse = (
     task: asRecord(safeGet(record, "task", undefined)),
     me: asRecord(safeGet(record, "me", undefined)),
     submissions,
+    submissionsAvailable:
+      Array.isArray(rawSubmissions) &&
+      rawSubmissions.every((item) => Boolean(asString(asRecord(item).id))),
     latest: latest && typeof latest === "object" ? asRecord(latest) : null,
     completionStatus: toStudentTaskCompletionStatus(record.completionStatus),
     participationStatus: toStudentTaskParticipationStatus(

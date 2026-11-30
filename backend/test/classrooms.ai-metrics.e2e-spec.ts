@@ -3,6 +3,7 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { isFixtureDeleteUnconfirmed } from './helpers/is-fixture-delete-unconfirmed';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
@@ -10,13 +11,22 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { Connection, Model, Types } from 'mongoose';
+import {
+  type AggregateOptions,
+  Connection,
+  Model,
+  type PipelineStage,
+  Types,
+} from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  getClassroomTaskTransactionModel,
+} from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { Course } from '../src/modules/courses/schemas/course.schema';
@@ -264,12 +274,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
       }),
     );
     app.use(cookieParser());
-    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
-    await assertAuthTestConnection(
-      app.get<Connection>(
-        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-      ),
-    );
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
     await app.init();
     configService = app.get(ConfigService);
     configService.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
@@ -701,25 +706,33 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const readReleased = new Promise<void>((resolve) => {
       releaseRead = resolve;
     });
-    const aggregate = feedbackModel.aggregate.bind(
+    const snapshotFeedbackModel = getClassroomTaskTransactionModel(
+      app.get<Connection>(
+        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+      ),
       feedbackModel,
-    ) as typeof feedbackModel.aggregate;
+    );
+    const aggregate = snapshotFeedbackModel.aggregate.bind(
+      snapshotFeedbackModel,
+    ) as typeof snapshotFeedbackModel.aggregate;
     const aggregateSpy = jest
-      .spyOn(feedbackModel, 'aggregate')
-      .mockImplementationOnce((pipeline) => {
-        const query = aggregate<FeedbackReadRow>(pipeline);
-        const execute = query.exec.bind(query) as typeof query.exec;
-        jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
-          const rows = await execute();
-          observeFeedback(rows);
-          await waitForFeedbackRead(
-            readReleased,
-            'Release actual feedback result',
-          );
-          return rows;
-        });
-        return query;
-      });
+      .spyOn(snapshotFeedbackModel, 'aggregate')
+      .mockImplementationOnce(
+        (pipeline?: PipelineStage[], options?: AggregateOptions) => {
+          const query = aggregate<FeedbackReadRow>(pipeline, options);
+          const execute = query.exec.bind(query) as typeof query.exec;
+          jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
+            const rows = await execute();
+            observeFeedback(rows);
+            await waitForFeedbackRead(
+              readReleased,
+              'Release actual feedback result',
+            );
+            return rows;
+          });
+          return query;
+        },
+      );
 
     const pending = getMetrics();
     let firstFeedbackId: Types.ObjectId;

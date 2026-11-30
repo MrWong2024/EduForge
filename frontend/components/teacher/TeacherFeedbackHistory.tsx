@@ -1,6 +1,12 @@
 "use client";
 
-import { useEffect, useEffectEvent, useRef, useState } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { EmptyState } from "@/components/blocks/EmptyState";
 import { TeacherFeedbackEditForm } from "@/components/teacher/TeacherFeedbackEditForm";
 import {
@@ -34,6 +40,7 @@ type TeacherFeedbackHistoryProps = {
   submissionId: string;
   onAccessDenied: (status: 401 | 403) => void;
   onFeedbackSaved: (feedback: TeacherFeedbackItem) => void;
+  onFeedbackReadChanged: (feedback: TeacherFeedbackItem) => void;
 };
 
 const hasUpdatedAtChanged = (item: TeacherFeedbackItem): boolean => {
@@ -79,6 +86,7 @@ export function TeacherFeedbackHistory({
   submissionId,
   onAccessDenied,
   onFeedbackSaved,
+  onFeedbackReadChanged,
 }: TeacherFeedbackHistoryProps) {
   const fetchJson = usePageFetch();
   const operationInFlight = useRef(false);
@@ -89,6 +97,17 @@ export function TeacherFeedbackHistory({
     editing: null,
   }));
   const { editing } = history;
+  const changedFeedback =
+    editing?.conflict?.state === "read" && editing.conflict.changed
+      ? editing.conflict.latest
+      : null;
+  const lastReportedRead = useRef<TeacherFeedbackItem | null>(null);
+  useLayoutEffect(() => {
+    if (!changedFeedback || lastReportedRead.current === changedFeedback) return;
+    lastReportedRead.current = changedFeedback;
+    onFeedbackReadChanged(changedFeedback);
+  }, [changedFeedback, onFeedbackReadChanged]);
+
   // A pause hides the history without invalidating a receipt for a previously
   // visible row. The next ready list rechecks membership before it is displayed.
   if (items && history.items !== items) {

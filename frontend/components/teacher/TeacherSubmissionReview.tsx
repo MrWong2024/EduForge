@@ -24,6 +24,7 @@ import type { SubmissionWithFeedback } from "@/lib/learning-tasks/read-submissio
 import {
   applyTeacherFeedbackSavedRow,
   canEditTeacherFeedback,
+  captureTeacherFeedbackHistoryRead,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import { paths } from "@/lib/routes/paths";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
@@ -103,6 +104,9 @@ function TeacherSubmissionReviewContent({
   const [unavailable, setUnavailable] = useState<number | null>(null);
   const [retrying, startRetry] = useTransition();
   const [accessDenied, setAccessDenied] = useState<401 | 403 | null>(null);
+  const [latestFeedbackRead, setLatestFeedbackRead] =
+    useState<TeacherFeedbackItem>();
+  const latestFeedbackReadRef = useRef(latestFeedbackRead);
   const active = useRef(false);
   const readOrder = useRef(0);
   const pageRefreshActive = useRef(false);
@@ -157,6 +161,15 @@ function TeacherSubmissionReviewContent({
     if (pageRefreshActive.current) refreshQueuedAfterSave.current = true;
     else refreshPage();
   };
+  const acceptFeedbackReadChange = useCallback(
+    (feedback: TeacherFeedbackItem) => {
+      if (!canEditTeacherFeedback(feedback, submissionId)) return;
+      // A standalone row invalidates comparisons without replacing the paired page data.
+      latestFeedbackReadRef.current = feedback;
+      setLatestFeedbackRead(feedback);
+    },
+    [submissionId],
+  );
 
   if (accessDenied !== null) {
     return (
@@ -226,11 +239,17 @@ function TeacherSubmissionReviewContent({
         suspended={suspended}
         refreshing={retrying}
         viewerId={viewerId}
+        latestHistoryRead={latestFeedbackRead}
         captureRead={() => {
           const isPageReadCurrent = captureReadOrder();
           const isAiReadCurrent = aiReview.current?.capturePageRead();
+          const isHistoryReadCurrent = captureTeacherFeedbackHistoryRead(
+            () => latestFeedbackReadRef.current,
+          );
           return () =>
-            isPageReadCurrent() && isAiReadCurrent?.() === true;
+            isPageReadCurrent() &&
+            isAiReadCurrent?.() === true &&
+            isHistoryReadCurrent();
         }}
         onRefresh={refreshPage}
         onAccessDenied={endReview}
@@ -240,6 +259,7 @@ function TeacherSubmissionReviewContent({
         submissionId={submissionId}
         onAccessDenied={endReview}
         onFeedbackSaved={acceptFeedbackSave}
+        onFeedbackReadChanged={acceptFeedbackReadChange}
       />
     </>
   );

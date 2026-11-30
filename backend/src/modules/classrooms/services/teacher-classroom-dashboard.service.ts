@@ -1,6 +1,10 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage, Types } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { type Connection, Model, PipelineStage, Types } from 'mongoose';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomReadSnapshot,
+} from '../../../lib/classroom-task-transaction';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
@@ -94,6 +98,8 @@ export class TeacherClassroomDashboardService {
     private readonly aiFeedbackJobModel: Model<AiFeedbackJob>,
     @InjectModel(User.name) private readonly userModel: Model<User>,
     private readonly enrollmentService: EnrollmentService,
+    @InjectConnection(CLASSROOM_TASK_TRANSACTION_CONNECTION)
+    private readonly transactionConnection: Connection,
   ) {}
 
   async getDashboard(id: string, userId: string, includeClosedTasks = false) {
@@ -275,12 +281,26 @@ export class TeacherClassroomDashboardService {
       },
     ];
 
-    const [aiFeedbackStats, tagStats] = await Promise.all([
-      this.aiFeedbackJobModel
-        .aggregate<AiFeedbackStats>(aiFeedbackStatsPipeline)
-        .exec(),
-      this.feedbackModel.aggregate<TagStats>(tagStatsPipeline).exec(),
-    ]);
+    const { aiFeedbackStats, tagStats } = await runClassroomReadSnapshot(
+      this.transactionConnection,
+      async (snapshot) => {
+        const aiFeedbackStats = await snapshot
+          .model(this.aiFeedbackJobModel)
+          .aggregate<AiFeedbackStats>(aiFeedbackStatsPipeline, {
+            session: snapshot.session,
+            ...snapshot.readOptions(),
+          })
+          .exec();
+        const tagStats = await snapshot
+          .model(this.feedbackModel)
+          .aggregate<TagStats>(tagStatsPipeline, {
+            session: snapshot.session,
+            ...snapshot.readOptions(),
+          })
+          .exec();
+        return { aiFeedbackStats, tagStats };
+      },
+    );
 
     const submissionStatsMap = new Map<string, SubmissionStats>();
     for (const stat of submissionStats) {

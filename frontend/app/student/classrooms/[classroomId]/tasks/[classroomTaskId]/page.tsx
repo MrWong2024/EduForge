@@ -4,13 +4,15 @@ import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { AiProcessingHint } from "@/components/student/AiProcessingHint";
-import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { TaskRubric } from "@/components/learning-tasks/TaskRubric";
 import {
   canSubmitTextTask,
   getTaskSnapshotMessage,
 } from "@/lib/learning-tasks/ai-review";
-import { SubmissionForm } from "@/components/student/SubmissionForm";
+import {
+  SubmissionForm,
+  SubmissionHistoryRefreshButton,
+} from "@/components/student/SubmissionForm";
 import type { SubmissionFormDetail } from "@/components/student/SubmissionForm";
 import { TaskSubmissionHistoryEntry } from "@/components/student/TaskSubmissionHistoryEntry";
 import { getDifficultyLabel } from "@/lib/learning-tasks/difficulty";
@@ -357,7 +359,11 @@ export default async function StudentTaskDetailPage({
     const viewerId = readPageAccountId(data.me.studentId);
     const { id: renderedClassroomId } = data.classroom;
     const { id: renderedTaskId } = data.classroomTask;
-    if (viewerId && renderedClassroomId && renderedTaskId) {
+    if (
+      viewerId &&
+      renderedClassroomId === classroomId.toLowerCase() &&
+      renderedTaskId === classroomTaskId.toLowerCase()
+    ) {
       viewModel = {
         mode: "ready",
         data,
@@ -399,7 +405,7 @@ export default async function StudentTaskDetailPage({
     return renderTaskDetail(
       <>
         {error}
-        <RefreshButton label="重试加载任务详情" />
+        <SubmissionHistoryRefreshButton label="重试加载任务详情" />
       </>,
       null,
     );
@@ -506,7 +512,7 @@ export default async function StudentTaskDetailPage({
         description={classroomName}
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
-            <RefreshButton label="刷新任务与历史" />
+            <SubmissionHistoryRefreshButton label="刷新任务与历史" />
             {latestSubmissionHref ? (
               <Link
                 href={latestSubmissionHref}
@@ -728,6 +734,7 @@ export default async function StudentTaskDetailPage({
     {
       identity: viewModel.submissionIdentity,
       viewerId: viewModel.viewerId,
+      historyAvailable: viewModel.data.submissionsAvailable,
       canSubmit,
       submitDisabledMessage,
     },

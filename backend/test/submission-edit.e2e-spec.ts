@@ -8,7 +8,7 @@ import { ConfigService } from '@nestjs/config';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
 import * as bcrypt from 'bcryptjs';
-import { type Connection, Model, mongo, STATES, Types } from 'mongoose';
+import { type Connection, Model, mongo, Query, STATES, Types } from 'mongoose';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -93,6 +93,59 @@ function requestCheckpoint() {
     resolve = done;
   });
   return { promise, resolve };
+}
+
+function requestPause(label: string) {
+  const reached = requestCheckpoint();
+  const released = requestCheckpoint();
+  return {
+    wait: (request: Promise<request.Response>) =>
+      waitForRequestCheckpoint(reached.promise, request, label),
+    release: released.resolve,
+    async hold() {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      reached.resolve();
+      try {
+        await Promise.race([
+          released.promise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(
+              () => reject(new Error(label + ' release timed out')),
+              8000,
+            );
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    },
+  };
+}
+
+function holdNextRead(
+  modelName: string,
+  matches: (query: Query<unknown, unknown>) => boolean,
+  pause: ReturnType<typeof requestPause>,
+) {
+  const execute = Object.getOwnPropertyDescriptor(Query.prototype, 'exec')
+    ?.value as (this: Query<unknown, unknown>) => Promise<unknown>;
+  let held = false;
+  return jest.spyOn(Query.prototype, 'exec').mockImplementation(async function (
+    this: Query<unknown, unknown>,
+  ) {
+    const result: unknown = await Reflect.apply(execute, this, []);
+    if (!held && this.model.modelName === modelName && matches(this)) {
+      held = true;
+      await pause.hold();
+    }
+    return result;
+  });
+}
+
+function matchesId(reported: unknown, expected: string) {
+  return reported instanceof Types.ObjectId
+    ? reported.toHexString() === expected
+    : reported === expected;
 }
 
 async function waitForRequestCheckpoint(
@@ -210,6 +263,28 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(await feedback.countDocuments(filter)).toBe(0);
     expect(await jobs.countDocuments(filter)).toBe(0);
   };
+  const independentDatabase = () => {
+    if (!readbackConnection?.db)
+      throw new Error('Missing independent readback');
+    return readbackConnection.db;
+  };
+  const readOptions = () =>
+    ({
+      readPreference: 'primary',
+      signal: AbortSignal.timeout(5000),
+    }) as const;
+  const removeOwnerStudent = () =>
+    teacher
+      .post(
+        `/api/classrooms/${classroom.id}/students/${userIds[1].toHexString()}/remove`,
+      )
+      .send({})
+      .expect(201);
+  const joinOwnerStudent = () =>
+    student
+      .post('/api/classrooms/join')
+      .send({ joinCode: classroom.joinCode })
+      .expect(201);
 
   beforeAll(async () => {
     connection = await openAuthTestConnection();
@@ -611,6 +686,159 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   });
 
   it.each([false, true])(
+    '67 submission admission combines active membership with the same deadline view (eligible before removal: %s)',
+    async (eligible) => {
+      const target = await publish();
+      const path = instanceUrl(target.id);
+      const dueAt = new Date(Date.now() + (eligible ? 60_000 : -60_000));
+      await teacher.patch(path).send({ dueAt, allowLate: false }).expect(200);
+      const stored = independentDatabase().collection<Submission>(
+        submissions.collection.name,
+      );
+      const read = () =>
+        stored
+          .find(
+            {
+              classroomTaskId: new Types.ObjectId(target.id),
+              studentId: userIds[1],
+            },
+            readOptions(),
+          )
+          .toArray();
+      expect(await read()).toEqual([]);
+      const pause = requestPause('67 membership for classroom submit');
+      const spy = holdNextRead(
+        Enrollment.name,
+        (query) =>
+          matchesId(query.getFilter().userId, userIds[1].toHexString()) &&
+          matchesId(query.getFilter().classroomId, classroom.id) &&
+          Boolean(query.getOptions().session) === eligible,
+        pause,
+      );
+      const pending = student
+        .post(path + '/submissions')
+        .send({ content: original })
+        .then((result) => result);
+      let response: request.Response;
+      try {
+        await pause.wait(pending);
+        await removeOwnerStudent();
+        if (!eligible) {
+          await teacher
+            .patch(path)
+            .send({ dueAt: new Date(Date.now() + 60_000), allowLate: false })
+            .expect(200);
+        }
+        pause.release();
+        response = await pending;
+      } finally {
+        pause.release();
+        await Promise.allSettled([pending]);
+        spy.mockRestore();
+        await joinOwnerStudent();
+      }
+      const after = await read();
+      if (eligible) {
+        expect(response.status).toBe(201);
+        expect(response.body).toMatchObject({
+          attemptNo: 1,
+          isLate: false,
+          content: original,
+        });
+        expect(after).toMatchObject([
+          { attemptNo: 1, isLate: false, content: original },
+        ]);
+      } else {
+        expect(response.status).toBe(403);
+        expect(after).toEqual([]);
+        expect(await submit(target)).toMatchObject({
+          attemptNo: 1,
+          isLate: false,
+        });
+      }
+      console.info('67 classroom admission', {
+        eligible,
+        http: response.status,
+        persistedAttempts: after.map((submission) => submission.attemptNo),
+      });
+    },
+  );
+
+  it.each([false, true])(
+    '67 student AI admission uses one eligible classroom view (eligible before the switch: %s)',
+    async (eligible) => {
+      const target = await publish();
+      const created = await submit(target);
+      const submissionFilter = { _id: new Types.ObjectId(created.id) };
+      const jobFilter = { submissionId: submissionFilter._id };
+      const database = independentDatabase();
+      const stored = database.collection<Submission>(
+        submissions.collection.name,
+      );
+      const storedJobs = database.collection<AiFeedbackJob>(
+        jobs.collection.name,
+      );
+      const before = await stored.findOne(submissionFilter, readOptions());
+      if (!eligible) await removeOwnerStudent();
+      const pause = requestPause('67 classroom task for student AI');
+      const spy = holdNextRead(
+        ClassroomTask.name,
+        (query) => matchesId(query.getFilter()._id, target.id),
+        pause,
+      );
+      const pending = askAi(created.id, 0, student).then((result) => result);
+      let response: request.Response;
+      try {
+        await pause.wait(pending);
+        if (eligible) {
+          await removeOwnerStudent();
+        } else {
+          await teacher
+            .patch(instanceUrl(target.id) + '/status')
+            .send({ status: 'CLOSED' })
+            .expect(200);
+          await joinOwnerStudent();
+        }
+        pause.release();
+        response = await pending;
+      } finally {
+        pause.release();
+        await Promise.allSettled([pending]);
+        spy.mockRestore();
+        if (eligible) await joinOwnerStudent();
+      }
+      const after = await stored.findOne(submissionFilter, readOptions());
+      const foundJobs = await storedJobs
+        .find(jobFilter, readOptions())
+        .toArray();
+      if (eligible) {
+        expect(response.status).toBe(200);
+        expect(after).toMatchObject({ contentRevision: 0, content: original });
+        expect(after?.reviewStartedAt).toBeInstanceOf(Date);
+        expect(foundJobs).toMatchObject([
+          { ...jobFilter, studentId: userIds[1], status: 'PENDING' },
+        ]);
+        const retry = await askAi(created.id, 0, student).expect(200);
+        expect(retry.body).toEqual(response.body);
+        expect(await storedJobs.countDocuments(jobFilter, readOptions())).toBe(
+          1,
+        );
+      } else {
+        expect(response.status).toBe(403);
+        expect(after).toEqual(before);
+        expect(foundJobs).toEqual([]);
+      }
+      console.info('67 student AI admission', {
+        eligible,
+        http: response.status,
+        revision: after?.contentRevision,
+        reviewStartedAt: after?.reviewStartedAt,
+        jobs: foundJobs.length,
+      });
+    },
+  );
+
+  it.each([false, true])(
     'requires simultaneous save eligibility even if the membership changes during admission (initially active: %s)',
     async (initiallyActive) => {
       const published = await publish();
@@ -900,6 +1128,107 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     });
     expect(conflict).not.toHaveProperty('code');
     await noReviewRecords(created.id);
+  });
+
+  it('70 standalone detail keeps the code, revision, review and Job in one view', async () => {
+    const created = await submit(await publish());
+    const id = new Types.ObjectId(created.id);
+    const database = independentDatabase();
+    const stored = database.collection<Submission>(submissions.collection.name);
+    const storedJobs = database.collection<AiFeedbackJob>(jobs.collection.name);
+    const read = requestPause('70 standalone submission read');
+    const createJob = requestPause('70 review fixed before job');
+    const readSpy = holdNextRead(
+      Submission.name,
+      (query) => matchesId(query.getFilter()._id, created.id),
+      read,
+    );
+    const ensure = jobService.ensureJobForSubmission.bind(
+      jobService,
+    ) as AiFeedbackJobService['ensureJobForSubmission'];
+    const jobSpy = jest
+      .spyOn(jobService, 'ensureJobForSubmission')
+      .mockImplementationOnce(async (submission) => {
+        expect(submission._id).toEqual(id);
+        await createJob.hold();
+        return ensure(submission);
+      });
+    const pendingGet = student
+      .get(submissionUrl(created.id))
+      .then((result) => result);
+    let pendingAI: Promise<request.Response> | undefined;
+    try {
+      await read.wait(pendingGet);
+      await edit(created.id).expect(200);
+      pendingAI = askAi(created.id, 1, student).then((result) => result);
+      await createJob.wait(pendingAI);
+      const fixed = await stored.findOne({ _id: id }, readOptions());
+      expect(fixed).toMatchObject({ content: changed, contentRevision: 1 });
+      if (!fixed?.reviewStartedAt) throw new Error('Expected review pin');
+      const reviewStartedAt = fixed.reviewStartedAt.toISOString();
+      expect(
+        await storedJobs.countDocuments({ submissionId: id }, readOptions()),
+      ).toBe(0);
+      const beforeJob = await detail(student, created.id);
+      expect(beforeJob).toMatchObject({
+        content: changed,
+        contentRevision: 1,
+        reviewStartedAt,
+        aiFeedbackStatus: 'NOT_REQUESTED',
+        editing: { canEdit: false, reason: 'REVIEW_STARTED' },
+      });
+      createJob.release();
+      const accepted = await pendingAI;
+      expect(accepted.status).toBe(200);
+      const { jobId } = accepted.body as { jobId: string };
+      const job = await storedJobs.findOne(
+        { _id: new Types.ObjectId(jobId), submissionId: id },
+        readOptions(),
+      );
+      expect(job).toMatchObject({
+        submissionId: id,
+        status: AiFeedbackJobStatus.Pending,
+      });
+      read.release();
+      const during = await pendingGet;
+      expect(during.status).toBe(200);
+      expect(during.body).toMatchObject({
+        id: created.id,
+        content: original,
+        contentRevision: 0,
+        reviewStartedAt: null,
+        aiFeedbackStatus: 'NOT_REQUESTED',
+        editing: { canEdit: true, reason: null },
+      });
+      const after = await detail(student, created.id);
+      expect(after).toMatchObject({
+        id: created.id,
+        content: changed,
+        contentRevision: 1,
+        reviewStartedAt,
+        aiFeedbackStatus: 'PENDING',
+        editing: { canEdit: false, reason: 'REVIEW_STARTED' },
+      });
+      expect(await stored.findOne({ _id: id }, readOptions())).toEqual(fixed);
+      await otherStudent.get(submissionUrl(created.id)).expect(403);
+      console.info('70 standalone detail', {
+        id: created.id,
+        during: { revision: 0, job: 'NOT_REQUESTED', pinned: false },
+        beforeJob: { revision: beforeJob.contentRevision, reviewStartedAt },
+        after: {
+          revision: after.contentRevision,
+          reviewStartedAt,
+          jobId,
+          job: job?.status,
+        },
+      });
+    } finally {
+      createJob.release();
+      read.release();
+      await Promise.allSettled([pendingGet, pendingAI]);
+      jobSpy.mockRestore();
+      readSpy.mockRestore();
+    }
   });
 
   it('returns each student PATCH from its own write when a later revision finishes first', async () => {

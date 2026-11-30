@@ -10,6 +10,7 @@ import {
   applyTeacherFeedbackConflictRead,
   applyTeacherFeedbackSavedRow,
   buildTeacherFeedbackEditPatch,
+  captureTeacherFeedbackHistoryRead,
   findTeacherFeedbackForReview,
   getCheckedFeedbackRevision,
   rebaseTeacherFeedbackDraft,
@@ -519,6 +520,7 @@ test("explicit conflict review takes the matching formal read independently of a
   );
   expect(accepted.editing?.conflict).toMatchObject({
     state: "read",
+    changed: true,
     latest: { message: latestMessage },
   });
   expect(accepted.confirmed.get(feedbackId)?.item?.message).toBe(latestMessage);
@@ -599,8 +601,41 @@ test("a delayed explicit conflict read cannot replace a newer equal-time history
   );
   expect(retried.editing?.conflict).toMatchObject({
     state: "read",
+    changed: false,
     latest: { message: "正式列表的正文 C" },
   });
   expect(retried.editing?.original).toBe(openingItem);
   expect(retried.editing?.draft).toBe(draft);
+});
+
+test("a changed history read retires the old upper comparison and late read without changing the combined page", async () => {
+  const initial = reviewedPage([feedback]);
+  const checked: TeacherFeedbackDraftCheck = { result: initial, page: initial };
+  const newFeedback = { ...feedback, message: "  另一标签保存的 F1\n\n" };
+  const refreshed = reviewedPage([newFeedback]);
+  type FeedbackRow = (typeof refreshed.feedback.items)[number];
+  const history: { latest?: FeedbackRow } = {};
+  const oldReadIsCurrent = captureTeacherFeedbackHistoryRead(() => history.latest);
+  const oldRead = Promise.withResolvers<typeof initial>();
+  const deliverOldRead = oldRead.promise.then((page) =>
+    oldReadIsCurrent() ? { result: page, page: initial } : null,
+  );
+
+  history.latest = refreshed.feedback.items[0];
+  expect(applyTeacherFeedbackDraftPage(checked, initial, history.latest)).toBeNull();
+  expect(initial.feedback.items[0].message).toBe(feedback.message);
+  expect(initial.detail.contentRevision).toBe(4);
+
+  oldRead.resolve(initial);
+  expect(await deliverOldRead).toBeNull();
+  const newReadIsCurrent = captureTeacherFeedbackHistoryRead(() => history.latest);
+  expect(newReadIsCurrent()).toBe(true);
+
+  const refreshedCheck: TeacherFeedbackDraftCheck = { result: refreshed, page: refreshed };
+  const alreadyMatching = applyTeacherFeedbackDraftPage(
+    refreshedCheck,
+    refreshed,
+    history.latest,
+  );
+  expect(getCheckedFeedbackRevision(alreadyMatching, refreshed)).toBe(4);
 });

@@ -5,6 +5,7 @@ import {
 } from './helpers/auth-test-environment';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
+import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import { createHash, randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
@@ -42,6 +43,23 @@ function publicResponse(response: request.Response): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
+async function waitForBarrier(signal: Promise<void>) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      signal,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('AUTH_TEST_BARRIER_TIMEOUT')),
+          10000,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 function barrier() {
   let enter!: () => void;
   let release!: () => void;
@@ -52,26 +70,37 @@ function barrier() {
     release = resolve;
   });
   return {
-    enter,
     release,
-    released,
-    async wait() {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        await Promise.race([
-          entered,
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => reject(new Error('AUTH_TEST_BARRIER_TIMEOUT')),
-              10000,
-            );
-          }),
-        ]);
-      } finally {
-        if (timer) clearTimeout(timer);
-      }
+    wait: () => waitForBarrier(Promise.race([entered, released])),
+    async hold() {
+      enter();
+      await waitForBarrier(released);
     },
   };
+}
+
+async function finishPausedRequest<T>(
+  gate: ReturnType<typeof barrier>,
+  pending: Promise<request.Response>,
+  duringPause: () => Promise<T>,
+) {
+  // Attach a rejection observer before the companion starts. Its failure must
+  // reach Jest only after the already-dispatched HTTP request has finished.
+  const settled = Promise.allSettled([pending]);
+  let result: T;
+  try {
+    await Promise.race([
+      gate.wait(),
+      pending.then(({ status }) => {
+        throw new Error(`AUTH_TEST_REQUEST_FINISHED_BEFORE_BARRIER: ${status}`);
+      }),
+    ]);
+    result = await duringPause();
+  } finally {
+    gate.release();
+    await settled;
+  }
+  return { response: await pending, result };
 }
 
 describe('Authentication security (real HTTP and Mongo)', () => {
@@ -82,6 +111,10 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   let sessionService: SessionService;
   let importConnection: Connection | undefined;
   let importStore: ReturnType<typeof createMongooseStore> | undefined;
+  const controlledFailure =
+    process.env.AUTH_SECURITY_E2E_FORCE_COMPANION_FAILURE === '1'
+      ? { dispatched: 0, ended: 0 }
+      : undefined;
   const ids: Types.ObjectId[] = [];
   const mail = new Map<string, string[]>();
   const sender = jest.fn((options: { to: string; resetUrl: string }) => {
@@ -187,8 +220,14 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     sessionService = app.get(SessionService);
     importConnection = await openAuthTestConnection({ budgetModelReads: true });
     importStore = createMongooseStore(importConnection);
+    await sessions
+      .aggregate([{ $match: { _id: new Types.ObjectId() } }])
+      .read('primary')
+      .readConcern('snapshot')
+      .option({ maxTimeMS: 5000, signal: AbortSignal.timeout(5000) })
+      .exec();
     console.info(
-      'Auth security verified: default, named transaction and independent eduforge_test connections on loopback rs0 PRIMARY.',
+      'Auth security verified: default, named transaction and independent eduforge_test connections on loopback rs0 PRIMARY. Default read-only snapshot aggregate completed.',
     );
   });
 
@@ -196,6 +235,15 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     jest.restoreAllMocks();
   });
   afterAll(async () => {
+    const inFlightAtCleanup =
+      controlledFailure &&
+      controlledFailure.dispatched - controlledFailure.ended;
+    if (controlledFailure) {
+      console.info('Auth security controlled teardown', {
+        ...controlledFailure,
+        inFlightAtCleanup,
+      });
+    }
     try {
       if (users && ids.length) {
         await assertAuthTestConnection(users.db);
@@ -262,6 +310,10 @@ describe('Authentication security (real HTTP and Mongo)', () => {
         console.info(
           'Auth security scoped cleanup: User/Session/PasswordResetToken zero residual.',
         );
+        if (controlledFailure) {
+          expect(controlledFailure).toEqual({ dispatched: 2, ended: 2 });
+          expect(inFlightAtCleanup).toBe(0);
+        }
       }
     } finally {
       try {
@@ -441,6 +493,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   });
 
   it('uses only the session hash and exposes only public user fields, then logs out', async () => {
+    if (!app) throw new Error('AUTH_TEST_APP_REQUIRED');
     const user = await makeUser();
     const response = await login(user).expect(201);
     const cookie = cookieFrom(response);
@@ -466,12 +519,104 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       false,
     );
     await post('/api/auth/logout').set('Cookie', cookie).expect(201);
+    const profile = jest.spyOn(app.get(UsersService), 'getMe');
     await probe(cookie).expect(401);
+    expect(profile).not.toHaveBeenCalled();
+  });
+
+  it('authenticates the current account roles and credential version in one snapshot command', async () => {
+    if (!app || !importConnection?.db)
+      throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');
+    const student = await makeUser(UserStatus.Active, 'student');
+    const cookie = cookieFrom(await login(student).expect(201));
+    const list = () =>
+      request(server())
+        .get('/api/courses')
+        .set('Cookie', cookie)
+        .timeout({ response: 10000, deadline: 15000 });
+    const handler = jest.spyOn(app.get(CoursesService), 'listCourses');
+    const aggregate = jest.spyOn(sessions.collection, 'aggregate');
+    const sessionRead = jest.spyOn(sessions.collection, 'findOne');
+    const userRead = jest.spyOn(users.collection, 'findOne');
+    try {
+      await list().expect(403);
+      expect(handler).not.toHaveBeenCalled();
+      expect(sessionRead).not.toHaveBeenCalled();
+      expect(userRead).not.toHaveBeenCalled();
+      expect(aggregate).toHaveBeenCalledTimes(1);
+      const [pipeline, options] = aggregate.mock.calls[0];
+      const lookup: unknown = pipeline?.find(
+        (stage) => '$lookup' in stage,
+      )?.$lookup;
+      expect(lookup).toMatchObject({
+        from: users.collection.name,
+        localField: 'userId',
+        foreignField: '_id',
+      });
+      expect(options?.readConcern).toMatchObject({ level: 'snapshot' });
+    } finally {
+      aggregate.mockRestore();
+      sessionRead.mockRestore();
+      userRead.mockRestore();
+    }
+
+    // Changing only roles leaves the same session eligible for its new role.
+    const independentUsers = importConnection.db.collection<
+      Pick<User, 'roles' | 'status' | 'credentialVersion'>
+    >(users.collection.name);
+    const changeRole = await independentUsers.updateOne(
+      { _id: student.id, roles: ['student'], credentialVersion: 0 },
+      { $set: { roles: ['teacher'] } },
+      { maxTimeMS: 5000 },
+    );
+    expect(changeRole.modifiedCount).toBe(1);
+    expect(publicResponse(await probe(cookie).expect(200))).toMatchObject({
+      id: student.id.toHexString(),
+      roles: ['teacher'],
+    });
+    await list().expect(200);
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(handler.mock.calls[0]?.[1]).toBe(student.id.toHexString());
+
+    // Hold the owned session at v0 while the account reaches v1.
+    const changedVersion = await independentUsers.updateOne(
+      { _id: student.id, credentialVersion: 0 },
+      { $inc: { credentialVersion: 1 } },
+      { maxTimeMS: 5000 },
+    );
+    expect(changedVersion.modifiedCount).toBe(1);
+    expect(
+      await importConnection.db
+        .collection<Pick<Session, 'userId' | 'credentialVersion'>>(
+          sessions.collection.name,
+        )
+        .findOne(
+          { userId: student.id },
+          {
+            projection: { credentialVersion: 1 },
+            signal: AbortSignal.timeout(5000),
+          },
+        ),
+    ).toMatchObject({ credentialVersion: 0 });
+    handler.mockClear();
+    await list().expect(401);
+    expect(handler).not.toHaveBeenCalled();
+    console.info('Authentication guard snapshot evidence', {
+      sessionAggregateCalls: 1,
+      readConcern: 'snapshot',
+      userLookup: true,
+      separateAuthFinds: 0,
+      rolesOnly:
+        'same session reached teacher handler with the current identity',
+      mismatchedVersionHandlerCalls: handler.mock.calls.length,
+    });
   });
 
   it('rejects real JSON Cookies, malformed tokens and expired sessions', async () => {
+    if (!app) throw new Error('AUTH_TEST_APP_REQUIRED');
     const user = await makeUser();
     const cookie = cookieFrom(await login(user).expect(201));
+    const profile = jest.spyOn(app.get(UsersService), 'getMe');
     for (const value of [
       { $ne: null },
       ['any'],
@@ -492,6 +637,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       { $set: { expiresAt: new Date(Date.now() - 1000) } },
     );
     await probe(cookie).expect(401);
+    expect(profile).not.toHaveBeenCalled();
   });
 
   it('rejects suspended logins and existing sessions, and import reactivation cannot revive credentials', async () => {
@@ -579,20 +725,18 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     jest
       .spyOn(sessionService, 'createUserSession')
       .mockImplementationOnce(async (...args) => {
-        gate.enter();
-        await gate.released;
+        await gate.hold();
         return original(...args);
       });
-    const pending = login(user).then((response) => response);
-    try {
-      await gate.wait();
-      await change(cookie).expect(200);
-      expect(await readSessionVersions()).toEqual(migrated);
-    } finally {
-      gate.release();
-      await Promise.allSettled([pending]);
-    }
-    expect((await pending).status).toBe(401);
+    const { response } = await finishPausedRequest(
+      gate,
+      login(user).then((value) => value),
+      async () => {
+        await change(cookie).expect(200);
+        expect(await readSessionVersions()).toEqual(migrated);
+      },
+    );
+    expect(response.status).toBe(401);
     expect(await readSessionVersions()).toEqual(migrated);
     await probe(cookie).expect(200);
   });
@@ -607,19 +751,31 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     jest
       .spyOn(sessionService, 'clearUserSessionsBeforeVersion')
       .mockImplementationOnce(async (...args) => {
-        gate.enter();
-        await gate.released;
+        await gate.hold();
         return original(...args);
       });
-    const pending = change(cookie).then((response) => response);
-    let fresh: string;
-    try {
-      await gate.wait();
-      fresh = cookieFrom(await login(user, nextPassword).expect(201));
-    } finally {
-      gate.release();
-    }
-    expect((await pending).status).toBe(200);
+    if (controlledFailure) controlledFailure.dispatched++;
+    const pending = change(cookie)
+      .then((response) => response)
+      .finally(() => {
+        if (controlledFailure) controlledFailure.ended++;
+      });
+    const { response, result: fresh } = await finishPausedRequest(
+      gate,
+      pending,
+      async () => {
+        if (!controlledFailure)
+          return cookieFrom(await login(user, nextPassword).expect(201));
+        controlledFailure.dispatched++;
+        try {
+          expect(controlledFailure.ended).toBe(0);
+          throw new Error('AUTH_TEST_CONTROLLED_COMPANION_FAILURE');
+        } finally {
+          controlledFailure.ended++;
+        }
+      },
+    );
+    expect(response.status).toBe(200);
     await probe(fresh).expect(200);
   });
 
@@ -636,22 +792,19 @@ describe('Authentication security (real HTTP and Mongo)', () => {
         const query = original(...args);
         const execute = query.exec.bind(query) as typeof query.exec;
         jest.spyOn(query, 'exec').mockImplementationOnce(async () => {
-          gate.enter();
-          await gate.released;
+          await gate.hold();
           return execute();
         });
         return query;
       });
-    const pending = reset(token, 'ResetDifferent789!').then(
-      (response) => response,
+    const { response } = await finishPausedRequest(
+      gate,
+      reset(token, 'ResetDifferent789!').then((value) => value),
+      () =>
+        change(cookie)
+          .expect(200)
+          .then(() => undefined),
     );
-    try {
-      await gate.wait();
-      await change(cookie).expect(200);
-    } finally {
-      gate.release();
-    }
-    const response = await pending;
     expect(response.status).toBe(400);
     expect(publicResponse(response).code).toBe('RESET_TOKEN_INVALID');
     await login(user, nextPassword).expect(201);
@@ -668,18 +821,17 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     jest
       .spyOn(passwordUtils, 'hashPassword')
       .mockImplementationOnce(async (value) => {
-        gate.enter();
-        await gate.released;
+        await gate.hold();
         return originalHash(value);
       });
-    const pending = reset(token, resetPassword).then((response) => response);
-    try {
-      await gate.wait();
-      await change(cookie).expect(200);
-    } finally {
-      gate.release();
-    }
-    const response = await pending;
+    const { response } = await finishPausedRequest(
+      gate,
+      reset(token, resetPassword).then((value) => value),
+      () =>
+        change(cookie)
+          .expect(200)
+          .then(() => undefined),
+    );
     expect(response.status).toBe(400);
     expect(publicResponse(response).message).toBe('Reset token is invalid');
     expect(publicResponse(response).code).toBe('RESET_TOKEN_INVALID');
@@ -695,11 +847,12 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   it('allows only one competing change and cannot revive a logged-out current session', async () => {
     const user = await makeUser();
     const cookie = cookieFrom(await login(user).expect(201));
-    const results = await Promise.all([
-      change(cookie).then((result) => result.status),
-      change(cookie, password, 'CompetingPass789!').then(
-        (result) => result.status,
-      ),
+    const results = await runConcurrentOperations([
+      () => change(cookie).then((result) => result.status),
+      () =>
+        change(cookie, password, 'CompetingPass789!').then(
+          (result) => result.status,
+        ),
     ]);
     expect(results.sort()).toEqual([200, 401]);
     const second = await makeUser();
@@ -711,18 +864,15 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     jest
       .spyOn(sessionService, 'promoteCurrentSession')
       .mockImplementationOnce(async (...args) => {
-        gate.enter();
-        await gate.released;
+        await gate.hold();
         return original(...args);
       });
-    const pending = change(current).then((response) => response);
-    try {
-      await gate.wait();
-      await sessions.deleteMany({ userId: second.id });
-    } finally {
-      gate.release();
-    }
-    expect((await pending).status).toBe(401);
+    const { response } = await finishPausedRequest(
+      gate,
+      change(current).then((value) => value),
+      () => sessions.deleteMany({ userId: second.id }).exec(),
+    );
+    expect(response.status).toBe(401);
     expect(await sessions.countDocuments({ userId: second.id })).toBe(0);
     await login(second, nextPassword).expect(201);
   });
@@ -741,7 +891,10 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   it('issues one token/email for concurrent forgot requests and a newer request supersedes a delayed older insert', async () => {
     const user = await makeUser();
     const before = sender.mock.calls.length;
-    await Promise.all([forgot(user).expect(200), forgot(user).expect(200)]);
+    await runConcurrentOperations([
+      () => forgot(user).expect(200),
+      () => forgot(user).expect(200),
+    ]);
     expect(sender.mock.calls.length - before).toBe(1);
     expect(await resets.countDocuments({ userId: user.id })).toBe(1);
     const second = await makeUser();
@@ -752,24 +905,22 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     jest
       .spyOn(resets.collection, 'insertOne')
       .mockImplementationOnce(async (document, options) => {
-        gate.enter();
-        await gate.released;
+        await gate.hold();
         return original(document, options);
       });
-    const pending = forgot(second).then((response) => response);
-    let newer: string;
-    try {
-      await gate.wait();
-      await users.updateOne(
-        { _id: second.id },
-        { $set: { passwordResetRequestedAt: new Date(Date.now() - 61000) } },
-      );
-      await forgot(second).expect(200);
-      newer = latestToken(second);
-    } finally {
-      gate.release();
-    }
-    expect((await pending).status).toBe(200);
+    const { response, result: newer } = await finishPausedRequest(
+      gate,
+      forgot(second).then((value) => value),
+      async () => {
+        await users.updateOne(
+          { _id: second.id },
+          { $set: { passwordResetRequestedAt: new Date(Date.now() - 61000) } },
+        );
+        await forgot(second).expect(200);
+        return latestToken(second);
+      },
+    );
+    expect(response.status).toBe(200);
     const older = latestToken(second);
     expect(publicResponse(await reset(older).expect(400)).code).toBe(
       'RESET_TOKEN_INVALID',

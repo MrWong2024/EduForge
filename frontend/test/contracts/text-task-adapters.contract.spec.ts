@@ -20,6 +20,7 @@ import {
   acceptSubmissionEditingRead,
   acceptSubmissionEditingSnapshot,
   buildTextSubmissionRequest,
+  canConfirmSubmissionHistory,
   canCreateTextSubmission,
   getSavedSubmissionHref,
   getTextSubmissionError,
@@ -1032,6 +1033,30 @@ test("keeps missing and false snapshot distinct and closes incomplete participat
   expect(detail.participationStatus?.canSubmit).toBe(false);
   expect(detail.participationStatus?.canRequestAiFeedback).toBe(false);
   expect(detail.participationStatus?.readOnly).toBe(true);
+});
+
+test("local recovery requires newly accepted history before an uncertain submission can be acknowledged", () => {
+  const oldHistory = toMyTaskDetailResponse({ submissions: [] });
+  const saved = toMyTaskDetailResponse({ submissions: [{ id: "saved-attempt" }] });
+  expect(oldHistory.submissionsAvailable).toBe(true);
+  expect(canConfirmSubmissionHistory(oldHistory, oldHistory, true)).toBe(false);
+  expect(canConfirmSubmissionHistory(oldHistory, oldHistory, false)).toBe(false);
+  expect(canConfirmSubmissionHistory(oldHistory, saved, true)).toBe(false);
+  expect(canConfirmSubmissionHistory(oldHistory, saved, false)).toBe(true);
+  expect(saved.submissions).toMatchObject([{ id: "saved-attempt" }]);
+});
+
+test("history recovery accepts an authoritative empty list after a failure and preserves the external check path", () => {
+  const oldHistory = toMyTaskDetailResponse({ submissions: [] });
+  expect(canConfirmSubmissionHistory(undefined, oldHistory, false)).toBe(true);
+  expect(canConfirmSubmissionHistory(oldHistory, null, false)).toBe(false);
+  for (const response of [{}, { submissions: null }, { submissions: [null] }]) {
+    expect(toMyTaskDetailResponse(response).submissionsAvailable).toBe(false);
+  }
+  const refreshed = toMyTaskDetailResponse({ submissions: [] });
+  expect(refreshed.submissionsAvailable).toBe(true);
+  expect(refreshed.submissions).toStrictEqual([]);
+  expect(canConfirmSubmissionHistory(oldHistory, refreshed, false)).toBe(true);
 });
 
 test("a saved submission stays locked after busy ends and recovery opens that same detail", () => {

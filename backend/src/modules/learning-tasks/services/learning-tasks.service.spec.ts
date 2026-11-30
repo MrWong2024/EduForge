@@ -1569,7 +1569,9 @@ describe('AI review detail eligibility (no database)', () => {
   it('propagates internal eligibility errors instead of presenting an ordinary block', async () => {
     const h = createHarness();
     const error = new Error('synthetic query failure');
-    jest.spyOn(h.enrollmentModel, 'exists').mockRejectedValue(error);
+    const enrollment = makeQuery(null);
+    enrollment.exec.mockRejectedValue(error);
+    h.snapshotEnrollmentModel.exists.mockReturnValueOnce(enrollment);
     await expect(
       h.service.getSubmissionDetail(h.ids.submissionId.toString(), {
         id: h.ids.studentId.toString(),

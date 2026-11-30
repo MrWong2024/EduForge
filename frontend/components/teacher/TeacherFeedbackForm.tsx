@@ -8,7 +8,10 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
-import type { CreateTeacherFeedbackRequest } from "@/lib/api/types-teacher";
+import type {
+  CreateTeacherFeedbackRequest,
+  TeacherFeedbackItem,
+} from "@/lib/api/types-teacher";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import {
   readSubmissionForViewer,
@@ -45,6 +48,7 @@ type TeacherFeedbackFormProps = {
   suspended: boolean;
   refreshing: boolean;
   viewerId: string;
+  latestHistoryRead?: TeacherFeedbackItem;
   captureRead: () => () => boolean;
   onRefresh: () => void;
   onAccessDenied: (status: 401 | 403) => void;
@@ -65,6 +69,7 @@ export function TeacherFeedbackForm({
   suspended,
   refreshing,
   viewerId,
+  latestHistoryRead,
   captureRead,
   onRefresh,
   onAccessDenied,
@@ -89,7 +94,11 @@ export function TeacherFeedbackForm({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<FeedbackErrorState | null>(null);
 
-  const currentCheck = applyTeacherFeedbackDraftPage(checked, current);
+  const currentCheck = applyTeacherFeedbackDraftPage(
+    checked,
+    current,
+    latestHistoryRead,
+  );
   if (currentCheck !== checked) {
     setChecked(currentCheck);
     if (!currentCheck) setCheckOutdated(true);
@@ -217,21 +226,16 @@ export function TeacherFeedbackForm({
         { id: viewerId, role: "TEACHER" },
         fetchJson,
       );
-      if (!isCurrent()) {
-        setErrorState({
-          summary: "作品或反馈已刷新。评语草稿已保留，请重新核对当前结果。",
-        });
-        return;
-      }
+      if (!isCurrent()) return;
       if (!isValidContentRevision(result.detail.contentRevision)) {
         throw new Error("Incomplete detail");
       }
-      setChecked({ result, page: current });
+      setChecked({ result, page: current, latestHistoryRead });
       setErrorState(null);
       startTransition(onRefresh);
     } catch (error) {
+      if (!isCurrent()) return;
       if (
-        isCurrent() &&
         error instanceof BrowserFetchJsonError &&
         (error.status === 401 || error.status === 403)
       ) {

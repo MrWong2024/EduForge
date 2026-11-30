@@ -35,7 +35,7 @@ export type TeacherFeedbackEditSession = {
   errorState: { status?: number; summary: string; detail?: string } | null;
   conflict:
     | { state: "required" | "failed" | "outdated" }
-    | { state: "read"; latest: TeacherFeedbackItem }
+    | { state: "read"; latest: TeacherFeedbackItem; changed: boolean }
     | null;
 };
 
@@ -93,7 +93,15 @@ export function applyTeacherFeedbackSavedRow(
 export type TeacherFeedbackDraftCheck = {
   result: SubmissionWithFeedback;
   page: SubmissionWithFeedback | null;
+  latestHistoryRead?: TeacherFeedbackItem;
 };
+
+export function captureTeacherFeedbackHistoryRead(
+  latestRead: () => TeacherFeedbackItem | undefined,
+): () => boolean {
+  const startingRead = latestRead();
+  return () => latestRead() === startingRead;
+}
 
 export function getCheckedFeedbackRevision(
   check: TeacherFeedbackDraftCheck | null,
@@ -131,11 +139,28 @@ export function getCheckedFeedbackRevision(
 export function applyTeacherFeedbackDraftPage(
   check: TeacherFeedbackDraftCheck | null,
   page: SubmissionWithFeedback | null,
+  latestHistoryRead?: TeacherFeedbackItem,
 ): TeacherFeedbackDraftCheck | null {
-  if (!check || !page || check.page === page) return check;
-  return getCheckedFeedbackRevision(check, page) === null
+  if (!check) return check;
+  const historyChanged =
+    latestHistoryRead && check.latestHistoryRead !== latestHistoryRead;
+  if (
+    historyChanged &&
+    !check.result.feedback.items.some(
+      (item) =>
+        item.id === latestHistoryRead.id &&
+        item.source === latestHistoryRead.source &&
+        sameTeacherFeedbackValues(item, latestHistoryRead),
+    )
+  ) {
+    return null;
+  }
+
+  const compared = historyChanged ? { ...check, latestHistoryRead } : check;
+  if (!page || check.page === page) return compared;
+  return getCheckedFeedbackRevision(compared, page) === null
     ? null
-    : { ...check, page };
+    : { ...compared, page };
 }
 
 export function resolveTeacherFeedbackHistoryItem(
@@ -190,7 +215,14 @@ export function applyTeacherFeedbackConflictRead(
       item: latest,
       checkedList: listAtStart,
     }),
-    editing: { ...editing, conflict: { state: "read", latest } },
+    editing: {
+      ...editing,
+      conflict: {
+        state: "read",
+        latest,
+        changed: !sameTeacherFeedbackValues(latest, current),
+      },
+    },
   };
 }
 

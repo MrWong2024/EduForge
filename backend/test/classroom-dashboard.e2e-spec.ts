@@ -7,7 +7,7 @@ import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snap
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Aggregate, Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
@@ -15,6 +15,10 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
 import { AppModule } from '../src/app.module';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomTaskTransaction,
+} from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
@@ -26,7 +30,12 @@ import {
   Submission,
   SubmissionStatus,
 } from '../src/modules/learning-tasks/schemas/submission.schema';
-import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
+import {
+  Feedback,
+  FeedbackSeverity,
+  FeedbackSource,
+  FeedbackType,
+} from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
@@ -70,6 +79,8 @@ type RequestAiFeedbackResponse = {
 
 type StoredSubmission = Submission & { _id: Types.ObjectId; createdAt: Date };
 
+type TopTag = { tag: string; count: number };
+
 type TeacherDashboardResponse = {
   summary: { studentsCount: number; publishedTasksCount: number };
   archiveSuggestion: {
@@ -83,6 +94,7 @@ type TeacherDashboardResponse = {
     submissionsCount: number;
     distinctStudentsSubmitted: number;
     lateSubmissionsCount: number;
+    topTags: TopTag[];
     aiFeedback: {
       pending: number;
       running: number;
@@ -92,6 +104,15 @@ type TeacherDashboardResponse = {
       notRequested: number;
     };
   }>;
+};
+
+type AiMetricsResponse = {
+  summary: { jobs: { running: number; succeeded: number } };
+  feedback: {
+    totalItems: number;
+    avgItemsPerSubmission: number;
+    topTags: TopTag[];
+  };
 };
 
 async function waitForDashboardBarrier<T>(
@@ -169,8 +190,10 @@ describe('Classroom Dashboards (e2e)', () => {
         createdBy: Types.ObjectId;
       }
     | undefined;
-  let raceSubmissionScope:
-    { classroomTaskId: Types.ObjectId; studentId: Types.ObjectId } | undefined;
+  const raceSubmissionScopes: Array<{
+    classroomTaskId: Types.ObjectId;
+    studentId: Types.ObjectId;
+  }> = [];
   let readbackConnection: Connection | undefined;
   let databaseVerified = false;
 
@@ -196,7 +219,10 @@ describe('Classroom Dashboards (e2e)', () => {
       });
   };
 
-  const createAdditionalTask = async (title: string): Promise<string> => {
+  const createAdditionalTask = async (
+    title: string,
+    targetClassroomId = classroomId,
+  ) => {
     const response = await teacherAgent
       .post('/api/learning-tasks/tasks')
       .send({
@@ -213,12 +239,12 @@ describe('Classroom Dashboards (e2e)', () => {
       .send({})
       .expect(201);
     const published = await teacherAgent
-      .post(`/api/classrooms/${classroomId}/tasks`)
+      .post(`/api/classrooms/${targetClassroomId}/tasks`)
       .send({ taskId: template.id })
       .expect(201);
     const instance = published.body as CreatedClassroomTaskResponse;
     ownedInstanceIds.push(new Types.ObjectId(instance.id));
-    return instance.id;
+    return instance;
   };
 
   beforeAll(async () => {
@@ -280,23 +306,23 @@ describe('Classroom Dashboards (e2e)', () => {
       await assertAuthTestConnection(userModel.db);
       const db = readbackConnection?.db;
       if (!db) throw new Error('Missing guarded dashboard cleanup readback');
-      if (raceSubmissionScope) {
+      if (raceSubmissionScopes.length > 0) {
         const submissions = await db
           .collection(submissionModel.collection.name)
-          .find(raceSubmissionScope, {
-            projection: { _id: 1 },
-            readPreference: 'primary',
-            timeoutMS: 5000,
-          })
+          .find(
+            { $or: raceSubmissionScopes },
+            {
+              projection: { _id: 1 },
+              readPreference: 'primary',
+              timeoutMS: 5000,
+            },
+          )
           .toArray();
         ownedSubmissionIds.push(...submissions.map(({ _id }) => _id));
       }
       const ownedSubmissionRef = { submissionId: { $in: ownedSubmissionIds } };
       const ownedSubmissionFilter = {
-        $or: [
-          { _id: { $in: ownedSubmissionIds } },
-          ...(raceSubmissionScope ? [raceSubmissionScope] : []),
-        ],
+        $or: [{ _id: { $in: ownedSubmissionIds } }, ...raceSubmissionScopes],
       };
       const ownedInstanceFilter = {
         $or: [
@@ -642,7 +668,7 @@ describe('Classroom Dashboards (e2e)', () => {
     const instanceId = new Types.ObjectId(instance.id);
     ownedInstanceIds.push(instanceId);
     const submissionScope = { classroomTaskId: instanceId, studentId };
-    raceSubmissionScope = submissionScope;
+    raceSubmissionScopes.push(submissionScope);
     const db = readbackConnection?.db;
     if (!db) throw new Error('Missing guarded dashboard submission readback');
     const submissions = db.collection<StoredSubmission>(
@@ -1053,8 +1079,12 @@ describe('Classroom Dashboards (e2e)', () => {
       content: { codeText: 'return 4;', language: 'typescript' },
     });
 
-    const pendingTaskId = await createAdditionalTask('Pending dashboard lab');
-    const emptyTaskId = await createAdditionalTask('Empty dashboard lab');
+    const { id: pendingTaskId } = await createAdditionalTask(
+      'Pending dashboard lab',
+    );
+    const { id: emptyTaskId } = await createAdditionalTask(
+      'Empty dashboard lab',
+    );
     const pendingResponse = await studentAgent
       .post(`/api/classrooms/${classroomId}/tasks/${pendingTaskId}/submissions`)
       .send({ content: { codeText: 'return 1;', language: 'typescript' } })
@@ -1292,4 +1322,319 @@ describe('Classroom Dashboards (e2e)', () => {
       await userModel.deleteOne({ _id: outsider._id });
     }
   });
+
+  it.each(['dashboard', 'ai-metrics'] as const)(
+    '71 %s keeps Job state and first AI feedback on one read',
+    async (report) => {
+      await login(teacherAgent, teacherEmail, teacherPassword);
+      await login(studentAgent, studentEmail, studentPassword);
+      const course = await teacherAgent
+        .post('/api/courses')
+        .send({
+          code: `D71-${new Types.ObjectId().toHexString()}`,
+          name: 'AI completion',
+          term: 'e2e',
+        })
+        .expect(201);
+      const reportCourseId = (course.body as CreatedCourseResponse).id;
+      ownedCourseIds.push(new Types.ObjectId(reportCourseId));
+      const createdClassroom = await teacherAgent
+        .post('/api/classrooms')
+        .send({ courseId: reportCourseId, name: 'AI completion report' })
+        .expect(201);
+      const classroom = createdClassroom.body as CreatedClassroomResponse;
+      ownedClassroomIds.push(new Types.ObjectId(classroom.id));
+      await studentAgent
+        .post('/api/classrooms/join')
+        .send({ joinCode: classroom.joinCode })
+        .expect(201);
+      const instance = await createAdditionalTask(
+        'First AI feedback',
+        classroom.id,
+      );
+      const classroomTaskId = new Types.ObjectId(instance.id);
+      raceSubmissionScopes.push({ classroomTaskId, studentId });
+      const submitted = await studentAgent
+        .post(
+          `/api/classrooms/${classroom.id}/tasks/${instance.id}/submissions`,
+        )
+        .send({
+          content: {
+            codeText: 'const completion = 71;',
+            language: 'typescript',
+          },
+        })
+        .expect(201);
+      const submission = submitted.body as CreatedSubmissionResponse;
+      const submissionId = new Types.ObjectId(submission.id);
+      ownedSubmissionIds.push(submissionId);
+      const requested = await studentAgent
+        .post(
+          `/api/learning-tasks/submissions/${submission.id}/ai-feedback/request`,
+        )
+        .send({ expectedRevision: submission.contentRevision })
+        .expect(200);
+      const jobId = new Types.ObjectId(
+        (requested.body as RequestAiFeedbackResponse).jobId,
+      );
+      const scope = {
+        submissionId,
+        taskId: new Types.ObjectId(instance.taskId),
+        classroomTaskId,
+        studentId,
+      };
+      const feedbackScope = { submissionId, source: FeedbackSource.AI };
+      const db = readbackConnection?.db;
+      if (!readbackConnection || !db)
+        throw new Error(
+          'Missing isolated report write and readback connection',
+        );
+      const jobs = db.collection<AiFeedbackJob & { updatedAt: Date }>(
+        aiFeedbackJobModel.collection.name,
+      );
+      const feedback = db.collection<
+        Feedback & { createdAt: Date; updatedAt: Date }
+      >(feedbackModel.collection.name);
+      const lockOwner = 'report-completion-race';
+      const runningJob = {
+        status: AiFeedbackJobStatus.Running,
+        lockedAt: new Date(),
+        lockOwner,
+      };
+      expect(
+        (
+          await jobs.updateOne(
+            { _id: jobId, ...scope, status: AiFeedbackJobStatus.Pending },
+            { $set: { ...runningJob, attempts: 1 } },
+            { timeoutMS: 5000 },
+          )
+        ).modifiedCount,
+      ).toBe(1);
+      const primary = { readPreference: 'primary', timeoutMS: 5000 } as const;
+      expect(
+        await jobs.findOne({ _id: jobId, ...scope }, primary),
+      ).toMatchObject({
+        status: AiFeedbackJobStatus.Running,
+        attempts: 1,
+      });
+      expect(await feedback.countDocuments(feedbackScope, primary)).toBe(0);
+
+      const classroomPath = `/api/classrooms/${classroom.id}`;
+      const getReport = async () => {
+        if (report === 'dashboard') {
+          const response = await teacherAgent
+            .get(`${classroomPath}/dashboard`)
+            .timeout({ deadline: 15000 })
+            .expect(200);
+          const task = (response.body as TeacherDashboardResponse).tasks.find(
+            (row) => row.classroomTaskId === instance.id,
+          );
+          if (!task) throw new Error('Report omitted its classroom task');
+          expect(task.submissionsCount).toBe(1);
+          const { running, succeeded } = task.aiFeedback;
+          return { running, succeeded, topTags: task.topTags };
+        }
+        const response = await teacherAgent
+          .get(`${classroomPath}/tasks/${instance.id}/ai-metrics`)
+          .query({ window: '1h', includeTags: true })
+          .timeout({ deadline: 15000 })
+          .expect(200);
+        const body = response.body as AiMetricsResponse;
+        const { running, succeeded } = body.summary.jobs;
+        return { running, succeeded, ...body.feedback };
+      };
+      const before = {
+        running: 1,
+        succeeded: 0,
+        topTags: [],
+        ...(report === 'ai-metrics'
+          ? { totalItems: 0, avgItemsPerSubmission: 0 }
+          : {}),
+      };
+      expect(await getReport()).toEqual(before);
+
+      let observeJob!: (rows: unknown) => void;
+      const jobRead = new Promise<unknown>((resolve) => {
+        observeJob = resolve;
+      });
+      let release!: () => void;
+      const completion = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const originalExec = Object.getOwnPropertyDescriptor(
+        Aggregate.prototype,
+        'exec',
+      )?.value as (this: Aggregate<unknown>) => Promise<unknown>;
+      const reads: Array<{
+        model: string;
+        connection: Connection;
+        session: unknown;
+      }> = [];
+      const transactionConnection = app.get<Connection>(
+        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+      );
+      const readSpy = jest
+        .spyOn(Aggregate.prototype, 'exec')
+        .mockImplementation(async function (this: Aggregate<unknown>) {
+          const model = this.model();
+          if (model.modelName === Feedback.name) {
+            await waitForDashboardBarrier(
+              completion,
+              'Release report feedback read after Job completion',
+              8000,
+            );
+          }
+          const rows: unknown = await Reflect.apply(originalExec, this, []);
+          if (
+            model.modelName === AiFeedbackJob.name ||
+            model.modelName === Feedback.name
+          ) {
+            reads.push({
+              model: model.modelName,
+              connection: model.db,
+              session: this.options.session,
+            });
+          }
+          if (model.modelName === AiFeedbackJob.name) {
+            observeJob(rows);
+            await waitForDashboardBarrier(
+              completion,
+              'Release report Job result after completion',
+              8000,
+            );
+          }
+          return rows;
+        });
+      const pending = getReport();
+      const feedbackId = new Types.ObjectId();
+      const tag = 'first-ai-feedback';
+      let during: Awaited<ReturnType<typeof getReport>>;
+      try {
+        const rows = await waitForDashboardBarrier(
+          Promise.race([
+            jobRead,
+            pending.then(() => {
+              throw new Error(
+                'Report completed before reading the running Job',
+              );
+            }),
+          ]),
+          'Read the running Job before completion',
+          5000,
+        );
+        const statusRow = {
+          _id: { classroomTaskId, status: AiFeedbackJobStatus.Running },
+          count: 1,
+        };
+        expect(rows).toMatchObject(
+          report === 'dashboard'
+            ? [statusRow]
+            : [{ statusCounts: [statusRow] }],
+        );
+        await runClassroomTaskTransaction(
+          readbackConnection,
+          async (transaction) => {
+            const options = {
+              session: transaction.session,
+              timeoutMS: transaction.remainingMs(),
+            };
+            const completedAt = new Date();
+            const updated = await jobs.updateOne(
+              {
+                _id: jobId,
+                ...scope,
+                status: AiFeedbackJobStatus.Running,
+                lockOwner,
+              },
+              {
+                $set: {
+                  status: AiFeedbackJobStatus.Succeeded,
+                  updatedAt: completedAt,
+                },
+                $unset: { lockedAt: 1, lockOwner: 1 },
+              },
+              options,
+            );
+            expect(updated.modifiedCount).toBe(1);
+            await feedback.insertOne(
+              {
+                _id: feedbackId,
+                ...feedbackScope,
+                tags: [tag],
+                type: FeedbackType.Bug,
+                severity: FeedbackSeverity.Error,
+                message: 'First feedback committed with Job completion',
+                createdAt: completedAt,
+                updatedAt: completedAt,
+              },
+              {
+                session: transaction.session,
+                timeoutMS: transaction.remainingMs(),
+              },
+            );
+          },
+        );
+        release();
+        during = await pending;
+      } finally {
+        release();
+        await Promise.allSettled([pending]);
+        readSpy.mockRestore();
+      }
+      const [jobQuery, feedbackQuery] = reads;
+      expect(reads.map((read) => read.model)).toEqual([
+        AiFeedbackJob.name,
+        Feedback.name,
+      ]);
+      expect(jobQuery.connection).toBe(transactionConnection);
+      expect(feedbackQuery.connection).toBe(transactionConnection);
+      expect(jobQuery.session).toBeDefined();
+      expect(feedbackQuery.session).toBe(jobQuery.session);
+      const after = {
+        running: 0,
+        succeeded: 1,
+        topTags: [{ tag, count: 1 }],
+        ...(report === 'ai-metrics'
+          ? { totalItems: 1, avgItemsPerSubmission: 1 }
+          : {}),
+      };
+      expect([before, after]).toContainEqual(during);
+      expect(await getReport()).toEqual(after);
+      expect(
+        await jobs.findOne({ _id: jobId, ...scope }, primary),
+      ).toMatchObject({ status: AiFeedbackJobStatus.Succeeded });
+      expect(await feedback.countDocuments(feedbackScope, primary)).toBe(1);
+      expect(
+        await feedback.findOne({ _id: feedbackId, ...feedbackScope }, primary),
+      ).toMatchObject({ tags: [tag] });
+
+      // A current in-flight Job can still have historical AI feedback.
+      expect(
+        (
+          await jobs.updateOne(
+            { _id: jobId, ...scope, status: AiFeedbackJobStatus.Succeeded },
+            { $set: { ...runningJob, lockedAt: new Date() } },
+            { timeoutMS: 5000 },
+          )
+        ).modifiedCount,
+      ).toBe(1);
+      const historical = await getReport();
+      expect(historical).toEqual({ ...after, running: 1, succeeded: 0 });
+      console.info('71 report completion interleave', {
+        report,
+        ...scope,
+        jobId,
+        feedbackId,
+        before,
+        during,
+        after,
+        historical,
+        independent: {
+          job: AiFeedbackJobStatus.Succeeded,
+          feedbackCount: 1,
+          tag,
+        },
+      });
+    },
+  );
 });

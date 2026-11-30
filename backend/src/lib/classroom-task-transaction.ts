@@ -34,7 +34,7 @@ export function runClassroomReadSnapshot<T>(
   return runClassroomTaskTransaction(
     connection,
     (transaction) => run({ ...transaction, referenceTime }),
-    { readOnlySnapshot: true },
+    { snapshot: true },
   );
 }
 
@@ -57,7 +57,7 @@ export function runClassroomTaskTransaction<T>(
   run: (transaction: ClassroomTaskTransaction) => Promise<T>,
   options?: {
     distinguishUnconfirmedCommit?: boolean;
-    readOnlySnapshot?: boolean;
+    snapshot?: boolean;
   },
 ): Promise<T> {
   let classroomTransaction: ClassroomTaskTransaction | undefined;
@@ -71,7 +71,7 @@ export function runClassroomTaskTransaction<T>(
       return run(classroomTransaction);
     },
     {
-      snapshot: options?.readOnlySnapshot,
+      snapshot: options?.snapshot,
       unconfirmedCommitError: options?.distinguishUnconfirmedCommit
         ? (cause) => new UnconfirmedClassroomTaskCommitError(cause)
         : undefined,

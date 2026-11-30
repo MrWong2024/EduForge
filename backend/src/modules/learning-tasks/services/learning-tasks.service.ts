@@ -553,15 +553,26 @@ export class LearningTasksService {
     user: { id: string; roles?: string[] },
     dto: RequestAiFeedbackDto,
   ) {
-    const submission = await this.submissionModel
-      .findById(submissionId)
-      .lean<SubmissionWithMeta>()
-      .exec();
-    if (!submission) {
-      throw new NotFoundException('Submission not found');
-    }
-
-    await this.ensureCanRequestAiFeedback(submission, user);
+    const submission = await runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      async (snapshot) => {
+        const candidate = await snapshot
+          .model(this.submissionModel)
+          .findById(submissionId)
+          .session(snapshot.session)
+          .setOptions(snapshot.readOptions())
+          .lean<SubmissionWithMeta>()
+          .exec();
+        if (!candidate) throw new NotFoundException('Submission not found');
+        await this.ensureCanRequestAiFeedback(
+          candidate,
+          user,
+          undefined,
+          snapshot,
+        );
+        return candidate;
+      },
+    );
     const pinned = await this.acceptSubmissionReview(
       submission,
       dto.expectedRevision,
@@ -626,7 +637,7 @@ export class LearningTasksService {
       .lean<SubmissionWithMeta>()
       .exec();
     if (!updated) return this.throwCurrentSubmissionConflict(submission._id);
-    return this.readSubmissionDetail(submissionId, user, updated);
+    return this.readSubmissionSaveReceipt(submissionId, user, updated);
   }
 
   private async admitSubmissionEdit(
@@ -658,12 +669,10 @@ export class LearningTasksService {
       submission.studentId,
       snapshot,
     );
-    const feedback = await snapshot
-      .model(this.feedbackModel)
-      .exists({ submissionId: submission._id })
-      .session(snapshot.session)
-      .setOptions(snapshot.readOptions())
-      .exec();
+    const hasFeedback = await this.hasSubmissionFeedback(
+      submission._id,
+      snapshot,
+    );
     const job = await this.aiFeedbackJobService.getReviewJob(
       submission._id,
       snapshot,
@@ -679,7 +688,7 @@ export class LearningTasksService {
       {
         ...context,
         hasActiveEnrollment,
-        hasFeedback: Boolean(feedback),
+        hasFeedback,
         referenceTime: lastEditedAt,
       },
     );
@@ -1063,12 +1072,34 @@ export class LearningTasksService {
     submissionId: string,
     user: { id: string; roles?: string[] },
   ): Promise<SubmissionDetailResponseDto> {
-    return this.readSubmissionDetail(submissionId, user);
+    return (await this.readSubmissionSnapshot(submissionId, user, false))
+      .detail;
   }
 
   async getSubmissionWithFeedback(
     submissionId: string,
     user: { id: string; roles?: string[] },
+  ): Promise<SubmissionWithFeedbackResponseDto> {
+    return this.readSubmissionSnapshot(submissionId, user, true);
+  }
+
+  private async hasSubmissionFeedback(
+    submissionId: Types.ObjectId,
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    const row = await snapshot
+      .model(this.feedbackModel)
+      .exists({ submissionId })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .exec();
+    return Boolean(row);
+  }
+
+  private async readSubmissionSnapshot(
+    submissionId: string,
+    user: { id: string; roles?: string[] },
+    includeFeedback: boolean,
   ): Promise<SubmissionWithFeedbackResponseDto> {
     return runClassroomReadSnapshot(
       this.classroomTaskTransactionConnection,
@@ -1083,10 +1114,9 @@ export class LearningTasksService {
           submission._id,
           snapshot,
         );
-        const feedback = await this.readSubmissionFeedback(
-          submission._id,
-          snapshot,
-        );
+        const feedback = includeFeedback
+          ? await this.readSubmissionFeedback(submission._id, snapshot)
+          : [];
         const facts = {
           ...context,
           hasActiveEnrollment:
@@ -1096,7 +1126,9 @@ export class LearningTasksService {
               submission.studentId,
               snapshot,
             )),
-          hasFeedback: feedback.length > 0,
+          hasFeedback: includeFeedback
+            ? feedback.length > 0
+            : await this.hasSubmissionFeedback(submission._id, snapshot),
           referenceTime: snapshot.referenceTime,
         };
         const reason = await this.aiRequestBlockReason(submission, user, facts);
@@ -1167,10 +1199,10 @@ export class LearningTasksService {
     return { submission, context, student, isStudentOwner };
   }
 
-  private async readSubmissionDetail(
+  private async readSubmissionSaveReceipt(
     submissionId: string,
     user: { id: string; roles?: string[] },
-    savedSubmission?: SubmissionWithMeta,
+    savedSubmission: SubmissionWithMeta,
   ): Promise<SubmissionDetailResponseDto> {
     const { submission, context, student } =
       await this.readAuthorizedSubmissionDetail(submissionId, user);
@@ -1184,11 +1216,8 @@ export class LearningTasksService {
     );
     // A save receipt describes its own write. A review admitted after that
     // write can still stop editing before a feedback record or Job is visible.
-    const receipt = savedSubmission
-      ? { ...savedSubmission, reviewStartedAt: submission.reviewStartedAt }
-      : submission;
     return this.buildSubmissionDetail(
-      receipt,
+      { ...savedSubmission, reviewStartedAt: submission.reviewStartedAt },
       context,
       student,
       job,
@@ -1546,6 +1575,17 @@ export class LearningTasksService {
               taskObjectId,
               transaction,
             );
+            if (
+              !(await this.hasActiveSubmissionEnrollment(
+                classroomTask,
+                studentObjectId,
+                transaction,
+              ))
+            ) {
+              throw new ForbiddenException(
+                'Not allowed to submit classroom tasks',
+              );
+            }
             const highestAttempt = await submissionModel
               .findOne(attemptScope)
               .session(session)
@@ -1586,6 +1626,7 @@ export class LearningTasksService {
               throw error;
             }
           },
+          { snapshot: true },
         );
       } catch (error) {
         if (!(error instanceof SubmissionAttemptCollision)) throw error;
@@ -2088,6 +2129,7 @@ export class LearningTasksService {
     submission: SubmissionWithMeta,
     user: { id: string; roles?: string[] },
     facts?: SubmissionSnapshotFacts,
+    snapshot?: ClassroomReadSnapshot,
   ) {
     const teacher = hasAnyRole(user.roles ?? [], TEACHER_ROLES);
     const student = hasAnyRole(user.roles ?? [], STUDENT_ROLES);
@@ -2095,7 +2137,7 @@ export class LearningTasksService {
       throw new ForbiddenException('Not allowed to request AI feedback');
     }
     const { classroomTask, classroom } =
-      facts ?? (await this.loadSubmissionAuthContext(submission));
+      facts ?? (await this.loadSubmissionAuthContext(submission, snapshot));
     if (teacher) {
       if (classroom.teacherId.toString() !== user.id)
         throw new ForbiddenException('Not allowed to request AI feedback');
@@ -2105,10 +2147,11 @@ export class LearningTasksService {
         (await this.hasActiveSubmissionEnrollment(
           classroomTask,
           submission.studentId,
+          snapshot,
         ));
       if (!member)
         throw new ForbiddenException('Not allowed to request AI feedback');
-      if (facts) {
+      if (facts || snapshot) {
         this.assertStudentParticipationContextIsActive(
           classroom,
           classroomTask,
@@ -2128,21 +2171,21 @@ export class LearningTasksService {
   private async hasActiveSubmissionEnrollment(
     classroomTask: ClassroomTaskDeadlineConfig,
     studentId: Types.ObjectId,
-    snapshot?: ClassroomReadSnapshot,
+    transaction?: ClassroomTaskTransaction,
   ): Promise<boolean> {
     const query = (
-      snapshot?.model(this.enrollmentModel) ?? this.enrollmentModel
+      transaction?.model(this.enrollmentModel) ?? this.enrollmentModel
     ).exists({
       classroomId: classroomTask.classroomId,
       userId: studentId,
       role: EnrollmentRole.Student,
       status: EnrollmentStatus.Active,
     });
-    if (snapshot) {
+    if (transaction) {
       return Boolean(
         await query
-          .session(snapshot.session)
-          .setOptions(snapshot.readOptions())
+          .session(transaction.session)
+          .setOptions(transaction.readOptions())
           .exec(),
       );
     }

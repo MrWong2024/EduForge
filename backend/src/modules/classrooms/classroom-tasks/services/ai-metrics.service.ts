@@ -3,8 +3,12 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { InjectModel } from '@nestjs/mongoose';
-import { Model, PipelineStage, Types } from 'mongoose';
+import { InjectConnection, InjectModel } from '@nestjs/mongoose';
+import { type Connection, Model, PipelineStage, Types } from 'mongoose';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  runClassroomReadSnapshot,
+} from '../../../../lib/classroom-task-transaction';
 import { Classroom } from '../../schemas/classroom.schema';
 import { ClassroomTask } from '../schemas/classroom-task.schema';
 import {
@@ -46,6 +50,8 @@ export class AiMetricsService {
     @InjectModel(Feedback.name)
     private readonly feedbackModel: Model<Feedback>,
     private readonly aiFeedbackMetricsAggregator: AiFeedbackMetricsAggregator,
+    @InjectConnection(CLASSROOM_TASK_TRANSACTION_CONNECTION)
+    private readonly transactionConnection: Connection,
   ) {}
 
   async getAiMetrics(
@@ -84,23 +90,31 @@ export class AiMetricsService {
       throw new NotFoundException('Classroom task not found');
     }
 
-    const [{ jobs, avgAttempts, errors }, [feedbackAggregate]] =
-      await Promise.all([
-        this.aiFeedbackMetricsAggregator.aggregateJobsByClassroomTaskIds(
-          [classroomTaskObjectId],
-          lowerBound,
-          'updatedAt',
-        ),
-        this.feedbackModel
-          .aggregate<FeedbackAggregationResult>(
-            this.buildFeedbackPipeline(
-              classroomTaskObjectId,
+    const { jobs, avgAttempts, errors, feedbackAggregate } =
+      await runClassroomReadSnapshot(
+        this.transactionConnection,
+        async (snapshot) => {
+          const jobMetrics =
+            await this.aiFeedbackMetricsAggregator.aggregateJobsByClassroomTaskIds(
+              [classroomTaskObjectId],
               lowerBound,
-              includeTags,
-            ),
-          )
-          .exec(),
-      ]);
+              'updatedAt',
+              snapshot,
+            );
+          const [feedbackAggregate] = await snapshot
+            .model(this.feedbackModel)
+            .aggregate<FeedbackAggregationResult>(
+              this.buildFeedbackPipeline(
+                classroomTaskObjectId,
+                lowerBound,
+                includeTags,
+              ),
+              { session: snapshot.session, ...snapshot.readOptions() },
+            )
+            .exec();
+          return { ...jobMetrics, feedbackAggregate };
+        },
+      );
 
     const feedbackSummary = feedbackAggregate?.summary[0];
     const totalItems = feedbackSummary?.totalItems ?? 0;

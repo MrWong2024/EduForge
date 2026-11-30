@@ -216,6 +216,18 @@ export const canCreateTextSubmission = (
   savedSubmissionId: string | null,
 ): boolean => !inFlight && !resultUncertain && savedSubmissionId === null;
 
+export function canConfirmSubmissionHistory(
+  beforeRefresh: object | null | undefined,
+  acceptedHistory: object | null,
+  refreshing: boolean,
+): boolean {
+  return (
+    !refreshing &&
+    (beforeRefresh === undefined ||
+      (acceptedHistory !== null && acceptedHistory !== beforeRefresh))
+  );
+}
+
 export const getSavedSubmissionHref = (
   submissionId: string,
   classroomId: string,
