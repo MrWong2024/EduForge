@@ -14,6 +14,7 @@ import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { User } from '../src/modules/users/schemas/user.schema';
+import { UsersService } from '../src/modules/users/services/users.service';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import {
   hashSessionToken,
@@ -22,6 +23,7 @@ import {
 import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
 import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 
 jest.setTimeout(30000);
 
@@ -65,6 +67,10 @@ describe('Users change password (e2e)', () => {
   let resetTokenModel: Model<PasswordResetToken>;
   let readbackConnection: Connection | undefined;
   const ownedUserIds: Types.ObjectId[] = [];
+  const forceMigrationTimeout =
+    process.env.USERS_CHANGE_PASSWORD_E2E_FORCE_MIGRATION_TIMEOUT === '1';
+  const migrationEvents: string[] = [];
+  let migrationInFlight = 0;
   let createdUserId = '';
 
   const userEmail = `users.change-password.${Date.now()}@example.com`;
@@ -181,6 +187,7 @@ describe('Users change password (e2e)', () => {
       ),
     );
     readbackConnection = await openAuthTestConnection();
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
     console.info(
       'Session limit gate: default/named/independent eduforge_test, local writable rs0.',
     );
@@ -205,6 +212,13 @@ describe('Users change password (e2e)', () => {
   });
 
   afterAll(async () => {
+    if (migrationEvents.length) {
+      migrationEvents.push('cleanup started');
+      console.info('72 client timeout and server migration cleanup', {
+        events: migrationEvents,
+        inFlightAtCleanup: migrationInFlight,
+      });
+    }
     try {
       if (ownedUserIds.length) {
         const userScope = { $in: ownedUserIds };
@@ -591,24 +605,76 @@ describe('Users change password (e2e)', () => {
     const promote = sessionService.promoteCurrentSession.bind(
       sessionService,
     ) as SessionService['promoteCurrentSession'];
+    let promotionStarted = false;
+    let finishPromotion!: () => void;
+    const promotionFinished = new Promise<void>((resolve) => {
+      finishPromotion = resolve;
+    });
     const heldPromotion = jest
       .spyOn(sessionService, 'promoteCurrentSession')
       .mockImplementationOnce(async (...args) => {
+        promotionStarted = true;
+        migrationInFlight++;
+        if (forceMigrationTimeout)
+          migrationEvents.push('server migration paused');
         gate.enter();
-        await gate.released;
-        return promote(...args);
+        try {
+          await gate.released;
+          return await promote(...args);
+        } finally {
+          migrationInFlight--;
+          if (forceMigrationTimeout)
+            migrationEvents.push('server migration ended');
+          finishPromotion();
+        }
+      });
+    const usersService = app.get(UsersService);
+    const changePassword = usersService.changePassword.bind(
+      usersService,
+    ) as UsersService['changePassword'];
+    let finishServerOperation!: () => void;
+    const serverOperationFinished = new Promise<void>((resolve) => {
+      finishServerOperation = resolve;
+    });
+    let serverOperationStarted = false;
+    const observeServerOperation = jest
+      .spyOn(usersService, 'changePassword')
+      .mockImplementationOnce(async (...args) => {
+        serverOperationStarted = true;
+        try {
+          return await changePassword(...args);
+        } finally {
+          if (forceMigrationTimeout)
+            migrationEvents.push('server handler ended');
+          finishServerOperation();
+        }
       });
     const clock = jest
       .spyOn(sessionModel.base, 'now')
       .mockReturnValue(admissionTime);
+    if (forceMigrationTimeout) migrationEvents.push('HTTP dispatched');
     const changing = request(app.getHttpServer())
       .post('/api/users/me/change-password')
-      .timeout({ response: 10000, deadline: 15000 })
+      .timeout({
+        response: forceMigrationTimeout ? 3500 : 10000,
+        deadline: 15000,
+      })
       .set('Cookie', current.cookie)
       .send({ currentPassword: password, newPassword: next })
       .then((response) => response);
+    const settledClient = Promise.allSettled([changing]);
     try {
       await gate.wait();
+      if (forceMigrationTimeout) {
+        const [outcome] = await settledClient;
+        if (outcome.status === 'fulfilled') {
+          throw new Error('Expected a client timeout before migration release');
+        }
+        expect(outcome.reason).toMatchObject({ code: 'ECONNABORTED' });
+        expect(migrationInFlight).toBe(1);
+        migrationEvents.push('HTTP client timed out');
+        throw outcome.reason as Error;
+      }
       expect(await readCredentialVersion(account)).toBe(1);
       await request(app.getHttpServer())
         .get('/api/users/me')
@@ -643,9 +709,15 @@ describe('Users change password (e2e)', () => {
       );
     } finally {
       gate.release();
-      await Promise.allSettled([changing]);
+      if (forceMigrationTimeout) migrationEvents.push('barrier released');
+      await settledClient;
+      // A timed-out HTTP client does not cancel the paused server-side write.
+      if (promotionStarted) await promotionFinished;
+      if (serverOperationStarted) await serverOperationFinished;
       heldPromotion.mockRestore();
+      observeServerOperation.mockRestore();
       clock.mockRestore();
+      if (forceMigrationTimeout) migrationEvents.push('substitutes restored');
     }
     expect((await changing).status).toBe(200);
     await request(app.getHttpServer())

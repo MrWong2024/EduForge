@@ -4,6 +4,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import { createHash, randomUUID } from 'node:crypto';
@@ -115,6 +116,9 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     process.env.AUTH_SECURITY_E2E_FORCE_COMPANION_FAILURE === '1'
       ? { dispatched: 0, ended: 0 }
       : undefined;
+  const resetFailureEvents: string[] = [];
+  const forceResetCompanionFailure =
+    process.env.AUTH_SECURITY_E2E_FORCE_RESET_COMPANION_FAILURE === '1';
   const ids: Types.ObjectId[] = [];
   const mail = new Map<string, string[]>();
   const sender = jest.fn((options: { to: string; resetUrl: string }) => {
@@ -219,6 +223,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     resets = app.get(getModelToken(PasswordResetToken.name));
     sessionService = app.get(SessionService);
     importConnection = await openAuthTestConnection({ budgetModelReads: true });
+    await assertReportSnapshotE2eConnections(app, importConnection);
     importStore = createMongooseStore(importConnection);
     await sessions
       .aggregate([{ $match: { _id: new Types.ObjectId() } }])
@@ -235,6 +240,19 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     jest.restoreAllMocks();
   });
   afterAll(async () => {
+    if (resetFailureEvents.length) {
+      resetFailureEvents.push('cleanup started');
+      const dispatched = resetFailureEvents.filter((event) =>
+        event.endsWith('dispatched'),
+      ).length;
+      const ended = resetFailureEvents.filter((event) =>
+        event.endsWith('ended'),
+      ).length;
+      console.info('72 double reset failure cleanup', {
+        events: resetFailureEvents,
+        inFlightAtCleanup: dispatched - ended,
+      });
+    }
     const inFlightAtCleanup =
       controlledFailure &&
       controlledFailure.dispatched - controlledFailure.ended;
@@ -881,11 +899,50 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     const user = await makeUser();
     await forgot(user).expect(200);
     const token = latestToken(user);
-    const results = await Promise.all([
-      reset(token).then((result) => result.status),
-      reset(token, 'OtherReset789!').then((result) => result.status),
-    ]);
-    expect(results.sort()).toEqual([200, 400]);
+    const first = () => reset(token).then((result) => result.status);
+    const second = () =>
+      reset(token, 'OtherReset789!').then((result) => result.status);
+    if (!forceResetCompanionFailure) {
+      const results = await runConcurrentOperations([first, second]);
+      expect(results.sort()).toEqual([200, 400]);
+      return;
+    }
+    const gate = barrier();
+    const collection = resets.collection;
+    const actual = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const spy = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        const result = await actual(...args);
+        resetFailureEvents.push('database write paused');
+        await gate.hold();
+        return result;
+      });
+    const controlled =
+      (label: string, operation: () => Promise<number>) => async () => {
+        resetFailureEvents.push(label + ' dispatched');
+        try {
+          await operation();
+          await gate.wait();
+          throw new Error('AUTH_TEST_CONTROLLED_RESET_COMPANION_FAILURE');
+        } finally {
+          resetFailureEvents.push(label + ' ended');
+        }
+      };
+    try {
+      await runConcurrentOperations(
+        [controlled('reset A', first), controlled('reset B', second)],
+        () => {
+          resetFailureEvents.push('barrier released');
+          gate.release();
+        },
+      );
+    } finally {
+      spy.mockRestore();
+      resetFailureEvents.push('substitute restored');
+    }
   });
 
   it('issues one token/email for concurrent forgot requests and a newer request supersedes a delayed older insert', async () => {

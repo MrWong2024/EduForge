@@ -217,15 +217,14 @@ export const canCreateTextSubmission = (
 ): boolean => !inFlight && !resultUncertain && savedSubmissionId === null;
 
 export function canConfirmSubmissionHistory(
-  beforeRefresh: object | null | undefined,
-  acceptedHistory: object | null,
+  checkedHistory: readonly string[] | null,
+  displayedHistory: readonly string[] | null,
   refreshing: boolean,
 ): boolean {
-  return (
-    !refreshing &&
-    (beforeRefresh === undefined ||
-      (acceptedHistory !== null && acceptedHistory !== beforeRefresh))
-  );
+  if (refreshing || !checkedHistory || !displayedHistory) return false;
+  const visible = new Set(displayedHistory);
+  return checkedHistory.length === displayedHistory.length &&
+    checkedHistory.every((id) => visible.has(id));
 }
 
 export const getSavedSubmissionHref = (

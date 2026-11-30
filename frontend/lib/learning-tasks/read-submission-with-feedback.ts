@@ -10,7 +10,7 @@ import { hasRole, type RoleAwareMe } from "../auth/role-home";
 import type { UserRole } from "../routes/paths";
 import { hasCompleteAiReview } from "./submission-ai-operations";
 
-type ReadSubmissionJson = (
+export type ReadSubmissionJson = (
   path: string,
   options: { cache: "no-store"; signal?: AbortSignal },
 ) => Promise<unknown>;
@@ -21,6 +21,12 @@ export type SubmissionWithFeedback = {
 };
 
 export type SubmissionViewer = { id: string; role: UserRole };
+
+export class SubmissionViewerUnavailableError extends Error {
+  constructor(cause?: unknown) {
+    super("Unconfirmed submission viewer", { cause });
+  }
+}
 
 export async function readSubmissionWithFeedback(
   submissionId: string,
@@ -68,13 +74,26 @@ export async function readSubmissionForViewer(
   signal = AbortSignal.timeout(30_000),
 ): Promise<SubmissionWithFeedback> {
   const result = await readSubmissionWithFeedback(submissionId, readJson, signal);
+  await confirmSubmissionViewer(viewer, readJson, signal);
+  return result;
+}
+
+export async function confirmSubmissionViewer(
+  viewer: SubmissionViewer,
+  readJson: ReadSubmissionJson,
+  signal: AbortSignal,
+): Promise<void> {
   const me = (await readJson("users/me", { cache: "no-store", signal })) as
     | (RoleAwareMe & { id?: unknown })
     | null;
   const accountId = readPageAccountId(me?.id);
-  if (!me || !accountId) throw new Error("Unconfirmed submission viewer");
-  if (accountId !== viewer.id || !hasRole(me, viewer.role)) {
-    throw new BrowserFetchJsonError(403, null);
-  }
-  return result;
+  if (!me || !accountId) throw new SubmissionViewerUnavailableError();
+  if (accountId !== viewer.id) throw new BrowserFetchJsonError(403, null);
+  if (hasRole(me, viewer.role)) return;
+
+  const knownRole = typeof me.role === "string" && me.role.trim() !== "";
+  const knownRoles = Array.isArray(me.roles) &&
+    me.roles.every((role) => typeof role === "string" && role.trim() !== "");
+  if (!knownRole && !knownRoles) throw new SubmissionViewerUnavailableError();
+  throw new BrowserFetchJsonError(403, null);
 }

@@ -15,7 +15,14 @@ import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, type TestingModule } from '@nestjs/testing';
-import { type Connection, type Model, mongo, STATES, Types } from 'mongoose';
+import {
+  type Connection,
+  type Model,
+  mongo,
+  Query,
+  STATES,
+  Types,
+} from 'mongoose';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -23,7 +30,7 @@ import { configureApp } from '../src/app.setup';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   getClassroomTaskTransactionModel,
-  runClassroomTaskTransaction,
+  runClassroomReadSnapshot,
 } from '../src/lib/classroom-task-transaction';
 import type { ClassroomTaskResponseDto } from '../src/modules/classrooms/classroom-tasks/dto/classroom-task-response.dto';
 import type { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
@@ -40,6 +47,11 @@ import {
 } from '../src/modules/classrooms/schemas/classroom.schema';
 import { hashPassword } from '../src/modules/users/password.utils';
 import { User, UserStatus } from '../src/modules/users/schemas/user.schema';
+import { AiContextReaderService } from '../src/modules/learning-tasks/ai-context/ai-context-reader.service';
+import {
+  Task,
+  TaskStatus,
+} from '../src/modules/learning-tasks/schemas/task.schema';
 
 jest.setTimeout(60000);
 
@@ -495,7 +507,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       transactionConnection,
       classroomModel,
     );
-    await runClassroomTaskTransaction(transactionConnection, (transaction) =>
+    await runClassroomReadSnapshot(transactionConnection, (transaction) =>
       transaction
         .model(classroomModel)
         .exists({ _id: new Types.ObjectId() })
@@ -1486,6 +1498,159 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(await storedEnrollments(classroom._id)).toEqual([]);
     expect(await storedTasks(classroom._id)).toEqual([]);
   });
+
+  it.each([
+    'never both eligible',
+    'template later archived',
+    'classroom later archived',
+  ] as const)(
+    '75 selects publication candidates in one view (%s)',
+    async (scenario) => {
+      if (!app) throw new Error('75 application missing');
+      const classroom = await createClassroom(
+        `75-${scenario.replaceAll(' ', '-')}`,
+      );
+      const templateFilter = { _id: taskId, createdBy: ownerId };
+      const classroomFilter = { _id: classroom._id, teacherId: ownerId };
+      const noOverlap = scenario === 'never both eligible';
+      const succeeds = scenario === 'template later archived';
+      const setStatus = async (
+        collection: string,
+        filter: mongo.Filter<mongo.Document>,
+        status: string,
+      ) => {
+        const result = await runAuthTestWrite(
+          database(),
+          {
+            update: collection,
+            updates: [{ q: filter, u: { $set: { status } }, multi: false }],
+          },
+          { collection, filter },
+        );
+        expect(result.n).toBe(1);
+      };
+      const classroomRead = checkpoint();
+      const releaseClassroom = checkpoint();
+      const templateRead = checkpoint();
+      const releaseTemplate = checkpoint();
+      let seenClassroom = false;
+      let seenTemplate = false;
+      async function hold(
+        read: ReturnType<typeof checkpoint>,
+        release: ReturnType<typeof checkpoint>,
+      ) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          read.signal();
+          await Promise.race([
+            release.reached,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error('75 barrier timed out')),
+                7000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      if (noOverlap) await setStatus('tasks', templateFilter, TaskStatus.Draft);
+      const validate = jest.spyOn(
+        app.get(AiContextReaderService),
+        'validateForSave',
+      );
+      const exec = Object.getOwnPropertyDescriptor(Query.prototype, 'exec')
+        ?.value as (this: Query<unknown, unknown>) => Promise<unknown>;
+      const reads = jest
+        .spyOn(Query.prototype, 'exec')
+        .mockImplementation(async function (this: Query<unknown, unknown>) {
+          const result: unknown = await Reflect.apply(exec, this, []);
+          const filter = this.getFilter();
+          if (
+            noOverlap &&
+            !seenClassroom &&
+            this.model.modelName === Classroom.name &&
+            filter._id instanceof Types.ObjectId &&
+            classroom._id.equals(filter._id) &&
+            filter.teacherId
+          ) {
+            seenClassroom = true;
+            await hold(classroomRead, releaseClassroom);
+          }
+          if (
+            !seenTemplate &&
+            this.model.modelName === Task.name &&
+            filter._id instanceof Types.ObjectId &&
+            taskId.equals(filter._id)
+          ) {
+            seenTemplate = true;
+            await hold(templateRead, releaseTemplate);
+          }
+          return result;
+        });
+      const pending = publish(classroom).then((response) => response);
+      let beforeFinalWrite: ClassroomRow | null;
+      let response: request.Response;
+      try {
+        if (noOverlap) {
+          await waitForCheckpoint(
+            classroomRead.reached,
+            pending,
+            '75_CLASSROOM_READ',
+          );
+          await archive(classroom).expect(201);
+          await setStatus('tasks', templateFilter, TaskStatus.Published);
+          releaseClassroom.signal();
+        }
+        await waitForCheckpoint(
+          templateRead.reached,
+          pending,
+          '75_TEMPLATE_READ',
+        );
+        if (noOverlap || succeeds) {
+          await teacherAgent
+            .post(`/api/learning-tasks/tasks/${taskId.toHexString()}/archive`)
+            .timeout(httpTimeout)
+            .send({})
+            .expect(201);
+        }
+        if (noOverlap)
+          await setStatus(
+            'classrooms',
+            classroomFilter,
+            ClassroomStatus.Active,
+          );
+        if (scenario === 'classroom later archived')
+          await archive(classroom).expect(201);
+        beforeFinalWrite = await storedClassroom(classroom._id);
+        releaseTemplate.signal();
+        response = await pending;
+        expect(validate).toHaveBeenCalledTimes(noOverlap ? 0 : 1);
+      } finally {
+        releaseClassroom.signal();
+        releaseTemplate.signal();
+        await Promise.allSettled([pending]);
+        reads.mockRestore();
+        validate.mockRestore();
+        await setStatus('tasks', templateFilter, TaskStatus.Published);
+      }
+      expect(response.status).toBe(succeeds ? 201 : 400);
+      if (succeeds) {
+        expect(await storedTasks(classroom._id)).toMatchObject([
+          { taskId, taskSnapshot: taskContent },
+        ]);
+      } else {
+        expect(response.body).toMatchObject({
+          message: noOverlap
+            ? 'Task must be published'
+            : 'Archived classrooms cannot publish tasks',
+        });
+        expect(await storedTasks(classroom._id)).toEqual([]);
+        expect(await storedClassroom(classroom._id)).toEqual(beforeFinalWrite);
+      }
+    },
+  );
 
   it('rolls back repeat publication and rejects deleting a classroom with a task in every status', async () => {
     const classroom = await createClassroom('duplicate-task');

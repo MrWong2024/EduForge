@@ -40,6 +40,10 @@ import {
   readSubmissionWithFeedback,
 } from "../../lib/learning-tasks/read-submission-with-feedback";
 import {
+  getTaskSubmissionHistoryIds,
+  readTaskSubmissionHistoryForViewer,
+} from "../../lib/learning-tasks/read-task-submission-history";
+import {
   SUBMISSION_LANGUAGE_OPTIONS,
   toDisplaySubmissionLanguage,
 } from "../../lib/learning-tasks/submission-language";
@@ -1035,28 +1039,53 @@ test("keeps missing and false snapshot distinct and closes incomplete participat
   expect(detail.participationStatus?.readOnly).toBe(true);
 });
 
-test("local recovery requires newly accepted history before an uncertain submission can be acknowledged", () => {
-  const oldHistory = toMyTaskDetailResponse({ submissions: [] });
-  const saved = toMyTaskDetailResponse({ submissions: [{ id: "saved-attempt" }] });
-  expect(oldHistory.submissionsAvailable).toBe(true);
-  expect(canConfirmSubmissionHistory(oldHistory, oldHistory, true)).toBe(false);
-  expect(canConfirmSubmissionHistory(oldHistory, oldHistory, false)).toBe(false);
-  expect(canConfirmSubmissionHistory(oldHistory, saved, true)).toBe(false);
-  expect(canConfirmSubmissionHistory(oldHistory, saved, false)).toBe(true);
-  expect(saved.submissions).toMatchObject([{ id: "saved-attempt" }]);
+test("a late empty page history cannot stand in for the explicit check after an uncertain submission", async () => {
+  const studentId = "a".repeat(24);
+  const classroomId = "b".repeat(24);
+  const classroomTaskId = "c".repeat(24);
+  const payload = {
+    classroom: { id: classroomId },
+    classroomTask: { id: classroomTaskId },
+    me: { studentId },
+    submissions: [{ id: "saved-attempt", attemptNo: 1 }],
+  };
+  const oldPageRead = Promise.withResolvers<unknown>();
+  oldPageRead.resolve({ ...payload, submissions: [] });
+  const oldHistory = getTaskSubmissionHistoryIds(toMyTaskDetailResponse(await oldPageRead.promise));
+  expect(oldHistory).toStrictEqual([]);
+  expect(canConfirmSubmissionHistory(null, oldHistory, false)).toBe(false);
+
+  const paths: string[] = [];
+  const checked = await readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "includeFeedbackItems=false", async (path) => {
+    paths.push(path);
+    return path === "users/me" ? { id: studentId, role: "STUDENT" } : payload;
+  });
+  expect(paths).toEqual([
+    `classrooms/${classroomId}/tasks/${classroomTaskId}/my-task-detail?includeFeedbackItems=false`,
+    "users/me",
+  ]);
+  expect(checked).toStrictEqual(["saved-attempt"]);
+  expect(canConfirmSubmissionHistory(checked, oldHistory, false)).toBe(false);
+  expect(canConfirmSubmissionHistory(checked, checked, true)).toBe(false);
+  expect(canConfirmSubmissionHistory(checked, checked, false)).toBe(true);
+
+  for (const wrongScope of [
+    { ...payload, me: { studentId: "d".repeat(24) } },
+    { ...payload, classroom: { id: "d".repeat(24) } },
+    { ...payload, classroomTask: { id: "d".repeat(24) } },
+  ]) {
+    await expect(readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "", async () => wrongScope)).rejects.toThrow("Unconfirmed task submission history");
+  }
 });
 
-test("history recovery accepts an authoritative empty list after a failure and preserves the external check path", () => {
-  const oldHistory = toMyTaskDetailResponse({ submissions: [] });
-  expect(canConfirmSubmissionHistory(undefined, oldHistory, false)).toBe(true);
-  expect(canConfirmSubmissionHistory(oldHistory, null, false)).toBe(false);
+test("local recovery can confirm an authoritative empty history, but not a missing list", () => {
+  expect(canConfirmSubmissionHistory([], null, false)).toBe(false);
   for (const response of [{}, { submissions: null }, { submissions: [null] }]) {
-    expect(toMyTaskDetailResponse(response).submissionsAvailable).toBe(false);
+    expect(getTaskSubmissionHistoryIds(toMyTaskDetailResponse(response))).toBeNull();
   }
-  const refreshed = toMyTaskDetailResponse({ submissions: [] });
-  expect(refreshed.submissionsAvailable).toBe(true);
-  expect(refreshed.submissions).toStrictEqual([]);
-  expect(canConfirmSubmissionHistory(oldHistory, refreshed, false)).toBe(true);
+  const refreshed = getTaskSubmissionHistoryIds(toMyTaskDetailResponse({ submissions: [] }));
+  expect(refreshed).toStrictEqual([]);
+  expect(canConfirmSubmissionHistory([], refreshed, false)).toBe(true);
 });
 
 test("a saved submission stays locked after busy ends and recovery opens that same detail", () => {

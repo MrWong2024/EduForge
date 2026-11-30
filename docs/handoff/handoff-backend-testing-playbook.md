@@ -96,6 +96,14 @@ npm run test:e2e -- --runInBand --runTestsByPath ./test/users-me.e2e-spec.ts
 
 `auth-security` 的鉴权证据包括真实 Mongo 聚合派发及正式角色守卫。验证屏障失败收尾时，在独立 `standard_test` 进程设 `AUTH_SECURITY_E2E_FORCE_COMPANION_FAILURE=1`，用 `test:e2e -- --runInBand --runTestsByPath ./test/auth-security.e2e-spec.ts -t version-scoped`。该故障轮预期 Jest 传播原始错误，并验证在途请求结束后才开始清理。正常认证套件在独立进程中完整执行。
 
+下面的故障轮逐一在独立 `standard_test` 进程运行。先按第 4 节发现目标文件，再按表中标题定向执行。预期 Jest 传播原始错误，且测试记录屏障放行、在途操作结束、替身恢复及开始清理时的在途数为零。正常回归取消这些测试环境变量，逐文件完整运行。
+
+| 测试环境变量设为 `1` | E2E 文件 | Jest `-t` |
+| --- | --- | --- |
+| `AUTH_SECURITY_E2E_FORCE_RESET_COMPANION_FAILURE` | `auth-security.e2e-spec.ts` | `allows.only.one.consumer` |
+| `SUBMISSION_EDIT_E2E_FORCE_COMPANION_FAILURE` | `submission-edit.e2e-spec.ts` | 分别运行 `allows.only.one.student.save` 和 `resolves.a.real.concurrent.edit` |
+| `USERS_CHANGE_PASSWORD_E2E_FORCE_MIGRATION_TIMEOUT` | `users-change-password.e2e-spec.ts` | `trims.a.promoted.password-change.session` |
+
 `auth-security` 的退出用例覆盖两种角色的换号拒绝、缺账号的页面请求、未认证、正常清 Cookie、原会话失效和后端直连兼容。`submission-edit` 的教师历史反馈用例从同一初始内容分别编辑正文、建议，核对同字段冲突、不同字段合并、混合写入原子性和历史空建议语义。回执及原文以正式 HTTP 和独立 Mongo 交叉核验。两个实库文件逐个 discovery 后串行实跑。
 
 窄准备逻辑 `test/helpers/auth-test-environment.ts` 在 AppModule 导入前建立独立 `test/standard_test` 进程环境，仅解析 `.env.test` 的目标连接，清除继承连接与外部服务配置，在测试层阻止 AppModule 叠加加载其它环境文件。`auth-session-indexes.ts` 先核对实际库名 `eduforge_test`、本机单节点 `rs0` 的可写 PRIMARY 和 `root@admin` 身份及角色，并确认认证集合无外来数据，再以正式 SessionSchema 及现有 sync-indexes CLI 预览、限定 apply 和读回。只允许删除已核实定义的旧 `token_1`，建立当前 Session 必需索引，发现其它删改计划即停止。
@@ -244,6 +252,8 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/course-lifecycle.e2e
 
 `test/classroom-lifecycle.e2e-spec.ts` 经正式 HTTP 路由验证删班与入班、删班与发布各自的两种提交顺序。测试在一方实际写入 Classroom 后暂停，观察另一事务在同一文档上的 Mongo 写冲突，再放行指定一方提交。双响应与独立 Mongo 回读核对班级、成员、课堂任务、回执、发布快照和班级时间戳。该套件同时覆盖重复入班、重加入、历史成员和任务阻止删除、仅有旧成员数组时允许删除、归档与归属拒绝、重复发布。公开结果由 [API Classrooms](./handoff-backend-api-map.md#classrooms) 维护。
 
+发布资格用同一套件的三个时序验证。班级与模板资格从未重叠时拒绝，合法选中后模板归档时保存原快照，最终班级归档时拒绝并核对协调写无残留。`classroom-tasks.service.spec.ts` 单独核对带 ZIP 引用的选定快照在写事务重试中复用，校验只调用一次。
+
 该套件通过默认连接的目标写入屏障，覆盖编辑与归档的两种顺序、删除先于兼容 POST archive、成功编辑后删除，并核对归档回执名称和课程摘要、正式 GET 和独立 Mongo 终态。
 同一屏障还覆盖显式原名随归档写入，以及并发重复归档保留首次写入的时间戳。
 
@@ -264,9 +274,13 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-lifecycle.
 
 看板和课堂任务 AI 指标的 Job 与首条反馈原子完成交错都由看板套件覆盖，每个正式 GET 单独暂缓 Job 读取并与独立 Mongo 回读交叉核对。指标时间窗、标签和均值回归另运行 `test/classrooms.ai-metrics.e2e-spec.ts`。指标口径见 [Service Card 11](./handoff-backend-service-map.md#service-card-11)。
 
+同一套件分别验证成员在班时的进行中统计、移出后才形成的 Job 和标签，以及下一次 GET 的当前成员和历史归档建议。三个学生入口的受权结果和最新尝试变化也在此核对，旧作后到的反馈按作品 ID 留在历史。教师轨迹使用 `classroom-learning-trajectory.e2e-spec.ts` 的第三次未评阅尝试对照，核对最新趋势及第二次尝试的后到反馈各自归属。
+
 ### 课堂提交冷却定向验收
 
 既有 `test/classroom-task-submission-cooldown.e2e-spec.ts` 使用正式 configureApp、HTTP 路由及 Mongo 回读，负责同一作用域正冷却并发的单条受理与等待字段、零冷却的独立尝试编号、不同作用域隔离、顺序提交及窗口过去后的后续提交，并复用同批 fixture 验证禁止迟交和课程/班级非空删除的公开错误投影。提交后响应读取失败使用受控故障，真实数据库回读验证只保留一份作品及一次父实例版本更新。作用域与重试边界见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，公开字段与单位见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)，状态/业务码见 [API Map](./handoff-backend-api-map.md)。受控时钟、确定性的目标编号竞争、三轮耗尽及无关 E11000 由 LearningTasksService unit 承担。状态/code 配对与内部字段脱敏由 AllExceptionsFilter unit 承担。
+
+该套件使用受控时钟验证归档先于冷却到期时只保留第 1 次，及合法受理后归档时仍完成第 2 次。`submission-edit.e2e-spec.ts` 在读取原截止后通过正式 HTTP 延期，跨过原截止再放行，在两种 `allowLate` 下分别核对保存回执、原文、版本与修改迟交事实。
 
 环境与身份复用[认证与凭据生命周期定向验收](#认证与凭据生命周期定向验收)，业务测试关闭自动建索引；写 fixture 前读回现行 Submission 作用域唯一索引，仅缺少该索引且对应 Submission 测试集合为空时按正式 Schema 精确补齐并复核，定义冲突不删除/替换或全库同步。该准备不代表生产索引已核查；按本轮合成学生、实例及归属回查实际提交并精确清理，覆盖未取得响应 ID 的写入。
 
@@ -351,7 +365,7 @@ Browser 相关进程角色边界：
 | 文本教学任务 `prepare/inspect/cleanup/replace` | `browser_acceptance` | 独立 ADMIN 管理进程；不导入 AppModule，不与 HTTP backend 或 Browser 合并，见 §6.2 |
 | 窄认证 `prepare/inspect/cleanup` | `browser_acceptance` | 独立 ADMIN 管理进程；仅维护两名 namespace 账号、认证关联清理及限定 Session 索引前置，见下文 |
 
-Browser launcher foundation 负责受控启动、正常初始化所需索引元数据和公开 `GET /api` 健康请求，本身不创建业务数据或证明师生 UI。文本教学任务另有 §6.2 的专用支持，供真实前后端 Agent-assisted smoke 使用；这不构成扩张通用 fixture 框架的理由。
+Browser launcher 在监听前核对默认和命名事务连接的实际库名、本机可写 rs0 及认证角色，并在命名连接提交一次只读快照。就绪用公开 `GET /api` 核对。文本教学任务使用 §6.2 的独立夹具进程和 Agent-assisted smoke。
 
 普通 HTTP E2E 使用独立 `NODE_ENV=test` 子进程，purpose 显式指定或默认解析为 `standard_test`；仅提供 `backend/.env.test`，启动前清除 shell 残留的主连接、管理连接和 Browser 变量，不与 Browser env 叠加。URI 声明门禁在连接前执行，Mongoose 实际 databaseName 在连接后验证；Browser launcher 在 AppModule 导入前和 listen 前分别执行门禁，错误立即拒绝。HTTP E2E 不得连接 Browser、development 或 production 数据库；Browser backend / 管理进程不得连接 standard_test、development 或 production 数据库。
 
@@ -390,6 +404,10 @@ Browser launcher foundation 负责受控启动、正常初始化所需索引元�
 AI Guards 与 Bailian context 的并发用例同时派发调用，等待本批全部结束后传播首个原始错误。AI Guards 在每个用例结束后确认队列和执行槽均已排空，再清理限流记录。`src/lib/run-fixture-steps.spec.ts` 用真实进程内 Guard 验证仍在执行和排队的调用均能结束，并核对错误身份及重置、清理、关闭的顺序。该受控故障属于离线单测，两份完整 HTTP E2E 另按文件定向发现并串行运行。
 
 故障验收在外置兜底前，由独立进程按预先已知的精确归属回读业务及认证残留，能发现真实落库却没有登记回执 ID 的记录，并核对不同归属的对照对象仍在。确认原错误抵达 Jest，逐项记录套件清理结果。故意在删除落库前注入失败时记录对应残留，再精确清除残留和对照对象并核验终态。临时屏障须有超时，退出前先释放并等待在途操作。写入或删除结果不明时，先只读核对实际状态再决定后续处理。
+
+`test/learning-tasks.e2e-spec.ts` 设 `LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE=1` 并定向执行 `-t teacher.creates.task` 可复核首项删除明确失败后的行为。独立连接先核对故意未删的反馈和不同归属的合成对照仍在，其它本轮记录为零，再精确清除两个反馈。连接关闭后 Jest 仍应报告原删除错误。正常套件以同一 runner 完整运行。
+
+`test/classroom-learning-loop.e2e-spec.ts` 在定时 Worker 关闭时用独立连接校验专属作品与 Job，消费前检查全库非终态 Job 的归属。测试先由独立夹具放入合成外来待处理 Job，核对全局处理器调用数为零、该 Job 的状态与 attempts 保持，再精确清除对照。正常路径处理一个自有 Job，独立回读原 Job 终态及同一作品的 AI 反馈，并保留原教师标签断言。
 
 fixture、verifier、support 与 Browser infrastructure 的通用复杂度止损遵循 [Codex instruction spec](../codex-instruction-spec.md) §3.10；本节只维护当前 EduForge 测试资产与 lifecycle 事实，不建立额外治理体系。
 

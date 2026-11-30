@@ -42,6 +42,7 @@ type TeacherFeedbackEditFormProps = {
   onCancel: () => void;
   onOperationStart: () => boolean;
   onOperationFinish: () => void;
+  readFeedback: (signal: AbortSignal) => Promise<unknown[] | null>;
   onLatestRead: (payload: unknown) => void;
   onSaved: (feedback: TeacherFeedbackItem) => void;
   onAccessDenied: (status: 401 | 403) => void;
@@ -83,6 +84,7 @@ export function TeacherFeedbackEditForm({
   onCancel,
   onOperationStart,
   onOperationFinish,
+  readFeedback,
   onLatestRead,
   onSaved,
   onAccessDenied,
@@ -125,20 +127,10 @@ export function TeacherFeedbackEditForm({
     if (!conflict || isBusy || !onOperationStart()) return;
     onChange((current) => ({ ...current, conflict: { state: "required" } }));
     try {
-      const response = await fetchJson<unknown>(feedbackPath, {
-        cache: "no-store",
-        signal: AbortSignal.timeout(30_000),
-      });
-      onLatestRead(response);
-    } catch (error) {
-      if (
-        error instanceof BrowserFetchJsonError &&
-        (error.status === 401 || error.status === 403)
-      ) {
-        onAccessDenied(error.status);
-      } else {
-        onChange((current) => ({ ...current, conflict: { state: "failed" } }));
-      }
+      const response = await readFeedback(AbortSignal.timeout(30_000));
+      if (response) onLatestRead(response);
+    } catch {
+      onChange((current) => ({ ...current, conflict: { state: "failed" } }));
     } finally {
       onOperationFinish();
     }
@@ -203,7 +195,9 @@ export function TeacherFeedbackEditForm({
       }
       onSaved(savedFeedback);
     } catch (error) {
-      if (
+      if (error instanceof BrowserFetchJsonError && error.status === 401) {
+        onAccessDenied(401);
+      } else if (
         error instanceof BrowserFetchJsonError &&
         error.status === 409 &&
         safeGet<unknown>(error.data, "code", undefined) ===

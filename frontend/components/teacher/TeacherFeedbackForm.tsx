@@ -8,10 +8,7 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
-import type {
-  CreateTeacherFeedbackRequest,
-  TeacherFeedbackItem,
-} from "@/lib/api/types-teacher";
+import type { CreateTeacherFeedbackRequest } from "@/lib/api/types-teacher";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import {
   readSubmissionForViewer,
@@ -21,6 +18,7 @@ import {
   applyTeacherFeedbackDraftPage,
   getCheckedFeedbackRevision,
   type TeacherFeedbackDraftCheck,
+  type TeacherFeedbackReadChanges,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import {
   getSubmissionRevisionError,
@@ -48,7 +46,7 @@ type TeacherFeedbackFormProps = {
   suspended: boolean;
   refreshing: boolean;
   viewerId: string;
-  latestHistoryRead?: TeacherFeedbackItem;
+  historyReads?: TeacherFeedbackReadChanges;
   captureRead: () => () => boolean;
   onRefresh: () => void;
   onAccessDenied: (status: 401 | 403) => void;
@@ -69,7 +67,7 @@ export function TeacherFeedbackForm({
   suspended,
   refreshing,
   viewerId,
-  latestHistoryRead,
+  historyReads,
   captureRead,
   onRefresh,
   onAccessDenied,
@@ -97,7 +95,7 @@ export function TeacherFeedbackForm({
   const currentCheck = applyTeacherFeedbackDraftPage(
     checked,
     current,
-    latestHistoryRead,
+    historyReads,
   );
   if (currentCheck !== checked) {
     setChecked(currentCheck);
@@ -175,15 +173,16 @@ export function TeacherFeedbackForm({
       onRefresh();
     } catch (error) {
       if (error instanceof BrowserFetchJsonError) {
+        if (error.status === 401 || error.status === 403) {
+          onAccessDenied(error.status);
+          return;
+        }
         const detail = extractRawDetail(error.data);
         const summary = (() => {
           if (error.status === 409)
             return getSubmissionRevisionError(error.data);
           if (error.status >= 500)
             return "反馈提交结果待核对。评语草稿已保留，请读取当前作品和反馈历史，避免重复提交。";
-          if (error.status === 403) {
-            return "无权限查看或批阅该提交。";
-          }
           if (error.status === 400 && detail?.includes(INVALID_TAGS_MESSAGE)) {
             return "标签无效，请从预设标签中选择。";
           }
@@ -230,7 +229,7 @@ export function TeacherFeedbackForm({
       if (!isValidContentRevision(result.detail.contentRevision)) {
         throw new Error("Incomplete detail");
       }
-      setChecked({ result, page: current, latestHistoryRead });
+      setChecked({ result, page: current, historyReads });
       setErrorState(null);
       startTransition(onRefresh);
     } catch (error) {

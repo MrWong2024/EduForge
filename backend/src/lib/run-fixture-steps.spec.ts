@@ -4,6 +4,46 @@ import { runFixtureSteps } from '../../test/helpers/run-fixture-steps';
 import { AiFeedbackGuardsService } from '../modules/learning-tasks/ai-feedback/services/ai-feedback-guards.service';
 
 describe('runFixtureSteps', () => {
+  it('releases a paused partner before waiting and returns the original failure', async () => {
+    const events: string[] = [];
+    const failure = new Error('Controlled companion failure');
+    let release!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const failSafe = setTimeout(release, 1000);
+    try {
+      await expect(
+        runConcurrentOperations(
+          [
+            async () => {
+              events.push('partner dispatched');
+              await paused;
+              events.push('partner ended');
+            },
+            () => {
+              events.push('failure dispatched');
+              throw failure;
+            },
+          ],
+          () => {
+            events.push('barrier released');
+            release();
+          },
+        ),
+      ).rejects.toBe(failure);
+    } finally {
+      clearTimeout(failSafe);
+      release();
+    }
+    expect(events).toEqual([
+      'partner dispatched',
+      'failure dispatched',
+      'barrier released',
+      'partner ended',
+    ]);
+  });
+
   it('drains a failed batch before resetting the guard and closing fixtures', async () => {
     const guard = new AiFeedbackGuardsService(
       new ConfigService({ AI_FEEDBACK_MAX_CONCURRENCY: '1' }),

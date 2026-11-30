@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useRef, useState, useTransition } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, useTransition } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -13,6 +13,7 @@ import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { toSubmissionDetailResponse } from "@/lib/api/types-student";
 import { SUBMISSION_LANGUAGE_OPTIONS } from "@/lib/learning-tasks/submission-language";
+import { readTaskSubmissionHistoryForViewer } from "@/lib/learning-tasks/read-task-submission-history";
 import {
   buildTextSubmissionRequest,
   canConfirmSubmissionHistory,
@@ -33,7 +34,7 @@ type SubmissionEligibility = {
 export type SubmissionFormDetail = SubmissionEligibility & {
   identity: string;
   viewerId: string;
-  historyAvailable: boolean;
+  historyIds: string[] | null;
 };
 
 type SubmissionTarget = {
@@ -43,6 +44,7 @@ type SubmissionTarget = {
 
 type SubmissionFormProps = SubmissionTarget & {
   detail: SubmissionFormDetail | null;
+  historyQuery: string;
   overview: ReactNode;
   history?: ReactNode;
 };
@@ -50,6 +52,11 @@ type SubmissionFormProps = SubmissionTarget & {
 type SubmissionErrorState = {
   status?: number;
   summary: string;
+};
+
+type SubmissionHistoryRecovery = {
+  identity: string;
+  check: "unstarted" | "reading" | "failed" | string[];
 };
 
 const SubmissionHistoryRefresh = createContext<{
@@ -73,11 +80,14 @@ export function SubmissionHistoryRefreshButton({ label }: { label: string }) {
 
 export function SubmissionForm({
   detail,
+  historyQuery,
   overview,
   history,
   ...target
 }: SubmissionFormProps) {
   const router = useRouter();
+  const fetchJson = usePageFetch();
+  const captureCurrentPage = useCurrentPage();
   const layout = usePageLayoutAccount();
   const suspended = layout?.suspended === true;
   const mismatched =
@@ -87,34 +97,68 @@ export function SubmissionForm({
     verified?.identity ?? null,
   );
   const [refreshing, startRefresh] = useTransition();
-  const [historyBeforeRefresh, setHistoryBeforeRefresh] = useState<
-    SubmissionFormDetail | null | undefined
-  >();
-  const historyBeforeRefreshRef = useRef(historyBeforeRefresh);
+  const [recovery, setRecovery] = useState<SubmissionHistoryRecovery | null>(null);
+  const recoveryRef = useRef<SubmissionHistoryRecovery | null>(null);
   const identity = mismatched ? null : verified?.identity ?? lastConfirmedIdentity;
+  const verifiedIdentity = verified?.identity ?? null;
+  const readablePage = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    readablePage.current = verifiedIdentity === null ? null : {};
+    return () => {
+      readablePage.current = null;
+    };
+  }, [verifiedIdentity]);
   if (identity !== lastConfirmedIdentity) {
     setLastConfirmedIdentity(identity);
   }
   if (mismatched) return <ErrorState status={403} />;
 
-  const acceptedHistory = verified?.historyAvailable ? verified : null;
-  const refreshHistory = () => {
-    if (refreshing) return;
-    const previous = acceptedHistory ?? historyBeforeRefreshRef.current ?? null;
-    historyBeforeRefreshRef.current = previous;
-    setHistoryBeforeRefresh(previous);
-    startRefresh(() => router.refresh());
+  const pending = recovery?.identity === identity ? recovery : null;
+  const displayedHistory = verified?.historyIds ?? null;
+  const updateRecovery = (next: SubmissionHistoryRecovery | null) => {
+    recoveryRef.current = next;
+    setRecovery(next);
   };
-  const canConfirmHistory = canConfirmSubmissionHistory(
-    historyBeforeRefresh,
-    acceptedHistory,
-    refreshing,
-  );
+  const refreshHistory = async () => {
+    if (refreshing) return;
+    const current = recoveryRef.current;
+    if (!verified || current?.identity !== verified.identity) {
+      startRefresh(() => router.refresh());
+      return;
+    }
+    if (current.check === "reading") return;
+    const reading = { ...current, check: "reading" } as const;
+    const readScope = readablePage.current;
+    const isOriginalPage = captureCurrentPage();
+    updateRecovery(reading);
+    try {
+      const historyIds = await readTaskSubmissionHistoryForViewer(
+        target.classroomId,
+        target.classroomTaskId,
+        verified.viewerId,
+        historyQuery,
+        fetchJson,
+      );
+      if (!isOriginalPage() || recoveryRef.current !== reading) return;
+      if (readScope === null || readablePage.current !== readScope) {
+        updateRecovery({ ...reading, check: "failed" });
+        return;
+      }
+      updateRecovery({ ...reading, check: historyIds });
+      startRefresh(() => router.refresh());
+    } catch {
+      if (!isOriginalPage() || recoveryRef.current !== reading) return;
+      updateRecovery({ ...reading, check: "failed" });
+    }
+  };
+  const mayConfirmHere = !!pending && Array.isArray(pending.check) &&
+    canConfirmSubmissionHistory(pending.check, displayedHistory, refreshing);
+  const mayConfirmElsewhere = pending?.check === "unstarted" && !refreshing;
 
   return (
     <section className="min-w-0 space-y-4">
       <SubmissionHistoryRefresh.Provider
-        value={{ refreshing, refresh: refreshHistory }}
+        value={{ refreshing: refreshing || (!!verified && pending?.check === "reading"), refresh: refreshHistory }}
       >
         {suspended ? <LayoutIdentityUnavailable /> : overview}
         {identity !== null ? (
@@ -122,14 +166,19 @@ export function SubmissionForm({
             key={identity}
             {...target}
             eligibility={verified}
-            canConfirmHistory={canConfirmHistory}
-            mayConfirmHistory={() =>
-              canConfirmSubmissionHistory(
-                historyBeforeRefreshRef.current,
-                acceptedHistory,
-                refreshing,
-              )
-            }
+            resultUncertain={pending !== null}
+            hasPendingResult={() => recoveryRef.current?.identity === identity}
+            onResultUncertain={() => updateRecovery({ identity, check: "unstarted" })}
+            canConfirmHistory={mayConfirmHere || mayConfirmElsewhere}
+            externalCheck={pending?.check === "unstarted"}
+            historyCheckFailed={pending?.check === "failed" ||
+              (!!pending && Array.isArray(pending.check) && !refreshing && !mayConfirmHere)}
+            onConfirmHistory={() => {
+              if (recoveryRef.current !== pending || !verified) return false;
+              if (!mayConfirmHere && !mayConfirmElsewhere) return false;
+              updateRecovery(null);
+              return true;
+            }}
           />
         ) : null}
         {verified ? history : null}
@@ -142,12 +191,22 @@ function SubmissionEditor({
   classroomId,
   classroomTaskId,
   eligibility,
+  resultUncertain,
+  hasPendingResult,
+  onResultUncertain,
   canConfirmHistory,
-  mayConfirmHistory,
+  externalCheck,
+  historyCheckFailed,
+  onConfirmHistory,
 }: SubmissionTarget & {
   eligibility: SubmissionEligibility | null;
+  resultUncertain: boolean;
+  hasPendingResult: () => boolean;
+  onResultUncertain: () => void;
   canConfirmHistory: boolean;
-  mayConfirmHistory: () => boolean;
+  externalCheck: boolean;
+  historyCheckFailed: boolean;
+  onConfirmHistory: () => boolean;
 }) {
   const router = useRouter();
   const fetchJson = usePageFetch();
@@ -159,7 +218,6 @@ function SubmissionEditor({
     null,
   );
   const [submissionNote, setSubmissionNote] = useState("");
-  const [resultUncertain, setResultUncertain] = useState(false);
   const inFlight = useRef(false);
   const savedSubmissionIdRef = useRef<string | null>(null);
   const [savedSubmission, setSavedSubmission] = useState<{
@@ -177,7 +235,7 @@ function SubmissionEditor({
       !eligibility?.canSubmit ||
       !canCreateTextSubmission(
         inFlight.current,
-        resultUncertain,
+        hasPendingResult(),
         savedSubmissionIdRef.current,
       )
     )
@@ -214,7 +272,7 @@ function SubmissionEditor({
 
       const submissionId = toSubmissionDetailResponse(payload).id;
       if (!submissionId) {
-        setResultUncertain(true);
+        if (isOriginalPage()) onResultUncertain();
         setErrorState({
           summary: "提交请求已成功，但返回信息不完整，请到任务提交历史核对",
         });
@@ -235,7 +293,7 @@ function SubmissionEditor({
         const summary = getTextSubmissionError(error.status, error.data);
 
         if (error.status >= 500) {
-          setResultUncertain(true);
+          if (isOriginalPage()) onResultUncertain();
           setErrorState({
             status: error.status,
             summary:
@@ -243,7 +301,7 @@ function SubmissionEditor({
           });
         } else setErrorState({ status: error.status, summary });
       } else {
-        setResultUncertain(true);
+        if (isOriginalPage()) onResultUncertain();
         setErrorState({
           summary:
             "网络中断或请求超时，提交结果未确认，请先到任务提交历史核对，避免重复提交。",
@@ -433,14 +491,18 @@ function SubmissionEditor({
             type="button"
             disabled={!canConfirmHistory}
             onClick={() => {
-              if (!mayConfirmHistory()) return;
-              setResultUncertain(false);
+              if (!onConfirmHistory()) return;
               setErrorState(null);
             }}
             className="text-zinc-700 underline disabled:text-zinc-500"
           >
-            已核对历史，继续编辑
+            {externalCheck ? "已在其他标签核对，继续编辑" : "已核对历史，继续编辑"}
           </button>
+          {historyCheckFailed ? (
+            <p role="status" className="basis-full text-zinc-700">
+              提交历史核对未完成，请刷新后重试。
+            </p>
+          ) : null}
         </div>
       ) : null}
     </section>

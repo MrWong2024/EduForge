@@ -72,11 +72,15 @@ const objectId = () => new Types.ObjectId();
 
 const makeQuery = <T>(result: T) => {
   const chain = {
+    session: jest.fn(),
+    setOptions: jest.fn(),
     select: jest.fn(),
     lean: jest.fn(),
     exec: jest.fn().mockResolvedValue(result),
   };
   chain.select.mockReturnValue(chain);
+  chain.session.mockReturnValue(chain);
+  chain.setOptions.mockReturnValue(chain);
   chain.lean.mockReturnValue(chain);
   return chain;
 };
@@ -317,9 +321,11 @@ const createHarness = (data: HarnessData = {}) => {
   };
 
   const classroomModel = {
+    modelName: Classroom.name,
     findOne: jest.fn(() => makeQuery(classroom)),
   };
   const classroomTaskModel = {
+    modelName: ClassroomTask.name,
     aggregate: jest.fn((pipeline: unknown[]) =>
       makeAggregate(filterClassroomTasks(pipeline)),
     ),
@@ -337,6 +343,7 @@ const createHarness = (data: HarnessData = {}) => {
     ),
   };
   const userModel = {
+    modelName: User.name,
     find: jest.fn((query: Record<string, { $in?: Types.ObjectId[] }>) => {
       const userIds = toIdSet(query._id?.$in ?? []);
       return makeQuery(
@@ -357,6 +364,7 @@ const createHarness = (data: HarnessData = {}) => {
   };
 
   const submissionModel = {
+    modelName: Submission.name,
     aggregate: submissionAggregate,
   };
   const session = {
@@ -366,7 +374,11 @@ const createHarness = (data: HarnessData = {}) => {
     abortTransaction: jest.fn().mockResolvedValue(undefined),
     endSession: jest.fn().mockResolvedValue(undefined),
   };
-  const transactionModels = {
+  const transactionModels: Record<string, unknown> = {
+    [Classroom.name]: classroomModel,
+    [ClassroomTask.name]: classroomTaskModel,
+    [Submission.name]: submissionModel,
+    [User.name]: userModel,
     [AiFeedbackJob.name]: aiFeedbackJobModel,
     [Feedback.name]: feedbackModel,
   };

@@ -21,9 +21,13 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
-import { readPageAccountId } from "@/lib/api/page-account";
 import type { StudentTaskCompletionStatus } from "@/lib/api/types-student";
 import { toMyTaskDetailResponse } from "@/lib/api/types-student";
+import {
+  getStudentTaskDetailPath,
+  getStudentTaskViewerId,
+  getTaskSubmissionHistoryIds,
+} from "@/lib/learning-tasks/read-task-submission-history";
 import { paths } from "@/lib/routes/paths";
 import { getAiStatusHint, getAiStatusLabel, getCommonErrorSummary } from "@/lib/ui/status";
 import {
@@ -333,6 +337,7 @@ export default async function StudentTaskDetailPage({
       key={JSON.stringify([classroomId, classroomTaskId])}
       classroomId={classroomId}
       classroomTaskId={classroomTaskId}
+      historyQuery={queryString}
       detail={submissionDetail}
       overview={overview}
       history={history}
@@ -347,31 +352,23 @@ export default async function StudentTaskDetailPage({
 
   try {
     const payload = await fetchJson<unknown>(
-      `classrooms/${encodeURIComponent(classroomId)}/tasks/${encodeURIComponent(
-        classroomTaskId,
-      )}/my-task-detail?${queryString}`,
+      getStudentTaskDetailPath(classroomId, classroomTaskId, queryString),
       {
         cache: "no-store",
       },
     );
 
     const data = toMyTaskDetailResponse(payload);
-    const viewerId = readPageAccountId(data.me.studentId);
-    const { id: renderedClassroomId } = data.classroom;
-    const { id: renderedTaskId } = data.classroomTask;
-    if (
-      viewerId &&
-      renderedClassroomId === classroomId.toLowerCase() &&
-      renderedTaskId === classroomTaskId.toLowerCase()
-    ) {
+    const viewerId = getStudentTaskViewerId(data, classroomId, classroomTaskId);
+    if (viewerId) {
       viewModel = {
         mode: "ready",
         data,
         query: queryState,
         submissionIdentity: JSON.stringify([
           viewerId,
-          renderedClassroomId,
-          renderedTaskId,
+          classroomId.toLowerCase(),
+          classroomTaskId.toLowerCase(),
         ]),
         viewerId,
       };
@@ -734,7 +731,7 @@ export default async function StudentTaskDetailPage({
     {
       identity: viewModel.submissionIdentity,
       viewerId: viewModel.viewerId,
-      historyAvailable: viewModel.data.submissionsAvailable,
+      historyIds: getTaskSubmissionHistoryIds(viewModel.data),
       canSubmit,
       submitDisabledMessage,
     },

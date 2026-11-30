@@ -64,6 +64,7 @@ export async function runMongoTransaction<T>(
   options?: {
     unconfirmedCommitError?: (cause: unknown) => Error;
     snapshot?: boolean;
+    retrySnapshotOn?: (error: unknown) => boolean;
   },
 ): Promise<T> {
   return withMongoOperationDeadline(TRANSACTION_BUDGET_MS, async (deadline) => {
@@ -100,6 +101,10 @@ export async function runMongoTransaction<T>(
           deadline.remainingMs();
         } catch (error) {
           if (session.inTransaction()) await session.abortTransaction();
+          if (options?.snapshot && options.retrySnapshotOn?.(error)) {
+            deadline.remainingMs();
+            continue;
+          }
           if (!isTransientTransaction(error)) throw error;
           await waitToRetry();
           continue;

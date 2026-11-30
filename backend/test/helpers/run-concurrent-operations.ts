@@ -6,13 +6,17 @@ type ConcurrentResults<Operations extends readonly ConcurrentOperation[]> = {
 
 export async function runConcurrentOperations<
   const Operations extends readonly ConcurrentOperation[],
->(operations: Operations): Promise<ConcurrentResults<Operations>> {
+>(
+  operations: Operations,
+  releaseOnFailure?: () => void,
+): Promise<ConcurrentResults<Operations>> {
   const pending = operations.map((operation) =>
     Promise.resolve().then(operation),
   );
   try {
     return (await Promise.all(pending)) as ConcurrentResults<Operations>;
   } catch (error: unknown) {
+    releaseOnFailure?.();
     await Promise.allSettled(pending);
     throw error;
   }

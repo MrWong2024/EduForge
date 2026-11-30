@@ -258,28 +258,41 @@ export class EnrollmentService {
     return result;
   }
 
-  async listActiveClassroomIdsByUser(userId: string | Types.ObjectId) {
+  async listActiveClassroomIdsByUser(
+    userId: string | Types.ObjectId,
+    snapshot?: ClassroomReadSnapshot,
+  ) {
     const userObjectId = this.toObjectId(userId, 'userId');
-    const rows = await this.enrollmentModel
+    const model = snapshot
+      ? snapshot.model(this.enrollmentModel)
+      : this.enrollmentModel;
+    const query = model
       .find({
         userId: userObjectId,
         role: EnrollmentRole.Student,
         status: EnrollmentStatus.Active,
       })
       .select({ _id: 0, classroomId: 1 })
-      .lean<EnrollmentClassroomRow[]>()
-      .exec();
+      .lean<EnrollmentClassroomRow[]>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const rows = await query.exec();
     return rows.map((row) => row.classroomId);
   }
 
   async isStudentActiveInClassroom(
     classroomId: string | Types.ObjectId,
     userId: string | Types.ObjectId,
+    snapshot?: ClassroomReadSnapshot,
   ) {
     const classroomObjectId = this.toObjectId(classroomId, 'classroomId');
     const userObjectId = this.toObjectId(userId, 'userId');
 
-    const activeMembership = await this.enrollmentModel
+    const model = snapshot
+      ? snapshot.model(this.enrollmentModel)
+      : this.enrollmentModel;
+    const query = model
       .findOne({
         classroomId: classroomObjectId,
         userId: userObjectId,
@@ -287,8 +300,11 @@ export class EnrollmentService {
         status: EnrollmentStatus.Active,
       })
       .select('_id')
-      .lean()
-      .exec();
+      .lean<{ _id: Types.ObjectId }>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const activeMembership = await query.exec();
     return !!activeMembership;
   }
 

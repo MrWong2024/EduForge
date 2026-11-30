@@ -5,7 +5,9 @@ import {
   toUpdateTeacherFeedbackResponse,
 } from "../../lib/api/types-teacher";
 import { toSubmissionDetailResponse } from "../../lib/api/types-student";
+import { BrowserFetchJsonError } from "../../lib/api/browser-client";
 import {
+  applyAutomaticTeacherFeedbackRead,
   applyTeacherFeedbackDraftPage,
   applyTeacherFeedbackConflictRead,
   applyTeacherFeedbackSavedRow,
@@ -13,12 +15,14 @@ import {
   captureTeacherFeedbackHistoryRead,
   findTeacherFeedbackForReview,
   getCheckedFeedbackRevision,
+  readTeacherFeedbackForViewer,
   rebaseTeacherFeedbackDraft,
   resolveTeacherFeedbackHistoryItem,
   toTeacherFeedbackEditValues,
   type TeacherFeedbackHistoryState,
   type TeacherFeedbackDraftCheck,
 } from "../../lib/learning-tasks/teacher-feedback-edit";
+import { SubmissionViewerUnavailableError } from "../../lib/learning-tasks/read-submission-with-feedback";
 import { SubmissionAiOperations } from "../../lib/learning-tasks/submission-ai-operations";
 
 const feedbackId = "teacher-feedback-contract";
@@ -505,6 +509,7 @@ test("explicit conflict review takes the matching formal read independently of a
     {
       items: listAtStart,
       confirmed: new Map([[feedbackId, { item: receipt, checkedList: listAtStart }]]),
+      readChanges: new Map(),
       editing: {
         feedbackId,
         original: openingItem,
@@ -550,6 +555,7 @@ test("a delayed explicit conflict read cannot replace a newer equal-time history
   let history: TeacherFeedbackHistoryState = {
     items: listAtStart,
     confirmed: new Map(),
+    readChanges: new Map(),
     editing: {
       feedbackId,
       original: openingItem,
@@ -613,29 +619,120 @@ test("a changed history read retires the old upper comparison and late read with
   const checked: TeacherFeedbackDraftCheck = { result: initial, page: initial };
   const newFeedback = { ...feedback, message: "  另一标签保存的 F1\n\n" };
   const refreshed = reviewedPage([newFeedback]);
-  type FeedbackRow = (typeof refreshed.feedback.items)[number];
-  const history: { latest?: FeedbackRow } = {};
-  const oldReadIsCurrent = captureTeacherFeedbackHistoryRead(() => history.latest);
+  let historyReads: TeacherFeedbackHistoryState["readChanges"] = new Map();
+  const oldReadIsCurrent = captureTeacherFeedbackHistoryRead(() => historyReads);
   const oldRead = Promise.withResolvers<typeof initial>();
   const deliverOldRead = oldRead.promise.then((page) =>
     oldReadIsCurrent() ? { result: page, page: initial } : null,
   );
 
-  history.latest = refreshed.feedback.items[0];
-  expect(applyTeacherFeedbackDraftPage(checked, initial, history.latest)).toBeNull();
+  historyReads = new Map([[feedbackId, refreshed.feedback.items[0]]]);
+  expect(applyTeacherFeedbackDraftPage(checked, initial, historyReads)).toBeNull();
   expect(initial.feedback.items[0].message).toBe(feedback.message);
   expect(initial.detail.contentRevision).toBe(4);
 
   oldRead.resolve(initial);
   expect(await deliverOldRead).toBeNull();
-  const newReadIsCurrent = captureTeacherFeedbackHistoryRead(() => history.latest);
+  const newReadIsCurrent = captureTeacherFeedbackHistoryRead(() => historyReads);
   expect(newReadIsCurrent()).toBe(true);
 
   const refreshedCheck: TeacherFeedbackDraftCheck = { result: refreshed, page: refreshed };
   const alreadyMatching = applyTeacherFeedbackDraftPage(
     refreshedCheck,
     refreshed,
-    history.latest,
+    historyReads,
   );
   expect(getCheckedFeedbackRevision(alreadyMatching, refreshed)).toBe(4);
+});
+
+test("the history read waits for confirmation of the original teacher after the submitted work's feedback arrives", async () => {
+  const viewerId = "a".repeat(24);
+  const viewer = Promise.withResolvers<unknown>();
+  const probing = Promise.withResolvers<void>();
+  const requests: string[] = [];
+  const read = readTeacherFeedbackForViewer(submissionId, viewerId, async (path) => {
+    requests.push(path);
+    if (path !== "users/me") return [feedback];
+    probing.resolve();
+    return viewer.promise;
+  });
+  let delivered = false;
+  const delivery = read.then(() => { delivered = true; });
+  await probing.promise;
+  expect(delivered).toBe(false);
+  expect(requests).toEqual([
+    `learning-tasks/submissions/${submissionId}/feedback`,
+    "users/me",
+  ]);
+  viewer.resolve({ id: viewerId, roles: ["TEACHER"] });
+  await delivery;
+  await expect(read).resolves.toEqual([feedback]);
+});
+
+test("history verification discards an old teacher's result and distinguishes a transient identity failure from denial", async () => {
+  const viewerId = "a".repeat(24);
+  const probe = (result: unknown) => readTeacherFeedbackForViewer(
+    submissionId,
+    viewerId,
+    async (path) => {
+      if (path !== "users/me") return [feedback];
+      if (result instanceof Error) throw result;
+      return result;
+    },
+  );
+  await expect(probe({ id: "b".repeat(24), roles: ["TEACHER"] })).rejects.toMatchObject({ status: 403 });
+  await expect(probe({ id: viewerId, role: "STUDENT" })).rejects.toMatchObject({ status: 403 });
+  await expect(probe(null)).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
+  await expect(probe({ id: viewerId })).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
+  await expect(probe(new BrowserFetchJsonError(503, null))).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
+  const unauthorized = new BrowserFetchJsonError(401, null);
+  await expect(probe(unauthorized)).rejects.toBe(unauthorized);
+  const workDenied = new BrowserFetchJsonError(403, null);
+  await expect(readTeacherFeedbackForViewer(submissionId, viewerId, async () => {
+    throw workDenied;
+  })).rejects.toBe(workDenied);
+  await expect(probe({ id: viewerId, role: "TEACHER" })).resolves.toEqual([feedback]);
+});
+
+test("an accepted equal-time automatic read reaches both comparisons while preserving the open history draft", () => {
+  const firstPage = reviewedPage([feedback]);
+  const changedPage = reviewedPage([{ ...feedback, message: "  自动补读的新正文\n\n" }]);
+  const [changed] = changedPage.feedback.items;
+  const draft = { ...openingValues, message: "  本地历史草稿\n\n" };
+  const list = changedPage.feedback.items;
+  const candidate = { item: openingItem, checkedList: firstPage.feedback.items };
+  const history: TeacherFeedbackHistoryState = {
+    items: list,
+    confirmed: new Map([[feedbackId, candidate]]),
+    readChanges: new Map(),
+    editing: {
+      feedbackId,
+      original: openingItem,
+      draft,
+      validationError: null,
+      errorState: null,
+      conflict: { state: "read", latest: openingItem, changed: false },
+    },
+  };
+  const candidates = history.confirmed;
+  const oldCheck = { result: firstPage, page: firstPage, historyReads: history.readChanges };
+  let latestReads = history.readChanges;
+  const lateUpperRead = captureTeacherFeedbackHistoryRead(() => latestReads);
+
+  const equal = applyAutomaticTeacherFeedbackRead(history, list, candidates, [openingItem], submissionId);
+  expect(equal.readChanges).toBe(history.readChanges);
+  expect(applyTeacherFeedbackDraftPage(oldCheck, firstPage, equal.readChanges)).toBe(oldCheck);
+  const accepted = applyAutomaticTeacherFeedbackRead(history, list, candidates, list, submissionId);
+  latestReads = accepted.readChanges;
+  expect(resolveTeacherFeedbackHistoryItem(changed, accepted.confirmed.get(feedbackId))?.message).toBe(changed.message);
+  expect(accepted.editing?.draft).toBe(draft);
+  expect(accepted.editing?.conflict).toStrictEqual({ state: "outdated" });
+  expect(applyTeacherFeedbackDraftPage(oldCheck, firstPage, latestReads)).toBeNull();
+  expect(lateUpperRead()).toBe(false);
+  expect(applyAutomaticTeacherFeedbackRead(accepted, list, candidates, [openingItem], submissionId)).toBe(accepted);
+
+  const freshCheck = { result: changedPage, page: changedPage, historyReads: latestReads };
+  const equalPage = reviewedPage([{ ...feedback, message: changed.message! }]);
+  const sameContent = applyTeacherFeedbackDraftPage(freshCheck, equalPage, latestReads);
+  expect(getCheckedFeedbackRevision(sameContent, equalPage)).toBe(4);
 });

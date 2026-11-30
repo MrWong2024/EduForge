@@ -1,3 +1,10 @@
+import {
+  authTestEnvironment,
+  openAuthTestConnection,
+} from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { isFixtureDeleteUnconfirmed } from './helpers/is-fixture-delete-unconfirmed';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
@@ -5,7 +12,7 @@ import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enroll
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { type Connection, Model, type mongo, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -13,6 +20,7 @@ import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
+import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
 import { Submission } from '../src/modules/learning-tasks/schemas/submission.schema';
 import {
@@ -23,13 +31,7 @@ import {
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 
-jest.setTimeout(30000);
-
-const ensureMongoUri = () => {
-  if (!process.env.MONGO_URI) {
-    throw new Error('MONGO_URI is required for learning-tasks e2e tests.');
-  }
-};
+jest.setTimeout(90000);
 
 type CreatedTaskResponse = {
   id: string;
@@ -89,6 +91,7 @@ type SubmissionDetailResponse = {
 
 describe('LearningTasks (e2e)', () => {
   let app: INestApplication<App>;
+  let readbackConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let taskModel: Model<Task>;
@@ -108,8 +111,22 @@ describe('LearningTasks (e2e)', () => {
   let taskId = '';
   let submissionId = '';
   let feedbackId = '';
-  let mismatchedFeedbackId = '';
   let aiFeedbackId = '';
+  const mismatchedFeedbackObjectId = new Types.ObjectId();
+  const controlFeedbackObjectId = new Types.ObjectId();
+  const deleteFailure = new Error(
+    'LEARNING_TASKS_E2E_FORCED_FIRST_DELETE_FAILURE',
+  );
+  const exerciseDeleteFailure =
+    process.env.LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE === '1';
+  let mismatchedFixtureReady = false;
+
+  function independentDatabase() {
+    if (!readbackConnection?.db) {
+      throw new Error('LearningTasks E2E requires independent readback');
+    }
+    return readbackConnection.db;
+  }
 
   const teacherEmail = `teacher.${Date.now()}@example.com`;
   const otherTeacherEmail = `other.teacher.${Date.now()}@example.com`;
@@ -135,8 +152,6 @@ describe('LearningTasks (e2e)', () => {
   };
 
   beforeAll(async () => {
-    ensureMongoUri();
-
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
     }).compile();
@@ -152,6 +167,8 @@ describe('LearningTasks (e2e)', () => {
       }),
     );
     await app.init();
+    readbackConnection = await openAuthTestConnection();
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
 
     teacherAgent = request.agent(app.getHttpServer());
     otherTeacherAgent = request.agent(app.getHttpServer());
@@ -260,55 +277,199 @@ describe('LearningTasks (e2e)', () => {
   });
 
   afterAll(async () => {
-    const cleanup: Promise<unknown>[] = [];
+    try {
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            if (teacherId) await cleanupOwnedFixtures();
+          },
+          closeApp: async () => {
+            await app?.close();
+            if (exerciseDeleteFailure) console.info('58 app closed');
+          },
+          closeIndependent: async () => {
+            await readbackConnection?.close();
+            if (exerciseDeleteFailure)
+              console.info('58 independent connection closed');
+          },
+        },
+        'serial',
+      );
+    } finally {
+      authTestEnvironment.restore();
+    }
+  });
+
+  async function cleanupOwnedFixtures() {
+    const db = independentDatabase();
     const userIds = [teacherId, otherTeacherId, studentId]
       .filter(Boolean)
       .map((id) => new Types.ObjectId(id));
-
-    const feedbackIds = [feedbackId, mismatchedFeedbackId, aiFeedbackId].filter(
-      Boolean,
-    );
-    if (feedbackIds.length > 0) {
-      cleanup.push(feedbackModel.deleteMany({ _id: { $in: feedbackIds } }));
-    }
+    const targets: Record<
+      string,
+      { collection: string; filter: mongo.Document }
+    > = {
+      mismatchedFeedback: {
+        collection: feedbackModel.collection.name,
+        filter: { _id: mismatchedFeedbackObjectId },
+      },
+    };
     if (submissionId) {
-      cleanup.push(
-        aiFeedbackJobModel.deleteMany({
-          submissionId: new Types.ObjectId(submissionId),
-        }),
-      );
+      const id = new Types.ObjectId(submissionId);
+      targets.feedback = {
+        collection: feedbackModel.collection.name,
+        filter: { submissionId: id },
+      };
+      targets.jobs = {
+        collection: aiFeedbackJobModel.collection.name,
+        filter: { submissionId: id },
+      };
+      targets.submission = {
+        collection: submissionModel.collection.name,
+        filter: { _id: id },
+      };
     }
-    if (submissionId) {
-      cleanup.push(submissionModel.deleteOne({ _id: submissionId }));
+    if (classroomTaskId) {
+      targets.classroomTask = {
+        collection: app.get<Model<ClassroomTask>>(
+          getModelToken(ClassroomTask.name),
+        ).collection.name,
+        filter: { _id: new Types.ObjectId(classroomTaskId) },
+      };
     }
     if (taskId) {
-      cleanup.push(taskModel.deleteOne({ _id: taskId }));
+      targets.task = {
+        collection: taskModel.collection.name,
+        filter: { _id: new Types.ObjectId(taskId) },
+      };
     }
-    if (userIds.length > 0) {
-      cleanup.push(sessionModel.deleteMany({ userId: { $in: userIds } }));
-      cleanup.push(userModel.deleteMany({ _id: { $in: userIds } }));
-    }
-
-    for (const operation of cleanup) await operation;
-    if (classroomTaskId)
-      await app
-        .get<Model<ClassroomTask>>(getModelToken(ClassroomTask.name))
-        .deleteOne({ _id: classroomTaskId });
     if (classroomId) {
-      await app
-        .get<Model<Enrollment>>(getModelToken(Enrollment.name))
-        .deleteMany({ classroomId: new Types.ObjectId(classroomId) });
-      await app
-        .get<Model<Classroom>>(getModelToken(Classroom.name))
-        .deleteOne({ _id: classroomId });
+      const id = new Types.ObjectId(classroomId);
+      targets.enrollments = {
+        collection: app.get<Model<Enrollment>>(getModelToken(Enrollment.name))
+          .collection.name,
+        filter: { classroomId: id },
+      };
+      targets.classroom = {
+        collection: app.get<Model<Classroom>>(getModelToken(Classroom.name))
+          .collection.name,
+        filter: { _id: id },
+      };
     }
-    if (courseId)
-      await app
-        .get<Model<Course>>(getModelToken(Course.name))
-        .deleteOne({ _id: courseId });
+    if (courseId) {
+      targets.course = {
+        collection: app.get<Model<Course>>(getModelToken(Course.name))
+          .collection.name,
+        filter: { _id: new Types.ObjectId(courseId) },
+      };
+    }
+    const userFilter = { userId: { $in: userIds } };
+    targets.sessions = {
+      collection: sessionModel.collection.name,
+      filter: userFilter,
+    };
+    targets.resetTokens = {
+      collection: app.get<Model<PasswordResetToken>>(
+        getModelToken(PasswordResetToken.name),
+      ).collection.name,
+      filter: userFilter,
+    };
+    targets.users = {
+      collection: userModel.collection.name,
+      filter: { _id: { $in: userIds } },
+    };
 
-    await app.close();
-  });
+    const control = {
+      collection: feedbackModel.collection.name,
+      filter: { _id: controlFeedbackObjectId },
+    };
+    const count = ({ collection, filter }: (typeof targets)[string]) =>
+      db.collection(collection).countDocuments(filter, {
+        readPreference: 'primary',
+        signal: AbortSignal.timeout(5000),
+      });
+    // Use the suite connection for cleanup and its independent client for verification.
+    const writeDb = feedbackModel.db.db;
+    if (!writeDb) throw new Error('LearningTasks E2E cleanup database missing');
+    const remove = ({ collection, filter }: (typeof targets)[string]) =>
+      writeDb.collection(collection).deleteMany(filter, {
+        timeoutMS: 5000,
+      });
+    const forceFailure = exerciseDeleteFailure && mismatchedFixtureReady;
+    let unknownDelete = false;
+    const steps: Record<string, () => Promise<void>> = {};
+    for (const [operation, target] of Object.entries(targets)) {
+      steps[`delete ${operation}`] = async () => {
+        if (unknownDelete) return;
+        if (forceFailure && operation === 'mismatchedFeedback')
+          throw deleteFailure;
+        try {
+          await remove(target);
+        } catch (error: unknown) {
+          if (isFixtureDeleteUnconfirmed(error)) {
+            unknownDelete = true;
+            const observed = await count(target).catch(() => 'unavailable');
+            console.error('58 unconfirmed scoped delete', {
+              operation,
+              ...target,
+              observed,
+            });
+          }
+          throw error;
+        }
+      };
+    }
+    steps.verify = async () => {
+      const residual = Object.fromEntries(
+        await Promise.all(
+          Object.entries(targets).map(
+            async ([name, target]) => [name, await count(target)] as const,
+          ),
+        ),
+      );
+      if (unknownDelete) {
+        console.info(
+          '58 independent readback after unconfirmed cleanup',
+          residual,
+        );
+        return;
+      }
+      if (forceFailure) {
+        const controlRemaining = await count(control);
+        console.info('58 controlled independent cleanup readback', {
+          failedDeleteId: mismatchedFeedbackObjectId.toHexString(),
+          controlId: controlFeedbackObjectId.toHexString(),
+          residual,
+          controlRemaining,
+        });
+        expect(residual.mismatchedFeedback).toBe(1);
+        expect(controlRemaining).toBe(1);
+      }
+      expect(
+        Object.entries(residual).filter(
+          ([name, value]) =>
+            value !== (forceFailure && name === 'mismatchedFeedback' ? 1 : 0),
+        ),
+      ).toEqual([]);
+      if (!forceFailure)
+        console.info('58 independent learning-tasks cleanup residual=0');
+    };
+    if (exerciseDeleteFailure) {
+      steps['remove fault fixture'] = async () => {
+        if (unknownDelete) return;
+        await db.collection(control.collection).deleteMany(
+          {
+            _id: { $in: [mismatchedFeedbackObjectId, controlFeedbackObjectId] },
+          },
+          { timeoutMS: 5000 },
+        );
+        expect(await count(targets.mismatchedFeedback)).toBe(0);
+        expect(await count(control)).toBe(0);
+        console.info('58 fault and control fixture residual=0');
+      };
+    }
+    await runFixtureSteps(steps, 'serial');
+  }
 
   it('teacher creates task, publishes, student submits, teacher feedback, stats', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
@@ -507,6 +668,7 @@ describe('LearningTasks (e2e)', () => {
     );
 
     const mismatchedFeedback = await feedbackModel.create({
+      _id: mismatchedFeedbackObjectId,
       submissionId: new Types.ObjectId(),
       source: FeedbackSource.Teacher,
       type: FeedbackType.Style,
@@ -514,7 +676,24 @@ describe('LearningTasks (e2e)', () => {
       message: `Mismatched feedback ${Date.now()}`,
       tags: ['other'],
     });
-    mismatchedFeedbackId = mismatchedFeedback._id.toString();
+    if (exerciseDeleteFailure) {
+      await independentDatabase()
+        .collection(feedbackModel.collection.name)
+        .insertOne(
+          {
+            _id: controlFeedbackObjectId,
+            submissionId: new Types.ObjectId(),
+            source: FeedbackSource.Teacher,
+            type: FeedbackType.Style,
+            severity: FeedbackSeverity.Warn,
+            message: 'Independent LearningTasks E2E cleanup control',
+            tags: ['other'],
+          },
+          { timeoutMS: 5000 },
+        );
+      mismatchedFixtureReady = true;
+    }
+    const mismatchedFeedbackId = mismatchedFeedback._id.toString();
     await teacherAgent
       .patch(
         `/api/learning-tasks/submissions/${submissionId}/feedback/${mismatchedFeedbackId}`,

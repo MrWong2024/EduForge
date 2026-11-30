@@ -25,6 +25,7 @@ import { configureApp } from '../src/app.setup';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   getClassroomTaskTransactionModel,
+  runClassroomReadSnapshot,
 } from '../src/lib/classroom-task-transaction';
 import { runMongoWriteCommand } from '../src/lib/mongo-command';
 import { readMongoIndexes } from '../src/lib/mongo-index-cursor';
@@ -32,7 +33,10 @@ import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas
 import { AiFeedbackJobStatus } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
 import { LearningTasksModule } from '../src/modules/learning-tasks/learning-tasks.module';
-import { SubmissionSchema } from '../src/modules/learning-tasks/schemas/submission.schema';
+import {
+  Submission,
+  SubmissionSchema,
+} from '../src/modules/learning-tasks/schemas/submission.schema';
 import { hashPassword } from '../src/modules/users/password.utils';
 import { User, UserStatus } from '../src/modules/users/schemas/user.schema';
 
@@ -169,6 +173,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
   let app: INestApplication<App> | undefined;
   let moduleFixture: TestingModule | undefined;
   let connection: Connection | undefined;
+  let readbackConnection: Connection | undefined;
   let db: mongo.Db | undefined;
   let httpServer: Server | undefined;
   let config: ConfigService;
@@ -178,6 +183,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
   let otherTeacher: Agent;
   let classroomTaskModel: Model<ClassroomTask>;
   let transactionClassroomTaskModel: Model<ClassroomTask>;
+  let transactionSubmissionModel: Model<Submission>;
   let courseId = '';
   let mainClassroomId = '';
   let otherClassroomId = '';
@@ -660,6 +666,18 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       transactionConnection,
       classroomTaskModel,
     );
+    transactionSubmissionModel = getClassroomTaskTransactionModel(
+      transactionConnection,
+      app.get<Model<Submission>>(getModelToken(Submission.name)),
+    );
+    await runClassroomReadSnapshot(transactionConnection, (snapshot) =>
+      transactionClassroomTaskModel
+        .exists({ _id: new Types.ObjectId() })
+        .session(snapshot.session)
+        .setOptions(snapshot.readOptions())
+        .exec(),
+    );
+    readbackConnection = await openAuthTestConnection();
     const users = app.get<Model<User>>(getModelToken(User.name));
     const passwordHash = await hashPassword(password);
     for (const account of accounts)
@@ -1018,7 +1036,11 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
             'Cooldown cleanup: Mongo disconnected; HTTP server closed or not started.',
           );
         } finally {
-          authTestEnvironment.restore();
+          try {
+            await readbackConnection?.close();
+          } finally {
+            authTestEnvironment.restore();
+          }
         }
       }
     }
@@ -1089,6 +1111,162 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     assertSuccess(next, 'const sequentialAfterWindow = 3;', stored);
     await noJobs();
   });
+
+  it.each([false, true])(
+    '67 creates attempt 2 only when cooldown and classroom eligibility coexisted (admitted: %s)',
+    async (admitted) => {
+      const label = `${namespace}-67-${admitted}`;
+      const createdCourse = await post(teacher, '/api/courses', {
+        code: label,
+        name: label,
+        term: 'current',
+      }).expect(201);
+      const createdClassroom = await post(teacher, '/api/classrooms', {
+        courseId: (createdCourse.body as { id: string }).id,
+        name: label,
+      }).expect(201);
+      const classroom = createdClassroom.body as {
+        id: string;
+        joinCode: string;
+      };
+      await post(student, '/api/classrooms/join', {
+        joinCode: classroom.joinCode,
+      }).expect(201);
+      const target = await publish(
+        await createTemplate(`67-${admitted}`),
+        classroom.id,
+      );
+      await submit(target, 'const initialAttempt = 1;').expect(201);
+      const db = readbackConnection?.db;
+      if (!db) throw new Error('67 independent readback missing');
+      const targetId = new Types.ObjectId(target.classroomTaskId);
+      const read = () =>
+        db
+          .collection<SubmissionRow>('submissions')
+          .find(
+            { classroomTaskId: targetId, studentId },
+            {
+              readPreference: 'primary',
+              maxTimeMS: 5000,
+              signal: AbortSignal.timeout(5000),
+            },
+          )
+          .sort({ attemptNo: 1 })
+          .toArray();
+      const [first] = await read();
+      expect(first?.attemptNo).toBe(1);
+      const cooldownEnds = first.submittedAt.getTime() + positiveCooldownMs;
+      const reached = checkpoint();
+      const released = checkpoint();
+      let held = false;
+      async function hold() {
+        if (held) return;
+        held = true;
+        reached.signal();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            released.reached,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error('67 barrier timed out')),
+                7000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
+      }
+      const tasks: {
+        findOneAndUpdate(
+          filter: mongo.Filter<mongo.Document>,
+          update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+          options?: mongo.FindOneAndUpdateOptions,
+        ): Promise<mongo.Document | null>;
+      } = transactionClassroomTaskModel.collection;
+      const submissions: { insertOne: mongo.Collection['insertOne'] } =
+        transactionSubmissionModel.collection;
+      const taskWrite = tasks.findOneAndUpdate.bind(
+        tasks,
+      ) as typeof tasks.findOneAndUpdate;
+      const insert = submissions.insertOne.bind(
+        submissions,
+      ) as typeof submissions.insertOne;
+      const taskSpy = admitted
+        ? undefined
+        : jest
+            .spyOn(tasks, 'findOneAndUpdate')
+            .mockImplementation(async (filter, update, options) => {
+              const result = await taskWrite(filter, update, options);
+              if (
+                options?.session &&
+                filter._id instanceof Types.ObjectId &&
+                targetId.equals(filter._id)
+              )
+                await hold();
+              return result;
+            });
+      const insertSpy = !admitted
+        ? undefined
+        : jest
+            .spyOn(submissions, 'insertOne')
+            .mockImplementation(async (document, options) => {
+              if (
+                options?.session &&
+                document.classroomTaskId instanceof Types.ObjectId &&
+                targetId.equals(document.classroomTaskId)
+              )
+                await hold();
+              return insert(document, options);
+            });
+      jest.useFakeTimers({
+        now: cooldownEnds + (admitted ? 0 : -1000),
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+      const pending = submit(target, 'const secondAttempt = 2;').then(
+        (result) => result,
+      );
+      let response: request.Response;
+      try {
+        await waitForWrite(reached.reached, pending, '67_ADMISSION');
+        await post(
+          teacher,
+          `/api/classrooms/${classroom.id}/archive`,
+          {},
+        ).expect(201);
+        jest.setSystemTime(cooldownEnds + 1000);
+        released.signal();
+        response = await pending;
+      } finally {
+        released.signal();
+        await Promise.allSettled([pending]);
+        taskSpy?.mockRestore();
+        insertSpy?.mockRestore();
+        jest.useRealTimers();
+      }
+      const attempts = (await read()).map(({ attemptNo }) => attemptNo);
+      expect(response.status).toBe(admitted ? 201 : 409);
+      expect(attempts).toEqual(admitted ? [1, 2] : [1]);
+      console.info('67 cooldown and archive ordering', {
+        admitted,
+        status: response.status,
+        attempts,
+      });
+      await noJobs();
+    },
+  );
 
   it('keeps one committed attempt when the response read fails after commit', async () => {
     if (!app) throw new Error('COOLDOWN_APPLICATION_REQUIRED');
@@ -1202,11 +1380,21 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     );
   });
   it('projects non-empty course and classroom 409 codes without deleting resources or memberships', async () => {
-    const before = await Promise.all([
-      rows('courses', { createdBy: teacherId }),
-      rows('classrooms', { teacherId }),
-      rows('enrollments', { userId: { $in: studentIds } }),
-    ]);
+    const parentCourseId = new Types.ObjectId(courseId);
+    const read = () =>
+      Promise.all([
+        rows('courses', { _id: parentCourseId, createdBy: teacherId }),
+        rows('classrooms', { courseId: parentCourseId, teacherId }),
+        rows('enrollments', {
+          classroomId: {
+            $in: [mainClassroomId, otherClassroomId].map(
+              (id) => new Types.ObjectId(id),
+            ),
+          },
+          userId: { $in: studentIds },
+        }),
+      ]);
+    const before = await read();
     expect(before[1]).toHaveLength(2);
     expect(before[2]).toHaveLength(3);
     const coursePath = `/api/courses/${courseId}`,
@@ -1246,13 +1434,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     expect(classroomBody.message).toBe(
       '该班级已有成员或任务记录，不能删除，只能归档',
     );
-    expect(
-      await Promise.all([
-        rows('courses', { createdBy: teacherId }),
-        rows('classrooms', { teacherId }),
-        rows('enrollments', { userId: { $in: studentIds } }),
-      ]),
-    ).toEqual(before);
+    expect(await read()).toEqual(before);
   });
 
   it('deletes only the empty instance in the owned classroom and returns 404 for future requests', async () => {

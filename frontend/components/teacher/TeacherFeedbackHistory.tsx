@@ -1,8 +1,8 @@
 "use client";
 
 import {
+  useCallback,
   useEffect,
-  useEffectEvent,
   useLayoutEffect,
   useRef,
   useState,
@@ -19,14 +19,18 @@ import {
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import {
+  applyAutomaticTeacherFeedbackRead,
   applyTeacherFeedbackConflictRead,
   canEditTeacherFeedback,
+  readTeacherFeedbackForViewer,
   resolveTeacherFeedbackHistoryItem,
   sameTeacherFeedbackValues,
   toTeacherFeedbackEditValues,
   type TeacherFeedbackConfirmation,
+  type TeacherFeedbackReadChanges,
   type TeacherFeedbackHistoryState,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
+import { SubmissionViewerUnavailableError } from "@/lib/learning-tasks/read-submission-with-feedback";
 import { toDisplayDate, toDisplayText } from "@/lib/ui/format";
 import {
   getFeedbackSourceLabel,
@@ -38,9 +42,12 @@ import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 type TeacherFeedbackHistoryProps = {
   items: TeacherFeedbackItem[] | null;
   submissionId: string;
+  viewerId: string;
+  captureRead: () => () => boolean;
   onAccessDenied: (status: 401 | 403) => void;
+  onViewerUnavailable: () => void;
   onFeedbackSaved: (feedback: TeacherFeedbackItem) => void;
-  onFeedbackReadChanged: (feedback: TeacherFeedbackItem) => void;
+  onFeedbackReadChanged: (changes: TeacherFeedbackReadChanges) => void;
 };
 
 const hasUpdatedAtChanged = (item: TeacherFeedbackItem): boolean => {
@@ -84,7 +91,10 @@ const FeedbackReadonlyBody = ({ item }: { item: TeacherFeedbackItem }) => (
 export function TeacherFeedbackHistory({
   items,
   submissionId,
+  viewerId,
+  captureRead,
   onAccessDenied,
+  onViewerUnavailable,
   onFeedbackSaved,
   onFeedbackReadChanged,
 }: TeacherFeedbackHistoryProps) {
@@ -95,18 +105,12 @@ export function TeacherFeedbackHistory({
     items,
     confirmed: new Map(),
     editing: null,
+    readChanges: new Map(),
   }));
-  const { editing } = history;
-  const changedFeedback =
-    editing?.conflict?.state === "read" && editing.conflict.changed
-      ? editing.conflict.latest
-      : null;
-  const lastReportedRead = useRef<TeacherFeedbackItem | null>(null);
+  const { editing, readChanges } = history;
   useLayoutEffect(() => {
-    if (!changedFeedback || lastReportedRead.current === changedFeedback) return;
-    lastReportedRead.current = changedFeedback;
-    onFeedbackReadChanged(changedFeedback);
-  }, [changedFeedback, onFeedbackReadChanged]);
+    if (readChanges.size) onFeedbackReadChanged(readChanges);
+  }, [readChanges, onFeedbackReadChanged]);
 
   // A pause hides the history without invalidating a receipt for a previously
   // visible row. The next ready list rechecks membership before it is displayed.
@@ -126,7 +130,28 @@ export function TeacherFeedbackHistory({
     setHistory({ ...history, items, confirmed });
   }
 
-  const denyAccess = useEffectEvent(onAccessDenied);
+  const readFeedback = useCallback(async (signal: AbortSignal, cancelled?: AbortSignal) => {
+    const isCurrent = captureRead();
+    try {
+      const payload = await readTeacherFeedbackForViewer(submissionId, viewerId, fetchJson, signal);
+      return isCurrent() && !signal.aborted ? payload : null;
+    } catch (error) {
+      if (!isCurrent() || cancelled?.aborted) return null;
+      if (
+        error instanceof BrowserFetchJsonError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        onAccessDenied(error.status);
+        return null;
+      }
+      if (error instanceof SubmissionViewerUnavailableError) {
+        onViewerUnavailable();
+        return null;
+      }
+      throw error;
+    }
+  }, [captureRead, fetchJson, onAccessDenied, onViewerUnavailable, submissionId, viewerId]);
+
   useEffect(() => {
     if (!items) return;
     const candidates = new Map<string, TeacherFeedbackConfirmation>();
@@ -149,54 +174,22 @@ export function TeacherFeedbackHistory({
     const controller = new AbortController();
     const read = async () => {
       try {
-        const payload = await fetchJson<unknown>(
-          `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`,
-          {
-            cache: "no-store",
-            signal: AbortSignal.any([
-              controller.signal,
-              AbortSignal.timeout(30_000),
-            ]),
-          },
+        const payload = await readFeedback(
+          AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
+          controller.signal,
         );
-        if (controller.signal.aborted || !Array.isArray(payload)) return;
+        if (controller.signal.aborted || !payload) return;
         const latest = toTeacherFeedbackListResponse(payload).items;
-        setHistory((current) => {
-          if (current.items !== items) return current;
-          const confirmed = new Map(current.confirmed);
-          for (const [id, startedAfter] of candidates) {
-            const known = current.confirmed.get(id);
-            if (known !== startedAfter) continue;
-            const item = latest.find(
-              (entry) =>
-                entry.id === id && canEditTeacherFeedback(entry, submissionId),
-            );
-            confirmed.set(id, {
-              item: item
-                ? resolveTeacherFeedbackItem(
-                    item,
-                    known.item ?? undefined,
-                    startedAfter.item ?? undefined,
-                  )
-                : null,
-              checkedList: items,
-            });
-          }
-          return { ...current, confirmed };
-        });
-      } catch (error) {
-        if (
-          !controller.signal.aborted &&
-          error instanceof BrowserFetchJsonError &&
-          (error.status === 401 || error.status === 403)
-        ) {
-          denyAccess(error.status);
-        }
+        setHistory((current) =>
+          applyAutomaticTeacherFeedbackRead(current, items, candidates, latest, submissionId),
+        );
+      } catch {
+        // The last accepted history remains visible after an ordinary list failure.
       }
     };
     void read();
     return () => controller.abort();
-  }, [fetchJson, history.confirmed, items, submissionId]);
+  }, [history.confirmed, items, readFeedback, submissionId]);
 
   if (items === null) return null;
 
@@ -376,6 +369,7 @@ export function TeacherFeedbackHistory({
                           onOperationStart={startOperation}
                           onOperationFinish={finishOperation}
                           onAccessDenied={onAccessDenied}
+                          readFeedback={readFeedback}
                           onLatestRead={(payload) =>
                             setHistory((current) =>
                               applyTeacherFeedbackConflictRead(

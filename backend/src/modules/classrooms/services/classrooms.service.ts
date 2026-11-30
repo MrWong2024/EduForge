@@ -440,7 +440,6 @@ export class ClassroomsService {
     userId: string,
     includeHistorical = false,
   ) {
-    await this.ensureStudent(userId);
     return this.studentLearningDashboardService.getMyLearningDashboard(
       query,
       userId,

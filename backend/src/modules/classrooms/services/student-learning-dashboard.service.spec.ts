@@ -78,6 +78,7 @@ type HarnessData = {
   feedbacks?: FeedbackFixture[];
   users?: TeacherFixture[];
   courses?: CourseFixture[];
+  studentRoles?: string[];
 };
 
 const objectId = () => new Types.ObjectId();
@@ -228,6 +229,7 @@ const createHarness = (data: HarnessData = {}) => {
     );
   };
   const classroomModel = {
+    modelName: Classroom.name,
     find: jest.fn((filter: Record<string, unknown>) =>
       makeQuery(filterClassrooms(filter)),
     ),
@@ -238,7 +240,11 @@ const createHarness = (data: HarnessData = {}) => {
       ),
   };
   const classroomTaskModel = {
-    aggregate: jest.fn((pipeline: unknown[]) => {
+    modelName: ClassroomTask.name,
+    aggregate: jest.fn<
+      ReturnType<typeof makeAggregate<unknown[]>>,
+      [unknown[], object?]
+    >((pipeline) => {
       const matchedTasks = filterClassroomTasks(pipeline);
       const hasGroupStage = pipeline.some((stage) =>
         Boolean((stage as { $group?: unknown }).$group),
@@ -258,17 +264,23 @@ const createHarness = (data: HarnessData = {}) => {
     }),
   };
   const courseModel = {
+    modelName: Course.name,
     find: jest.fn((filter: Record<string, unknown>) =>
       makeQuery(filterCourses(filter)),
     ),
   };
   const submissionModel = {
+    modelName: Submission.name,
     aggregate: jest.fn<
       ReturnType<typeof makeAggregate<SubmissionStatsFixture[]>>,
-      [PipelineStage[]]
+      [PipelineStage[], object?]
     >(() => makeAggregate(data.submissionStats ?? [])),
   };
   const userModel = {
+    modelName: User.name,
+    findById: jest.fn(() =>
+      makeQuery({ roles: data.studentRoles ?? ['student'] }),
+    ),
     find: jest.fn((filter: Record<string, unknown>) =>
       makeQuery(filterUsers(filter)),
     ),
@@ -308,10 +320,18 @@ const createHarness = (data: HarnessData = {}) => {
     commitTransaction: jest.fn().mockResolvedValue(undefined),
     endSession: jest.fn().mockResolvedValue(undefined),
   };
+  const transactionModels: Record<string, unknown> = {
+    [Classroom.name]: classroomModel,
+    [ClassroomTask.name]: classroomTaskModel,
+    [Course.name]: courseModel,
+    [Submission.name]: submissionModel,
+    [User.name]: userModel,
+    [Feedback.name]: feedbackModel,
+  };
   const transactionConnection = {
     startSession: jest.fn().mockResolvedValue(transactionSession),
-    models: { [Feedback.name]: feedbackModel },
-    model: jest.fn().mockReturnValue(feedbackModel),
+    models: transactionModels,
+    model: jest.fn((name: string) => transactionModels[name]),
   };
 
   const service = new StudentLearningDashboardService(
@@ -334,6 +354,7 @@ const createHarness = (data: HarnessData = {}) => {
     submissionModel,
     feedbackModel,
     userModel,
+    enrollmentService,
     aiFeedbackJobService,
     transactionSession,
     transactionConnection,
@@ -352,6 +373,20 @@ describe('StudentLearningDashboardService', () => {
     );
     return dashboard.items[0].tasks[0];
   };
+
+  it('retains the student-role rejection before querying enrollment or tasks', async () => {
+    const harness = createHarness({ studentRoles: ['teacher'] });
+    await expect(
+      harness.service.getMyLearningDashboard(
+        {},
+        harness.ids.studentId.toString(),
+      ),
+    ).rejects.toThrow('Not allowed to join classrooms');
+    expect(
+      harness.enrollmentService.listActiveClassroomIdsByUser,
+    ).not.toHaveBeenCalled();
+    expect(harness.classroomTaskModel.aggregate).not.toHaveBeenCalled();
+  });
 
   it('returns classroom course summary for each classroom item', async () => {
     const courseId = objectId();
@@ -664,7 +699,7 @@ describe('StudentLearningDashboardService', () => {
       aiWorstSeverity: null,
     });
     expect(feedbackModel.find).not.toHaveBeenCalled();
-    expect(transactionConnection.startSession).not.toHaveBeenCalled();
+    expect(transactionConnection.startSession).toHaveBeenCalledTimes(1);
     expect(
       aiFeedbackJobService.getStatusMapBySubmissionIds,
     ).not.toHaveBeenCalled();
@@ -728,6 +763,29 @@ describe('StudentLearningDashboardService', () => {
     const task = await getFirstTask(harness.service, studentId);
 
     expect(harness.submissionModel.aggregate).toHaveBeenCalledTimes(1);
+    const session = harness.transactionSession;
+    expect(
+      harness.enrollmentService.listActiveClassroomIdsByUser,
+    ).toHaveBeenCalledWith(
+      studentId.toString(),
+      expect.objectContaining({ session }),
+    );
+    const reads = [
+      harness.userModel.findById.mock.results[0],
+      harness.classroomModel.find.mock.results[0],
+    ];
+    for (const read of reads) {
+      if (read?.type !== 'return') {
+        throw new Error('Expected a dashboard query');
+      }
+      expect(read.value.session).toHaveBeenCalledWith(session);
+    }
+    expect(harness.classroomTaskModel.aggregate.mock.calls[0][1]).toMatchObject(
+      { session },
+    );
+    expect(harness.submissionModel.aggregate.mock.calls[0][1]).toMatchObject({
+      session,
+    });
     expect(harness.submissionModel.aggregate.mock.calls[0][0][0]).toEqual({
       $match: {
         classroomTaskId: { $in: [classroomTaskId] },

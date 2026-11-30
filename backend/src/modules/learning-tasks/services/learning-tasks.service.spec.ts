@@ -2205,8 +2205,10 @@ describe('Classroom submission attempt allocation (no database)', () => {
 
   afterEach(() => jest.useRealTimers());
 
-  it('allows the exact cooldown boundary and stores the same round time and lateness', async () => {
+  it('re-reads admission at the exact cooldown boundary and stores that round time and lateness', async () => {
     const h = setup({ dueAt: new Date(now.getTime() - 1900) });
+    const session = makeSubmissionTestSession();
+    h.transactionConnection.startSession.mockResolvedValueOnce(session);
     jest.setSystemTime(now.getTime() - 1);
     const maxAttempt = makeQuery({ attemptNo: 4 });
     const recentSubmission = makeQuery({
@@ -2218,7 +2220,13 @@ describe('Classroom submission attempt allocation (no database)', () => {
     });
     h.submissionModel.findOne
       .mockReturnValueOnce(maxAttempt)
-      .mockReturnValueOnce(recentSubmission);
+      .mockReturnValueOnce(recentSubmission)
+      .mockReturnValueOnce(makeQuery({ attemptNo: 4 }))
+      .mockReturnValueOnce(
+        makeQuery({
+          submittedAt: new Date(now.getTime() - 300000),
+        }),
+      );
 
     await expect(h.submit()).resolves.toMatchObject({ attemptNo: 5 });
     expect(maxAttempt.read).toHaveBeenCalledWith('primary');
@@ -2238,6 +2246,8 @@ describe('Classroom submission attempt allocation (no database)', () => {
       lateBySeconds: 1,
       contentRevision: 0,
     });
+    expect(h.submissionModel.create).toHaveBeenCalledTimes(1);
+    expect(session.abortTransaction).toHaveBeenCalledTimes(1);
   });
 
   it('rechecks the newest time after a target collision and caps future timestamps at the full window', async () => {

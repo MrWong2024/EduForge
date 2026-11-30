@@ -26,6 +26,7 @@ import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
 } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
+import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
 
 jest.setTimeout(30000);
 
@@ -294,7 +295,13 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         'courses',
         {
           createdBy: teacherObjectId,
-          code: { $in: [namespace + '-history', namespace + '-race'] },
+          code: {
+            $in: [
+              namespace + '-history',
+              namespace + '-race',
+              namespace + '-attempts',
+            ],
+          },
         },
       ],
       ['sessions', { userId: accountIds }],
@@ -334,7 +341,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
   });
 
   async function createTrajectoryFixture(
-    label: 'history' | 'race',
+    label: 'history' | 'race' | 'attempts',
     students: Array<ReturnType<typeof request.agent>>,
   ) {
     const createdCourse = await teacherAgent
@@ -729,6 +736,143 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       (item) => item.studentId === studentAId,
     );
     expect(errorTrend(bothRecent)).toEqual([0, 0, 0]);
+  });
+
+  it('74 does not treat feedback for a superseded attempt as latest progress', async () => {
+    const { classroomId, classroomTaskId } = await createTrajectoryFixture(
+      'attempts',
+      [studentAAgent],
+    );
+    const submit = async (codeText: string) => {
+      const result = await studentAAgent
+        .post(
+          `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
+        )
+        .timeout(httpDeadline)
+        .send({ content: { codeText, language: 'typescript' } })
+        .expect(201);
+      return result.body as CreatedSubmissionResponse;
+    };
+    const first = await submit('return 1;');
+    const second = await submit('return 2;');
+    expect([first.attemptNo, second.attemptNo]).toEqual([1, 2]);
+    const scope = {
+      classroomTaskId: new Types.ObjectId(classroomTaskId),
+      studentId: studentAObjectId,
+    };
+    const feedback = database().collection(feedbackModel.collection.name);
+    const firstId = new Types.ObjectId(first.id);
+    const secondId = new Types.ObjectId(second.id);
+    const feedbackRow = (
+      submissionId: Types.ObjectId,
+      severity: FeedbackSeverity,
+    ) => ({
+      submissionId,
+      source: FeedbackSource.AI,
+      type: FeedbackType.Bug,
+      severity,
+      message: 'Trajectory snapshot feedback',
+      tags: ['attempt-snapshot'],
+      createdAt: new Date(),
+    });
+    await feedback.insertOne(
+      feedbackRow(firstId, FeedbackSeverity.Error),
+      dbOptions,
+    );
+    const jobService = app.get<AiFeedbackJobService>(AiFeedbackJobService);
+    const readStatuses = jobService.getStatusMapBySubmissionIds.bind(
+      jobService,
+    ) as typeof jobService.getStatusMapBySubmissionIds;
+    let attemptsSelected!: () => void;
+    const selected = new Promise<void>((resolve) => {
+      attemptsSelected = resolve;
+    });
+    let releaseRead!: () => void;
+    const released = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const statusSpy = jest
+      .spyOn(jobService, 'getStatusMapBySubmissionIds')
+      .mockImplementation(async (...args) => {
+        const [ids] = args;
+        if (ids.some((id) => secondId.equals(id))) {
+          expect(ids.map((id) => id.toString())).toEqual([first.id, second.id]);
+          attemptsSelected();
+          await bounded(released, '74 trajectory attempts never released');
+        }
+        return readStatuses(...args);
+      });
+    const read = () => fetchTrajectory(classroomId, classroomTaskId, 'all');
+    const pending = read();
+    let third: CreatedSubmissionResponse;
+    try {
+      await bounded(
+        Promise.race([
+          selected,
+          pending.then(() => {
+            throw new Error('Trajectory finished before reading its attempts');
+          }),
+        ]),
+        '74 trajectory attempt read was not observed',
+      );
+      third = await submit('return 3;');
+      expect(third.attemptNo).toBe(3);
+      const { insertedId } = await feedback.insertOne(
+        feedbackRow(secondId, FeedbackSeverity.Info),
+        dbOptions,
+      );
+      expect(
+        await feedback.findOne(
+          { _id: insertedId, submissionId: secondId },
+          dbOptions,
+        ),
+      ).toMatchObject({
+        source: FeedbackSource.AI,
+        severity: FeedbackSeverity.Info,
+      });
+      expect(
+        await database()
+          .collection(submissionModel.collection.name)
+          .findOne({ ...scope, _id: new Types.ObjectId(third.id) }, dbOptions),
+      ).toMatchObject({ attemptNo: 3 });
+    } finally {
+      releaseRead();
+      await Promise.allSettled([pending]);
+      statusSpy.mockRestore();
+    }
+    const during = (await pending).items.find(
+      (item) => item.studentId === studentAId,
+    );
+    const after = (await read()).items.find(
+      (item) => item.studentId === studentAId,
+    );
+    expect(during?.attempts).toMatchObject([
+      { submissionId: first.id, attemptNo: 1, feedbackCount: 1 },
+      { submissionId: second.id, attemptNo: 2, feedbackCount: 0 },
+    ]);
+    expect(errorTrend(during)).toEqual([1, null, null]);
+    expect(after?.attempts).toMatchObject([
+      { submissionId: first.id, attemptNo: 1, feedbackCount: 1 },
+      {
+        submissionId: second.id,
+        attemptNo: 2,
+        feedbackCount: 1,
+        feedbackSummary: { severityBreakdown: { ERROR: 0 } },
+      },
+      { submissionId: third.id, attemptNo: 3, feedbackCount: 0 },
+    ]);
+    expect(errorTrend(after)).toEqual([1, null, null]);
+    console.info('74 trajectory latest attempt snapshot', {
+      during: [first.id, second.id],
+      next: [first.id, second.id, third.id],
+      historicalFeedback: {
+        submissionId: second.id,
+        attemptNo: 2,
+        source: FeedbackSource.AI,
+      },
+      trendDuring: errorTrend(during),
+      trendNext: errorTrend(after),
+    });
   });
 
   it('33B keeps a first AI feedback and its counts at one read point', async () => {

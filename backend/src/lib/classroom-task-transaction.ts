@@ -29,12 +29,13 @@ export type ClassroomReadSnapshot = ClassroomTaskTransaction & {
 export function runClassroomReadSnapshot<T>(
   connection: TransactionConnection,
   run: (snapshot: ClassroomReadSnapshot) => Promise<T>,
+  retrySnapshotOn?: (error: unknown) => boolean,
 ): Promise<T> {
   const referenceTime = new Date();
   return runClassroomTaskTransaction(
     connection,
     (transaction) => run({ ...transaction, referenceTime }),
-    { snapshot: true },
+    { snapshot: true, retrySnapshotOn },
   );
 }
 
@@ -58,6 +59,7 @@ export function runClassroomTaskTransaction<T>(
   options?: {
     distinguishUnconfirmedCommit?: boolean;
     snapshot?: boolean;
+    retrySnapshotOn?: (error: unknown) => boolean;
   },
 ): Promise<T> {
   let classroomTransaction: ClassroomTaskTransaction | undefined;
@@ -72,6 +74,7 @@ export function runClassroomTaskTransaction<T>(
     },
     {
       snapshot: options?.snapshot,
+      retrySnapshotOn: options?.retrySnapshotOn,
       unconfirmedCommitError: options?.distinguishUnconfirmedCommit
         ? (cause) => new UnconfirmedClassroomTaskCommitError(cause)
         : undefined,

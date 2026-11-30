@@ -25,8 +25,10 @@ import {
   applyTeacherFeedbackSavedRow,
   canEditTeacherFeedback,
   captureTeacherFeedbackHistoryRead,
+  type TeacherFeedbackReadChanges,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import { paths } from "@/lib/routes/paths";
+import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
 import { toDisplaySubmissionLanguage } from "@/lib/learning-tasks/submission-language";
 import type { SubmissionDetailResponse } from "@/lib/api/types-student";
@@ -98,16 +100,17 @@ function TeacherSubmissionReviewContent({
   rubricOverview,
 }: TeacherSubmissionReviewProps) {
   const router = useRouter();
+  const captureCurrentPage = useCurrentPage();
   const aiReview = useRef<SubmissionAiReviewHandle>(null);
   const [viewerId] = useState(() => context?.viewerId ?? "");
   const [snapshot, setSnapshot] = useState<SubmissionWithFeedback | null>(context);
-  const [unavailable, setUnavailable] = useState<number | null>(null);
+  const [unavailable, setUnavailable] = useState<number | "viewer" | null>(null);
   const [retrying, startRetry] = useTransition();
   const [accessDenied, setAccessDenied] = useState<401 | 403 | null>(null);
-  const [latestFeedbackRead, setLatestFeedbackRead] =
-    useState<TeacherFeedbackItem>();
-  const latestFeedbackReadRef = useRef(latestFeedbackRead);
+  const [historyReads, setHistoryReads] = useState<TeacherFeedbackReadChanges>();
+  const historyReadsRef = useRef(historyReads);
   const active = useRef(false);
+  const reviewReadScope = useRef<object | null>(null);
   const readOrder = useRef(0);
   const pageRefreshActive = useRef(false);
   const refreshQueuedAfterSave = useRef(false);
@@ -118,8 +121,24 @@ function TeacherSubmissionReviewContent({
     };
   }, []);
 
+  const suspended = context === null || unavailable !== null;
+  useLayoutEffect(() => {
+    reviewReadScope.current = suspended || accessDenied !== null ? null : {};
+    return () => {
+      reviewReadScope.current = null;
+    };
+  }, [accessDenied, suspended]);
+
+  const captureReviewRead = useCallback(() => {
+    const scope = reviewReadScope.current;
+    const isOriginalPage = captureCurrentPage();
+    return () => scope !== null && reviewReadScope.current === scope && isOriginalPage();
+  }, [captureCurrentPage]);
+
   const endReview = useCallback((status: 401 | 403) => {
     if (!active.current) return;
+    reviewReadScope.current = null;
+    ++readOrder.current;
     setAccessDenied(status);
     if (status === 401) router.replace(paths.home);
   }, [router]);
@@ -131,6 +150,11 @@ function TeacherSubmissionReviewContent({
     if (status === 401 || status === 403) endReview(status);
     else setUnavailable(status ?? 500);
   }, [endReview]);
+  const suspendViewer = useCallback(() => {
+    reviewReadScope.current = null;
+    ++readOrder.current;
+    setUnavailable("viewer");
+  }, []);
   const captureReadOrder = useCallback(() => {
     const order = readOrder.current;
     return () => order === readOrder.current;
@@ -162,13 +186,12 @@ function TeacherSubmissionReviewContent({
     else refreshPage();
   };
   const acceptFeedbackReadChange = useCallback(
-    (feedback: TeacherFeedbackItem) => {
-      if (!canEditTeacherFeedback(feedback, submissionId)) return;
-      // A standalone row invalidates comparisons without replacing the paired page data.
-      latestFeedbackReadRef.current = feedback;
-      setLatestFeedbackRead(feedback);
+    (changes: TeacherFeedbackReadChanges) => {
+      // These independent reads constrain comparison without replacing paired page data.
+      historyReadsRef.current = changes;
+      setHistoryReads(changes);
     },
-    [submissionId],
+    [],
   );
 
   if (accessDenied !== null) {
@@ -181,15 +204,14 @@ function TeacherSubmissionReviewContent({
   }
 
   const detail = snapshot?.detail;
-  const suspended = context === null || unavailable !== null;
 
   return (
     <>
       {suspended ? (
         <>
-          {context === null ? loadError : (
-            <ErrorState status={unavailable ?? 500} title="提交详情加载失败" />
-          )}
+          {context === null ? loadError : unavailable === "viewer" ? (
+            <ErrorState status={503} title="当前账号身份无法确认" />
+          ) : <ErrorState status={unavailable ?? 500} title="提交详情加载失败" />}
           <button
             type="button"
             disabled={retrying}
@@ -239,14 +261,16 @@ function TeacherSubmissionReviewContent({
         suspended={suspended}
         refreshing={retrying}
         viewerId={viewerId}
-        latestHistoryRead={latestFeedbackRead}
+        historyReads={historyReads}
         captureRead={() => {
+          const isReviewCurrent = captureReviewRead();
           const isPageReadCurrent = captureReadOrder();
           const isAiReadCurrent = aiReview.current?.capturePageRead();
           const isHistoryReadCurrent = captureTeacherFeedbackHistoryRead(
-            () => latestFeedbackReadRef.current,
+            () => historyReadsRef.current,
           );
           return () =>
+            isReviewCurrent() &&
             isPageReadCurrent() &&
             isAiReadCurrent?.() === true &&
             isHistoryReadCurrent();
@@ -257,7 +281,10 @@ function TeacherSubmissionReviewContent({
       <TeacherFeedbackHistory
         items={suspended ? null : snapshot?.feedback.items ?? null}
         submissionId={submissionId}
+        viewerId={viewerId}
+        captureRead={captureReviewRead}
         onAccessDenied={endReview}
+        onViewerUnavailable={suspendViewer}
         onFeedbackSaved={acceptFeedbackSave}
         onFeedbackReadChanged={acceptFeedbackReadChange}
       />

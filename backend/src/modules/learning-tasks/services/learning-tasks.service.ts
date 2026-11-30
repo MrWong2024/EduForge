@@ -128,6 +128,11 @@ type SubmissionAttemptScope = {
   classroomTaskId: Types.ObjectId;
   studentId: Types.ObjectId;
 };
+class SubmissionAdmissionTimeBoundary extends Error {}
+
+const retrySubmissionAdmission = (error: unknown) =>
+  error instanceof SubmissionAdmissionTimeBoundary;
+
 type CommittedClassroomSubmission = {
   submission: SubmissionWithMeta;
   classroomTask: ClassroomTaskDeadlineConfig;
@@ -609,6 +614,7 @@ export class LearningTasksService {
             user,
             snapshot,
           ),
+        retrySubmissionAdmission,
       );
     const updated = await this.submissionModel
       .findOneAndUpdate(
@@ -646,6 +652,7 @@ export class LearningTasksService {
     user: { id: string; roles?: string[] },
     snapshot: ClassroomReadSnapshot,
   ) {
+    const beforeSnapshot = new Date();
     const submission = await snapshot
       .model(this.submissionModel)
       .findById(submissionId)
@@ -677,9 +684,14 @@ export class LearningTasksService {
       submission._id,
       snapshot,
     );
-    // Compare the deadline from this snapshot with the server time after the
-    // eligibility reads. The subsequent submission CAS still guards the write.
     const lastEditedAt = new Date();
+    const { dueAt } = context.classroomTask;
+    // The first query pins the snapshot after beforeSnapshot. Re-read if the
+    // deadline classification changed before admission used that snapshot.
+    const lastEditIsLate = Boolean(dueAt && lastEditedAt > dueAt);
+    if (Boolean(dueAt && beforeSnapshot > dueAt) !== lastEditIsLate) {
+      throw new SubmissionAdmissionTimeBoundary();
+    }
     const editing = await this.getSubmissionEditing(
       submission,
       user,
@@ -704,14 +716,7 @@ export class LearningTasksService {
         message: editing.message,
       });
     }
-    const { dueAt } = context.classroomTask;
-    return {
-      submission,
-      lastEditedAt,
-      lastEditIsLate: Boolean(
-        dueAt && lastEditedAt.getTime() > dueAt.getTime(),
-      ),
-    };
+    return { submission, lastEditedAt, lastEditIsLate };
   }
 
   async listMySubmissions(taskId: string, userId: string) {
@@ -1570,6 +1575,7 @@ export class LearningTasksService {
           async (transaction) => {
             const { session } = transaction;
             const submissionModel = transaction.model(this.submissionModel);
+            const beforeSnapshot = new Date();
             const classroomTask = await this.loadClassroomTaskForSubmission(
               classroomTaskObjectId,
               taskObjectId,
@@ -1600,6 +1606,7 @@ export class LearningTasksService {
               classroomTask,
               cooldownMs,
               transaction,
+              beforeSnapshot,
             );
             transaction.remainingMs();
             try {
@@ -1626,7 +1633,7 @@ export class LearningTasksService {
               throw error;
             }
           },
-          { snapshot: true },
+          { snapshot: true, retrySnapshotOn: retrySubmissionAdmission },
         );
       } catch (error) {
         if (!(error instanceof SubmissionAttemptCollision)) throw error;
@@ -2034,6 +2041,7 @@ export class LearningTasksService {
     classroomTask: ClassroomTaskDeadlineConfig,
     cooldownMs: number,
     transaction?: ClassroomTaskTransaction,
+    beforeSnapshot?: Date,
   ) {
     const submissionModel = transaction
       ? transaction.model(this.submissionModel)
@@ -2052,7 +2060,26 @@ export class LearningTasksService {
     const latestSubmission = await latestQuery?.exec();
     const submittedAt = new Date();
     const dueAt = classroomTask.dueAt;
-    const isLate = !!dueAt && submittedAt.getTime() > dueAt.getTime();
+    const isLate = Boolean(dueAt && submittedAt > dueAt);
+    const latestSubmittedAt =
+      latestSubmission?.submittedAt ?? latestSubmission?.createdAt;
+    const elapsedMs = latestSubmittedAt
+      ? submittedAt.getTime() - latestSubmittedAt.getTime()
+      : null;
+    const coolingDown = elapsedMs !== null && elapsedMs < cooldownMs;
+    if (beforeSnapshot) {
+      const previouslyCoolingDown =
+        latestSubmittedAt != null &&
+        beforeSnapshot.getTime() - latestSubmittedAt.getTime() < cooldownMs;
+      // An elapsed cooldown from after the snapshot cannot authorize a write
+      // using membership and classroom status from before it elapsed.
+      if (
+        Boolean(dueAt && beforeSnapshot > dueAt) !== isLate ||
+        previouslyCoolingDown !== coolingDown
+      ) {
+        throw new SubmissionAdmissionTimeBoundary();
+      }
+    }
     if (isLate && classroomTask.settings?.allowLate === false) {
       throw new ForbiddenException({
         statusCode: 403,
@@ -2060,13 +2087,8 @@ export class LearningTasksService {
         message: 'Late submission is not allowed for this classroom task',
       });
     }
-    const latestSubmittedAt =
-      latestSubmission?.submittedAt ?? latestSubmission?.createdAt;
-    if (latestSubmittedAt) {
-      const elapsedMs = submittedAt.getTime() - latestSubmittedAt.getTime();
-      if (elapsedMs < cooldownMs) {
-        this.rejectSubmissionCooldown(cooldownMs, elapsedMs);
-      }
+    if (coolingDown) {
+      this.rejectSubmissionCooldown(cooldownMs, elapsedMs);
     }
     const lateBySeconds =
       dueAt && isLate

@@ -6,7 +6,13 @@ import {
   type UpdateTeacherFeedbackRequest,
 } from "@/lib/api/types-teacher";
 import { toMultilineInputValue } from "@/lib/form-text-values";
-import type { SubmissionWithFeedback } from "./read-submission-with-feedback";
+import { BrowserFetchJsonError } from "@/lib/api/browser-client";
+import {
+  confirmSubmissionViewer,
+  SubmissionViewerUnavailableError,
+  type ReadSubmissionJson,
+  type SubmissionWithFeedback,
+} from "./read-submission-with-feedback";
 import { isValidContentRevision } from "./text-submission";
 import {
   normalizeFeedbackSeverity,
@@ -48,7 +54,42 @@ export type TeacherFeedbackHistoryState = {
   items: TeacherFeedbackItem[] | null;
   confirmed: Map<string, TeacherFeedbackConfirmation>;
   editing: TeacherFeedbackEditSession | null;
+  readChanges: TeacherFeedbackReadChanges;
 };
+
+export type TeacherFeedbackReadChanges = ReadonlyMap<
+  string,
+  TeacherFeedbackItem | null
+>;
+
+export async function readTeacherFeedbackForViewer(
+  submissionId: string,
+  viewerId: string,
+  readJson: ReadSubmissionJson,
+  signal = AbortSignal.timeout(30_000),
+): Promise<unknown[]> {
+  const payload = await readJson(
+    `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`,
+    { cache: "no-store", signal },
+  );
+  try {
+    await confirmSubmissionViewer({ id: viewerId, role: "TEACHER" }, readJson, signal);
+  } catch (error) {
+    if (
+      error instanceof BrowserFetchJsonError &&
+      (error.status === 401 || error.status === 403)
+    ) {
+      throw error;
+    }
+    throw new SubmissionViewerUnavailableError(error);
+  }
+  const { items } = toTeacherFeedbackListResponse(payload);
+  if (!Array.isArray(payload) || items.length !== payload.length ||
+    items.some((item) => !item.id || item.submissionId !== submissionId)) {
+    throw new Error("Invalid feedback for the current submission");
+  }
+  return payload;
+}
 
 export const canEditTeacherFeedback = (
   item: TeacherFeedbackItem,
@@ -93,11 +134,11 @@ export function applyTeacherFeedbackSavedRow(
 export type TeacherFeedbackDraftCheck = {
   result: SubmissionWithFeedback;
   page: SubmissionWithFeedback | null;
-  latestHistoryRead?: TeacherFeedbackItem;
+  historyReads?: TeacherFeedbackReadChanges;
 };
 
 export function captureTeacherFeedbackHistoryRead(
-  latestRead: () => TeacherFeedbackItem | undefined,
+  latestRead: () => TeacherFeedbackReadChanges | undefined,
 ): () => boolean {
   const startingRead = latestRead();
   return () => latestRead() === startingRead;
@@ -139,24 +180,21 @@ export function getCheckedFeedbackRevision(
 export function applyTeacherFeedbackDraftPage(
   check: TeacherFeedbackDraftCheck | null,
   page: SubmissionWithFeedback | null,
-  latestHistoryRead?: TeacherFeedbackItem,
+  historyReads?: TeacherFeedbackReadChanges,
 ): TeacherFeedbackDraftCheck | null {
   if (!check) return check;
-  const historyChanged =
-    latestHistoryRead && check.latestHistoryRead !== latestHistoryRead;
-  if (
-    historyChanged &&
-    !check.result.feedback.items.some(
-      (item) =>
-        item.id === latestHistoryRead.id &&
-        item.source === latestHistoryRead.source &&
-        sameTeacherFeedbackValues(item, latestHistoryRead),
-    )
-  ) {
-    return null;
+  if (historyReads !== check.historyReads) {
+    for (const [id, latest] of historyReads ?? []) {
+      if (check.historyReads?.get(id) === latest) continue;
+      const compared = check.result.feedback.items.find((item) => item.id === id);
+      if (latest === null ? !!compared :
+        !compared || compared.source !== latest.source ||
+        !sameTeacherFeedbackValues(compared, latest)) {
+        return null;
+      }
+    }
   }
-
-  const compared = historyChanged ? { ...check, latestHistoryRead } : check;
+  const compared = historyReads === check.historyReads ? check : { ...check, historyReads };
   if (!page || check.page === page) return compared;
   return getCheckedFeedbackRevision(compared, page) === null
     ? null
@@ -170,6 +208,36 @@ export function resolveTeacherFeedbackHistoryItem(
   return confirmed?.item === null
     ? null
     : resolveTeacherFeedbackItem(item, confirmed?.item);
+}
+
+export function applyAutomaticTeacherFeedbackRead(
+  history: TeacherFeedbackHistoryState,
+  listAtStart: TeacherFeedbackItem[],
+  candidates: ReadonlyMap<string, TeacherFeedbackConfirmation>,
+  latest: TeacherFeedbackItem[],
+  submissionId: string,
+): TeacherFeedbackHistoryState {
+  if (history.items !== listAtStart) return history;
+  let confirmed = history.confirmed;
+  let { editing, readChanges } = history;
+  for (const [id, startedAfter] of candidates) {
+    const known = history.confirmed.get(id);
+    if (known !== startedAfter || !known.item) continue;
+    const item = latest.find(
+      (entry) => entry.id === id && canEditTeacherFeedback(entry, submissionId),
+    );
+    const resolved = item
+      ? resolveTeacherFeedbackItem(item, known.item, known.item)
+      : null;
+    if (confirmed === history.confirmed) confirmed = new Map(confirmed);
+    confirmed.set(id, { item: resolved, checkedList: listAtStart });
+    if (resolved && sameTeacherFeedbackValues(resolved, known.item)) continue;
+    readChanges = new Map(readChanges).set(id, resolved);
+    if (editing?.feedbackId === id && editing.conflict?.state === "read") {
+      editing = { ...editing, conflict: { state: "outdated" } };
+    }
+  }
+  return confirmed === history.confirmed ? history : { ...history, confirmed, editing, readChanges };
 }
 
 export function applyTeacherFeedbackConflictRead(
@@ -209,8 +277,10 @@ export function applyTeacherFeedbackConflictRead(
     return { ...history, editing: { ...editing, conflict: { state: "outdated" } } };
   }
 
+  const changed = !sameTeacherFeedbackValues(latest, current);
   return {
     ...history,
+    readChanges: changed ? new Map(history.readChanges).set(id, latest) : history.readChanges,
     confirmed: new Map(history.confirmed).set(id, {
       item: latest,
       checkedList: listAtStart,
@@ -220,7 +290,7 @@ export function applyTeacherFeedbackConflictRead(
       conflict: {
         state: "read",
         latest,
-        changed: !sameTeacherFeedbackValues(latest, current),
+        changed,
       },
     },
   };

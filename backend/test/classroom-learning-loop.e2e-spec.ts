@@ -1,14 +1,15 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
+  openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { getModelToken } from '@nestjs/mongoose';
 import { type Connection, Model, Types } from 'mongoose';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -21,8 +22,14 @@ import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
 import { Submission } from '../src/modules/learning-tasks/schemas/submission.schema';
-import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
-import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
+import {
+  Feedback,
+  FeedbackSource,
+} from '../src/modules/learning-tasks/schemas/feedback.schema';
+import {
+  AiFeedbackJob,
+  AiFeedbackJobStatus,
+} from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
 
 type CreatedCourseResponse = {
@@ -59,6 +66,7 @@ type CommonIssuesReport = {
 describe('Classroom Learning Loop (e2e)', () => {
   jest.setTimeout(30000);
   let app: INestApplication<App>;
+  let independentConnection: Connection | undefined;
   let databaseVerified = false;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
@@ -85,6 +93,18 @@ describe('Classroom Learning Loop (e2e)', () => {
   const studentEmail = `student.loop.${Date.now()}@example.com`;
   const teacherPassword = 'TeacherPass123!';
   const studentPassword = 'StudentPass123!';
+  const nonterminalStatuses = [
+    AiFeedbackJobStatus.Pending,
+    AiFeedbackJobStatus.Failed,
+    AiFeedbackJobStatus.Running,
+  ];
+
+  function independentDatabase() {
+    if (!independentConnection?.db) {
+      throw new Error('Learning loop requires independent Mongo readback');
+    }
+    return independentConnection.db;
+  }
 
   const login = async (
     agent: ReturnType<typeof request.agent>,
@@ -121,12 +141,8 @@ describe('Classroom Learning Loop (e2e)', () => {
       }),
     );
     app.use(cookieParser());
-    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
-    await assertAuthTestConnection(
-      app.get<Connection>(
-        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-      ),
-    );
+    independentConnection = await openAuthTestConnection();
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     databaseVerified = true;
     await app.init();
 
@@ -238,6 +254,7 @@ describe('Classroom Learning Loop (e2e)', () => {
             if (databaseVerified) await cleanupOwnedFixtures();
           },
           closeApp: () => app?.close(),
+          closeIndependent: () => independentConnection?.close(),
         },
         'serial',
       );
@@ -336,7 +353,108 @@ describe('Classroom Learning Loop (e2e)', () => {
       .send({ expectedRevision: submissionBody.contentRevision })
       .expect(200);
 
-    await aiFeedbackProcessor.processOnce();
+    const db = independentDatabase();
+    const jobs = db.collection<AiFeedbackJob>(
+      aiFeedbackJobModel.collection.name,
+    );
+    const submissionObjectId = new Types.ObjectId(submissionId);
+    const ownership = {
+      submissionId: submissionObjectId,
+      taskId: new Types.ObjectId(taskId),
+      classroomTaskId: new Types.ObjectId(classroomTaskId),
+      studentId: new Types.ObjectId(studentId),
+    };
+    const readOptions = () => ({
+      readPreference: 'primary' as const,
+      signal: AbortSignal.timeout(5000),
+    });
+    const ownedJob = await jobs.findOne(ownership, readOptions());
+    if (!ownedJob) throw new Error('Learning loop did not create its own Job');
+    expect(ownedJob).toMatchObject({
+      status: AiFeedbackJobStatus.Pending,
+      attempts: 0,
+      budgetVersion: 1,
+    });
+    const processOwned = async () => {
+      if (
+        await jobs.findOne(
+          {
+            status: { $in: nonterminalStatuses },
+            $nor: [{ _id: ownedJob._id, ...ownership }],
+          },
+          readOptions(),
+        )
+      ) {
+        throw new Error(
+          'Learning loop refuses to consume foreign nonterminal Jobs',
+        );
+      }
+      return aiFeedbackProcessor.processOnce(1);
+    };
+
+    // This independent fixture deliberately has no link to the learning-loop work.
+    const foreignId = new Types.ObjectId();
+    const foreignSubmissionId = new Types.ObjectId();
+    const foreignFilter = { _id: foreignId, submissionId: foreignSubmissionId };
+    const processor = jest.spyOn(aiFeedbackProcessor, 'processOnce');
+    try {
+      await jobs.insertOne(
+        {
+          ...foreignFilter,
+          taskId: new Types.ObjectId(),
+          studentId: new Types.ObjectId(),
+          status: AiFeedbackJobStatus.Pending,
+          attempts: 0,
+          maxAttempts: 3,
+          budgetVersion: 1,
+        },
+        { timeoutMS: 5000 },
+      );
+      await expect(processOwned()).rejects.toThrow(
+        'Learning loop refuses to consume foreign nonterminal Jobs',
+      );
+      expect(processor).not.toHaveBeenCalled();
+      expect(await jobs.findOne(foreignFilter, readOptions())).toMatchObject({
+        _id: foreignId,
+        status: AiFeedbackJobStatus.Pending,
+        attempts: 0,
+      });
+    } finally {
+      processor.mockRestore();
+      if (await jobs.findOne(foreignFilter, readOptions())) {
+        await deleteFixtureRows(db, jobs.collectionName, foreignFilter);
+      }
+      expect(await jobs.findOne(foreignFilter, readOptions())).toBeNull();
+    }
+
+    expect(await processOwned()).toEqual({
+      processed: 1,
+      succeeded: 1,
+      failed: 0,
+      dead: 0,
+    });
+    expect(
+      await jobs.findOne({ _id: ownedJob._id, ...ownership }, readOptions()),
+    ).toMatchObject({ status: AiFeedbackJobStatus.Succeeded, attempts: 1 });
+    const aiFeedback = await db
+      .collection<Feedback>(feedbackModel.collection.name)
+      .find(
+        { submissionId: submissionObjectId, source: FeedbackSource.AI },
+        readOptions(),
+      )
+      .toArray();
+    expect(aiFeedback.length).toBeGreaterThan(0);
+    console.info('27 learning loop isolated queue evidence', {
+      foreignJob: foreignId.toHexString(),
+      foreignState: AiFeedbackJobStatus.Pending,
+      foreignAttempts: 0,
+      foreignProcessCalls: 0,
+      foreignResidual: 0,
+      ownedJob: ownedJob._id.toHexString(),
+      ownedState: AiFeedbackJobStatus.Succeeded,
+      submissionId,
+      aiFeedback: aiFeedback.length,
+    });
 
     await teacherAgent
       .post(`/api/learning-tasks/submissions/${submissionId}/feedback`)

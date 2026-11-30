@@ -4,6 +4,7 @@ import { type Connection, Model, PipelineStage, Types } from 'mongoose';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
+  type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
@@ -103,9 +104,23 @@ export class TeacherClassroomDashboardService {
   ) {}
 
   async getDashboard(id: string, userId: string, includeClosedTasks = false) {
+    return runClassroomReadSnapshot(this.transactionConnection, (snapshot) =>
+      this.readDashboard(id, userId, includeClosedTasks, snapshot),
+    );
+  }
+
+  private async readDashboard(
+    id: string,
+    userId: string,
+    includeClosedTasks: boolean,
+    snapshot: ClassroomReadSnapshot,
+  ) {
     const now = new Date();
-    const classroom = await this.classroomModel
+    const classroom = await snapshot
+      .model(this.classroomModel)
       .findOne({ _id: id, teacherId: new Types.ObjectId(userId) })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<ClassroomLean>()
       .exec();
     if (!classroom) {
@@ -156,8 +171,12 @@ export class TeacherClassroomDashboardService {
       },
       { $sort: { publishedAt: -1 } },
     ];
-    const classroomTasks = await this.classroomTaskModel
-      .aggregate<ClassroomTaskDashboardRow>(classroomTaskPipeline)
+    const classroomTasks = await snapshot
+      .model(this.classroomTaskModel)
+      .aggregate<ClassroomTaskDashboardRow>(classroomTaskPipeline, {
+        session: snapshot.session,
+        ...snapshot.readOptions(),
+      })
       .exec();
     const visibleStatusSet = new Set<string>(visibleStatuses);
     const visibleClassroomTasks = classroomTasks.filter(
@@ -166,12 +185,14 @@ export class TeacherClassroomDashboardService {
     );
 
     const classroomTaskIds = visibleClassroomTasks.map((task) => task._id);
-    const [activeStudentIds, publisherMap] = await Promise.all([
-      this.enrollmentService.listActiveStudentIds(classroom._id.toString()),
-      this.getPublisherSummaryMap(
-        visibleClassroomTasks.map((task) => task.taskPublisherId),
-      ),
-    ]);
+    const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
+      classroom._id.toString(),
+      snapshot,
+    );
+    const publisherMap = await this.getPublisherSummaryMap(
+      visibleClassroomTasks.map((task) => task.taskPublisherId),
+      snapshot,
+    );
     const studentsCount = activeStudentIds.length;
     const activeStudentObjectIds = activeStudentIds.map(
       (studentId) => new Types.ObjectId(studentId),
@@ -182,6 +203,7 @@ export class TeacherClassroomDashboardService {
             classroomTasks.map((task) => task._id),
             classroomTaskIds,
             activeStudentObjectIds,
+            snapshot,
           )
         : [];
     const lastSubmissionAt = submissionStats.reduce<Date | null>(
@@ -281,26 +303,20 @@ export class TeacherClassroomDashboardService {
       },
     ];
 
-    const { aiFeedbackStats, tagStats } = await runClassroomReadSnapshot(
-      this.transactionConnection,
-      async (snapshot) => {
-        const aiFeedbackStats = await snapshot
-          .model(this.aiFeedbackJobModel)
-          .aggregate<AiFeedbackStats>(aiFeedbackStatsPipeline, {
-            session: snapshot.session,
-            ...snapshot.readOptions(),
-          })
-          .exec();
-        const tagStats = await snapshot
-          .model(this.feedbackModel)
-          .aggregate<TagStats>(tagStatsPipeline, {
-            session: snapshot.session,
-            ...snapshot.readOptions(),
-          })
-          .exec();
-        return { aiFeedbackStats, tagStats };
-      },
-    );
+    const aiFeedbackStats = await snapshot
+      .model(this.aiFeedbackJobModel)
+      .aggregate<AiFeedbackStats>(aiFeedbackStatsPipeline, {
+        session: snapshot.session,
+        ...snapshot.readOptions(),
+      })
+      .exec();
+    const tagStats = await snapshot
+      .model(this.feedbackModel)
+      .aggregate<TagStats>(tagStatsPipeline, {
+        session: snapshot.session,
+        ...snapshot.readOptions(),
+      })
+      .exec();
 
     const submissionStatsMap = new Map<string, SubmissionStats>();
     for (const stat of submissionStats) {
@@ -425,6 +441,7 @@ export class TeacherClassroomDashboardService {
     allClassroomTaskIds: Types.ObjectId[],
     visibleClassroomTaskIds: Types.ObjectId[],
     activeStudentIds: Types.ObjectId[],
+    snapshot: ClassroomReadSnapshot,
   ) {
     // The maximum spans the entire class. Only eligible rows contribute to task counters.
     const countedLate = {
@@ -476,7 +493,13 @@ export class TeacherClassroomDashboardService {
         },
       },
     ];
-    return this.submissionModel.aggregate<SubmissionStats>(pipeline).exec();
+    return snapshot
+      .model(this.submissionModel)
+      .aggregate<SubmissionStats>(pipeline, {
+        session: snapshot.session,
+        ...snapshot.readOptions(),
+      })
+      .exec();
   }
 
   private getVisibleClassroomTaskStatuses(includeClosedTasks: boolean) {
@@ -487,6 +510,7 @@ export class TeacherClassroomDashboardService {
 
   private async getPublisherSummaryMap(
     userIds: Array<Types.ObjectId | string | null | undefined>,
+    snapshot: ClassroomReadSnapshot,
   ) {
     const idStrings = Array.from(
       new Set(
@@ -499,8 +523,11 @@ export class TeacherClassroomDashboardService {
       return new Map<string, PublisherSummary>();
     }
 
-    const users = await this.userModel
+    const users = await snapshot
+      .model(this.userModel)
       .find({ _id: { $in: idStrings.map((id) => new Types.ObjectId(id)) } })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .select('_id name')
       .lean<PublisherUserLean[]>()
       .exec();

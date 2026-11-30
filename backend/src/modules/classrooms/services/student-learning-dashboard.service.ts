@@ -1,10 +1,11 @@
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
+  type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { QueryClassroomDto } from '../dto/query-classroom.dto';
@@ -20,6 +21,10 @@ import { AiFeedbackStatus } from '../../learning-tasks/ai-feedback/interfaces/ai
 import { EnrollmentService } from '../enrollments/services/enrollment.service';
 import { WithId } from '../../../common/types/with-id.type';
 import { User } from '../../users/schemas/user.schema';
+import {
+  STUDENT_ROLES,
+  hasAnyRole,
+} from '../../users/schemas/user-roles.constants';
 import { Course } from '../../courses/schemas/course.schema';
 import {
   CompletionFeedback,
@@ -88,10 +93,39 @@ export class StudentLearningDashboardService {
     userId: string,
     includeHistorical = false,
   ) {
+    return runClassroomReadSnapshot(this.transactionConnection, (snapshot) =>
+      this.readMyLearningDashboard(query, userId, includeHistorical, snapshot),
+    );
+  }
+
+  private async readMyLearningDashboard(
+    query: QueryClassroomDto,
+    userId: string,
+    includeHistorical: boolean,
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    const user = await snapshot
+      .model(this.userModel)
+      .findById(userId)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .select('roles')
+      .lean<Pick<User, 'roles'>>()
+      .exec();
+    if (!user) {
+      throw new ForbiddenException('Not allowed');
+    }
+    if (!hasAnyRole(user.roles ?? [], STUDENT_ROLES)) {
+      throw new ForbiddenException('Not allowed to join classrooms');
+    }
+
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 20, 100);
     const enrollmentClassroomIds =
-      await this.enrollmentService.listActiveClassroomIdsByUser(userId);
+      await this.enrollmentService.listActiveClassroomIdsByUser(
+        userId,
+        snapshot,
+      );
 
     if (
       enrollmentClassroomIds.length === 0 ||
@@ -105,11 +139,14 @@ export class StudentLearningDashboardService {
       };
     }
 
-    const activeClassrooms = await this.classroomModel
+    const activeClassrooms = await snapshot
+      .model(this.classroomModel)
       .find({
         _id: { $in: enrollmentClassroomIds },
         status: ClassroomStatus.Active,
       })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1, _id: 1 })
       .lean<ClassroomLean[]>()
       .exec();
@@ -160,8 +197,12 @@ export class StudentLearningDashboardService {
       },
       { $sort: { publishedAt: -1 } },
     ];
-    const rawClassroomTasks = await this.classroomTaskModel
-      .aggregate<ClassroomTaskStudentAggregateItem>(classroomTaskPipeline)
+    const rawClassroomTasks = await snapshot
+      .model(this.classroomTaskModel)
+      .aggregate<ClassroomTaskStudentAggregateItem>(classroomTaskPipeline, {
+        session: snapshot.session,
+        ...snapshot.readOptions(),
+      })
       .exec();
 
     const now = new Date();
@@ -220,16 +261,22 @@ export class StudentLearningDashboardService {
     const courses =
       courseObjectIds.length === 0
         ? []
-        : await this.courseModel
+        : await snapshot
+            .model(this.courseModel)
             .find({ _id: { $in: courseObjectIds } })
+            .session(snapshot.session)
+            .setOptions(snapshot.readOptions())
             .select('_id name term code')
             .lean<CourseLean[]>()
             .exec();
     const teachers =
       teacherObjectIds.length === 0
         ? []
-        : await this.userModel
+        : await snapshot
+            .model(this.userModel)
             .find({ _id: { $in: teacherObjectIds } })
+            .session(snapshot.session)
+            .setOptions(snapshot.readOptions())
             .select('_id name employeeNo')
             .lean<TeacherLean[]>()
             .exec();
@@ -250,47 +297,51 @@ export class StudentLearningDashboardService {
     const submissionStatsRows =
       classroomTaskIds.length === 0
         ? []
-        : await this.submissionModel
-            .aggregate<SubmissionStats>([
-              {
-                $match: {
-                  classroomTaskId: { $in: classroomTaskIds },
-                  $expr: { $eq: [{ $type: '$classroomTaskId' }, 'objectId'] },
-                  studentId: new Types.ObjectId(userId),
+        : await snapshot
+            .model(this.submissionModel)
+            .aggregate<SubmissionStats>(
+              [
+                {
+                  $match: {
+                    classroomTaskId: { $in: classroomTaskIds },
+                    $expr: { $eq: [{ $type: '$classroomTaskId' }, 'objectId'] },
+                    studentId: new Types.ObjectId(userId),
+                  },
                 },
-              },
-              {
-                $project: {
-                  _id: 1,
-                  classroomTaskId: 1,
-                  attemptNo: 1,
-                  createdAt: 1,
-                  attemptSort: { $ifNull: ['$attemptNo', 0] },
-                  createdAtSort: { $ifNull: ['$createdAt', new Date(0)] },
+                {
+                  $project: {
+                    _id: 1,
+                    classroomTaskId: 1,
+                    attemptNo: 1,
+                    createdAt: 1,
+                    attemptSort: { $ifNull: ['$attemptNo', 0] },
+                    createdAtSort: { $ifNull: ['$createdAt', new Date(0)] },
+                  },
                 },
-              },
-              {
-                $group: {
-                  _id: '$classroomTaskId',
-                  count: { $sum: 1 },
-                  latest: {
-                    $top: {
-                      // For equal effective times, preserve the original date ordering.
-                      sortBy: {
-                        attemptSort: -1,
-                        createdAtSort: -1,
-                        createdAt: -1,
-                      },
-                      output: {
-                        _id: '$_id',
-                        attemptNo: '$attemptNo',
-                        createdAt: '$createdAt',
+                {
+                  $group: {
+                    _id: '$classroomTaskId',
+                    count: { $sum: 1 },
+                    latest: {
+                      $top: {
+                        // For equal effective times, preserve the original date ordering.
+                        sortBy: {
+                          attemptSort: -1,
+                          createdAtSort: -1,
+                          createdAt: -1,
+                        },
+                        output: {
+                          _id: '$_id',
+                          attemptNo: '$attemptNo',
+                          createdAt: '$createdAt',
+                        },
                       },
                     },
                   },
                 },
-              },
-            ])
+              ],
+              { session: snapshot.session, ...snapshot.readOptions() },
+            )
             .exec();
 
     const submissionStatsMap = new Map(
@@ -299,34 +350,27 @@ export class StudentLearningDashboardService {
     const latestSubmissionIds = submissionStatsRows.map(
       (entry) => entry.latest._id,
     );
-    const { statusMap, completionFeedbacks } =
+    const statusMap =
       latestSubmissionIds.length === 0
-        ? {
-            statusMap: new Map<string, AiFeedbackStatus>(),
-            completionFeedbacks: [],
-          }
-        : await runClassroomReadSnapshot(
-            this.transactionConnection,
-            async (snapshot) => {
-              const statusMap =
-                await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
-                  latestSubmissionIds,
-                  'primary',
-                  snapshot,
-                );
-              const completionFeedbacks = await snapshot
-                .model(this.feedbackModel)
-                .find({
-                  submissionId: { $in: latestSubmissionIds },
-                  source: { $in: [FeedbackSource.Teacher, FeedbackSource.AI] },
-                })
-                .session(snapshot.session)
-                .setOptions(snapshot.readOptions())
-                .lean<CompletionFeedback[]>()
-                .exec();
-              return { statusMap, completionFeedbacks };
-            },
+        ? new Map<string, AiFeedbackStatus>()
+        : await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+            latestSubmissionIds,
+            'primary',
+            snapshot,
           );
+    const completionFeedbacks =
+      latestSubmissionIds.length === 0
+        ? []
+        : await snapshot
+            .model(this.feedbackModel)
+            .find({
+              submissionId: { $in: latestSubmissionIds },
+              source: { $in: [FeedbackSource.Teacher, FeedbackSource.AI] },
+            })
+            .session(snapshot.session)
+            .setOptions(snapshot.readOptions())
+            .lean<CompletionFeedback[]>()
+            .exec();
     const feedbacksBySubmissionId =
       groupCompletionFeedbacksBySubmissionId(completionFeedbacks);
 

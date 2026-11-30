@@ -300,37 +300,53 @@ export class ClassroomTasksService {
   ) {
     await this.ensureTeacher(userId);
     const teacherId = new Types.ObjectId(userId);
-    const classroom = await this.classroomModel
-      .findOne({ _id: classroomId, teacherId })
-      .lean()
-      .exec();
-    if (!classroom) {
-      throw new NotFoundException('Classroom not found');
-    }
-    if (classroom.status === ClassroomStatus.Archived) {
-      throw new BadRequestException('Archived classrooms cannot publish tasks');
-    }
+    const { task, candidateSnapshot } = await runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      async (snapshot) => {
+        const classroom = await snapshot
+          .model(this.classroomModel)
+          .findOne({ _id: classroomId, teacherId })
+          .select('status')
+          .session(snapshot.session)
+          .setOptions(snapshot.readOptions())
+          .lean<Pick<Classroom, 'status'>>()
+          .exec();
+        if (!classroom) throw new NotFoundException('Classroom not found');
+        if (classroom.status === ClassroomStatus.Archived) {
+          throw new BadRequestException(
+            'Archived classrooms cannot publish tasks',
+          );
+        }
 
-    const task = await this.taskModel.findById(dto.taskId).lean().exec();
-    if (
-      !task ||
-      (task.createdBy.toString() !== userId &&
-        this.toTaskVisibilityForRead(task.visibility) !==
-          TASK_VISIBILITY_SHARED)
-    ) {
-      throw new NotFoundException('Task not found');
-    }
-    if (task.status !== TaskStatus.Published) {
-      throw new BadRequestException('Task must be published');
-    }
-    if (
-      task.difficulty !== undefined &&
-      !TASK_DIFFICULTY_WRITE_VALUES.some((value) => value === task.difficulty)
-    ) {
-      throw new BadRequestException('请先修改模板难度，再发布课堂任务。');
-    }
-
-    const candidateSnapshot = snapshotTask(task);
+        const task = await snapshot
+          .model(this.taskModel)
+          .findById(dto.taskId)
+          .session(snapshot.session)
+          .setOptions(snapshot.readOptions())
+          .lean<TaskWithMeta>()
+          .exec();
+        if (
+          !task ||
+          (task.createdBy.toString() !== userId &&
+            this.toTaskVisibilityForRead(task.visibility) !==
+              TASK_VISIBILITY_SHARED)
+        ) {
+          throw new NotFoundException('Task not found');
+        }
+        if (task.status !== TaskStatus.Published) {
+          throw new BadRequestException('Task must be published');
+        }
+        if (
+          task.difficulty !== undefined &&
+          !TASK_DIFFICULTY_WRITE_VALUES.some(
+            (value) => value === task.difficulty,
+          )
+        ) {
+          throw new BadRequestException('请先修改模板难度，再发布课堂任务。');
+        }
+        return { task, candidateSnapshot: snapshotTask(task) };
+      },
+    );
     await this.aiContextReader.validateForSave(candidateSnapshot.aiContextRefs);
     const publishedAt = new Date();
     const dueAt = dto.dueAt ? new Date(dto.dueAt) : undefined;
@@ -848,14 +864,30 @@ export class ClassroomTasksService {
     query: QueryClassroomTaskDto,
     userId: string,
   ) {
-    const classroom = await this.classroomModel
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      (snapshot) =>
+        this.readClassroomTasks(classroomId, query, userId, snapshot),
+    );
+  }
+
+  private async readClassroomTasks(
+    classroomId: string,
+    query: QueryClassroomTaskDto,
+    userId: string,
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    const classroom = await snapshot
+      .model(this.classroomModel)
       .findById(classroomId)
-      .lean()
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .lean<ClassroomWithMeta>()
       .exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
-    await this.ensureClassroomAccess(classroom, userId);
+    await this.ensureClassroomAccess(classroom, userId, snapshot);
 
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 20, 100);
@@ -888,17 +920,23 @@ export class ClassroomTasksService {
       { $count: 'total' },
     ];
 
-    const [items, totalResult] = await Promise.all([
-      this.classroomTaskModel
-        .aggregate<ClassroomTaskWithTask>(itemsPipeline)
-        .exec(),
-      this.classroomTaskModel
-        .aggregate<{ total: number }>(totalPipeline)
-        .exec(),
-    ]);
+    const classroomTaskModel = snapshot.model(this.classroomTaskModel);
+    const items = await classroomTaskModel
+      .aggregate<ClassroomTaskWithTask>(itemsPipeline, {
+        session: snapshot.session,
+        ...snapshot.readOptions(),
+      })
+      .exec();
+    const totalResult = await classroomTaskModel
+      .aggregate<{ total: number }>(totalPipeline, {
+        session: snapshot.session,
+        ...snapshot.readOptions(),
+      })
+      .exec();
     const total = totalResult[0]?.total ?? 0;
     const publisherMap = await this.getPublisherSummaryMap(
       items.map((item) => item.task.createdBy),
+      snapshot,
     );
 
     return {
@@ -1135,6 +1173,26 @@ export class ClassroomTasksService {
     query: QueryLearningTrajectoryDto,
     teacherId: string,
   ): Promise<LearningTrajectoryResponse> {
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      (snapshot) =>
+        this.readLearningTrajectory(
+          classroomId,
+          classroomTaskId,
+          query,
+          teacherId,
+          snapshot,
+        ),
+    );
+  }
+
+  private async readLearningTrajectory(
+    classroomId: string,
+    classroomTaskId: string,
+    query: QueryLearningTrajectoryDto,
+    teacherId: string,
+    snapshot: ClassroomReadSnapshot,
+  ): Promise<LearningTrajectoryResponse> {
     const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
     const classroomTaskObjectId = this.parseObjectId(
       classroomTaskId,
@@ -1177,36 +1235,44 @@ export class ClassroomTasksService {
     // 2) Students are sourced from Enrollment ACTIVE only (STUDENT role).
     // 3) sort is applied within the paged enrollment slice (page-local sort), not globally.
     // 4) errorRate(v1) sorts by latest AI ERROR count, with unknown counts last.
-    const [classroom, classroomTask] = await Promise.all([
-      this.classroomModel
-        .findOne({
-          _id: classroomObjectId,
-          teacherId: new Types.ObjectId(teacherId),
-        })
-        .select('_id')
-        .lean<WithId>()
-        .exec(),
-      this.classroomTaskModel
-        .findOne({ _id: classroomTaskObjectId, classroomId: classroomObjectId })
-        .select('_id classroomId dueAt')
-        .lean<LearningTrajectoryClassroomTaskLean>()
-        .exec(),
-    ]);
+    const classroom = await snapshot
+      .model(this.classroomModel)
+      .findOne({
+        _id: classroomObjectId,
+        teacherId: new Types.ObjectId(teacherId),
+      })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .select('_id')
+      .lean<WithId>()
+      .exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
+    const classroomTask = await snapshot
+      .model(this.classroomTaskModel)
+      .findOne({ _id: classroomTaskObjectId, classroomId: classroomObjectId })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .select('_id classroomId dueAt')
+      .lean<LearningTrajectoryClassroomTaskLean>()
+      .exec();
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
     }
 
-    const [total, studentIds] = await Promise.all([
-      this.enrollmentService.countStudents(classroomObjectId.toString()),
-      this.enrollmentService.listActiveStudentIdsByClassroomPage(
+    const total = await this.enrollmentService.countStudents(
+      classroomObjectId.toString(),
+      false,
+      snapshot,
+    );
+    const studentIds =
+      await this.enrollmentService.listActiveStudentIdsByClassroomPage(
         classroomObjectId,
         page,
         limit,
-      ),
-    ]);
+        snapshot,
+      );
 
     if (studentIds.length === 0) {
       return {
@@ -1231,53 +1297,49 @@ export class ClassroomTasksService {
     if (lowerBound) {
       submissionMatch.createdAt = { $gte: lowerBound };
     }
-    const [students, submissions] = await Promise.all([
-      this.userModel
-        .find({ _id: { $in: studentObjectIds } })
-        .select('name studentNo email')
-        .lean<LearningTrajectoryStudentLean[]>()
-        .exec(),
-      this.submissionModel
-        .find(submissionMatch)
-        .select('_id studentId attemptNo createdAt isLate lateBySeconds')
-        .sort({ studentId: 1, attemptNo: 1, createdAt: 1 })
-        .lean<LearningTrajectorySubmissionRow[]>()
-        .exec(),
-    ]);
+    const students = await snapshot
+      .model(this.userModel)
+      .find({ _id: { $in: studentObjectIds } })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .select('name studentNo email')
+      .lean<LearningTrajectoryStudentLean[]>()
+      .exec();
+    const submissions = await snapshot
+      .model(this.submissionModel)
+      .find(submissionMatch)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .select('_id studentId attemptNo createdAt isLate lateBySeconds')
+      .sort({ studentId: 1, attemptNo: 1, createdAt: 1 })
+      .lean<LearningTrajectorySubmissionRow[]>()
+      .exec();
     const studentPublicMap = new Map<string, LearningTrajectoryStudentLean>();
     for (const student of students) {
       studentPublicMap.set(student._id.toString(), student);
     }
 
     const submissionIds = submissions.map((submission) => submission._id);
-    const {
-      statusMap,
-      summaryMap: feedbackSummaryMap,
-      countMap,
-    } = submissionIds.length === 0
-      ? {
-          statusMap: new Map<string, AiFeedbackStatus>(),
-          summaryMap: new Map<string, SubmissionFeedbackSummary>(),
-          countMap: new Map<string, number>(),
-        }
-      : await runClassroomReadSnapshot(
-          this.classroomTaskTransactionConnection,
-          async (snapshot) => {
-            const statusMap =
-              await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
-                submissionIds,
-                'primary',
-                snapshot,
-              );
-            const stats = await this.getFeedbackStatsBySubmissionIds(
-              submissionIds,
-              snapshot,
-              includeTagDetails,
-              includeAttempts,
-            );
-            return { statusMap, ...stats };
-          },
-        );
+    const statusMap =
+      submissionIds.length === 0
+        ? new Map<string, AiFeedbackStatus>()
+        : await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+            submissionIds,
+            'primary',
+            snapshot,
+          );
+    const { summaryMap: feedbackSummaryMap, countMap } =
+      submissionIds.length === 0
+        ? {
+            summaryMap: new Map<string, SubmissionFeedbackSummary>(),
+            countMap: new Map<string, number>(),
+          }
+        : await this.getFeedbackStatsBySubmissionIds(
+            submissionIds,
+            snapshot,
+            includeTagDetails,
+            includeAttempts,
+          );
 
     const submissionsByStudentId = new Map<
       string,
@@ -1399,7 +1461,27 @@ export class ClassroomTasksService {
     query: QueryMyTaskDetailDto,
     userId: string,
   ) {
-    await this.ensureStudent(userId);
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      (snapshot) =>
+        this.readMyTaskDetail(
+          classroomId,
+          classroomTaskId,
+          query,
+          userId,
+          snapshot,
+        ),
+    );
+  }
+
+  private async readMyTaskDetail(
+    classroomId: string,
+    classroomTaskId: string,
+    query: QueryMyTaskDetailDto,
+    userId: string,
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    await this.ensureStudent(userId, snapshot);
     const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
     const classroomTaskObjectId = this.parseObjectId(
       classroomTaskId,
@@ -1411,8 +1493,11 @@ export class ClassroomTasksService {
     );
     const feedbackLimit = query.feedbackLimit ?? 5;
 
-    const classroom = await this.classroomModel
+    const classroom = await snapshot
+      .model(this.classroomModel)
       .findById(classroomObjectId)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .select('_id name courseId status')
       .lean<ClassroomWithMeta>()
       .exec();
@@ -1422,21 +1507,28 @@ export class ClassroomTasksService {
     const isMember = await this.enrollmentService.isStudentActiveInClassroom(
       classroom._id,
       studentObjectId,
+      snapshot,
     );
     if (!isMember) {
       throw new ForbiddenException('Not allowed to view classroom tasks');
     }
 
-    const classroomTask = await this.classroomTaskModel
+    const classroomTask = await snapshot
+      .model(this.classroomTaskModel)
       .findOne({ _id: classroomTaskObjectId, classroomId: classroomObjectId })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
     }
 
-    const task = await this.taskModel
+    const task = await snapshot
+      .model(this.taskModel)
       .findById(classroomTask.taskId)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .select(
         'title description knowledgeModule courseLabel difficulty rubric status createdAt updatedAt',
       )
@@ -1446,50 +1538,43 @@ export class ClassroomTasksService {
       throw new NotFoundException('Task not found');
     }
 
-    const submissions = await this.submissionModel
+    const submissions = await snapshot
+      .model(this.submissionModel)
       .find({
         classroomTaskId: classroomTaskObjectId,
         studentId: studentObjectId,
       })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .sort({ attemptNo: 1, createdAt: 1 })
       .lean<SubmissionWithMeta[]>()
       .exec();
 
     const submissionIds = submissions.map((submission) => submission._id);
     const latestSubmissionId = submissionIds.at(-1);
-    const { statusMap, historicalFeedback, latestFeedbacks } =
-      latestSubmissionId
-        ? await runClassroomReadSnapshot(
-            this.classroomTaskTransactionConnection,
-            async (snapshot) => {
-              const statusMap =
-                await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
-                  submissionIds,
-                  'primary',
-                  snapshot,
-                );
-              const historicalFeedback =
-                await this.getHistoricalFeedbackBySubmissionIds(
-                  submissionIds.slice(0, -1),
-                  includeFeedbackItems ? feedbackLimit : undefined,
-                  snapshot,
-                );
-              const latestFeedbacks =
-                await this.getCompletionFeedbacksBySubmissionId(
-                  latestSubmissionId,
-                  snapshot,
-                );
-              return { statusMap, historicalFeedback, latestFeedbacks };
-            },
-          )
-        : {
-            statusMap: new Map<string, AiFeedbackStatus>(),
-            historicalFeedback: {
-              summaryMap: new Map<string, SubmissionFeedbackSummary>(),
-              itemsMap: undefined,
-            },
-            latestFeedbacks: [],
-          };
+    const statusMap = latestSubmissionId
+      ? await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+          submissionIds,
+          'primary',
+          snapshot,
+        )
+      : new Map<string, AiFeedbackStatus>();
+    const historicalFeedback = latestSubmissionId
+      ? await this.getHistoricalFeedbackBySubmissionIds(
+          submissionIds.slice(0, -1),
+          includeFeedbackItems ? feedbackLimit : undefined,
+          snapshot,
+        )
+      : {
+          summaryMap: new Map<string, SubmissionFeedbackSummary>(),
+          itemsMap: undefined,
+        };
+    const latestFeedbacks = latestSubmissionId
+      ? await this.getCompletionFeedbacksBySubmissionId(
+          latestSubmissionId,
+          snapshot,
+        )
+      : [];
     const latestAiFeedbacks = latestFeedbacks.filter(
       (feedback) => feedback.source === FeedbackSource.AI,
     );
@@ -1588,8 +1673,11 @@ export class ClassroomTasksService {
     }
   }
 
-  private async ensureStudent(userId: string) {
-    const roles = await this.getUserRoles(userId);
+  private async ensureStudent(
+    userId: string,
+    snapshot?: ClassroomReadSnapshot,
+  ) {
+    const roles = await this.getUserRoles(userId, snapshot);
     if (!hasAnyRole(roles, STUDENT_ROLES)) {
       throw new ForbiddenException('Not allowed to submit classroom tasks');
     }
@@ -1598,8 +1686,9 @@ export class ClassroomTasksService {
   private async ensureClassroomAccess(
     classroom: Classroom & { _id: Types.ObjectId },
     userId: string,
+    snapshot?: ClassroomReadSnapshot,
   ) {
-    const roles = await this.getUserRoles(userId);
+    const roles = await this.getUserRoles(userId, snapshot);
     const isTeacher = hasAnyRole(roles, TEACHER_ROLES);
     const isStudent = hasAnyRole(roles, STUDENT_ROLES);
     const isOwner = classroom.teacherId.toString() === userId;
@@ -1610,6 +1699,7 @@ export class ClassroomTasksService {
       const isMember = await this.enrollmentService.isStudentActiveInClassroom(
         classroom._id,
         userId,
+        snapshot,
       );
       if (!isMember) {
         throw new ForbiddenException('Not allowed to view classroom tasks');
@@ -1619,12 +1709,16 @@ export class ClassroomTasksService {
     throw new ForbiddenException('Not allowed to view classroom tasks');
   }
 
-  private async getUserRoles(userId: string) {
-    const user = await this.userModel
+  private async getUserRoles(userId: string, snapshot?: ClassroomReadSnapshot) {
+    const model = snapshot ? snapshot.model(this.userModel) : this.userModel;
+    const query = model
       .findById(userId)
       .select('roles')
-      .lean()
-      .exec();
+      .lean<Pick<User, 'roles'>>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const user = await query.exec();
     if (!user) {
       throw new ForbiddenException('Not allowed');
     }
@@ -2223,6 +2317,7 @@ export class ClassroomTasksService {
 
   private async getPublisherSummaryMap(
     userIds: Array<Types.ObjectId | string | null | undefined>,
+    snapshot?: ClassroomReadSnapshot,
   ) {
     const idStrings = Array.from(
       new Set(
@@ -2235,11 +2330,15 @@ export class ClassroomTasksService {
       return new Map<string, PublisherSummary>();
     }
 
-    const users = await this.userModel
+    const model = snapshot ? snapshot.model(this.userModel) : this.userModel;
+    const query = model
       .find({ _id: { $in: idStrings.map((id) => new Types.ObjectId(id)) } })
       .select('_id name')
-      .lean<PublisherUserLean[]>()
-      .exec();
+      .lean<PublisherUserLean[]>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const users = await query.exec();
     const publisherMap = new Map<string, PublisherSummary>();
     for (const user of users) {
       const summary = this.toPublisherSummary(user._id, user);

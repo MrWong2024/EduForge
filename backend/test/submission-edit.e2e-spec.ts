@@ -3,6 +3,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
@@ -99,7 +100,7 @@ function requestPause(label: string) {
   const reached = requestCheckpoint();
   const released = requestCheckpoint();
   return {
-    wait: (request: Promise<request.Response>) =>
+    wait: (request?: Promise<request.Response>) =>
       waitForRequestCheckpoint(reached.promise, request, label),
     release: released.resolve,
     async hold() {
@@ -150,18 +151,18 @@ function matchesId(reported: unknown, expected: string) {
 
 async function waitForRequestCheckpoint(
   reached: Promise<void>,
-  request: Promise<request.Response>,
+  request: Promise<request.Response> | undefined,
   label: string,
 ) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       reached,
-      request.then(({ status }) => {
+      request?.then(({ status }) => {
         throw new Error(
           `${label} request completed before its pause: ${status}`,
         );
-      }),
+      }) ?? reached,
       new Promise<never>((_, reject) => {
         timer = setTimeout(
           () => reject(new Error(`${label} pause timed out`)),
@@ -196,6 +197,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   const taskIds: string[] = [],
     instanceIds: string[] = [];
   const namespace = 'b1-2-edit-' + Date.now() + '-' + process.pid;
+  const forceCompanionFailure =
+    process.env.SUBMISSION_EDIT_E2E_FORCE_COMPANION_FAILURE === '1';
+  const companionFailures: Array<{ scenario: string; events: string[] }> = [];
   const submissionUrl = (id: string) => '/api/learning-tasks/submissions/' + id;
   const instanceUrl = (id: string) =>
     '/api/classrooms/' + classroom.id + '/tasks/' + id;
@@ -256,6 +260,68 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     agent
       .post(submissionUrl(id) + '/ai-feedback/request')
       .send({ expectedRevision });
+
+  async function runSubmissionRace(
+    id: string,
+    scenario: string,
+    first: () => request.Test,
+    second: () => request.Test,
+  ) {
+    const send = (operation: () => request.Test) =>
+      operation().timeout({ response: 10000, deadline: 15000 });
+    if (!forceCompanionFailure) {
+      return runConcurrentOperations([() => send(first), () => send(second)]);
+    }
+
+    const events: string[] = [];
+    companionFailures.push({ scenario, events });
+    const pause = requestPause('72 ' + scenario);
+    const collection = submissions.collection;
+    const actual = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    let held = false;
+    const spy = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementation(async (...args) => {
+        const [filter, update] = args;
+        const result = await actual(...args);
+        if (
+          !held &&
+          matchesId(filter._id, id) &&
+          !Array.isArray(update) &&
+          update.$inc?.contentRevision === 1
+        ) {
+          held = true;
+          events.push('database write paused');
+          await pause.hold();
+        }
+        return result;
+      });
+    const controlled =
+      (label: string, operation: () => request.Test) => async () => {
+        events.push(label + ' dispatched');
+        try {
+          await send(operation);
+          await pause.wait();
+          throw new Error('SUBMISSION_EDIT_E2E_CONTROLLED_COMPANION_FAILURE');
+        } finally {
+          events.push(label + ' ended');
+        }
+      };
+    try {
+      return await runConcurrentOperations(
+        [controlled('A', first), controlled('B', second)],
+        () => {
+          events.push('barrier released');
+          pause.release();
+        },
+      );
+    } finally {
+      spy.mockRestore();
+      events.push('substitute restored');
+    }
+  }
   const raw = (id: string) =>
     submissions.collection.findOne({ _id: new Types.ObjectId(id) });
   const noReviewRecords = async (id: string) => {
@@ -392,6 +458,18 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   afterAll(async () => {
     jest.restoreAllMocks();
+    for (const { scenario, events } of companionFailures) {
+      events.push('cleanup started');
+      const dispatched = events.filter((event) =>
+        event.endsWith('dispatched'),
+      ).length;
+      const ended = events.filter((event) => event.endsWith('ended')).length;
+      console.info('72 submission companion failure cleanup', {
+        scenario,
+        events,
+        inFlightAtCleanup: dispatched - ended,
+      });
+    }
     try {
       if (users && userIds.length) {
         const owned = await submissions
@@ -684,6 +762,88 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(saved.lateBySeconds).toBe(0);
     expect((await raw(created.id))?.submittedAt).toEqual(before?.submittedAt);
   });
+
+  it.each([false, true])(
+    '60 saves on time when the deadline is extended during admission (allowLate: %s)',
+    async (allowLate) => {
+      const target = await publish();
+      const created = await submit(target);
+      const beforeCutoff = Date.now();
+      const oldDueAt = new Date(beforeCutoff + 20_000);
+      const newDueAt = new Date(beforeCutoff + 60_000);
+      const afterOldCutoff = beforeCutoff + 30_000;
+      const path = instanceUrl(target.id);
+      await teacher
+        .patch(path)
+        .send({ dueAt: oldDueAt, allowLate })
+        .expect(200);
+
+      const stored = independentDatabase().collection<Submission>(
+        submissions.collection.name,
+      );
+      const read = () =>
+        stored.findOne({ _id: new Types.ObjectId(created.id) }, readOptions());
+      const before = await read();
+      if (!before) throw new Error('60 submission fixture missing');
+      const pause = requestPause('60 prior deadline read');
+      const spy = holdNextRead(
+        ClassroomTask.name,
+        (query) =>
+          Boolean(query.getOptions().session) &&
+          matchesId(query.getFilter()._id, target.id),
+        pause,
+      );
+      jest.useFakeTimers({
+        now: beforeCutoff,
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+      const pending = edit(created.id, 0, changed).then((response) => response);
+      let response: request.Response;
+      try {
+        await pause.wait(pending);
+        await teacher
+          .patch(path)
+          .send({ dueAt: newDueAt, allowLate })
+          .expect(200);
+        jest.setSystemTime(afterOldCutoff);
+        pause.release();
+        response = await pending;
+      } finally {
+        pause.release();
+        await Promise.allSettled([pending]);
+        spy.mockRestore();
+        jest.useRealTimers();
+      }
+
+      expect(response.status).toBe(200);
+      expect(response.body).toMatchObject({
+        content: changed,
+        contentRevision: 1,
+        lastEditIsLate: false,
+        lastEditedAt: new Date(afterOldCutoff).toISOString(),
+      });
+      expect(await read()).toMatchObject({
+        content: changed,
+        contentRevision: 1,
+        lastEditIsLate: false,
+        lastEditedAt: new Date(afterOldCutoff),
+        submittedAt: before.submittedAt,
+        isLate: before.isLate,
+        lateBySeconds: before.lateBySeconds,
+      });
+    },
+  );
 
   it.each([false, true])(
     '67 submission admission combines active membership with the same deadline view (eligible before removal: %s)',
@@ -1112,10 +1272,12 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       codeText: 'const winner = 2;',
       submissionNote: 'second contender',
     };
-    const responses = await Promise.all([
-      edit(created.id),
-      edit(created.id, 0, alternative),
-    ]);
+    const responses = await runSubmissionRace(
+      created.id,
+      'two saves',
+      () => edit(created.id),
+      () => edit(created.id, 0, alternative),
+    );
     expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
     const winner = responses[0].status === 200 ? changed : alternative;
     const final = await detail(student, created.id);
@@ -1399,10 +1561,13 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     'resolves a real concurrent edit versus %s request by the same submission condition',
     async (kind) => {
       const created = await submit(await publish());
-      const [save, review] = await Promise.all([
-        edit(created.id),
-        kind === 'feedback' ? giveFeedback(created.id) : askAi(created.id),
-      ]);
+      const [save, review] = await runSubmissionRace(
+        created.id,
+        'save and ' + kind,
+        () => edit(created.id),
+        () =>
+          kind === 'feedback' ? giveFeedback(created.id) : askAi(created.id),
+      );
       const final = await detail(student, created.id);
       const filter = { submissionId: new Types.ObjectId(created.id) };
       if (save.status === 200) {
