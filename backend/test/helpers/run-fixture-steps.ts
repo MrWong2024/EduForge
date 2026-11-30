@@ -29,3 +29,23 @@ export async function runFixtureSteps(
     );
   }
 }
+
+export async function readFixtureCounts<T>(
+  targets: Readonly<Record<string, T>>,
+  count: (target: T) => Promise<number>,
+): Promise<Record<string, number>> {
+  const residual: Record<string, number> = {};
+  const steps = Object.fromEntries(
+    Object.entries(targets).map(
+      ([name, target]) =>
+        [
+          name,
+          async () => {
+            residual[name] = await count(target);
+          },
+        ] as const,
+    ),
+  );
+  await runFixtureSteps(steps, 'parallel');
+  return residual;
+}

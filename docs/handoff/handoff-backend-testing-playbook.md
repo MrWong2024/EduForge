@@ -405,7 +405,7 @@ AI Guards 与 Bailian context 的并发用例同时派发调用，等待本批�
 
 故障验收在外置兜底前，由独立进程按预先已知的精确归属回读业务及认证残留，能发现真实落库却没有登记回执 ID 的记录，并核对不同归属的对照对象仍在。确认原错误抵达 Jest，逐项记录套件清理结果。故意在删除落库前注入失败时记录对应残留，再精确清除残留和对照对象并核验终态。临时屏障须有超时，退出前先释放并等待在途操作。写入或删除结果不明时，先只读核对实际状态再决定后续处理。
 
-`test/learning-tasks.e2e-spec.ts` 设 `LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE=1` 并定向执行 `-t teacher.creates.task` 可复核首项删除明确失败后的行为。独立连接先核对故意未删的反馈和不同归属的合成对照仍在，其它本轮记录为零，再精确清除两个反馈。连接关闭后 Jest 仍应报告原删除错误。正常套件以同一 runner 完整运行。
+`test/learning-tasks.e2e-spec.ts` 设 `LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE=1` 并定向执行 `-t teacher.creates.task` 可复核首项删除明确失败后的行为。独立连接先核对故意未删的反馈和不同归属的合成对照仍在，其它本轮记录为零，再精确清除两个反馈。连接关闭后 Jest 仍应报告原删除错误。正常套件以同一 runner 完整运行。残留验证等待所有已派发计数结束，再允许兜底删除和关闭连接。`src/lib/run-fixture-steps.spec.ts` 直接验证该计数步骤，覆盖先拒绝时的等待顺序、单错原对象及多错与核验名称的对应关系。
 
 `test/classroom-learning-loop.e2e-spec.ts` 在定时 Worker 关闭时用独立连接校验专属作品与 Job，消费前检查全库非终态 Job 的归属。测试先由独立夹具放入合成外来待处理 Job，核对全局处理器调用数为零、该 Job 的状态与 attempts 保持，再精确清除对照。正常路径处理一个自有 Job，独立回读原 Job 终态及同一作品的 AI 反馈，并保留原教师标签断言。
 

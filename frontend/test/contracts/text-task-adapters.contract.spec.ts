@@ -1,4 +1,5 @@
 import { test, expect } from "@playwright/test";
+import { BrowserFetchJsonError } from "../../lib/api/browser-client";
 import {
   toMyTaskDetailResponse,
   toSubmissionDetailResponse,
@@ -40,6 +41,7 @@ import {
   readSubmissionWithFeedback,
 } from "../../lib/learning-tasks/read-submission-with-feedback";
 import {
+  getTaskHistoryConfirmation,
   getTaskSubmissionHistoryIds,
   readTaskSubmissionHistoryForViewer,
 } from "../../lib/learning-tasks/read-task-submission-history";
@@ -1059,22 +1061,25 @@ test("a late empty page history cannot stand in for the explicit check after an 
   const checked = await readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "includeFeedbackItems=false", async (path) => {
     paths.push(path);
     return path === "users/me" ? { id: studentId, role: "STUDENT" } : payload;
-  });
+  }, () => true);
   expect(paths).toEqual([
     `classrooms/${classroomId}/tasks/${classroomTaskId}/my-task-detail?includeFeedbackItems=false`,
     "users/me",
   ]);
-  expect(checked).toStrictEqual(["saved-attempt"]);
-  expect(canConfirmSubmissionHistory(checked, oldHistory, false)).toBe(false);
-  expect(canConfirmSubmissionHistory(checked, checked, true)).toBe(false);
-  expect(canConfirmSubmissionHistory(checked, checked, false)).toBe(true);
+  expect(checked).toStrictEqual({ mode: "ready", ids: ["saved-attempt"] });
+  if (checked?.mode !== "ready") throw new Error("Expected a verified read");
+  expect(getTaskHistoryConfirmation(checked.ids, oldHistory, false)).toBeNull();
+  expect(getTaskHistoryConfirmation(checked.ids, checked.ids, true)).toBeNull();
+  expect(getTaskHistoryConfirmation(checked.ids, checked.ids, false)).toBe("here");
 
   for (const wrongScope of [
     { ...payload, me: { studentId: "d".repeat(24) } },
     { ...payload, classroom: { id: "d".repeat(24) } },
     { ...payload, classroomTask: { id: "d".repeat(24) } },
   ]) {
-    await expect(readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "", async () => wrongScope)).rejects.toThrow("Unconfirmed task submission history");
+    await expect(readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "", async (path) =>
+      path === "users/me" ? { id: studentId, role: "STUDENT" } : wrongScope,
+    () => true)).resolves.toStrictEqual({ mode: "unavailable", status: 503 });
   }
 });
 
@@ -1086,6 +1091,103 @@ test("local recovery can confirm an authoritative empty history, but not a missi
   const refreshed = getTaskSubmissionHistoryIds(toMyTaskDetailResponse({ submissions: [] }));
   expect(refreshed).toStrictEqual([]);
   expect(canConfirmSubmissionHistory([], refreshed, false)).toBe(true);
+  expect(getTaskHistoryConfirmation("unstarted", refreshed, false)).toBe("elsewhere");
+  expect(getTaskHistoryConfirmation("unstarted", refreshed, true)).toBeNull();
+  expect(getTaskHistoryConfirmation("failed", refreshed, false)).toBeNull();
+});
+
+const historyStudentId = "a".repeat(24);
+const historyClassroomId = "b".repeat(24);
+const historyTaskId = "c".repeat(24);
+const sameStudent = { id: historyStudentId, roles: ["STUDENT"] };
+const otherStudent = { id: "d".repeat(24), roles: ["STUDENT"] };
+const historyDetails = {
+  classroom: { id: historyClassroomId },
+  classroomTask: { id: historyTaskId },
+  me: { studentId: historyStudentId },
+  submissions: [],
+};
+
+function readHistory(readJson: Parameters<typeof readTaskSubmissionHistoryForViewer>[4], isCurrent = () => true) {
+  return readTaskSubmissionHistoryForViewer(historyClassroomId, historyTaskId, historyStudentId, "", readJson, isCurrent);
+}
+
+for (const status of [401, 403] as const) {
+  test(`the task or identity GET ${status} ends the current history check`, async () => {
+    for (const failedPath of ["task", "users/me"]) {
+      await expect(readHistory(async (path) => {
+        if ((path === "users/me" ? "users/me" : "task") === failedPath) {
+          throw new BrowserFetchJsonError(status, null);
+        }
+        return path === "users/me" ? sameStudent : historyDetails;
+      })).resolves.toStrictEqual({ mode: "denied", status });
+    }
+  });
+}
+
+test("credible identity change rejects access and missing identity data keeps recovery possible", async () => {
+  for (const me of [otherStudent, { id: historyStudentId, roles: ["TEACHER"] }]) {
+    await expect(readHistory(async (path) => path === "users/me" ? me : historyDetails))
+      .resolves.toStrictEqual({ mode: "denied", status: 403 });
+  }
+  for (const me of [{ roles: ["STUDENT"] }, { id: historyStudentId }]) {
+    await expect(readHistory(async (path) => path === "users/me" ? me : historyDetails))
+      .resolves.toStrictEqual({ mode: "unavailable", status: 503 });
+  }
+  await expect(readHistory(async () => ({ ...historyDetails, submissions: [{}] })))
+    .resolves.toStrictEqual({ mode: "unavailable", status: 503 });
+});
+
+test("a temporary task or identity failure can be retried by the same student with an empty history", async () => {
+  const unavailable = new BrowserFetchJsonError(503, null);
+  const networkError = new TypeError("network interrupted");
+  for (const [step, error] of [["task", unavailable], ["identity", networkError]] as const) {
+    const read = (failure?: Error) => readHistory(async (path) => {
+      const identityProbe = path === "users/me";
+      if (failure && identityProbe === (step === "identity")) throw failure;
+      return identityProbe ? sameStudent : historyDetails;
+    });
+    await expect(read(error)).resolves.toStrictEqual({ mode: "unavailable", status: 503 });
+    await expect(read()).resolves.toStrictEqual({ mode: "ready", ids: [] });
+  }
+});
+
+test("late task failures and old identity results cannot affect the next visit", async () => {
+  const oldResponse = Promise.withResolvers<unknown>();
+  const oldIdentity = Promise.withResolvers<unknown>();
+  const identityStarted = Promise.withResolvers<void>();
+  let isOldVisit = true;
+  const oldRefusal = readHistory(() => oldResponse.promise, () => isOldVisit);
+  const oldEmpty = readHistory(async (path) => {
+    if (path !== "users/me") return historyDetails;
+    identityStarted.resolve();
+    return oldIdentity.promise;
+  }, () => isOldVisit);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      identityStarted.promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Old identity read did not begin")), 5000);
+      }),
+    ]);
+    isOldVisit = false;
+    const latest = await readHistory(async (path) => path === "users/me" ? sameStudent : {
+      ...historyDetails,
+      submissions: [{ id: "saved-attempt", attemptNo: 1 }],
+    });
+    oldResponse.reject(new BrowserFetchJsonError(403, null));
+    oldIdentity.resolve(otherStudent);
+    await expect(oldRefusal).resolves.toBeNull();
+    await expect(oldEmpty).resolves.toBeNull();
+    expect(latest).toStrictEqual({ mode: "ready", ids: ["saved-attempt"] });
+  } finally {
+    clearTimeout(timer);
+    isOldVisit = false;
+    oldResponse.resolve(historyDetails);
+    oldIdentity.resolve(sameStudent);
+    await Promise.allSettled([oldRefusal, oldEmpty]);
+  }
 });
 
 test("a saved submission stays locked after busy ends and recovery opens that same detail", () => {

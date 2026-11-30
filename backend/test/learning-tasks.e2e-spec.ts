@@ -4,7 +4,10 @@ import {
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { isFixtureDeleteUnconfirmed } from './helpers/is-fixture-delete-unconfirmed';
-import { runFixtureSteps } from './helpers/run-fixture-steps';
+import {
+  readFixtureCounts,
+  runFixtureSteps,
+} from './helpers/run-fixture-steps';
 import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
@@ -420,13 +423,7 @@ describe('LearningTasks (e2e)', () => {
       };
     }
     steps.verify = async () => {
-      const residual = Object.fromEntries(
-        await Promise.all(
-          Object.entries(targets).map(
-            async ([name, target]) => [name, await count(target)] as const,
-          ),
-        ),
-      );
+      const residual = await readFixtureCounts(targets, count);
       if (unknownDelete) {
         console.info(
           '58 independent readback after unconfirmed cleanup',

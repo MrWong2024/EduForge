@@ -1,6 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { runConcurrentOperations } from '../../test/helpers/run-concurrent-operations';
-import { runFixtureSteps } from '../../test/helpers/run-fixture-steps';
+import {
+  readFixtureCounts,
+  runFixtureSteps,
+} from '../../test/helpers/run-fixture-steps';
 import { AiFeedbackGuardsService } from '../modules/learning-tasks/ai-feedback/services/ai-feedback-guards.service';
 
 describe('runFixtureSteps', () => {
@@ -193,5 +196,80 @@ describe('runFixtureSteps', () => {
       'verify next',
       'close',
     ]);
+  });
+});
+
+describe('readFixtureCounts', () => {
+  it('drains a paused residual read before fallback and both closes', async () => {
+    const events: string[] = [];
+    const failure = new Error('Feedback residual read failed');
+    let finishRead!: () => void;
+    let failSafe: ReturnType<typeof setTimeout> | undefined;
+    const barrier = new Promise<void>((resolve, reject) => {
+      finishRead = resolve;
+      failSafe = setTimeout(() => reject(new Error('Read timed out')), 2000);
+    });
+    const teardown = runFixtureSteps(
+      {
+        verify: () =>
+          readFixtureCounts(
+            { feedback: 'feedback', submissions: 'submissions' },
+            async (target) => {
+              if (target === 'feedback') {
+                events.push('feedback rejected');
+                throw failure;
+              }
+              events.push('submissions dispatched');
+              await barrier;
+              events.push('submissions finished');
+              return 0;
+            },
+          ),
+        fallback: () => events.push('fault fixture fallback'),
+        closeApp: () => events.push('app closed'),
+        closeIndependent: () => events.push('independent closed'),
+      },
+      'serial',
+    );
+    const rejection = expect(teardown).rejects.toBe(failure);
+
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events).toEqual(['feedback rejected', 'submissions dispatched']);
+    } finally {
+      clearTimeout(failSafe);
+      finishRead();
+      await rejection;
+    }
+    expect(events).toEqual([
+      'feedback rejected',
+      'submissions dispatched',
+      'submissions finished',
+      'fault fixture fallback',
+      'app closed',
+      'independent closed',
+    ]);
+  });
+
+  it('pairs each failed count with its verification name and original error', async () => {
+    const feedbackFailure = new Error('Feedback count failed');
+    const submissionsFailure = new Error('Submission count failed');
+
+    const failure = await readFixtureCounts(
+      { feedback: feedbackFailure, submissions: submissionsFailure },
+      (error) => Promise.reject(error),
+    ).then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    if (!(failure instanceof AggregateError)) {
+      throw new Error('Expected both verification failures');
+    }
+    expect(failure.message).toBe(
+      'Fixture operations failed: feedback, submissions',
+    );
+    expect(failure.errors).toHaveLength(2);
+    expect(failure.errors[0]).toBe(feedbackFailure);
+    expect(failure.errors[1]).toBe(submissionsFailure);
   });
 });
