@@ -37,8 +37,10 @@ import {
   getSubmissionRevisionError,
 } from "../../lib/learning-tasks/text-submission";
 import {
+  readSubmissionDetailForViewer,
   readSubmissionForViewer,
   readSubmissionWithFeedback,
+  SubmissionViewerUnavailableError,
 } from "../../lib/learning-tasks/read-submission-with-feedback";
 import {
   getTaskHistoryConfirmation,
@@ -881,6 +883,46 @@ test("browser consumers confirm account and role after the joined data read", as
     }
     expect(paths).toEqual([submissionWithFeedbackPath, "users/me"]);
   }
+});
+
+test("the joined work check distinguishes an uncertain viewer from a failed work read", async () => {
+  const viewer = { id: "a00000000000000000000002", role: "TEACHER" as const };
+  const unavailable = new Error("HTTP 503");
+  const ready = { detail: reviewedSubmission, feedback: [aiFeedback] };
+  const read = readSubmissionForViewer(submissionId, viewer, async (path) => {
+    if (path === "users/me") throw unavailable;
+    return ready;
+  });
+  await expect(read).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
+  await expect(read).rejects.toHaveProperty("cause", unavailable);
+  await expect(readSubmissionForViewer(submissionId, viewer, async () => {
+    throw unavailable;
+  })).rejects.toBe(unavailable);
+});
+
+test("the saved work check hands over detail only after confirming the same student", async () => {
+  const viewer = { id: "a00000000000000000000002", role: "STUDENT" as const };
+  for (const [identity, status] of [
+    [{ id: viewer.id, role: "STUDENT" }, null],
+    [{ id: viewer.id }, 503],
+    [{ id: "a00000000000000000000003", role: "STUDENT" }, 403],
+    [{ id: viewer.id, role: "TEACHER" }, 403],
+  ] as const) {
+    const paths: string[] = [];
+    const read = readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
+      paths.push(path);
+      return path === "users/me" ? identity : openSubmission;
+    });
+    if (status === 503) await expect(read).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
+    else if (status === 403) await expect(read).rejects.toMatchObject({ status });
+    else await expect(read).resolves.toMatchObject({ id: submissionId, content: openSubmission.content });
+    expect(paths).toEqual([`learning-tasks/submissions/${submissionId}`, "users/me"]);
+  }
+
+  await expect(readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
+    expect(path).not.toBe("users/me");
+    return { ...openSubmission, id: "another-submission" };
+  })).rejects.toThrow("Incomplete detail");
 });
 
 test("preserves source, independent note and declaration without trimming", () => {

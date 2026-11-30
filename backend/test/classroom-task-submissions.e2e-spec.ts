@@ -4,6 +4,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -389,119 +390,63 @@ describe('Classroom Task Submissions List (e2e)', () => {
   });
 
   const cleanupOwnedFixtures = async () => {
-    const cleanup: Record<string, () => unknown> = {};
-    const submissionIds = [
+    await assertAuthTestConnection(independentConnection);
+    const reader = independentConnection.db;
+    const writer = userModel.db.db;
+    if (!writer || !reader)
+      throw new Error('Missing scoped submission cleanup databases');
+    const owned = (...ids: string[]) => ({
+      $in: ids.filter(Boolean).map((id) => new Types.ObjectId(id)),
+    });
+    const users = owned(...createdUserIds);
+    const classes = owned(classroomAId, classroomBId);
+    const instances = owned(classroomTaskAId, classroomTaskBId);
+    const ownedSubmissions = await reader
+      .collection(submissionModel.collection.name)
+      .find(
+        { studentId: users },
+        {
+          projection: { _id: 1 },
+          readPreference: 'primary',
+          signal: AbortSignal.timeout(5000),
+        },
+      )
+      .toArray();
+    const submissions = owned(
       submissionAId,
       submissionAInClassBId,
       submissionBId,
       submissionASecondId,
       submissionAThirdId,
       ...interleavedSubmissionIds,
-    ]
-      .filter(Boolean)
-      .map((id) => new Types.ObjectId(id));
-    if (submissionIds.length > 0) {
-      cleanup.feedback = () =>
-        feedbackModel
-          .deleteMany({
-            submissionId: { $in: submissionIds },
-          })
-          .exec();
-      cleanup.jobs = () =>
-        aiFeedbackJobModel
-          .deleteMany({
-            submissionId: { $in: submissionIds },
-          })
-          .exec();
-      cleanup.submissions = () =>
-        submissionModel.deleteMany({ _id: { $in: submissionIds } }).exec();
-    }
-    if (classroomTaskAId || classroomTaskBId) {
-      cleanup.classroomTasks = () =>
-        classroomTaskModel
-          .deleteMany({
-            _id: {
-              $in: [classroomTaskAId, classroomTaskBId]
-                .filter(Boolean)
-                .map((id) => new Types.ObjectId(id)),
-            },
-          })
-          .exec();
-    }
-    if (classroomAId || classroomBId) {
-      const classroomIds = [classroomAId, classroomBId]
-        .filter(Boolean)
-        .map((id) => new Types.ObjectId(id));
-      cleanup.enrollments = () =>
-        enrollmentModel
-          .deleteMany({
-            classroomId: { $in: classroomIds },
-          })
-          .exec();
-      cleanup.classrooms = () =>
-        classroomModel.deleteMany({ _id: { $in: classroomIds } }).exec();
-    }
-    if (taskId) {
-      cleanup.task = () =>
-        taskModel.deleteOne({ _id: new Types.ObjectId(taskId) }).exec();
-    }
-    if (courseId) {
-      cleanup.course = () =>
-        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }).exec();
-    }
-    if (createdUserIds.length > 0) {
-      const userObjectIds = createdUserIds.map((id) => new Types.ObjectId(id));
-      cleanup.sessions = () =>
-        sessionModel.deleteMany({ userId: { $in: userObjectIds } }).exec();
-      cleanup.users = () =>
-        userModel.deleteMany({ _id: { $in: userObjectIds } }).exec();
-    }
-    await runFixtureSteps(cleanup, 'parallel');
-    await assertAuthTestConnection(independentConnection);
-    const db = independentConnection.db;
-    if (!db) throw new Error('Missing independent submission readback');
-    const users = createdUserIds.map((id) => new Types.ObjectId(id));
-    const classes = [classroomAId, classroomBId]
-      .filter(Boolean)
-      .map((id) => new Types.ObjectId(id));
-    const instances = [classroomTaskAId, classroomTaskBId]
-      .filter(Boolean)
-      .map((id) => new Types.ObjectId(id));
-    const checks = [
-      [feedbackModel.collection.name, { submissionId: { $in: submissionIds } }],
-      [
-        aiFeedbackJobModel.collection.name,
-        { submissionId: { $in: submissionIds } },
-      ],
-      [submissionModel.collection.name, { studentId: { $in: users } }],
-      [classroomTaskModel.collection.name, { _id: { $in: instances } }],
-      [enrollmentModel.collection.name, { classroomId: { $in: classes } }],
-      [classroomModel.collection.name, { _id: { $in: classes } }],
-      [
-        taskModel.collection.name,
-        { _id: { $in: taskId ? [new Types.ObjectId(taskId)] : [] } },
-      ],
-      [
-        courseModel.collection.name,
-        { _id: { $in: courseId ? [new Types.ObjectId(courseId)] : [] } },
-      ],
-      [sessionModel.collection.name, { userId: { $in: users } }],
-      ['passwordresettokens', { userId: { $in: users } }],
-      [userModel.collection.name, { _id: { $in: users } }],
-    ] as const;
-    const residual = await Promise.all(
-      checks.map(async ([collection, filter]) => [
-        collection,
-        await db
-          .collection(collection)
-          .countDocuments(filter, { maxTimeMS: 5000 }),
-      ]),
+      ...ownedSubmissions.map(({ _id }) => _id.toHexString()),
     );
-    expect(Object.fromEntries(residual)).toEqual(
-      Object.fromEntries(checks.map(([collection]) => [collection, 0])),
-    );
-    console.info(
-      'Submission read independent business/auth cleanup: residual=0',
+    await cleanupFixtureRows(
+      writer,
+      reader,
+      {
+        feedback: [
+          feedbackModel.collection.name,
+          { submissionId: submissions },
+        ],
+        jobs: [
+          aiFeedbackJobModel.collection.name,
+          { submissionId: submissions },
+        ],
+        submissions: [submissionModel.collection.name, { studentId: users }],
+        instances: [classroomTaskModel.collection.name, { _id: instances }],
+        enrollments: [
+          enrollmentModel.collection.name,
+          { classroomId: classes },
+        ],
+        classrooms: [classroomModel.collection.name, { _id: classes }],
+        tasks: [taskModel.collection.name, { _id: owned(taskId) }],
+        courses: [courseModel.collection.name, { _id: owned(courseId) }],
+        sessions: [sessionModel.collection.name, { userId: users }],
+        resets: ['passwordresettokens', { userId: users }],
+        users: [userModel.collection.name, { _id: users }],
+      },
+      'Submission read independent business/auth cleanup',
     );
   };
 

@@ -12,6 +12,7 @@ import type { CreateTeacherFeedbackRequest } from "@/lib/api/types-teacher";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import {
   readSubmissionForViewer,
+  SubmissionViewerUnavailableError,
   type SubmissionWithFeedback,
 } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
@@ -50,6 +51,7 @@ type TeacherFeedbackFormProps = {
   captureRead: () => () => boolean;
   onRefresh: () => void;
   onAccessDenied: (status: 401 | 403) => void;
+  onViewerUnavailable: () => void;
 };
 
 type FeedbackErrorState = {
@@ -71,6 +73,7 @@ export function TeacherFeedbackForm({
   captureRead,
   onRefresh,
   onAccessDenied,
+  onViewerUnavailable,
 }: TeacherFeedbackFormProps) {
   const fetchJson = usePageFetch();
   const contentRevision = current?.detail.contentRevision;
@@ -239,6 +242,10 @@ export function TeacherFeedbackForm({
         (error.status === 401 || error.status === 403)
       ) {
         onAccessDenied(error.status);
+        return;
+      }
+      if (error instanceof SubmissionViewerUnavailableError) {
+        onViewerUnavailable();
         return;
       }
       setErrorState({

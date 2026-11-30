@@ -1,3 +1,5 @@
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import {
   authTestEnvironment,
   assertAuthTestConnection,
@@ -220,47 +222,36 @@ describe('Users change password (e2e)', () => {
       });
     }
     try {
-      if (ownedUserIds.length) {
-        const userScope = { $in: ownedUserIds };
-        const cleanup = await Promise.allSettled([
-          sessionModel.deleteMany({ userId: userScope }).maxTimeMS(5000).exec(),
-          resetTokenModel
-            .deleteMany({ userId: userScope })
-            .maxTimeMS(5000)
-            .exec(),
-          userModel.deleteMany({ _id: userScope }).maxTimeMS(5000).exec(),
-        ]);
-        const db = readback();
-        const options = { signal: AbortSignal.timeout(5000) };
-        const residual = await Promise.all([
-          db
-            .collection(sessionModel.collection.name)
-            .countDocuments({ userId: userScope }, options),
-          db
-            .collection(resetTokenModel.collection.name)
-            .countDocuments({ userId: userScope }, options),
-          db
-            .collection(userModel.collection.name)
-            .countDocuments({ _id: userScope }, options),
-        ]);
-        expect(residual).toEqual([0, 0, 0]);
-        if (cleanup.some(({ status }) => status === 'rejected')) {
-          throw new Error('USERS_PASSWORD_AUTH_FIXTURE_CLEANUP_FAILED');
-        }
-        console.info(
-          'Session limit scoped cleanup: independent User/Session/PasswordResetToken residual=0.',
-        );
-      }
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            const ownedIds = ownedUserIds;
+            if (!ownedIds.length) return;
+            const writer = userModel.db.db;
+            const reader = readback();
+            if (!writer || !reader)
+              throw new Error(
+                'Users change password fixture connections required',
+              );
+            const userIds = { $in: ownedIds };
+            await cleanupFixtureRows(
+              writer,
+              reader,
+              {
+                sessions: [sessionModel.collection.name, { userId: userIds }],
+                resets: [resetTokenModel.collection.name, { userId: userIds }],
+                users: [userModel.collection.name, { _id: userIds }],
+              },
+              'Users change password',
+            );
+          },
+          closeApp: () => app?.close(),
+          closeIndependent: () => readbackConnection?.close(),
+        },
+        'serial',
+      );
     } finally {
-      try {
-        await app?.close();
-      } finally {
-        try {
-          await readbackConnection?.close();
-        } finally {
-          authTestEnvironment.restore();
-        }
-      }
+      authTestEnvironment.restore();
     }
   });
 

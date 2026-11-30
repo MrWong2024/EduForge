@@ -958,35 +958,60 @@ export class ClassroomTasksService {
     classroomTaskId: string,
     userId: string,
   ) {
-    const classroomTask = await this.classroomTaskModel
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      (snapshot) =>
+        this.readClassroomTask(classroomId, classroomTaskId, userId, snapshot),
+    );
+  }
+
+  private async readClassroomTask(
+    classroomId: string,
+    classroomTaskId: string,
+    userId: string,
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    const classroomTask = await snapshot
+      .model(this.classroomTaskModel)
       .findOne({
         _id: classroomTaskId,
         classroomId: new Types.ObjectId(classroomId),
       })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
     }
 
-    const classroom = await this.classroomModel
+    const classroom = await snapshot
+      .model(this.classroomModel)
       .findById(classroomId)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean()
       .exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
-    await this.ensureClassroomAccess(classroom, userId);
+    await this.ensureClassroomAccess(classroom, userId, snapshot);
 
-    const task = await this.taskModel
+    const task = await snapshot
+      .model(this.taskModel)
       .findById(classroomTask.taskId)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean()
       .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
     }
 
-    const taskPublisher = await this.getPublisherSummaryById(task.createdBy);
+    const taskPublisher = await this.getPublisherSummaryById(
+      task.createdBy,
+      snapshot,
+    );
     return this.toClassroomTaskResponse(classroomTask, task, taskPublisher);
   }
 
@@ -1058,7 +1083,27 @@ export class ClassroomTasksService {
     query: QueryClassroomTaskSubmissionsDto,
     teacherId: string,
   ): Promise<ListClassroomTaskSubmissionsResponse> {
-    await this.ensureTeacher(teacherId);
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      (snapshot) =>
+        this.readClassroomTaskSubmissions(
+          classroomId,
+          classroomTaskId,
+          query,
+          teacherId,
+          snapshot,
+        ),
+    );
+  }
+
+  private async readClassroomTaskSubmissions(
+    classroomId: string,
+    classroomTaskId: string,
+    query: QueryClassroomTaskSubmissionsDto,
+    teacherId: string,
+    snapshot: ClassroomReadSnapshot,
+  ): Promise<ListClassroomTaskSubmissionsResponse> {
+    await this.ensureTeacher(teacherId, snapshot);
 
     const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
     const classroomTaskObjectId = this.parseObjectId(
@@ -1066,11 +1111,14 @@ export class ClassroomTasksService {
       'classroomTaskId',
     );
 
-    const classroom = await this.classroomModel
+    const classroom = await snapshot
+      .model(this.classroomModel)
       .findOne({
         _id: classroomObjectId,
         teacherId: new Types.ObjectId(teacherId),
       })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .select('_id teacherId')
       .lean<ClassroomOwnerLean>()
       .exec();
@@ -1078,8 +1126,11 @@ export class ClassroomTasksService {
       throw new NotFoundException('Classroom not found');
     }
 
-    const classroomTask = await this.classroomTaskModel
+    const classroomTask = await snapshot
+      .model(this.classroomTaskModel)
       .findOne({ _id: classroomTaskObjectId, classroomId: classroom._id })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .select('_id classroomId')
       .lean<ClassroomTaskOwnerLean>()
       .exec();
@@ -1089,8 +1140,10 @@ export class ClassroomTasksService {
 
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 20, 100);
-    const activeStudentIds =
-      await this.enrollmentService.listActiveStudentIds(classroomObjectId);
+    const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
+      classroomObjectId,
+      snapshot,
+    );
     if (activeStudentIds.length === 0) {
       return { items: [], total: 0, page, limit };
     }
@@ -1101,38 +1154,37 @@ export class ClassroomTasksService {
       classroomTaskId: classroomTask._id,
       studentId: { $in: activeStudentObjectIds },
     };
-    const [submissions, total] = await Promise.all([
-      this.submissionModel
-        .find(filter)
-        .sort({ submittedAt: -1, _id: -1 })
-        .skip((page - 1) * limit)
-        .limit(limit)
-        .select(
-          'taskId classroomTaskId studentId attemptNo submittedAt isLate lateBySeconds status createdAt',
-        )
-        .lean<ClassroomTaskSubmissionLean[]>()
-        .exec(),
-      this.submissionModel.countDocuments(filter),
-    ]);
+    const submissionModel = snapshot.model(this.submissionModel);
+    const submissions = await submissionModel
+      .find(filter)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .sort({ submittedAt: -1, _id: -1 })
+      .skip((page - 1) * limit)
+      .limit(limit)
+      .select(
+        'taskId classroomTaskId studentId attemptNo submittedAt isLate lateBySeconds status createdAt',
+      )
+      .lean<ClassroomTaskSubmissionLean[]>()
+      .exec();
+    const total = await submissionModel
+      .countDocuments(filter)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .exec();
     if (submissions.length === 0) {
       return { items: [], total, page, limit };
     }
     const submissionIds = submissions.map((submission) => submission._id);
-    const { statusMap, feedbackCountMap } = await runClassroomReadSnapshot(
-      this.classroomTaskTransactionConnection,
-      async (snapshot) => {
-        const statusMap =
-          await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
-            submissionIds,
-            'primary',
-            snapshot,
-          );
-        const feedbackCountMap = await this.getFeedbackCountsBySubmissionIds(
-          submissionIds,
-          snapshot,
-        );
-        return { statusMap, feedbackCountMap };
-      },
+    const statusMap =
+      await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+        submissionIds,
+        'primary',
+        snapshot,
+      );
+    const feedbackCountMap = await this.getFeedbackCountsBySubmissionIds(
+      submissionIds,
+      snapshot,
     );
 
     const studentIds = Array.from(
@@ -1143,8 +1195,11 @@ export class ClassroomTasksService {
         ]),
       ).values(),
     );
-    const students = await this.userModel
+    const students = await snapshot
+      .model(this.userModel)
       .find({ _id: { $in: studentIds } })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .select('email roles status name studentNo employeeNo')
       .lean<SubmissionStudentLean[]>()
       .exec();
@@ -1666,8 +1721,11 @@ export class ClassroomTasksService {
     };
   }
 
-  private async ensureTeacher(userId: string) {
-    const roles = await this.getUserRoles(userId);
+  private async ensureTeacher(
+    userId: string,
+    snapshot?: ClassroomReadSnapshot,
+  ) {
+    const roles = await this.getUserRoles(userId, snapshot);
     if (!hasAnyRole(roles, TEACHER_ROLES)) {
       throw new ForbiddenException('Not allowed to manage classroom tasks');
     }
@@ -2310,8 +2368,9 @@ export class ClassroomTasksService {
 
   private async getPublisherSummaryById(
     userId: Types.ObjectId | string | null | undefined,
+    snapshot: ClassroomReadSnapshot,
   ) {
-    const publisherMap = await this.getPublisherSummaryMap([userId]);
+    const publisherMap = await this.getPublisherSummaryMap([userId], snapshot);
     return this.getPublisherSummaryFromMap(userId, publisherMap);
   }
 

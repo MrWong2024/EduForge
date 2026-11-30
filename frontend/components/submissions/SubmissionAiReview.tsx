@@ -15,6 +15,7 @@ import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { toRequestAiFeedbackResponse } from "@/lib/api/types-student";
 import {
   readSubmissionForViewer,
+  SubmissionViewerUnavailableError,
   type SubmissionViewer,
   type SubmissionWithFeedback,
 } from "@/lib/learning-tasks/read-submission-with-feedback";
@@ -183,7 +184,8 @@ function SubmissionAiReviewPanel({
         if (!mayApply()) return;
         if (operations.finishRead(operation) === null) return;
         setView(operations.view);
-        onReadUnavailable(error instanceof BrowserFetchJsonError ? error.status : undefined);
+        const cause = error instanceof SubmissionViewerUnavailableError ? error.cause : error;
+        onReadUnavailable(cause instanceof BrowserFetchJsonError ? cause.status : undefined);
       } finally {
         if (activeAbort.current === abort) activeAbort.current = null;
       }

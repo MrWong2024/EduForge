@@ -1,3 +1,8 @@
+import { runFixtureDeletesAndVerify } from './helpers/cleanup-fixture-rows';
+import {
+  readFixtureCounts,
+  runFixtureSteps,
+} from './helpers/run-fixture-steps';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import {
   authTestEnvironment,
@@ -5,7 +10,6 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
-import { assertAuthTestWritesConfirmed } from './helpers/auth-test-writes';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
@@ -400,12 +404,10 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
   });
 
   afterAll(async () => {
-    try {
+    const cleanup = async () => {
       if (connection?.db && readbackConnection && db) {
         await assertAuthTestConnection(connection);
         await assertAuthTestConnection(readbackConnection);
-        assertAuthTestWritesConfirmed(connection.db);
-        assertAuthTestWritesConfirmed(db);
         const userRows = await db
           .collection<{ _id: Types.ObjectId; email: string; roles: string[] }>(
             'users',
@@ -431,16 +433,23 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
           throw new Error('RESOURCE_WRITE_USER_OWNERSHIP_MISMATCH');
         // Ownership remains identifiable even when an invalid POST unexpectedly
         // creates a record with no usable name/code, or its response was lost.
-        const taskIds = (await ownedRows('task')).map((row) => row._id);
+        const writer = connection.db;
+        const readback = db;
+        const deletions: Record<string, () => unknown> = {};
+        const tasks = await ownedRows('task');
+        const taskIds = tasks.map((row) => row._id);
         for (const family of ['task', 'classroom', 'course'] as const) {
-          for (const row of await ownedRows(family)) {
-            await deleteFixtureRows(db, collection(family).collectionName, {
-              _id: row._id,
-              ...ownership(family),
-            });
+          const owned = family === 'task' ? tasks : await ownedRows(family);
+          for (const row of owned) {
+            deletions[family + ' ' + row._id.toHexString()] = () =>
+              deleteFixtureRows(writer, collection(family).collectionName, {
+                _id: row._id,
+                ...ownership(family),
+              });
           }
         }
-        await deleteFixtureRows(db, 'sessions', { userId: teacherId }, 0);
+        deletions.sessions = () =>
+          deleteFixtureRows(writer, 'sessions', { userId: teacherId }, 0);
         const resetRows = await db
           .collection<{ userId: Types.ObjectId; email: string }>(
             'passwordresettokens',
@@ -456,82 +465,79 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
           .toArray();
         if (resetRows.some((row) => row.email !== email))
           throw new Error('RESOURCE_WRITE_RESET_OWNERSHIP_MISMATCH');
-        await deleteFixtureRows(
-          db,
-          'passwordresettokens',
-          { userId: teacherId, email },
-          0,
-        );
-        await deleteFixtureRows(db, 'users', {
-          _id: teacherId,
-          email,
-          roles: ['teacher'],
+        deletions.resets = () =>
+          deleteFixtureRows(
+            writer,
+            'passwordresettokens',
+            { userId: teacherId, email },
+            0,
+          );
+        deletions.users = () =>
+          deleteFixtureRows(writer, 'users', {
+            _id: teacherId,
+            email,
+            roles: ['teacher'],
+          });
+        await runFixtureDeletesAndVerify(writer, deletions, async (deleted) => {
+          const residual = await readFixtureCounts(
+            {
+              task: [collection('task').collectionName, ownership('task')],
+              classroom: [
+                collection('classroom').collectionName,
+                ownership('classroom'),
+              ],
+              course: [
+                collection('course').collectionName,
+                ownership('course'),
+              ],
+              session: ['sessions', { userId: teacherId }],
+              reset: ['passwordresettokens', { userId: teacherId }],
+              user: ['users', { $or: [{ _id: teacherId }, { email }] }],
+              job: ['aifeedbackjobs', { taskId: { $in: taskIds } }],
+            } satisfies Record<string, [string, mongo.Document]>,
+            ([name, filter]) =>
+              readback.collection(name).countDocuments(filter, {
+                maxTimeMS: 5000,
+                signal: AbortSignal.timeout(5000),
+                readPreference: 'primary',
+              }),
+          );
+          console.info('Teaching resource scoped residual', residual);
+          if (deleted)
+            expect(Object.values(residual)).toEqual([0, 0, 0, 0, 0, 0, 0]);
         });
-        const residual = await Promise.all([
-          ...(['task', 'classroom', 'course'] as const).map((family) =>
-            collection(family).countDocuments(ownership(family), {
-              maxTimeMS: 5000,
-              signal: AbortSignal.timeout(5000),
-            }),
-          ),
-          db
-            .collection('sessions')
-            .countDocuments(
-              { userId: teacherId },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-          db
-            .collection('passwordresettokens')
-            .countDocuments(
-              { userId: teacherId },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-          db
-            .collection('users')
-            .countDocuments(
-              { $or: [{ _id: teacherId }, { email }] },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-          db
-            .collection('aifeedbackjobs')
-            .countDocuments(
-              { taskId: { $in: taskIds } },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-        ]);
-        expect(residual).toEqual([0, 0, 0, 0, 0, 0, 0]);
-        console.info(
-          'Teaching resource residual: Task/Classroom/Course/Session/ResetToken/User/AI Job = 0/0/0/0/0/0/0.',
-        );
       }
+    };
+    const closeConnection = async (current: Connection | undefined) => {
+      if (current && current.readyState !== STATES.disconnected)
+        await current.close();
+      if (current) expect(current.readyState).toBe(STATES.disconnected);
+    };
+    try {
+      await runFixtureSteps(
+        {
+          cleanup,
+          closeApp: () => (app ? app.close() : moduleFixture?.close()),
+          closeConnections: () =>
+            runFixtureSteps(
+              {
+                default: () => closeConnection(connection),
+                transaction: () => closeConnection(transactionConnection),
+                independent: () => closeConnection(readbackConnection),
+              },
+              'parallel',
+            ),
+          verifyClosed: () => {
+            if (httpServer) expect(httpServer.listening).toBe(false);
+            console.info(
+              'Teaching resource cleanup: Mongo connection disconnected; HTTP server closed or not started.',
+            );
+          },
+        },
+        'serial',
+      );
     } finally {
-      try {
-        if (app) await app.close();
-        else await moduleFixture?.close();
-      } finally {
-        try {
-          const connections = [
-            connection,
-            transactionConnection,
-            readbackConnection,
-          ];
-          await Promise.all(
-            connections.map(async (current) => {
-              if (current && current.readyState !== STATES.disconnected)
-                await current.close();
-            }),
-          );
-          for (const current of connections) {
-            if (current) expect(current.readyState).toBe(STATES.disconnected);
-          }
-          if (httpServer) expect(httpServer.listening).toBe(false);
-          console.info(
-            'Teaching resource cleanup: Mongo connection disconnected; HTTP server closed or not started.',
-          );
-        } finally {
-          authTestEnvironment.restore();
-        }
-      }
+      authTestEnvironment.restore();
     }
   });
 

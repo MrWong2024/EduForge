@@ -3,6 +3,8 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
@@ -326,49 +328,36 @@ describe('Classroom Export Snapshot (e2e)', () => {
     const submissionScope = {
       submissionId: { $in: await ids('submissions', ownedSubmissionScope) },
     };
-    const owned: [string, mongo.Filter<mongo.Document>][] = [
-      ['feedbacks', submissionScope],
-      ['aifeedbackjobs', submissionScope],
-      ['submissions', ownedSubmissionScope],
-      ['enrollments', { ...taskScope, userId: ownedAccounts }],
-      ['classroomtasks', taskScope],
-      ['classrooms', classFilter],
-      ['tasks', { createdBy: teacherId }],
-      ['courses', { createdBy: teacherId, code: namespace }],
-      ['sessions', { userId: ownedAccounts }],
-      ['passwordresettokens', { userId: ownedAccounts }],
-      ['users', { _id: ownedAccounts }],
-    ];
-    for (const [collection, filter] of owned) {
-      await db.collection(collection).deleteMany(filter, { timeoutMS: 5000 });
-    }
-    const residual: Record<string, number> = {};
-    for (const [collection, filter] of owned) {
-      residual[collection] = await db
-        .collection(collection)
-        .countDocuments(filter, dbOptions);
-    }
-    console.info('Export snapshot scoped residual', residual);
-    expect(Object.values(residual)).toEqual(
-      Array<number>(owned.length).fill(0),
+    await cleanupFixtureRows(
+      db,
+      db,
+      {
+        feedbacks: ['feedbacks', submissionScope],
+        jobs: ['aifeedbackjobs', submissionScope],
+        submissions: ['submissions', ownedSubmissionScope],
+        enrollments: ['enrollments', { ...taskScope, userId: ownedAccounts }],
+        classroomTasks: ['classroomtasks', taskScope],
+        classrooms: ['classrooms', classFilter],
+        tasks: ['tasks', { createdBy: teacherId }],
+        courses: ['courses', { createdBy: teacherId, code: namespace }],
+        sessions: ['sessions', { userId: ownedAccounts }],
+        resetTokens: ['passwordresettokens', { userId: ownedAccounts }],
+        users: ['users', { _id: ownedAccounts }],
+      },
+      'Export snapshot fixture cleanup',
     );
   }
 
   afterAll(async () => {
-    try {
-      try {
-        if (app) await app.close();
-        else await moduleFixture?.close();
-      } finally {
-        await cleanupFixtures();
-      }
-    } finally {
-      try {
-        await independentConnection?.close();
-      } finally {
-        authTestEnvironment.restore();
-      }
-    }
+    await runFixtureSteps(
+      {
+        closeApp: () => (app ? app.close() : moduleFixture?.close()),
+        cleanup: () => cleanupFixtures(),
+        closeReadback: () => independentConnection?.close(),
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('exports sanitized classroom snapshot with independent limits and per-task omission', async () => {

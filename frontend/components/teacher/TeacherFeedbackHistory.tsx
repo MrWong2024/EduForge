@@ -26,6 +26,7 @@ import {
   resolveTeacherFeedbackHistoryItem,
   sameTeacherFeedbackValues,
   toTeacherFeedbackEditValues,
+  type PendingTeacherFeedbackSave,
   type TeacherFeedbackConfirmation,
   type TeacherFeedbackReadChanges,
   type TeacherFeedbackHistoryState,
@@ -47,6 +48,10 @@ type TeacherFeedbackHistoryProps = {
   onAccessDenied: (status: 401 | 403) => void;
   onViewerUnavailable: () => void;
   onFeedbackSaved: (feedback: TeacherFeedbackItem) => void;
+  onFeedbackSavePending: (
+    pending: PendingTeacherFeedbackSave,
+    acceptSaved: (feedback: TeacherFeedbackItem) => void,
+  ) => void;
   onFeedbackReadChanged: (changes: TeacherFeedbackReadChanges) => void;
 };
 
@@ -96,6 +101,7 @@ export function TeacherFeedbackHistory({
   onAccessDenied,
   onViewerUnavailable,
   onFeedbackSaved,
+  onFeedbackSavePending,
   onFeedbackReadChanged,
 }: TeacherFeedbackHistoryProps) {
   const fetchJson = usePageFetch();
@@ -249,7 +255,7 @@ export function TeacherFeedbackHistory({
     setIsBusy(false);
   };
 
-  const handleSaved = (feedback: TeacherFeedbackItem) => {
+  const acceptSaved = (feedback: TeacherFeedbackItem) => {
     const id = feedback.id;
     if (!id || !canEditTeacherFeedback(feedback, submissionId)) return;
     setHistory((current) => {
@@ -270,6 +276,10 @@ export function TeacherFeedbackHistory({
         }),
       };
     });
+  };
+
+  const handleSaved = (feedback: TeacherFeedbackItem) => {
+    acceptSaved(feedback);
     onFeedbackSaved(feedback);
   };
 
@@ -381,6 +391,7 @@ export function TeacherFeedbackHistory({
                             )
                           }
                           onSaved={handleSaved}
+                          onSavePending={(pending) => onFeedbackSavePending(pending, acceptSaved)}
                         />
                       ) : null}
                     </li>

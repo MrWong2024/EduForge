@@ -237,7 +237,7 @@ const createHarness = (options: HarnessOptions = {}) => {
       makeQuery(filterSubmissions(filter)),
     ),
     countDocuments: jest.fn((filter: Record<string, unknown>) =>
-      Promise.resolve(filterSubmissions(filter).length),
+      makeQuery(filterSubmissions(filter).length),
     ),
   };
   const aiFeedbackJobModel = {
@@ -356,6 +356,8 @@ const createHarness = (options: HarnessOptions = {}) => {
     aiContextReader,
     feedbackModel,
     enrollmentService,
+    userModel,
+    aiFeedbackJobService,
     learningTasksService,
     ids: { studentId, classroomId, classroomTaskId, taskId },
   };
@@ -707,6 +709,38 @@ describe('ClassroomTasksService createClassroomTaskSubmission participation stat
   });
 });
 
+describe('ClassroomTasksService classroom task detail snapshot', () => {
+  it('projects the student task and publisher in the active member read', async () => {
+    const h = createHarness();
+    const classroom = h.classroomModel.findById();
+    const instance = h.classroomTaskModel.findOne();
+    const template = h.taskModel.findById();
+    const publisher = h.userModel.find({});
+    h.classroomModel.findById.mockReturnValueOnce(classroom);
+    h.classroomTaskModel.findOne.mockReturnValueOnce(instance);
+    h.taskModel.findById.mockReturnValueOnce(template);
+    h.userModel.find.mockReturnValueOnce(publisher);
+
+    await expect(
+      h.service.getClassroomTask(
+        h.ids.classroomId.toString(),
+        h.ids.classroomTaskId.toString(),
+        h.ids.studentId.toString(),
+      ),
+    ).resolves.toMatchObject({ task: { title: 'Published task' } });
+
+    expect(h.enrollmentService.isStudentActiveInClassroom).toHaveBeenCalledWith(
+      h.ids.classroomId,
+      h.ids.studentId.toString(),
+      expect.objectContaining({ session: h.transactionSession }),
+    );
+    for (const query of [classroom, instance, template, publisher]) {
+      expect(query.session).toHaveBeenCalledWith(h.transactionSession);
+    }
+    expect(h.transactionSession.commitTransaction).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('ClassroomTasksService listClassroomTaskSubmissions ACTIVE enrollment filter', () => {
   it('returns only ACTIVE student submissions and keeps total aligned with items filter', async () => {
     const classroomTaskId = objectId();
@@ -773,6 +807,17 @@ describe('ClassroomTasksService listClassroomTaskSubmissions ACTIVE enrollment f
     });
     expect(result.items.map((item) => item.id)).not.toContain(
       removedSubmission._id.toString(),
+    );
+    expect(harness.enrollmentService.listActiveStudentIds).toHaveBeenCalledWith(
+      harness.ids.classroomId,
+      expect.objectContaining({ session: harness.transactionSession }),
+    );
+    expect(
+      harness.aiFeedbackJobService.getStatusMapBySubmissionIds,
+    ).toHaveBeenCalledWith(
+      [activeSubmission._id],
+      'primary',
+      expect.objectContaining({ session: harness.transactionSession }),
     );
   });
 

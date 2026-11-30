@@ -1,6 +1,8 @@
 import { readPageAccountId } from "./api/page-account";
 import {
+  toClassroomListResponse,
   toCourseDetailResponse,
+  toCourseListResponse,
   type ClassroomSummary,
   type CourseListResponse,
   type CourseSummary,
@@ -149,6 +151,41 @@ export async function resolveClassroomCreationCourses(
     initialCourseId,
     targetUnavailable: requestedCourseId !== undefined && initialCourseId === undefined,
     nextPage: page.status === "ready" ? page.nextPage : undefined,
+  };
+}
+
+export type ClassroomCreationCourses = Awaited<ReturnType<typeof resolveClassroomCreationCourses>>;
+
+function isClassroomListAccessDenied(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "status" in error &&
+    (error.status === 401 || error.status === 403);
+}
+
+export async function readClassroomCreationLists(
+  classroomQuery: string,
+  requestedCourseId: string | undefined,
+  readJson: (path: string) => Promise<unknown>,
+) {
+  const reads = await Promise.allSettled([
+    readJson(`classrooms?${classroomQuery}`),
+    readJson(classroomCoursePagePath(1)),
+  ]);
+  for (const read of reads) {
+    if (read.status === "rejected" && isClassroomListAccessDenied(read.reason)) throw read.reason;
+  }
+  const [classrooms, courses] = reads;
+  if (classrooms.status === "rejected") throw classrooms.reason;
+  if (courses.status === "rejected") throw courses.reason;
+
+  const response = toClassroomListResponse(classrooms.value);
+  if (!response.hasItemsArray) throw new Error("Classroom response is missing its list");
+  return {
+    response,
+    creationCourses: await resolveClassroomCreationCourses(
+      toCourseListResponse(courses.value),
+      requestedCourseId,
+      (id) => readJson(`courses/${encodeURIComponent(id)}`),
+    ),
   };
 }
 

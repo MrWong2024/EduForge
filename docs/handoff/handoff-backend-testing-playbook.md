@@ -179,11 +179,17 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroo
 
 学习轨迹在测试侧暂停真实反馈读取的结果交付，以首条双标签 AI ERROR 核对全来源、AI 摘要、趋势和标签。模板统计和共性问题分别在计数读取后完成正式首次提交与教师反馈，再释放报表，验证在途响应和再次读取的作品及反馈范围。两组测试均独立回读并按夹具归属清理。学生详情摘要和非空模板报表的定向回归分别使用 `classroom-student-task-detail.e2e-spec.ts` 和 `classroom-learning-loop.e2e-spec.ts`。
 
+### 单项班级与课堂任务的成员读取时点
+
+单测分别定向运行 `src/modules/classrooms/services/classrooms.service.spec.ts` 与 `src/modules/classrooms/classroom-tasks/services/classroom-tasks.service.spec.ts`，核对学生 ACTIVE 成员资格和最终投影使用同一个活动 session。正式 HTTP 在第 4 节的 `standard_test` 门禁下核对 `GET /api/classrooms/:id` 与 `GET /api/classrooms/:id/tasks/:classroomTaskId` 的有效成员、无资格学生、教师 owner 和 404。执行并发验收时，先在建立快照后暂停读取，用独立连接提交成员与交付数据的变化，再核对在途响应和再次读取。稳定读保证见 [Service Card 04](./handoff-backend-service-map.md#service-card-04) 和 [Service Card 07](./handoff-backend-service-map.md#service-card-07)。
+
 ### 课堂作品与组合详情的 Job／反馈读取时点
 
 从 `backend` 按第 4 节在独立 `standard_test` 进程运行。先用 `npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroom-task-submissions.e2e-spec.ts` 核对唯一测试文件，再移除 `--listTests` 执行。套件在夹具写入前核对默认、命名事务和独立连接，提交只读快照并关闭定时 Worker。
 
 `50` 测试组从正式课堂提交及 AI 请求入口建立独占作品和唯一 Job。真实 GET 取得旧 Job 读数后暂停，由独立连接在一个事务内提交 Job 成功和首条 AI ERROR，再对照在途响应、再次 GET 和独立 Mongo 回读。范围包括作品列表、学习轨迹明细开启及关闭、学生任务详情、学生看板和组合详情。组合详情同时核对完整 AI 摘要、资格、版本、反馈归属及原 GET 的授权与响应形状。屏障到期或失败均在 `finally` 放行。证据记录和精确清理结果归当次报告。
+
+验收课堂作品列表的成员交错时，以在班学生和 RUNNING Job 为起点。在列表建立读取时点后暂停返回，经正式教师入口移出学生，再按 Worker 的写入顺序在一笔事务内完成 Job 和首条 AI 反馈。用独立连接核对终态后释放列表，比较在途作品的 RUNNING／0、再次读取的成员过滤及 total，以及仍在班的 SUCCEEDED／1 对照。
 
 ### 教学资源写入定向验收
 
@@ -405,9 +411,16 @@ AI Guards 与 Bailian context 的并发用例同时派发调用，等待本批�
 
 故障验收在外置兜底前，由独立进程按预先已知的精确归属回读业务及认证残留，能发现真实落库却没有登记回执 ID 的记录，并核对不同归属的对照对象仍在。确认原错误抵达 Jest，逐项记录套件清理结果。故意在删除落库前注入失败时记录对应残留，再精确清除残留和对照对象并核验终态。临时屏障须有超时，退出前先释放并等待在途操作。写入或删除结果不明时，先只读核对实际状态再决定后续处理。
 
-`test/learning-tasks.e2e-spec.ts` 设 `LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE=1` 并定向执行 `-t teacher.creates.task` 可复核首项删除明确失败后的行为。独立连接先核对故意未删的反馈和不同归属的合成对照仍在，其它本轮记录为零，再精确清除两个反馈。连接关闭后 Jest 仍应报告原删除错误。正常套件以同一 runner 完整运行。残留验证等待所有已派发计数结束，再允许兜底删除和关闭连接。`src/lib/run-fixture-steps.spec.ts` 直接验证该计数步骤，覆盖先拒绝时的等待顺序、单错原对象及多错与核验名称的对应关系。
+`test/learning-tasks.e2e-spec.ts` 在两个独立的 `standard_test` 进程中分别验证以下故障。按第 4 节完成发现和实际连接门禁，再用 `npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/learning-tasks.e2e-spec.ts -t teacher.creates.task` 定向执行。每个进程只设置对应开关，预期 Jest 非零退出。正常轮取消两个开关并完整运行。
+
+- `LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE=1` 在首项删除派发前明确拒绝。独立连接先核对故意未删的自有反馈及不同归属的合成对照仍在，其余本轮记录为零，再精确清除两个反馈。连接关闭后 Jest 仍应报告原删除错误。需要独立进程兜底时，同一故障参数使用 `external`，先记录该轮生成的两个准确 ID，等 Jest 退出后在独立 `standard_test` 进程逐条核对归属和反馈内容，再按这两个 ID 清理并回读余量。
+- `LEARNING_TASKS_E2E_FORCE_RESIDUAL_READ_FAILURE=1` 使一项计数先拒绝，同时暂停已经派发的另一项回读。释放前核对兜底和关闭均未开始。放行后依次核对回读结束、原错误身份、兜底及残留复核、APP 和独立连接关闭。Jest 报告原回读错误。
+
+`src/lib/run-fixture-steps.spec.ts` 直接覆盖已派发计数的等待顺序、单错原对象及多错和核验名称的一一对应。
 
 `test/classroom-learning-loop.e2e-spec.ts` 在定时 Worker 关闭时用独立连接校验专属作品与 Job，消费前检查全库非终态 Job 的归属。测试先由独立夹具放入合成外来待处理 Job，核对全局处理器调用数为零、该 Job 的状态与 attempts 保持，再精确清除对照。正常路径处理一个自有 Job，独立回读原 Job 终态及同一作品的 AI 反馈，并保留原教师标签断言。
+
+该套件在有效回执返回后先登记建班、发布实例和首次提交的 ID，再断言其他业务字段。teardown 等待已派发的自有写入，必要时以专属父记录或账号回读未获取回执的记录。发布实例登记故障使用独立的 `standard_test` 进程，通过第 4 节连接门禁并发现目标文件后，设置 `CLASSROOM_LEARNING_LOOP_E2E_FORCE_ASSERTION_FAILURE=classroom-task`，运行 `npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-learning-loop.e2e-spec.ts -t teacher.publishes.task`。该轮将真实发布的有效 ID 先登记，再触发 `taskId` 断言失败。Jest 应报告原断言并非零退出。套件清理后以回执 ID 和专属归属独立确认零残留。正常轮取消开关并完整运行。
 
 fixture、verifier、support 与 Browser infrastructure 的通用复杂度止损遵循 [Codex instruction spec](../codex-instruction-spec.md) §3.10；本节只维护当前 EduForge 测试资产与 lifecycle 事实，不建立额外治理体系。
 

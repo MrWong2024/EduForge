@@ -1,5 +1,6 @@
 import { mongo, Types } from 'mongoose';
 import { Course } from '../../courses/schemas/course.schema';
+import { User } from '../../users/schemas/user.schema';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { ClassroomsService } from './classrooms.service';
 
@@ -13,6 +14,8 @@ const makeQuery = <T>(result: T) => {
     limit: jest.fn(),
     lean: jest.fn(),
     read: jest.fn(),
+    session: jest.fn(),
+    setOptions: jest.fn(),
     exec: jest.fn().mockResolvedValue(result),
   };
   chain.select.mockReturnValue(chain);
@@ -21,6 +24,8 @@ const makeQuery = <T>(result: T) => {
   chain.limit.mockReturnValue(chain);
   chain.lean.mockReturnValue(chain);
   chain.read.mockReturnValue(chain);
+  chain.session.mockReturnValue(chain);
+  chain.setOptions.mockReturnValue(chain);
   return chain;
 };
 
@@ -54,11 +59,23 @@ const createService = ({
     findById: jest.fn().mockReturnValue(courseFindByIdQuery),
   };
   const userModel = {
+    modelName: User.name,
     findById: jest.fn().mockReturnValue(userFindByIdQuery),
   };
   const enrollmentService = {
     listActiveStudentIds: jest.fn().mockResolvedValue([]),
     isStudentActiveInClassroom: jest.fn().mockResolvedValue(true),
+  };
+  const session = makeSession();
+  const models: Record<string, unknown> = {
+    [Classroom.name]: classroomModel,
+    [Course.name]: courseModel,
+    [User.name]: userModel,
+  };
+  const connection = transactionConnection ?? {
+    startSession: jest.fn().mockResolvedValue(session),
+    models,
+    model: jest.fn((name: string) => models[name]),
   };
 
   const service = new ClassroomsService(
@@ -74,16 +91,19 @@ const createService = ({
     {} as never,
     {} as never,
     {} as never,
-    transactionConnection as never,
+    connection as never,
   );
 
   return {
     service,
     classroomModel,
+    classroomFindByIdQuery,
     courseModel,
     courseFindQuery,
     courseFindByIdQuery,
     enrollmentService,
+    userFindByIdQuery,
+    session,
   };
 };
 
@@ -284,6 +304,51 @@ describe('ClassroomsService updateClassroom', () => {
 });
 
 describe('ClassroomsService classroom responses', () => {
+  it('authorizes a student and reads the classroom and course summary in one session', async () => {
+    const classroomId = objectId();
+    const courseId = objectId();
+    const studentId = objectId();
+    const {
+      service,
+      enrollmentService,
+      classroomFindByIdQuery,
+      courseFindByIdQuery,
+      userFindByIdQuery,
+      session,
+    } = createService({
+      userRoles: ['student'],
+      classrooms: [
+        {
+          _id: classroomId,
+          courseId,
+          teacherId: objectId(),
+          name: 'Same view',
+        },
+      ],
+      courses: [{ _id: courseId, name: 'Course in view' }],
+    });
+
+    await expect(
+      service.getClassroom(classroomId.toString(), studentId.toString()),
+    ).resolves.toMatchObject({
+      name: 'Same view',
+      course: { name: 'Course in view' },
+    });
+    expect(enrollmentService.isStudentActiveInClassroom).toHaveBeenCalledWith(
+      classroomId,
+      studentId.toString(),
+      expect.objectContaining({ session }),
+    );
+    for (const query of [
+      classroomFindByIdQuery,
+      courseFindByIdQuery,
+      userFindByIdQuery,
+    ]) {
+      expect(query.session).toHaveBeenCalledWith(session);
+    }
+    expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+  });
+
   it('returns courseId and course summary for classroom detail', async () => {
     const classroomId = objectId();
     const courseId = objectId();

@@ -256,6 +256,67 @@ test("a delayed success is withheld if the browser account changed or is tempora
   }
 });
 
+test("only the current PATCH can register a recovery for an unconfirmed success", async () => {
+  const originalFetch = globalThis.fetch;
+  const receipt = { id: "history-feedback" };
+  const resume = () => true;
+  try {
+    for (const changeVisit of [false, true]) {
+      const identity = Promise.withResolvers<Response>();
+      const started = Promise.withResolvers<void>();
+      let current = true;
+      let writable = true;
+      const requests: Array<string | URL | Request> = [];
+      let offeredReceipt: unknown;
+      let recovery: (() => boolean) | undefined;
+      globalThis.fetch = async (path) => {
+        requests.push(path);
+        if (path === "/api/proxy/users/me") {
+          started.resolve();
+          return identity.promise;
+        }
+        return Response.json(receipt);
+      };
+      const client = createPageFetch({
+        expectedUserId: pageAccountA,
+        capture: () => () => true,
+        capturePage: () => () => current,
+        canWrite: () => writable,
+        onMismatch: () => { throw new Error("unexpected mismatch"); },
+        onUnconfirmedSuccess: (recoverable) => {
+          expect(recoverable).toBe(true);
+          writable = false;
+          return resume;
+        },
+      });
+      const patchPath = `learning-tasks/submissions/${pageAccountA}/feedback/${pageAccountB}`;
+      const save = client(patchPath, { method: "PATCH" }, (response) => {
+        offeredReceipt = response;
+        return (resumeWrite) => { recovery = resumeWrite; };
+      });
+      try {
+        await started.promise;
+        if (changeVisit) current = false;
+        identity.resolve(new Response(null, { status: 503 }));
+        await expect(save).rejects.toThrow();
+        expect(offeredReceipt).toEqual(changeVisit ? undefined : receipt);
+        expect(recovery).toBe(changeVisit ? undefined : resume);
+        if (!changeVisit) {
+          await expect(client(`learning-tasks/submissions/${pageAccountA}/feedback`, {
+            method: "POST",
+          })).rejects.toThrow();
+        }
+        expect(requests).toEqual([`/api/proxy/${patchPath}`, "/api/proxy/users/me"]);
+      } finally {
+        identity.resolve(new Response(null, { status: 503 }));
+        await save.catch(() => undefined);
+      }
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test("an earlier visit's unconfirmed receipt does not block the current visit", async () => {
   const originalFetch = globalThis.fetch;
   try {

@@ -7,9 +7,14 @@ import {
   assertAuthTestWritesConfirmed,
   runAuthTestWrite,
 } from './helpers/auth-test-writes';
+import { runFixtureDeletesAndVerify } from './helpers/cleanup-fixture-rows';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import { observeResourceDecisionReads } from './helpers/observe-resource-decision-reads';
+import {
+  readFixtureCounts,
+  runFixtureSteps,
+} from './helpers/run-fixture-steps';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
@@ -524,76 +529,85 @@ describe('Course Lifecycle (e2e)', () => {
     }
   });
 
-  afterAll(async () => {
-    try {
-      if (!connection || !fixtureDb) return;
-      await assertAuthTestConnection(connection);
-      assertAuthTestWritesConfirmed(fixtureDb);
-      const readbackDb = database();
-      const db = fixtureDb;
-      const courseFilter = {
-        createdBy: ownerId,
-        code: { $in: [...courseCodes] },
-      };
-      const courses = await db
-        .collection<CourseRow>('courses')
-        .find(courseFilter, databaseRead())
-        .toArray();
-      for (const course of courses) courseIds.add(course._id.toHexString());
-      const courseIdFilter = {
-        $in: [...courseIds].map((id) => new Types.ObjectId(id)),
-      };
-      const classroomFilter = { courseId: courseIdFilter };
-      const classrooms = await db
-        .collection<ClassroomRow>('classrooms')
-        .find(classroomFilter, databaseRead())
-        .toArray();
-      if (
-        classrooms.some(
-          ({ courseId, name, teacherId }) =>
-            !classroomTargets.has(`${courseId.toHexString()}/${name}`) ||
-            !accounts.some(({ id }) => id.equals(teacherId)),
-        )
-      ) {
-        throw new Error('COURSE_LIFECYCLE_CLASSROOM_OWNERSHIP_MISMATCH');
-      }
-      for (const classroom of classrooms) {
-        await deleteFixtureRows(db, 'classrooms', {
+  const cleanupFixtures = async () => {
+    if (!connection || !fixtureDb) return;
+    await assertAuthTestConnection(connection);
+    assertAuthTestWritesConfirmed(fixtureDb);
+    const readbackDb = database();
+    const db = fixtureDb;
+    const courseFilter = {
+      createdBy: ownerId,
+      code: { $in: [...courseCodes] },
+    };
+    const courses = await db
+      .collection<CourseRow>('courses')
+      .find(courseFilter, databaseRead())
+      .toArray();
+    for (const course of courses) courseIds.add(course._id.toHexString());
+    const courseIdFilter = {
+      $in: [...courseIds].map((id) => new Types.ObjectId(id)),
+    };
+    const classroomFilter = { courseId: courseIdFilter };
+    const classrooms = await db
+      .collection<ClassroomRow>('classrooms')
+      .find(classroomFilter, databaseRead())
+      .toArray();
+    if (
+      classrooms.some(
+        ({ courseId, name, teacherId }) =>
+          !classroomTargets.has(`${courseId.toHexString()}/${name}`) ||
+          !accounts.some(({ id }) => id.equals(teacherId)),
+      )
+    ) {
+      throw new Error('COURSE_LIFECYCLE_CLASSROOM_OWNERSHIP_MISMATCH');
+    }
+    const deletions: Record<string, () => Promise<void>> = {};
+    for (const classroom of classrooms) {
+      deletions[`classroom:${classroom._id.toHexString()}`] = () =>
+        deleteFixtureRows(db, 'classrooms', {
           _id: classroom._id,
           courseId: classroom.courseId,
           name: classroom.name,
           teacherId: classroom.teacherId,
         });
-      }
-      for (const course of courses) {
-        await deleteFixtureRows(db, 'courses', {
+    }
+    for (const course of courses) {
+      deletions[`course:${course._id.toHexString()}`] = () =>
+        deleteFixtureRows(db, 'courses', {
           _id: course._id,
           createdBy: ownerId,
           code: course.code,
         });
-      }
-      const sessionFilter = { userId: { $in: accounts.map(({ id }) => id) } };
-      await deleteFixtureRows(db, 'sessions', sessionFilter, 0);
-      for (const account of accounts)
-        await deleteFixtureRows(db, 'users', {
+    }
+    const sessionFilter = { userId: { $in: accounts.map(({ id }) => id) } };
+    deletions.sessions = () =>
+      deleteFixtureRows(db, 'sessions', sessionFilter, 0);
+    for (const account of accounts) {
+      deletions[`user:${account.id.toHexString()}`] = () =>
+        deleteFixtureRows(db, 'users', {
           _id: account.id,
           email: emailFor(account),
         });
-
-      const remaining = {
-        courses: await readbackDb
-          .collection('courses')
-          .countDocuments(courseFilter, databaseRead()),
-        classrooms: await readbackDb
-          .collection('classrooms')
-          .countDocuments(classroomFilter, databaseRead()),
-        sessions: await readbackDb
-          .collection('sessions')
-          .countDocuments(sessionFilter, databaseRead()),
-        users: await readbackDb
-          .collection('users')
-          .countDocuments({ _id: sessionFilter.userId }, databaseRead()),
-      };
+    }
+    const targets = {
+      courses: courseFilter,
+      classrooms: classroomFilter,
+      sessions: sessionFilter,
+      users: { _id: sessionFilter.userId },
+    };
+    await runFixtureDeletesAndVerify(db, deletions, async (deleted) => {
+      const remaining = await readFixtureCounts(
+        Object.fromEntries(
+          Object.entries(targets).map(([collection, filter]) => [
+            collection,
+            [collection, filter] as const,
+          ]),
+        ),
+        ([collection, filter]) =>
+          readbackDb
+            .collection(collection)
+            .countDocuments(filter, databaseRead()),
+      );
       console.info(
         JSON.stringify({
           stage: 'course-lifecycle-cleanup',
@@ -605,30 +619,34 @@ describe('Course Lifecycle (e2e)', () => {
           ),
         }),
       );
-      expect(remaining).toEqual({
-        courses: 0,
-        classrooms: 0,
-        sessions: 0,
-        users: 0,
-      });
-    } finally {
-      try {
-        if (app) await app.close();
-        else await moduleFixture?.close();
-      } finally {
-        try {
+      if (deleted) {
+        expect(remaining).toEqual({
+          courses: 0,
+          classrooms: 0,
+          sessions: 0,
+          users: 0,
+        });
+      }
+    });
+  };
+
+  afterAll(async () => {
+    await runFixtureSteps(
+      {
+        cleanup: cleanupFixtures,
+        closeApp: () => (app ? app.close() : moduleFixture?.close()),
+        closeDefault: async () => {
           if (connection?.readyState === STATES.connected)
             await connection.close();
-        } finally {
-          try {
-            if (readbackConnection?.readyState === STATES.connected)
-              await readbackConnection.close();
-          } finally {
-            authTestEnvironment.restore();
-          }
-        }
-      }
-    }
+        },
+        closeReadback: async () => {
+          if (readbackConnection?.readyState === STATES.connected)
+            await readbackConnection.close();
+        },
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('allows deleting an empty course', async () => {

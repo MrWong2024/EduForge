@@ -1,3 +1,5 @@
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import {
   authTestEnvironment,
   openAuthTestConnection,
@@ -335,39 +337,33 @@ describe('Classroom Student Task Detail (e2e)', () => {
         [PasswordResetToken.name, { userId: accounts }],
         [User.name, { _id: accounts }],
       ] as const;
-      const collection = (model: string) =>
-        database.collection(
-          app.get<Model<unknown>>(getModelToken(model)).collection.name,
-        );
-      for (const [model, filter] of ownedRows) {
-        await collection(model).deleteMany(filter, { timeoutMS: 5000 });
-      }
-      const residual = await Promise.all(
-        ownedRows.map(async ([model, filter]) => [
+      const writer = app.get<Model<User>>(getModelToken(User.name)).db.db;
+      if (!writer)
+        throw new Error('Student task detail cleanup writer missing');
+      const targets = Object.fromEntries(
+        ownedRows.map(([model, filter]) => [
           model,
-          await collection(model).countDocuments(filter, {
-            timeoutMS: 5000,
-            readPreference: 'primary',
-          }),
+          [
+            app.get<Model<unknown>>(getModelToken(model)).collection.name,
+            filter,
+          ] as const,
         ]),
       );
-      console.info(
-        'Student task detail scoped residual',
-        Object.fromEntries(residual),
-      );
-      expect(residual.map(([, count]) => count)).toEqual(
-        Array<number>(ownedRows.length).fill(0),
+      await cleanupFixtureRows(
+        writer,
+        database,
+        targets,
+        'Student task detail',
       );
     };
-    try {
-      try {
-        await app?.close();
-      } finally {
-        await cleanupFixtures();
-      }
-    } finally {
-      await independentConnection?.close();
-    }
+    await runFixtureSteps(
+      {
+        cleanup: cleanupFixtures,
+        closeApp: () => app?.close(),
+        closeIndependent: () => independentConnection?.close(),
+      },
+      'serial',
+    );
   });
 
   it('aggregates student classroom task detail and reflects Z2 NOT_REQUESTED + manual request lifecycle', async () => {

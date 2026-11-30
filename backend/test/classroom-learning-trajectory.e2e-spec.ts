@@ -2,6 +2,8 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -283,61 +285,48 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     const feedbackScope = {
       submissionId: { $in: await ids('submissions', submissionScope) },
     };
-    const owned: [string, mongo.Filter<mongo.Document>][] = [
-      ['feedbacks', feedbackScope],
-      ['aifeedbackjobs', feedbackScope],
-      ['submissions', submissionScope],
-      ['enrollments', { ...classroomScope, userId: accountIds }],
-      ['classroomtasks', classroomScope],
-      ['classrooms', classFilter],
-      ['tasks', { createdBy: teacherObjectId }],
-      [
-        'courses',
-        {
-          createdBy: teacherObjectId,
-          code: {
-            $in: [
-              namespace + '-history',
-              namespace + '-race',
-              namespace + '-attempts',
-            ],
+    await cleanupFixtureRows(
+      db,
+      db,
+      {
+        feedbacks: ['feedbacks', feedbackScope],
+        jobs: ['aifeedbackjobs', feedbackScope],
+        submissions: ['submissions', submissionScope],
+        enrollments: ['enrollments', { ...classroomScope, userId: accountIds }],
+        classroomTasks: ['classroomtasks', classroomScope],
+        classrooms: ['classrooms', classFilter],
+        tasks: ['tasks', { createdBy: teacherObjectId }],
+        courses: [
+          'courses',
+          {
+            createdBy: teacherObjectId,
+            code: {
+              $in: [
+                namespace + '-history',
+                namespace + '-race',
+                namespace + '-attempts',
+              ],
+            },
           },
-        },
-      ],
-      ['sessions', { userId: accountIds }],
-      ['passwordresettokens', { userId: accountIds }],
-      ['users', { _id: accountIds }],
-    ];
-    for (const [collection, filter] of owned) {
-      await db.collection(collection).deleteMany(filter, dbOptions);
-    }
-    const residual: Record<string, number> = {};
-    for (const [collection, filter] of owned) {
-      residual[collection] = await db
-        .collection(collection)
-        .countDocuments(filter, dbOptions);
-    }
-    console.info('Trajectory scoped residual', residual);
-    expect(Object.values(residual)).toEqual(
-      Array<number>(owned.length).fill(0),
+        ],
+        sessions: ['sessions', { userId: accountIds }],
+        resetTokens: ['passwordresettokens', { userId: accountIds }],
+        users: ['users', { _id: accountIds }],
+      },
+      'Trajectory fixture cleanup',
     );
   }
 
   afterAll(async () => {
-    try {
-      try {
-        if (app) await app.close();
-        else await moduleFixture?.close();
-      } finally {
-        await cleanupFixtures();
-      }
-    } finally {
-      try {
-        await independentConnection?.close();
-      } finally {
-        authTestEnvironment.restore();
-      }
-    }
+    await runFixtureSteps(
+      {
+        closeApp: () => (app ? app.close() : moduleFixture?.close()),
+        cleanup: () => cleanupFixtures(),
+        closeReadback: () => independentConnection?.close(),
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   async function createTrajectoryFixture(

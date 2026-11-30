@@ -19,12 +19,16 @@ import {
 } from "@/components/submissions/SubmissionAiReview";
 import { TeacherFeedbackForm } from "@/components/teacher/TeacherFeedbackForm";
 import { TeacherFeedbackHistory } from "@/components/teacher/TeacherFeedbackHistory";
+import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import type { TeacherFeedbackItem } from "@/lib/api/types-teacher";
-import type { SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
+import { usePageFetch } from "@/lib/api/use-page-fetch";
+import { readSubmissionForViewer, type SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
   applyTeacherFeedbackSavedRow,
   canEditTeacherFeedback,
   captureTeacherFeedbackHistoryRead,
+  findPersistedTeacherFeedback,
+  type PendingTeacherFeedbackSave,
   type TeacherFeedbackReadChanges,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import { paths } from "@/lib/routes/paths";
@@ -43,6 +47,10 @@ type TeacherSubmissionReviewProps = {
   overview: ReactNode;
   loadError: ReactNode;
   rubricOverview: ReactNode;
+};
+
+type FeedbackSaveRecovery = PendingTeacherFeedbackSave & {
+  acceptSaved: (feedback: TeacherFeedbackItem) => void;
 };
 
 export function TeacherSubmissionReview({
@@ -100,6 +108,7 @@ function TeacherSubmissionReviewContent({
   rubricOverview,
 }: TeacherSubmissionReviewProps) {
   const router = useRouter();
+  const fetchJson = usePageFetch();
   const captureCurrentPage = useCurrentPage();
   const aiReview = useRef<SubmissionAiReviewHandle>(null);
   const [viewerId] = useState(() => context?.viewerId ?? "");
@@ -107,6 +116,10 @@ function TeacherSubmissionReviewContent({
   const [unavailable, setUnavailable] = useState<number | "viewer" | null>(null);
   const [retrying, startRetry] = useTransition();
   const [accessDenied, setAccessDenied] = useState<401 | 403 | null>(null);
+  const [feedbackSaveRecovery, setFeedbackSaveRecovery] = useState<FeedbackSaveRecovery | null>(null);
+  const [recoveringFeedbackSave, setRecoveringFeedbackSave] = useState(false);
+  const [feedbackRecoveryFailed, setFeedbackRecoveryFailed] = useState(false);
+  const recoveryInFlight = useRef(false);
   const [historyReads, setHistoryReads] = useState<TeacherFeedbackReadChanges>();
   const historyReadsRef = useRef(historyReads);
   const active = useRef(false);
@@ -121,7 +134,7 @@ function TeacherSubmissionReviewContent({
     };
   }, []);
 
-  const suspended = context === null || unavailable !== null;
+  const suspended = context === null || unavailable !== null || feedbackSaveRecovery !== null;
   useLayoutEffect(() => {
     reviewReadScope.current = suspended || accessDenied !== null ? null : {};
     return () => {
@@ -139,6 +152,7 @@ function TeacherSubmissionReviewContent({
     if (!active.current) return;
     reviewReadScope.current = null;
     ++readOrder.current;
+    setFeedbackSaveRecovery(null);
     setAccessDenied(status);
     if (status === 401) router.replace(paths.home);
   }, [router]);
@@ -185,6 +199,48 @@ function TeacherSubmissionReviewContent({
     if (pageRefreshActive.current) refreshQueuedAfterSave.current = true;
     else refreshPage();
   };
+  const pauseForFeedbackSave = (
+    pending: PendingTeacherFeedbackSave,
+    acceptSaved: FeedbackSaveRecovery["acceptSaved"],
+  ) => {
+    if (!active.current) return;
+    suspendViewer();
+    setFeedbackSaveRecovery({ ...pending, acceptSaved });
+    setFeedbackRecoveryFailed(false);
+  };
+  const confirmFeedbackSave = async () => {
+    const pending = feedbackSaveRecovery;
+    if (!pending || recoveryInFlight.current || pageRefreshActive.current) return;
+    recoveryInFlight.current = true;
+    const isOriginalPage = captureCurrentPage();
+    const isCurrentRead = captureReadOrder();
+    const mayAccept = () => active.current && isOriginalPage() && isCurrentRead();
+    setRecoveringFeedbackSave(true);
+    setFeedbackRecoveryFailed(false);
+    try {
+      const work = await readSubmissionForViewer(submissionId, { id: viewerId, role: "TEACHER" }, fetchJson);
+      if (!mayAccept()) return;
+      const saved = findPersistedTeacherFeedback(work, pending.receipt);
+      if (!saved || !pending.resume()) {
+        setFeedbackRecoveryFailed(true);
+        return;
+      }
+      pending.acceptSaved(saved);
+      acceptSnapshot(work);
+      setFeedbackSaveRecovery(null);
+      refreshPage();
+    } catch (error) {
+      if (!mayAccept()) return;
+      if (error instanceof BrowserFetchJsonError && (error.status === 401 || error.status === 403)) {
+        endReview(error.status);
+      } else {
+        setFeedbackRecoveryFailed(true);
+      }
+    } finally {
+      recoveryInFlight.current = false;
+      setRecoveringFeedbackSave(false);
+    }
+  };
   const acceptFeedbackReadChange = useCallback(
     (changes: TeacherFeedbackReadChanges) => {
       // These independent reads constrain comparison without replacing paired page data.
@@ -207,7 +263,25 @@ function TeacherSubmissionReviewContent({
 
   return (
     <>
-      {suspended ? (
+      {feedbackSaveRecovery ? (
+        <>
+          <ErrorState
+            status={503}
+            title="历史评语保存结果待核对"
+            description={feedbackRecoveryFailed
+              ? "当前账号或已保存的历史评语仍未核实，请重试。"
+              : "请确认当前账号和已保存的历史评语后继续。"}
+          />
+          <button
+            type="button"
+            disabled={recoveringFeedbackSave || retrying}
+            onClick={context === null ? refreshPage : () => void confirmFeedbackSave()}
+            className="text-sm text-blue-700 underline disabled:text-zinc-500"
+          >
+            {context === null ? "重试加载提交详情" : "核对已保存的历史评语"}
+          </button>
+        </>
+      ) : suspended ? (
         <>
           {context === null ? loadError : unavailable === "viewer" ? (
             <ErrorState status={503} title="当前账号身份无法确认" />
@@ -277,6 +351,7 @@ function TeacherSubmissionReviewContent({
         }}
         onRefresh={refreshPage}
         onAccessDenied={endReview}
+        onViewerUnavailable={suspendViewer}
       />
       <TeacherFeedbackHistory
         items={suspended ? null : snapshot?.feedback.items ?? null}
@@ -286,6 +361,7 @@ function TeacherSubmissionReviewContent({
         onAccessDenied={endReview}
         onViewerUnavailable={suspendViewer}
         onFeedbackSaved={acceptFeedbackSave}
+        onFeedbackSavePending={pauseForFeedbackSave}
         onFeedbackReadChanged={acceptFeedbackReadChange}
       />
     </>

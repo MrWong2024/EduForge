@@ -1,3 +1,5 @@
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import {
   authTestEnvironment,
   assertAuthTestConnection,
@@ -106,51 +108,36 @@ describe('Users /me profile update (e2e)', () => {
 
   afterAll(async () => {
     try {
-      if (createdUserId) {
-        const userObjectId = new Types.ObjectId(createdUserId);
-        const cleanup = await Promise.allSettled([
-          sessionModel
-            .deleteMany({ userId: userObjectId })
-            .maxTimeMS(5000)
-            .exec(),
-          resetTokenModel
-            .deleteMany({ userId: userObjectId })
-            .maxTimeMS(5000)
-            .exec(),
-          userModel.deleteOne({ _id: userObjectId }).maxTimeMS(5000).exec(),
-        ]);
-        const db = readbackConnection?.db;
-        if (!db) throw new Error('USERS_ME_READBACK_CONNECTION_REQUIRED');
-        const options = { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) };
-        const residual = await Promise.all([
-          db
-            .collection(sessionModel.collection.name)
-            .countDocuments({ userId: userObjectId }, options),
-          db
-            .collection(resetTokenModel.collection.name)
-            .countDocuments({ userId: userObjectId }, options),
-          db
-            .collection(userModel.collection.name)
-            .countDocuments({ _id: userObjectId }, options),
-        ]);
-        expect(residual).toEqual([0, 0, 0]);
-        if (cleanup.some(({ status }) => status === 'rejected')) {
-          throw new Error('USERS_ME_AUTH_FIXTURE_CLEANUP_FAILED');
-        }
-        console.info(
-          'Users me scoped cleanup: independent User/Session/PasswordResetToken residual=0.',
-        );
-      }
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            const ownedIds = createdUserId
+              ? [new Types.ObjectId(createdUserId)]
+              : [];
+            if (!ownedIds.length) return;
+            const writer = userModel.db.db;
+            const reader = readbackConnection?.db;
+            if (!writer || !reader)
+              throw new Error('Users me fixture connections required');
+            const userIds = { $in: ownedIds };
+            await cleanupFixtureRows(
+              writer,
+              reader,
+              {
+                sessions: [sessionModel.collection.name, { userId: userIds }],
+                resets: [resetTokenModel.collection.name, { userId: userIds }],
+                users: [userModel.collection.name, { _id: userIds }],
+              },
+              'Users me',
+            );
+          },
+          closeApp: () => app?.close(),
+          closeIndependent: () => readbackConnection?.close(),
+        },
+        'serial',
+      );
     } finally {
-      try {
-        try {
-          await app?.close();
-        } finally {
-          await readbackConnection?.close();
-        }
-      } finally {
-        authTestEnvironment.restore();
-      }
+      authTestEnvironment.restore();
     }
   });
 

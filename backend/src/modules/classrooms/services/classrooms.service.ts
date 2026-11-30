@@ -10,6 +10,8 @@ import { Model, Types, mongo, type Connection } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  type ClassroomReadSnapshot,
+  runClassroomReadSnapshot,
   runClassroomTaskTransaction,
 } from '../../../lib/classroom-task-transaction';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
@@ -332,28 +334,41 @@ export class ClassroomsService {
   }
 
   async getClassroom(id: string, userId: string) {
-    const classroom = await this.classroomModel
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      (snapshot) => this.readClassroom(id, userId, snapshot),
+    );
+  }
+
+  private async readClassroom(
+    id: string,
+    userId: string,
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    const classroom = await snapshot
+      .model(this.classroomModel)
       .findById(id)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
       .lean<ClassroomWithMeta>()
       .exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
 
-    const roles = await this.getUserRoles(userId);
+    const roles = await this.getUserRoles(userId, snapshot);
     const isTeacher = hasAnyRole(roles, TEACHER_ROLES);
     const isStudent = hasAnyRole(roles, STUDENT_ROLES);
     const isOwner = classroom.teacherId.toString() === userId;
 
     if (isTeacher && isOwner) {
-      return this.toClassroomResponse(classroom);
+      return this.toClassroomResponse(classroom, undefined, snapshot);
     }
-    if (isStudent) {
-      await this.assertStudentInClassroomActive(classroom._id, userId);
-      return this.toClassroomResponse(classroom);
+    if (!isStudent) {
+      throw new ForbiddenException('Not allowed to view classroom');
     }
-
-    throw new ForbiddenException('Not allowed to view classroom');
+    await this.assertStudentInClassroomActive(classroom._id, userId, snapshot);
+    return this.toClassroomResponse(classroom, undefined, snapshot);
   }
 
   async getDashboard(id: string, userId: string, includeClosedTasks = false) {
@@ -628,12 +643,13 @@ export class ClassroomsService {
     }
   }
 
-  private async getUserRoles(userId: string) {
-    const user = await this.userModel
-      .findById(userId)
-      .select('roles')
-      .lean()
-      .exec();
+  private async getUserRoles(userId: string, snapshot?: ClassroomReadSnapshot) {
+    const model = snapshot ? snapshot.model(this.userModel) : this.userModel;
+    const query = model.findById(userId).select('roles').lean();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const user = await query.exec();
     if (!user) {
       throw new ForbiddenException('Not allowed');
     }
@@ -673,10 +689,11 @@ export class ClassroomsService {
   private async toClassroomResponse(
     classroom: ClassroomWithMeta,
     course: ClassroomCourseSummaryDto | null | undefined = undefined,
+    snapshot?: ClassroomReadSnapshot,
   ) {
     const courseSummary =
       course === undefined
-        ? await this.findCourseSummaryById(classroom.courseId)
+        ? await this.findCourseSummaryById(classroom.courseId, snapshot)
         : (course ?? undefined);
     return {
       id: classroom._id.toString(),
@@ -693,13 +710,19 @@ export class ClassroomsService {
 
   private async findCourseSummaryById(
     courseId: Types.ObjectId,
+    snapshot?: ClassroomReadSnapshot,
   ): Promise<ClassroomCourseSummaryDto | undefined> {
-    const course = await this.courseModel
+    const model = snapshot
+      ? snapshot.model(this.courseModel)
+      : this.courseModel;
+    const query = model
       .findById(courseId)
       .select('_id code name term courseLabel status')
-      .lean<CourseSummaryLean>()
-      .exec();
-    return this.toCourseSummary(course);
+      .lean<CourseSummaryLean>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    return this.toCourseSummary(await query.exec());
   }
 
   private async getCourseSummaryMap(
@@ -748,10 +771,12 @@ export class ClassroomsService {
   private async assertStudentInClassroomActive(
     classroomId: string | Types.ObjectId,
     studentId: string,
+    snapshot: ClassroomReadSnapshot,
   ) {
     const isMember = await this.enrollmentService.isStudentActiveInClassroom(
       classroomId,
       studentId,
+      snapshot,
     );
     if (!isMember) {
       throw new ForbiddenException('Not allowed to view classroom');

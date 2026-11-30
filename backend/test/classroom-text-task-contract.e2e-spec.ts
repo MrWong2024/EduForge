@@ -3,6 +3,8 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
@@ -345,20 +347,15 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   });
 
   afterAll(async () => {
-    try {
-      try {
-        if (app) await app.close();
-        else await moduleFixture?.close();
-      } finally {
-        if (fixtureWritesAllowed) await cleanupFixtures();
-      }
-    } finally {
-      try {
-        await independent?.close();
-      } finally {
-        authTestEnvironment.restore();
-      }
-    }
+    await runFixtureSteps(
+      {
+        closeApp: () => (app ? app.close() : moduleFixture?.close()),
+        cleanup: () => fixtureWritesAllowed && cleanupFixtures(),
+        closeReadback: () => independent?.close(),
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   async function cleanupFixtures() {
@@ -383,31 +380,23 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     };
     const authorScope = { createdBy: { $in: teacherIds } };
     const accountLinks = { userId: { $in: userIds } };
-    const owned: [string, mongo.Filter<mongo.Document>][] = [
-      ['feedbacks', submissionLinks],
-      ['aifeedbackjobs', submissionLinks],
-      ['submissions', ownSubmissions],
-      ['enrollments', { ...ownInstances, ...accountLinks }],
-      ['classroomtasks', ownInstances],
-      ['classrooms', ownClassrooms],
-      ['tasks', authorScope],
-      ['courses', authorScope],
-      ['sessions', accountLinks],
-      ['passwordresettokens', accountLinks],
-      ['users', { _id: { $in: userIds } }],
-    ];
-    for (const [collection, filter] of owned) {
-      await db.collection(collection).deleteMany(filter, { timeoutMS: 5000 });
-    }
-    const residual: Record<string, number> = {};
-    for (const [collection, filter] of owned) {
-      residual[collection] = await db
-        .collection(collection)
-        .countDocuments(filter, dbOptions);
-    }
-    console.info('A1 independent scoped cleanup', residual);
-    expect(Object.values(residual)).toEqual(
-      Array<number>(owned.length).fill(0),
+    await cleanupFixtureRows(
+      db,
+      db,
+      {
+        feedbacks: ['feedbacks', submissionLinks],
+        jobs: ['aifeedbackjobs', submissionLinks],
+        submissions: ['submissions', ownSubmissions],
+        enrollments: ['enrollments', { ...ownInstances, ...accountLinks }],
+        classroomTasks: ['classroomtasks', ownInstances],
+        classrooms: ['classrooms', ownClassrooms],
+        tasks: ['tasks', authorScope],
+        courses: ['courses', authorScope],
+        sessions: ['sessions', accountLinks],
+        resetTokens: ['passwordresettokens', accountLinks],
+        users: ['users', { _id: { $in: userIds } }],
+      },
+      'A1 independent fixture cleanup',
     );
   }
 

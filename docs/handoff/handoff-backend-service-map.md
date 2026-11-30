@@ -129,6 +129,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 建班在同一事务内按课程 ID 和作者递增 Course 的现有版本键，关闭该操作的时间戳更新，再写入 Classroom。与 [Card 03](#service-card-03) 的课程删除竞争同一文档，遵循 [Card 07](#service-card-07) 的事务规则。
   - joinCode 分配最多尝试 8 次。仅本轮 Classroom 插入明确命中 joinCode 唯一键且事务已结束时才换码开启新事务。提交结果不明时只按共用规则确认原事务。
   - 资料与状态更新按班级 ID 和 `teacherId` 条件写入，请求含名称时还要求写入当时未归档。首次决策读取及条件写未命中后的复核均显式使用 `primary`。混合请求存在实际变化时一次应用全部显式字段，省略名称的纯归档保留并发改名。以写后文档构造回执，课程摘要按原入口读取。目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。
+  - 单项班级详情在命名连接的同一只读快照内串行读取班级、请求人角色、学生的 ACTIVE Enrollment 和返回的课程摘要。成员判定委托 EnrollmentService 并沿用该 session。教师 owner 仍可直接查看，沿用既有 403/404。
   - 删班在事务内按班级 ID 和归属删除 Classroom，再用同一 session 顺序检查 Enrollment 和 ClassroomTask 引用。任一关联都会回滚删除，包括 REMOVED 历史和任意任务状态。旧成员数组不参与判断。
   - 入班先将加入码绑定到班级 ID，在事务内以同一 ID 与加入码校验可入班状态，递增 Classroom 版本键并关闭该次时间戳更新，再由 EnrollmentService 在同一 session upsert。重复加入收敛到一条 ACTIVE 关系，保留首次 `joinedAt`，恢复已移除成员时清空 `removedAt`。
   - 删班、入班与 [Card 07](#service-card-07) 的发布协调写竞争同一 Classroom。入班与移出均不维护或回填旧成员数组。
@@ -183,7 +184,8 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 发布返回、列表/详情、my-task-detail、教师/学生看板、提交详情标题及 AI 分析标题统一优先读实例快照；旧实例仅当前模板只读 fallback，不回填；课堂成员响应由 publicTaskContent 明确投影，避免展开内部引用。模板库/候选仍读当前 Task，资产状态保持当前值。
   - 发布候选查询同时应用当前教师可见性、模板发布状态及已发布 taskId 排除；难度按保存值精确匹配，与既有课程分类、知识模块和 onlyMine 条件取交集，同一最终 filter 用于分页前查询与 countDocuments。未显式指定课程分类时仍按班级课程分类优先排序，不对已发布课堂任务列表增加难度过滤；参数校验见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#发布候选模板)。
   - 提交入口检查学生身份、Enrollment ACTIVE、课堂归属及班级/实例 ACTIVE，再通过 `createSubmissionForClassroomTask` 绑定实例主键；真正写 Submission 前，由 [Card 08](#service-card-08) 再次 enforce 运行态及截止/迟交边界。
-  - 课堂任务列表及学生任务详情在同一只读快照内核对有效成员、课堂和任务范围，读取正式响应所需的任务内容和参与规则。学生任务详情、学生看板和教师学习轨迹在各自的外层快照内串行读取相关尝试、Job 和反馈。课堂作品列表按现有范围分批读取 Job 和反馈，空批次直接返回。
+  - 课堂任务列表、单项课堂任务详情与学生任务详情在各自的只读快照内核对有效成员、课堂和任务范围，读取返回的实例、题目快照或历史模板投影。单项详情的角色与成员查询使用同一命名连接 session，沿用教师 owner 和既有 403/404。学生任务详情、学生看板和教师学习轨迹在各自的外层快照内串行读取相关尝试、Job 和反馈。
+  - 教师课堂作品列表在命名连接的同一只读快照内串行读取班级和实例归属、ACTIVE Enrollment、作品分页与 total、学生公开资料、Job 和全来源反馈数。关联读取限定当前页作品 ID，空页直接返回。并发更新后，在途响应可以交付自洽的旧视图，后续请求重新读取。
 - Isolation: 查询与统计按 `classroomTaskId`，成员全集来自 Enrollment ACTIVE；不得按底层 taskId 跨班兜底。模板状态不决定既有实例学生运行态。
 - Side Effects: 写 ClassroomTask，发布事务同时写 Classroom 版本键。学生提交委托 LearningTasksService 写 Submission，不创建 AI Job 或自动固定评阅版本。
 - Important Performance / Recovery: 列表用 aggregate 构造页数据与计数；模板发布者批量查 User。提交列表按页批量关联公开用户信息、job 状态及全来源 feedbackCount，缺失计数补零，避免 N+1。

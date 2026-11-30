@@ -3,7 +3,9 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runConcurrentOperations } from './helpers/run-concurrent-operations';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
@@ -470,88 +472,70 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         inFlightAtCleanup: dispatched - ended,
       });
     }
-    try {
-      if (users && userIds.length) {
-        const owned = await submissions
-          .find({ studentId: { $in: userIds } })
-          .select('_id')
-          .lean()
-          .exec();
-        const ids = owned.map((item) => item._id);
-        const related = { submissionId: { $in: ids } };
-        await feedback.deleteMany(related);
-        await jobs.deleteMany(related);
-        await submissions.deleteMany({ _id: { $in: ids } });
-        await instances.deleteMany({
-          _id: { $in: instanceIds.map((id) => new Types.ObjectId(id)) },
-        });
-        await tasks.deleteMany({
-          _id: { $in: taskIds.map((id) => new Types.ObjectId(id)) },
-        });
-        await enrollments.deleteMany({
-          classroomId: {
-            $in: classroomIds.map((id) => new Types.ObjectId(id)),
-          },
-        });
-        await classrooms.deleteMany({
-          _id: { $in: classroomIds.map((id) => new Types.ObjectId(id)) },
-        });
-        await courses.deleteMany({
-          _id: { $in: courseIds.map((id) => new Types.ObjectId(id)) },
-        });
-        await sessions.deleteMany({ userId: { $in: userIds } });
-        await users.deleteMany({ _id: { $in: userIds } });
-        const readback = readbackConnection?.db;
-        if (!readback) throw new Error('Missing guarded cleanup readback');
-        const idScope = (ownedIds: string[]) => ({
-          $in: ownedIds.map((id) => new Types.ObjectId(id)),
-        });
-        const ownedClassrooms = idScope(classroomIds);
-        const ownedUsers = { $in: userIds };
-        const cleanupChecks = {
-          [feedback.collection.name]: related,
-          [jobs.collection.name]: related,
-          [submissions.collection.name]: { _id: { $in: ids } },
-          [instances.collection.name]: { _id: idScope(instanceIds) },
-          [tasks.collection.name]: { _id: idScope(taskIds) },
-          [enrollments.collection.name]: { classroomId: ownedClassrooms },
-          [classrooms.collection.name]: { _id: ownedClassrooms },
-          [courses.collection.name]: { _id: idScope(courseIds) },
-          [sessions.collection.name]: { userId: ownedUsers },
-          passwordresettokens: { userId: ownedUsers },
-          [users.collection.name]: { _id: ownedUsers },
-        };
-        for (const [name, filter] of Object.entries(cleanupChecks)) {
-          expect(
-            await readback.collection(name).countDocuments(filter, {
+    await runFixtureSteps(
+      {
+        cleanup: async () => {
+          if (!users || !userIds.length) return;
+          const writer = users.db.db;
+          if (!writer) throw new Error('Missing guarded cleanup writer');
+          const reader = independentDatabase();
+          const ownedUsers = { $in: userIds };
+          const ownSubmissions = { studentId: ownedUsers };
+          const owned = await reader
+            .collection(submissions.collection.name)
+            .find(ownSubmissions, {
+              projection: { _id: 1 },
               readPreference: 'primary',
               signal: AbortSignal.timeout(5000),
-            }),
-          ).toBe(0);
-        }
-        console.info(
-          'B1-2 independent cleanup readback: submissions/feedback/jobs/instances/tasks/courses/classes/enrollment/session/reset tokens/users residual=0; namespace=' +
-            namespace,
-        );
-      }
-    } finally {
-      try {
-        if (app) await app.close();
-      } finally {
-        try {
+            })
+            .toArray();
+          const related = {
+            submissionId: { $in: owned.map(({ _id }) => _id) },
+          };
+          const idScope = (ids: string[]) => ({
+            $in: ids.map((id) => new Types.ObjectId(id)),
+          });
+          const ownedClassrooms = idScope(classroomIds);
+          await cleanupFixtureRows(
+            writer,
+            reader,
+            {
+              feedbacks: [feedback.collection.name, related],
+              jobs: [jobs.collection.name, related],
+              submissions: [submissions.collection.name, ownSubmissions],
+              instances: [
+                instances.collection.name,
+                { _id: idScope(instanceIds) },
+              ],
+              tasks: [tasks.collection.name, { _id: idScope(taskIds) }],
+              enrollments: [
+                enrollments.collection.name,
+                { classroomId: ownedClassrooms },
+              ],
+              classrooms: [
+                classrooms.collection.name,
+                { _id: ownedClassrooms },
+              ],
+              courses: [courses.collection.name, { _id: idScope(courseIds) }],
+              sessions: [sessions.collection.name, { userId: ownedUsers }],
+              resetTokens: ['passwordresettokens', { userId: ownedUsers }],
+              users: [users.collection.name, { _id: ownedUsers }],
+            },
+            'B1-2 independent cleanup readback: ' + namespace,
+          );
+        },
+        closeApp: () => app?.close(),
+        closeDefault: async () => {
           if (connection?.readyState === STATES.connected)
             await connection.close();
           if (users) expect(users.db.readyState).toBe(STATES.disconnected);
           console.info('B1-2 app/default DB closed');
-        } finally {
-          try {
-            await readbackConnection?.close();
-          } finally {
-            authTestEnvironment.restore();
-          }
-        }
-      }
-    }
+        },
+        closeReadback: () => readbackConnection?.close(),
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('replaces original text on the same attempt without changing first-submission facts or creating review records', async () => {

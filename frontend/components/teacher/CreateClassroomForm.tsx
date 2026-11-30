@@ -25,27 +25,19 @@ import {
   mergeClassroomCourseOptions,
   readClassroomCreationCourse,
   selectClassroomCreationCourseId,
+  type ClassroomCreationCourses,
   type ClassroomCourseDetailResult,
   type ClassroomCourseOption,
 } from "@/lib/classroom-creation-courses";
 import { paths } from "@/lib/routes/paths";
 import { useCurrentPage } from "@/lib/routes/use-current-page";
 
-type CreateClassroomFormProps = {
-  courses: ClassroomCourseOption[];
-  accountId: string | null;
-  coursesUnverified: boolean;
-  initialCourseId?: string;
-  targetUnavailable: boolean;
-  nextPage?: number;
-};
-
 type CreateClassroomFormErrorState = {
   status?: number;
   description: string;
 };
 
-type CoursePageSnapshot = Pick<CreateClassroomFormProps, "courses" | "nextPage">;
+type CoursePageSnapshot = Pick<ClassroomCreationCourses, "courses" | "nextPage">;
 
 type LoadedCoursePages = CoursePageSnapshot & {
   source: CoursePageSnapshot;
@@ -58,6 +50,14 @@ type CourseSelectionCheck = {
 } & (ClassroomCourseDetailResult | { status: "failed" });
 
 const NO_COURSES: ClassroomCourseOption[] = [];
+const UNAVAILABLE_COURSES: ClassroomCreationCourses = {
+  courses: NO_COURSES,
+  accountId: null,
+  coursesUnverified: true,
+  initialCourseId: undefined,
+  targetUnavailable: false,
+  nextPage: undefined,
+};
 
 async function checkCourseReadAccount(
   pageAccount: PageAccountScope | undefined,
@@ -100,14 +100,15 @@ const getCreateErrorSummary = (status: number): string => {
   return "操作失败，请稍后重试。";
 };
 
-export function CreateClassroomForm({
-  courses: initialCourses,
-  accountId,
-  coursesUnverified,
-  initialCourseId: openingCourseId,
-  targetUnavailable,
-  nextPage: initialNextPage,
-}: CreateClassroomFormProps) {
+export function CreateClassroomForm({ creationCourses }: { creationCourses: ClassroomCreationCourses | null }) {
+  const {
+    courses: initialCourses,
+    accountId,
+    coursesUnverified,
+    initialCourseId: openingCourseId,
+    targetUnavailable,
+    nextPage: initialNextPage,
+  } = creationCourses ?? UNAVAILABLE_COURSES;
   const fetchJson = usePageFetch();
   const pageAccount = useContext(PageAccountContext);
   const router = useRouter();
@@ -152,6 +153,7 @@ export function CreateClassroomForm({
     ? [...pagedCourses, appliedCheck.course]
     : pagedCourses;
   const courseId = selectClassroomCreationCourseId(availableCourses, selectedCourseId ?? initialCourseId);
+  const hasVerifiedCourse = !coursesUnavailable && !targetUnavailable && Boolean(courseId);
   const nextPageToLoad = appliedPages === undefined ? nextPage : appliedPages.nextPage;
   const isLoadingMore = appliedPages?.status === "loading";
   const showForm = availableCourses.length > 0 || selectedCourseOutsidePages;
@@ -276,14 +278,11 @@ export function CreateClassroomForm({
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (coursesUnavailable || targetUnavailable || submitLocked.current || isLocked || outcomeUncertain) {
+    if (!hasVerifiedCourse || submitLocked.current || isLocked || outcomeUncertain) {
       return;
     }
     const trimmedName = name.trim();
 
-    if (!courseId) {
-      return;
-    }
     if (!trimmedName) {
       setErrorState({
         description: "请填写班级名称。",
@@ -345,6 +344,9 @@ export function CreateClassroomForm({
       setIsSubmitting(false);
     });
   };
+
+  // Keep this form instance for recovery in the same entry while both lists are required.
+  if (!creationCourses) return null;
 
   return (
     <section id="create-classroom-form" className="rounded-lg border border-zinc-200 bg-white p-4">
@@ -411,7 +413,7 @@ export function CreateClassroomForm({
           <div className="md:col-span-2">
             <button
               type="submit"
-              disabled={isLocked || outcomeUncertain || !courseId}
+              disabled={isLocked || outcomeUncertain || !hasVerifiedCourse}
               className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-zinc-400"
             >
               {isLocked ? "创建中..." : "创建班级"}
@@ -445,7 +447,7 @@ export function CreateClassroomForm({
 
       {successMessage ? <p className="mt-3 text-sm text-emerald-700">{successMessage}</p> : null}
 
-      {outcomeUncertain ? (
+      {outcomeUncertain && hasVerifiedCourse ? (
         <CreateOutcomeReview
           listHref={paths.teacher.classrooms}
           listLabel="查看班级列表"

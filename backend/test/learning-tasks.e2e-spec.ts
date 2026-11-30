@@ -120,8 +120,18 @@ describe('LearningTasks (e2e)', () => {
   const deleteFailure = new Error(
     'LEARNING_TASKS_E2E_FORCED_FIRST_DELETE_FAILURE',
   );
+  const firstDeleteFault =
+    process.env.LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE;
+  const externalFaultCleanup = firstDeleteFault === 'external';
   const exerciseDeleteFailure =
-    process.env.LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE === '1';
+    firstDeleteFault === '1' || externalFaultCleanup;
+  const exerciseReadFailure =
+    process.env.LEARNING_TASKS_E2E_FORCE_RESIDUAL_READ_FAILURE === '1';
+  const exerciseCleanupFault = exerciseDeleteFailure || exerciseReadFailure;
+  const readFailure = new Error(
+    'LEARNING_TASKS_E2E_FORCED_RESIDUAL_READ_FAILURE',
+  );
+  const readFailureEvents: string[] = [];
   let mismatchedFixtureReady = false;
 
   function independentDatabase() {
@@ -288,12 +298,31 @@ describe('LearningTasks (e2e)', () => {
           },
           closeApp: async () => {
             await app?.close();
-            if (exerciseDeleteFailure) console.info('58 app closed');
+            if (exerciseCleanupFault) console.info('58 app closed');
+            if (exerciseReadFailure) readFailureEvents.push('app closed');
           },
           closeIndependent: async () => {
             await readbackConnection?.close();
-            if (exerciseDeleteFailure)
+            if (exerciseCleanupFault)
               console.info('58 independent connection closed');
+            if (exerciseReadFailure && mismatchedFixtureReady) {
+              readFailureEvents.push('independent closed');
+              console.info(
+                '58 controlled residual read teardown order',
+                readFailureEvents,
+              );
+              expect(readFailureEvents).toEqual([
+                'first read rejected',
+                'last read dispatched',
+                'barrier released',
+                'last read ended',
+                'original verify error',
+                'fallback started',
+                'fallback verified',
+                'app closed',
+                'independent closed',
+              ]);
+            }
           },
         },
         'serial',
@@ -391,6 +420,59 @@ describe('LearningTasks (e2e)', () => {
         readPreference: 'primary',
         signal: AbortSignal.timeout(5000),
       });
+    const countWithControlledFailure = async () => {
+      let release!: () => void;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const barrier = new Promise<void>((resolve, reject) => {
+        release = resolve;
+        timer = setTimeout(
+          () => reject(new Error('Residual read barrier timed out')),
+          2000,
+        );
+      });
+      let readSettled = false;
+      const checks = readFixtureCounts(targets, async (target) => {
+        if (target === targets.mismatchedFeedback) {
+          readFailureEvents.push('first read rejected');
+          throw readFailure;
+        }
+        if (target !== targets.submission) return count(target);
+        const dispatched = count(target);
+        readFailureEvents.push('last read dispatched');
+        const [residual, resume] = await Promise.allSettled([
+          dispatched,
+          barrier,
+        ]);
+        readFailureEvents.push('last read ended');
+        if (residual.status === 'rejected') throw residual.reason;
+        if (resume.status === 'rejected') throw resume.reason;
+        return residual.value;
+      }).finally(() => {
+        readSettled = true;
+      });
+      const finished = Promise.allSettled([checks]);
+      let outcome: Awaited<typeof finished>[0];
+      try {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(readSettled).toBe(false);
+        expect(readFailureEvents).toEqual([
+          'first read rejected',
+          'last read dispatched',
+        ]);
+        console.info(
+          '58 first residual read rejected while last read remained in flight',
+        );
+      } finally {
+        clearTimeout(timer);
+        readFailureEvents.push('barrier released');
+        release();
+        [outcome] = await finished;
+      }
+      if (outcome.status === 'fulfilled') return outcome.value;
+      expect(outcome.reason).toBe(readFailure);
+      readFailureEvents.push('original verify error');
+      throw readFailure;
+    };
     // Use the suite connection for cleanup and its independent client for verification.
     const writeDb = feedbackModel.db.db;
     if (!writeDb) throw new Error('LearningTasks E2E cleanup database missing');
@@ -423,7 +505,10 @@ describe('LearningTasks (e2e)', () => {
       };
     }
     steps.verify = async () => {
-      const residual = await readFixtureCounts(targets, count);
+      const residual =
+        exerciseReadFailure && mismatchedFixtureReady && targets.submission
+          ? await countWithControlledFailure()
+          : await readFixtureCounts(targets, count);
       if (unknownDelete) {
         console.info(
           '58 independent readback after unconfirmed cleanup',
@@ -451,9 +536,10 @@ describe('LearningTasks (e2e)', () => {
       if (!forceFailure)
         console.info('58 independent learning-tasks cleanup residual=0');
     };
-    if (exerciseDeleteFailure) {
+    if (exerciseCleanupFault && !(externalFaultCleanup && forceFailure)) {
       steps['remove fault fixture'] = async () => {
         if (unknownDelete) return;
+        if (exerciseReadFailure) readFailureEvents.push('fallback started');
         await db.collection(control.collection).deleteMany(
           {
             _id: { $in: [mismatchedFeedbackObjectId, controlFeedbackObjectId] },
@@ -462,6 +548,7 @@ describe('LearningTasks (e2e)', () => {
         );
         expect(await count(targets.mismatchedFeedback)).toBe(0);
         expect(await count(control)).toBe(0);
+        if (exerciseReadFailure) readFailureEvents.push('fallback verified');
         console.info('58 fault and control fixture residual=0');
       };
     }
@@ -673,7 +760,7 @@ describe('LearningTasks (e2e)', () => {
       message: `Mismatched feedback ${Date.now()}`,
       tags: ['other'],
     });
-    if (exerciseDeleteFailure) {
+    if (exerciseCleanupFault) {
       await independentDatabase()
         .collection(feedbackModel.collection.name)
         .insertOne(
@@ -689,6 +776,12 @@ describe('LearningTasks (e2e)', () => {
           { timeoutMS: 5000 },
         );
       mismatchedFixtureReady = true;
+      if (externalFaultCleanup) {
+        console.info('58 external fault fixture IDs', {
+          failedDeleteId: mismatchedFeedbackObjectId.toHexString(),
+          controlId: controlFeedbackObjectId.toHexString(),
+        });
+      }
     }
     const mismatchedFeedbackId = mismatchedFeedback._id.toString();
     await teacherAgent

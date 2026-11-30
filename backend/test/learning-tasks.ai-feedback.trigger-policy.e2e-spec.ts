@@ -1,9 +1,16 @@
+import {
+  authTestEnvironment,
+  openAuthTestConnection,
+} from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { type Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -24,14 +31,6 @@ import {
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
 
 jest.setTimeout(30000);
-
-const ensureMongoUri = () => {
-  if (!process.env.MONGO_URI) {
-    throw new Error(
-      'MONGO_URI is required for learning-tasks ai-feedback trigger-policy e2e.',
-    );
-  }
-};
 
 type CreatedCourseResponse = {
   id: string;
@@ -86,6 +85,7 @@ type SubmissionDetailResponse = {
 
 describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
   let app: INestApplication<App>;
+  let independentConnection: Connection;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -105,11 +105,8 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
   let taskId = '';
   let fixtureWritesAllowed = false;
   const submissionIds: string[] = [];
-
-  let previousWorkerEnabled: string | undefined;
-  let previousDebugEnabled: string | undefined;
-  let previousAutoOnSubmit: string | undefined;
-  let previousFirstOnly: string | undefined;
+  const teacherId = new Types.ObjectId();
+  const studentId = new Types.ObjectId();
 
   const teacherEmail = `teacher.policy.${Date.now()}@example.com`;
   const studentEmail = `student.policy.${Date.now()}@example.com`;
@@ -140,15 +137,9 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     items.find((item) => item.id === id);
 
   beforeAll(async () => {
-    ensureMongoUri();
-
-    previousWorkerEnabled = process.env.AI_FEEDBACK_WORKER_ENABLED;
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
-    previousDebugEnabled = process.env.AI_FEEDBACK_DEBUG_ENABLED;
     process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
-    previousAutoOnSubmit = process.env.AI_FEEDBACK_AUTO_ON_SUBMIT;
     process.env.AI_FEEDBACK_AUTO_ON_SUBMIT = 'true';
-    previousFirstOnly = process.env.AI_FEEDBACK_AUTO_ON_FIRST_ATTEMPT_ONLY;
     process.env.AI_FEEDBACK_AUTO_ON_FIRST_ATTEMPT_ONLY = 'true';
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -165,6 +156,8 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    independentConnection = await openAuthTestConnection();
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     await app.init();
     app.get(ConfigService).set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
 
@@ -201,11 +194,13 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
 
     fixtureWritesAllowed = true;
     await userModel.create({
+      _id: teacherId,
       email: teacherEmail,
       passwordHash: teacherHash,
       roles: ['teacher'],
     });
     await userModel.create({
+      _id: studentId,
       email: studentEmail,
       passwordHash: studentHash,
       roles: ['student'],
@@ -264,123 +259,71 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
   });
 
   afterAll(async () => {
-    if (previousWorkerEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_WORKER_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_WORKER_ENABLED = previousWorkerEnabled;
-    }
-    if (previousDebugEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_DEBUG_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_DEBUG_ENABLED = previousDebugEnabled;
-    }
-    if (previousAutoOnSubmit === undefined) {
-      delete process.env.AI_FEEDBACK_AUTO_ON_SUBMIT;
-    } else {
-      process.env.AI_FEEDBACK_AUTO_ON_SUBMIT = previousAutoOnSubmit;
-    }
-    if (previousFirstOnly === undefined) {
-      delete process.env.AI_FEEDBACK_AUTO_ON_FIRST_ATTEMPT_ONLY;
-    } else {
-      process.env.AI_FEEDBACK_AUTO_ON_FIRST_ATTEMPT_ONLY = previousFirstOnly;
-    }
-
     try {
-      if (fixtureWritesAllowed) {
-        const submissionObjectIds = submissionIds.map(
-          (id) => new Types.ObjectId(id),
-        );
-        if (submissionObjectIds.length > 0) {
-          await feedbackModel.deleteMany({
-            submissionId: { $in: submissionObjectIds },
-          });
-          await aiFeedbackJobModel.deleteMany({
-            submissionId: { $in: submissionObjectIds },
-          });
-          await submissionModel.deleteMany({
-            _id: { $in: submissionObjectIds },
-          });
-        }
-        if (classroomTaskId) {
-          await classroomTaskModel.deleteOne({
-            _id: new Types.ObjectId(classroomTaskId),
-          });
-        }
-        if (taskId) {
-          await taskModel.deleteOne({ _id: new Types.ObjectId(taskId) });
-        }
-        if (classroomId) {
-          await classroomModel.deleteOne({
-            _id: new Types.ObjectId(classroomId),
-          });
-        }
-        if (courseId) {
-          await courseModel.deleteOne({ _id: new Types.ObjectId(courseId) });
-        }
-        if (classroomId)
-          await app
-            .get<Model<Enrollment>>(getModelToken(Enrollment.name))
-            .deleteMany({ classroomId: new Types.ObjectId(classroomId) });
-        const users = await userModel
-          .find({ email: { $in: [teacherEmail, studentEmail] } })
-          .select('_id')
-          .lean()
-          .exec();
-        const userIds = users.map((user) => user._id);
-        if (userIds.length > 0) {
-          await sessionModel.deleteMany({ userId: { $in: userIds } });
-          await userModel.deleteMany({ _id: { $in: userIds } });
-        }
-        expect(
-          await feedbackModel.countDocuments({
-            submissionId: {
-              $in: submissionIds.map((id) => new Types.ObjectId(id)),
-            },
-          }),
-        ).toBe(0);
-        expect(
-          await aiFeedbackJobModel.countDocuments({
-            submissionId: {
-              $in: submissionIds.map((id) => new Types.ObjectId(id)),
-            },
-          }),
-        ).toBe(0);
-        expect(
-          await submissionModel.countDocuments({
-            _id: { $in: submissionIds.map((id) => new Types.ObjectId(id)) },
-          }),
-        ).toBe(0);
-        expect(
-          await userModel.countDocuments({
-            email: { $in: [teacherEmail, studentEmail] },
-          }),
-        ).toBe(0);
-        if (classroomTaskId)
-          expect(
-            await classroomTaskModel.countDocuments({
-              _id: new Types.ObjectId(classroomTaskId),
-            }),
-          ).toBe(0);
-        if (taskId)
-          expect(
-            await taskModel.countDocuments({ _id: new Types.ObjectId(taskId) }),
-          ).toBe(0);
-        if (classroomId)
-          expect(
-            await classroomModel.countDocuments({
-              _id: new Types.ObjectId(classroomId),
-            }),
-          ).toBe(0);
-        if (courseId)
-          expect(
-            await courseModel.countDocuments({
-              _id: new Types.ObjectId(courseId),
-            }),
-          ).toBe(0);
-        console.info('Manual request scoped cleanup verified');
-      }
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            if (!fixtureWritesAllowed) return;
+            const writer = userModel.db.db;
+            const reader = independentConnection?.db;
+            if (!writer || !reader)
+              throw new Error('AI feedback scoped cleanup databases required');
+            const owned = (...ids: string[]) => ({
+              $in: ids.filter(Boolean).map((id) => new Types.ObjectId(id)),
+            });
+            const submissions = owned(...submissionIds);
+            const classrooms = owned(classroomId);
+            const enrollments = app.get<Model<Enrollment>>(
+              getModelToken(Enrollment.name),
+            );
+            const accounts = { $in: [teacherId, studentId] };
+            await cleanupFixtureRows(
+              writer,
+              reader,
+              {
+                feedback: [
+                  feedbackModel.collection.name,
+                  { submissionId: submissions },
+                ],
+                jobs: [
+                  aiFeedbackJobModel.collection.name,
+                  { submissionId: submissions },
+                ],
+                submissions: [
+                  submissionModel.collection.name,
+                  { _id: submissions },
+                ],
+                instances: [
+                  classroomTaskModel.collection.name,
+                  { _id: owned(classroomTaskId) },
+                ],
+                tasks: [taskModel.collection.name, { _id: owned(taskId) }],
+                enrollments: [
+                  enrollments.collection.name,
+                  { classroomId: classrooms, userId: studentId },
+                ],
+                classrooms: [
+                  classroomModel.collection.name,
+                  { _id: classrooms },
+                ],
+                courses: [
+                  courseModel.collection.name,
+                  { _id: owned(courseId) },
+                ],
+                sessions: [sessionModel.collection.name, { userId: accounts }],
+                resets: ['passwordresettokens', { userId: accounts }],
+                users: [userModel.collection.name, { _id: accounts }],
+              },
+              'AI feedback trigger policy',
+            );
+          },
+          closeApp: () => app?.close(),
+          closeIndependent: () => independentConnection?.close(),
+        },
+        'serial',
+      );
     } finally {
-      if (app) await app.close();
+      authTestEnvironment.restore();
     }
   });
 

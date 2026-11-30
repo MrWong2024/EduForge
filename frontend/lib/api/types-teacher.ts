@@ -101,6 +101,7 @@ export type ClassroomCourseSummary = {
 
 export type ClassroomListResponse = {
   items: ClassroomSummary[];
+  hasItemsArray: boolean;
   page?: number;
   limit?: number;
   total?: number;
@@ -996,6 +997,7 @@ export const toClassroomListResponse = (
   if (Array.isArray(payload)) {
     return {
       items: payload.map((item) => toClassroomSummary(item)),
+      hasItemsArray: true,
     };
   }
 
@@ -1009,6 +1011,7 @@ export const toClassroomListResponse = (
     items: asRecordArray(candidateItems).map((item) =>
       toClassroomSummary(item),
     ),
+    hasItemsArray: Array.isArray(candidateItems),
     page: asNumber(record.page),
     limit: asNumber(record.limit),
     total: asNumber(record.total),

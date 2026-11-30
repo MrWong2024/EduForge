@@ -3,13 +3,14 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { type Connection, Model, Types } from 'mongoose';
+import { type Connection, Model, Types, type mongo } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -31,6 +32,7 @@ import {
   AiFeedbackJobStatus,
 } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
+import { finalize } from 'rxjs';
 
 type CreatedCourseResponse = {
   id: string;
@@ -65,6 +67,9 @@ type CommonIssuesReport = {
 
 describe('Classroom Learning Loop (e2e)', () => {
   jest.setTimeout(30000);
+  const pendingWrites = new Set<Promise<void>>();
+  const assertionFault =
+    process.env.CLASSROOM_LEARNING_LOOP_E2E_FORCE_ASSERTION_FAILURE;
   let app: INestApplication<App>;
   let independentConnection: Connection | undefined;
   let databaseVerified = false;
@@ -106,6 +111,40 @@ describe('Classroom Learning Loop (e2e)', () => {
     return independentConnection.db;
   }
 
+  async function awaitOwnedWrites() {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        Promise.all(pendingWrites),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () =>
+              reject(new Error('Learning loop owned write drain timed out')),
+            5000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function registerReceipt(
+    resource: 'course' | 'classroom' | 'task' | 'classroom-task' | 'submission',
+    id: unknown,
+  ): string {
+    if (typeof id !== 'string' || !Types.ObjectId.isValid(id)) {
+      throw new Error(`Learning loop ${resource} receipt lacked a valid ID`);
+    }
+    if (assertionFault === resource) {
+      console.info('Learning loop controlled assertion after receipt', {
+        resource,
+        id,
+      });
+    }
+    return id;
+  }
+
   const login = async (
     agent: ReturnType<typeof request.agent>,
     email: string,
@@ -141,6 +180,26 @@ describe('Classroom Learning Loop (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    app.useGlobalInterceptors({
+      intercept(context, next) {
+        const { method } = context
+          .switchToHttp()
+          .getRequest<{ method: string }>();
+        if (method !== 'POST') return next.handle();
+
+        let end!: () => void;
+        const pending = new Promise<void>((resolve) => {
+          end = resolve;
+        });
+        pendingWrites.add(pending);
+        return next.handle().pipe(
+          finalize(() => {
+            pendingWrites.delete(pending);
+            end();
+          }),
+        );
+      },
+    });
     independentConnection = await openAuthTestConnection();
     await assertReportSnapshotE2eConnections(app, independentConnection);
     databaseVerified = true;
@@ -185,64 +244,121 @@ describe('Classroom Learning Loop (e2e)', () => {
   });
 
   const cleanupOwnedFixtures = async () => {
-    const cleanup: Record<string, () => unknown> = {};
-    const userIds = [teacherId, studentId]
-      .filter(Boolean)
-      .map((id) => new Types.ObjectId(id));
-
-    if (submissionId) {
-      const submissionObjectId = new Types.ObjectId(submissionId);
-      cleanup.feedback = () =>
-        feedbackModel.deleteMany({ submissionId: submissionObjectId }).exec();
-      cleanup.jobs = () =>
-        aiFeedbackJobModel
-          .deleteMany({ submissionId: submissionObjectId })
-          .exec();
-      cleanup.submissions = () =>
-        submissionModel.deleteOne({ _id: submissionObjectId }).exec();
-    }
-    if (classroomTaskId) {
-      cleanup.classroomTask = () =>
-        classroomTaskModel
-          .deleteOne({
-            _id: new Types.ObjectId(classroomTaskId),
-          })
-          .exec();
-    }
-    if (taskId) {
-      cleanup.task = () =>
-        taskModel.deleteOne({ _id: new Types.ObjectId(taskId) }).exec();
-    }
-    if (classroomId) {
-      cleanup.classroom = () =>
-        classroomModel
-          .deleteOne({ _id: new Types.ObjectId(classroomId) })
-          .exec();
-    }
-    if (courseId) {
-      cleanup.course = () =>
-        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }).exec();
-    }
-    if (userIds.length > 0) {
-      cleanup.sessions = () =>
-        sessionModel.deleteMany({ userId: { $in: userIds } }).exec();
-      cleanup.users = () =>
-        userModel.deleteMany({ _id: { $in: userIds } }).exec();
-    }
-
-    await runFixtureSteps(
+    await awaitOwnedWrites();
+    if (!teacherId || !studentId) return;
+    const db = independentDatabase();
+    const writer = userModel.db.db;
+    if (!writer)
+      throw new Error('Learning loop requires fixture cleanup database');
+    const teacher = new Types.ObjectId(teacherId);
+    const student = new Types.ObjectId(studentId);
+    const userIds = [teacher, student];
+    const ownedIds = async (
+      receipt: string,
+      collection: string,
+      ownership: mongo.Document,
+    ) => {
+      if (receipt) return { $in: [new Types.ObjectId(receipt)] };
+      const rows = await db
+        .collection(collection)
+        .find(ownership, {
+          projection: { _id: 1 },
+          readPreference: 'primary',
+          signal: AbortSignal.timeout(5000),
+        })
+        .toArray();
+      return { $in: rows.map(({ _id }) => _id) };
+    };
+    const courses = await ownedIds(courseId, courseModel.collection.name, {
+      createdBy: teacher,
+    });
+    const classrooms = await ownedIds(
+      classroomId,
+      classroomModel.collection.name,
       {
-        enrollments: () => {
-          if (classroomId) {
-            return app
-              .get<Model<Enrollment>>(getModelToken(Enrollment.name))
-              .deleteMany({ classroomId: new Types.ObjectId(classroomId) })
-              .exec();
-          }
-        },
-        remainingFixtures: () => runFixtureSteps(cleanup, 'parallel'),
+        teacherId: teacher,
+        courseId: courses,
       },
-      'serial',
+    );
+    const tasks = await ownedIds(taskId, taskModel.collection.name, {
+      createdBy: teacher,
+    });
+    const instances = await ownedIds(
+      classroomTaskId,
+      classroomTaskModel.collection.name,
+      { classroomId: classrooms, taskId: tasks, createdBy: teacher },
+    );
+    const submissions = await ownedIds(
+      submissionId,
+      submissionModel.collection.name,
+      {
+        studentId: student,
+        classroomTaskId: instances,
+      },
+    );
+    const enrollments = app.get<Model<Enrollment>>(
+      getModelToken(Enrollment.name),
+    );
+    if (assertionFault) {
+      console.info(
+        'Learning loop cleanup ownership after owned writes drained',
+        {
+          assertionFault,
+          pendingWrites: pendingWrites.size,
+          classroomIds: classrooms.$in.map((id) => id.toHexString()),
+          classroomTaskIds: instances.$in.map((id) => id.toHexString()),
+          submissionIds: submissions.$in.map((id) => id.toHexString()),
+        },
+      );
+    }
+
+    await cleanupFixtureRows(
+      writer,
+      db,
+      {
+        feedback: [
+          feedbackModel.collection.name,
+          { submissionId: submissions },
+        ],
+        jobs: [
+          aiFeedbackJobModel.collection.name,
+          { submissionId: submissions },
+        ],
+        submissions: [
+          submissionModel.collection.name,
+          {
+            _id: submissions,
+            studentId: student,
+            classroomTaskId: instances,
+          },
+        ],
+        enrollments: [
+          enrollments.collection.name,
+          { classroomId: classrooms, userId: student },
+        ],
+        instances: [
+          classroomTaskModel.collection.name,
+          {
+            _id: instances,
+            classroomId: classrooms,
+            taskId: tasks,
+            createdBy: teacher,
+          },
+        ],
+        classrooms: [
+          classroomModel.collection.name,
+          { _id: classrooms, teacherId: teacher },
+        ],
+        tasks: [taskModel.collection.name, { _id: tasks, createdBy: teacher }],
+        courses: [
+          courseModel.collection.name,
+          { _id: courses, createdBy: teacher },
+        ],
+        sessions: [sessionModel.collection.name, { userId: { $in: userIds } }],
+        resets: ['passwordresettokens', { userId: { $in: userIds } }],
+        users: [userModel.collection.name, { _id: { $in: userIds } }],
+      },
+      'Learning loop independent readback',
     );
   };
 
@@ -276,8 +392,7 @@ describe('Classroom Learning Loop (e2e)', () => {
       })
       .expect(201);
     const courseBody = createdCourse.body as CreatedCourseResponse;
-    expect(typeof courseBody.id).toBe('string');
-    courseId = courseBody.id;
+    courseId = registerReceipt('course', courseBody.id);
 
     const createdClassroom = await teacherAgent
       .post('/api/classrooms')
@@ -287,9 +402,12 @@ describe('Classroom Learning Loop (e2e)', () => {
       })
       .expect(201);
     const classroomBody = createdClassroom.body as CreatedClassroomResponse;
-    expect(typeof classroomBody.id).toBe('string');
-    expect(typeof classroomBody.joinCode).toBe('string');
-    classroomId = classroomBody.id;
+    classroomId = registerReceipt('classroom', classroomBody.id);
+    expect(typeof classroomBody.joinCode).toBe(
+      assertionFault === 'classroom'
+        ? 'controlled joinCode assertion failure'
+        : 'string',
+    );
 
     const createdTask = await teacherAgent
       .post('/api/learning-tasks/tasks')
@@ -301,7 +419,7 @@ describe('Classroom Learning Loop (e2e)', () => {
       })
       .expect(201);
     const taskBody = createdTask.body as CreatedTaskResponse;
-    taskId = taskBody.id;
+    taskId = registerReceipt('task', taskBody.id);
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
@@ -320,9 +438,12 @@ describe('Classroom Learning Loop (e2e)', () => {
       .expect(201);
     const classroomTaskBody =
       createdClassroomTask.body as CreatedClassroomTaskResponse;
-    expect(typeof classroomTaskBody.id).toBe('string');
-    expect(classroomTaskBody.taskId).toBe(taskId);
-    classroomTaskId = classroomTaskBody.id;
+    classroomTaskId = registerReceipt('classroom-task', classroomTaskBody.id);
+    expect(classroomTaskBody.taskId).toBe(
+      assertionFault === 'classroom-task'
+        ? 'controlled taskId assertion failure'
+        : taskId,
+    );
 
     await studentAgent
       .post('/api/classrooms/join')
@@ -341,9 +462,12 @@ describe('Classroom Learning Loop (e2e)', () => {
       })
       .expect(201);
     const submissionBody = createdSubmission.body as CreatedSubmissionResponse;
-    expect(typeof submissionBody.id).toBe('string');
-    expect(submissionBody.attemptNo).toBe(1);
-    submissionId = submissionBody.id;
+    submissionId = registerReceipt('submission', submissionBody.id);
+    expect(submissionBody.attemptNo).toBe(
+      assertionFault === 'submission'
+        ? 'controlled attemptNo assertion failure'
+        : 1,
+    );
     await studentAgent
       .post(
         '/api/learning-tasks/submissions/' +

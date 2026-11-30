@@ -7,9 +7,14 @@ import {
   assertAuthTestWritesConfirmed,
   runAuthTestWrite,
 } from './helpers/auth-test-writes';
+import { runFixtureDeletesAndVerify } from './helpers/cleanup-fixture-rows';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import { observeResourceDecisionReads } from './helpers/observe-resource-decision-reads';
+import {
+  readFixtureCounts,
+  runFixtureSteps,
+} from './helpers/run-fixture-steps';
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { INestApplication } from '@nestjs/common';
@@ -602,112 +607,116 @@ describe('Classroom Lifecycle (e2e)', () => {
     });
   });
 
-  afterAll(async () => {
-    try {
-      if (!connection || !readbackConnection || !fixtureDb) return;
-      await assertAuthTestConnection(connection);
-      await assertAuthTestConnection(readbackConnection);
-      const db = fixtureDb;
-      const readbackDb = readbackDatabase();
-      assertAuthTestWritesConfirmed(db);
-      const accountIds = accounts.map(({ id }) => id);
-      const classroomIds = classrooms.map(({ _id }) => _id);
-      const childScope = { classroomId: { $in: classroomIds } };
-      const classroomScope = { _id: { $in: classroomIds } };
-      const sessionScope = { userId: { $in: accountIds } };
-      const usersScope = { _id: { $in: accountIds } };
-      const enrollments = await readbackDb
-        .collection<EnrollmentRow>('enrollments')
-        .find(childScope, databaseRead())
-        .toArray();
-      const tasks = await readbackDb
-        .collection<TaskRow>('classroomtasks')
-        .find(childScope, databaseRead())
-        .toArray();
-      const parents = await readbackDb
-        .collection<ClassroomRow>('classrooms')
-        .find(classroomScope, databaseRead())
-        .toArray();
-      if (
-        enrollments.some(({ userId }) => !studentId.equals(userId)) ||
-        tasks.some(
-          (row) =>
-            !taskId.equals(row.taskId) ||
-            !accounts.some(({ id }) => id.equals(row.createdBy)),
-        ) ||
-        parents.some(
-          (row) =>
-            !ownerId.equals(row.teacherId) ||
-            !courseId.equals(row.courseId) ||
-            !classrooms.some(
-              ({ _id, name }) =>
-                _id.equals(row._id) &&
-                (name === row.name ||
-                  renamedClassrooms.get(_id.toHexString()) === row.name),
-            ),
-        )
+  const cleanupFixtures = async () => {
+    if (!connection || !readbackConnection || !fixtureDb) return;
+    await assertAuthTestConnection(connection);
+    await assertAuthTestConnection(readbackConnection);
+    const db = fixtureDb;
+    const readbackDb = readbackDatabase();
+    assertAuthTestWritesConfirmed(db);
+    const accountIds = accounts.map(({ id }) => id);
+    const classroomIds = classrooms.map(({ _id }) => _id);
+    const childScope = { classroomId: { $in: classroomIds } };
+    const classroomScope = { _id: { $in: classroomIds } };
+    const sessionScope = { userId: { $in: accountIds } };
+    const usersScope = { _id: { $in: accountIds } };
+    const enrollments = await readbackDb
+      .collection<EnrollmentRow>('enrollments')
+      .find(childScope, databaseRead())
+      .toArray();
+    const tasks = await readbackDb
+      .collection<TaskRow>('classroomtasks')
+      .find(childScope, databaseRead())
+      .toArray();
+    const parents = await readbackDb
+      .collection<ClassroomRow>('classrooms')
+      .find(classroomScope, databaseRead())
+      .toArray();
+    if (
+      enrollments.some(({ userId }) => !studentId.equals(userId)) ||
+      tasks.some(
+        (row) =>
+          !taskId.equals(row.taskId) ||
+          !accounts.some(({ id }) => id.equals(row.createdBy)),
+      ) ||
+      parents.some(
+        (row) =>
+          !ownerId.equals(row.teacherId) ||
+          !courseId.equals(row.courseId) ||
+          !classrooms.some(
+            ({ _id, name }) =>
+              _id.equals(row._id) &&
+              (name === row.name ||
+                renamedClassrooms.get(_id.toHexString()) === row.name),
+          ),
       )
-        throw new Error('CLASSROOM_LIFECYCLE_FIXTURE_OWNERSHIP_MISMATCH');
-      for (const row of enrollments)
-        await deleteFixtureRows(db, 'enrollments', {
+    )
+      throw new Error('CLASSROOM_LIFECYCLE_FIXTURE_OWNERSHIP_MISMATCH');
+    const deletions: Record<string, () => Promise<void>> = {};
+    for (const row of enrollments) {
+      deletions[`enrollment:${row._id.toHexString()}`] = () =>
+        deleteFixtureRows(db, 'enrollments', {
           _id: row._id,
           classroomId: row.classroomId,
           userId: studentId,
         });
-      for (const row of tasks)
-        await deleteFixtureRows(db, 'classroomtasks', {
+    }
+    for (const row of tasks) {
+      deletions[`classroomTask:${row._id.toHexString()}`] = () =>
+        deleteFixtureRows(db, 'classroomtasks', {
           _id: row._id,
           classroomId: row.classroomId,
           taskId,
           createdBy: row.createdBy,
         });
-      for (const row of parents)
-        await deleteFixtureRows(db, 'classrooms', {
+    }
+    for (const row of parents) {
+      deletions[`classroom:${row._id.toHexString()}`] = () =>
+        deleteFixtureRows(db, 'classrooms', {
           _id: row._id,
           name: row.name,
           teacherId: ownerId,
           courseId,
         });
-      await deleteFixtureRows(db, 'tasks', {
+    }
+    deletions.task = () =>
+      deleteFixtureRows(db, 'tasks', {
         _id: taskId,
         title: namespace,
         createdBy: ownerId,
       });
-      await deleteFixtureRows(db, 'courses', {
+    deletions.course = () =>
+      deleteFixtureRows(db, 'courses', {
         _id: courseId,
         code: namespace,
         createdBy: ownerId,
       });
-      await deleteFixtureRows(db, 'sessions', sessionScope, 0);
-      for (const account of accounts)
-        await deleteFixtureRows(db, 'users', {
+    deletions.sessions = () =>
+      deleteFixtureRows(db, 'sessions', sessionScope, 0);
+    for (const account of accounts) {
+      deletions[`user:${account.id.toHexString()}`] = () =>
+        deleteFixtureRows(db, 'users', {
           _id: account.id,
           email: emailFor(account),
         });
-
-      const remaining = {
-        enrollments: await readbackDb
-          .collection('enrollments')
-          .countDocuments(childScope, databaseRead()),
-        classroomTasks: await readbackDb
-          .collection('classroomtasks')
-          .countDocuments(childScope, databaseRead()),
-        classrooms: await readbackDb
-          .collection('classrooms')
-          .countDocuments(classroomScope, databaseRead()),
-        tasks: await readbackDb
-          .collection('tasks')
-          .countDocuments({ _id: taskId }, databaseRead()),
-        courses: await readbackDb
-          .collection('courses')
-          .countDocuments({ _id: courseId }, databaseRead()),
-        sessions: await readbackDb
-          .collection('sessions')
-          .countDocuments(sessionScope, databaseRead()),
-        users: await readbackDb
-          .collection('users')
-          .countDocuments(usersScope, databaseRead()),
-      };
+    }
+    const targets: Record<string, readonly [string, mongo.Document]> = {
+      enrollments: ['enrollments', childScope],
+      classroomTasks: ['classroomtasks', childScope],
+      classrooms: ['classrooms', classroomScope],
+      tasks: ['tasks', { _id: taskId }],
+      courses: ['courses', { _id: courseId }],
+      sessions: ['sessions', sessionScope],
+      users: ['users', usersScope],
+    };
+    await runFixtureDeletesAndVerify(db, deletions, async (deleted) => {
+      const remaining = await readFixtureCounts(
+        targets,
+        ([collection, filter]) =>
+          readbackDb
+            .collection(collection)
+            .countDocuments(filter, databaseRead()),
+      );
       const ownResidual = Object.values(remaining).reduce(
         (sum, count) => sum + count,
         0,
@@ -720,24 +729,27 @@ describe('Classroom Lifecycle (e2e)', () => {
           ownResidual,
         }),
       );
-      expect(ownResidual).toBe(0);
-    } finally {
-      try {
-        if (app) await app.close();
-        else await moduleFixture?.close();
-      } finally {
-        try {
+      if (deleted) expect(ownResidual).toBe(0);
+    });
+  };
+
+  afterAll(async () => {
+    await runFixtureSteps(
+      {
+        cleanup: cleanupFixtures,
+        closeApp: () => (app ? app.close() : moduleFixture?.close()),
+        closeDefault: async () => {
           if (connection?.readyState === STATES.connected)
             await connection.close();
-        } finally {
-          try {
-            await readbackConnection?.close();
-          } finally {
-            authTestEnvironment.restore();
-          }
-        }
-      }
-    }
+        },
+        closeReadback: async () => {
+          if (readbackConnection?.readyState === STATES.connected)
+            await readbackConnection.close();
+        },
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   function expectClassroomReceipt(
@@ -792,11 +804,18 @@ describe('Classroom Lifecycle (e2e)', () => {
     );
     const write = jest.spyOn(classroomModel.collection, 'findOneAndUpdate');
     try {
-      const control = await fetch(classroom).expect(200);
+      const control = await classroomModel.collection.findOne({
+        _id: classroom._id,
+      });
+      expect(control).toMatchObject({
+        name: classroom.name,
+        status: ClassroomStatus.Active,
+      });
+      const snapshot = await fetch(classroom).expect(200);
       expectClassroomReceipt(
-        control,
+        snapshot,
         classroom,
-        classroom.name,
+        changedName,
         ClassroomStatus.Active,
       );
       expect(write).not.toHaveBeenCalled();
@@ -844,6 +863,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       console.info('Classroom #59 controlled default and real primary:', {
         reads: reads.reads,
         writes: write.mock.calls.length,
+        detail: receiptState(snapshot),
         patch: receiptState(receipt),
         mongo: final?.name,
       });

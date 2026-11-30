@@ -1,3 +1,5 @@
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import {
   assertAuthTestConnection,
   authTestEnvironment,
@@ -143,29 +145,16 @@ async function cleanupOpsFixtures(
     [PasswordResetToken.name, { userId: userIds }],
     [User.name, { _id: userIds }],
   ] as const;
-  const collection = (modelName: string) =>
-    db.collection(
-      app.get<Model<unknown>>(getModelToken(modelName)).collection.name,
-    );
-  for (const [name, filter] of ownedRows)
-    await collection(name).deleteMany(filter, { timeoutMS: 5000 });
-
-  const residual = await Promise.all(
-    ownedRows.map(async ([name, filter]) => [
-      name,
-      await collection(name).countDocuments(filter, {
-        timeoutMS: 5000,
-        readPreference: 'primary',
-      }),
+  const targets = Object.fromEntries(
+    ownedRows.map(([model, filter]) => [
+      model,
+      [
+        app.get<Model<unknown>>(getModelToken(model)).collection.name,
+        filter,
+      ] as const,
     ]),
   );
-  console.info('AI feedback ops scoped residual:', {
-    mode,
-    ...Object.fromEntries(residual),
-  });
-  expect(residual.map(([, count]) => count)).toEqual(
-    Array<number>(ownedRows.length).fill(0),
-  );
+  await cleanupFixtureRows(db, db, targets, 'AI feedback ops ' + mode);
 }
 
 type CreatedTaskResponse = {
@@ -319,25 +308,35 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
   });
 
   afterAll(async () => {
-    try {
-      await app?.close();
-      if (databaseVerified)
-        await cleanupOpsFixtures(
-          app,
-          independentConnection,
-          {
-            userIds: [teacherId, studentId, adminId],
-            submissionIds: [submissionId],
-            classroomTaskId,
-            classroomId,
-            taskId,
-            courseId,
-          },
-          'manual',
-        );
-    } finally {
-      await independentConnection?.close();
-    }
+    let workerDrained = false;
+    await runFixtureSteps(
+      {
+        drainWorker: async () => {
+          if (!databaseVerified) return;
+          await app.get(AiFeedbackWorker).onModuleDestroy();
+          workerDrained = true;
+        },
+        cleanup: async () => {
+          if (!workerDrained) return;
+          await cleanupOpsFixtures(
+            app,
+            independentConnection,
+            {
+              userIds: [teacherId, studentId, adminId],
+              submissionIds: [submissionId],
+              classroomTaskId,
+              classroomId,
+              taskId,
+              courseId,
+            },
+            'manual',
+          );
+        },
+        closeApp: () => app?.close(),
+        closeIndependent: () => independentConnection?.close(),
+      },
+      'serial',
+    );
   });
 
   it('worker disabled by default, process-once consumes and creates feedback', async () => {
@@ -743,31 +742,44 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
   });
 
   afterAll(async () => {
-    try {
-      if (app) await closeApp();
-      if (!databaseVerified) return;
-      await cleanupOpsFixtures(
-        app,
-        independentConnection,
-        {
-          userIds: [teacherId, studentId],
-          submissionIds,
-          classroomTaskId,
-          classroomId,
-          taskId,
-          courseId,
+    let workerDrained = false;
+    await runFixtureSteps(
+      {
+        drainWorker: async () => {
+          if (!databaseVerified) return;
+          await app.get(AiFeedbackWorker).onModuleDestroy();
+          workerDrained = true;
         },
-        'stub worker',
-      );
-    } finally {
-      await independentConnection?.close();
-    }
-
-    expect(aiFeedbackJobModel.db.readyState).toBe(0);
-    const httpServer: unknown = app.getHttpServer();
-    expect(httpServer).toBeInstanceOf(Server);
-    if (httpServer instanceof Server) expect(httpServer.listening).toBe(false);
-    console.info('A2 stub Worker stopped and drained; app/DB closed.');
+        cleanup: async () => {
+          if (!workerDrained) return;
+          await cleanupOpsFixtures(
+            app,
+            independentConnection,
+            {
+              userIds: [teacherId, studentId],
+              submissionIds,
+              classroomTaskId,
+              classroomId,
+              taskId,
+              courseId,
+            },
+            'stub worker',
+          );
+        },
+        closeApp: () => app && closeApp(),
+        closeIndependent: () => independentConnection?.close(),
+        verifyClosed: () => {
+          if (!databaseVerified) return;
+          expect(aiFeedbackJobModel.db.readyState).toBe(0);
+          const httpServer: unknown = app.getHttpServer();
+          expect(httpServer).toBeInstanceOf(Server);
+          if (httpServer instanceof Server)
+            expect(httpServer.listening).toBe(false);
+          console.info('A2 stub Worker stopped and drained; app/DB closed.');
+        },
+      },
+      'serial',
+    );
   });
 
   it('runs request -> PENDING -> worker SUCCEEDED and exposes detail/feedback', async () => {

@@ -1,3 +1,5 @@
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { copyFile, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -887,16 +889,22 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       process.env.AI_FEEDBACK_DEBUG_ENABLED = previousDebugEnabled;
     }
 
-    try {
+    const cleanup = async () => {
       if (databaseVerified) {
         const database = independentConnection.db;
         if (!database) throw new Error('Missing cleanup verification database');
         const emails = { $in: [teacherEmail, studentEmail] };
-        const users = await userModel
-          .find({ email: emails })
-          .select('_id')
-          .lean<Array<{ _id: Types.ObjectId }>>()
-          .exec();
+        const users = await database
+          .collection(userModel.collection.name)
+          .find(
+            { email: emails },
+            {
+              projection: { _id: 1 },
+              readPreference: 'primary',
+              signal: AbortSignal.timeout(5000),
+            },
+          )
+          .toArray();
         const owned = (ids: string[]) => ({
           $in: ids.filter(Boolean).map((id) => new Types.ObjectId(id)),
         });
@@ -916,61 +924,64 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
           [PasswordResetToken.name, { userId: ownedUsers }],
           [User.name, { email: emails }],
         ];
-        for (const [name, filter] of scopes) {
-          const model = app.get<Model<unknown>>(getModelToken(name));
-          await model.deleteMany(filter).exec();
-          expect(
-            await database
-              .collection(model.collection.name)
-              .countDocuments(filter, {
-                maxTimeMS: 4000,
-                readPreference: 'primary',
-              }),
-          ).toBe(0);
-        }
-        console.info(
-          'Fixture cleanup independently verified: ' + fixtureNamespace,
+        const writer = userModel.db.db;
+        if (!writer)
+          throw new Error('Missing Bailian fixture cleanup database');
+        const targets = Object.fromEntries(
+          scopes.map(([name, filter]) => [
+            name,
+            [
+              app.get<Model<unknown>>(getModelToken(name)).collection.name,
+              filter,
+            ] as const,
+          ]),
+        );
+        await cleanupFixtureRows(
+          writer,
+          database,
+          targets,
+          'Bailian context ' + fixtureNamespace,
         );
       }
-    } finally {
-      try {
-        if (contextRoot) {
+    };
+    await runFixtureSteps(
+      {
+        cleanup,
+        removeContextFixtures: async () => {
+          if (!contextRoot) return;
           await rm(contextRoot, { recursive: true, force: true });
           await expect(stat(contextRoot)).rejects.toMatchObject({
             code: 'ENOENT',
           });
-        }
-      } finally {
-        try {
-          if (app) {
-            await app.close();
-            if (userModel) expect(userModel.db.readyState).toBe(0);
-            if (transactionConnection)
-              expect(transactionConnection.readyState).toBe(0);
-            const server = app.getHttpServer();
-            expect(server).toBeInstanceOf(http.Server);
-            if (server instanceof http.Server)
-              expect(server.listening).toBe(false);
-          }
-        } finally {
-          try {
-            if (independentConnection) {
-              await independentConnection.close();
-              expect(independentConnection.readyState).toBe(0);
-            }
-          } finally {
-            if (mockServer?.listening) {
-              mockServer.closeAllConnections();
-              await new Promise<void>((resolve) =>
-                mockServer.close(() => resolve()),
-              );
-              expect(mockServer.listening).toBe(false);
-              console.info('A2 app/DB/mock closed');
-            }
-          }
-        }
-      }
-    }
+        },
+        closeApp: async () => {
+          if (!app) return;
+          await app.close();
+          if (userModel) expect(userModel.db.readyState).toBe(0);
+          if (transactionConnection)
+            expect(transactionConnection.readyState).toBe(0);
+          const server = app.getHttpServer();
+          expect(server).toBeInstanceOf(http.Server);
+          if (server instanceof http.Server)
+            expect(server.listening).toBe(false);
+        },
+        closeIndependent: async () => {
+          if (!independentConnection) return;
+          await independentConnection.close();
+          expect(independentConnection.readyState).toBe(0);
+        },
+        closeMock: async () => {
+          if (!mockServer?.listening) return;
+          mockServer.closeAllConnections();
+          await new Promise<void>((resolve, reject) => {
+            mockServer.close((error) => (error ? reject(error) : resolve()));
+          });
+          expect(mockServer.listening).toBe(false);
+          console.info('A2 app/DB/mock closed');
+        },
+      },
+      'serial',
+    );
   });
 
   it.each([

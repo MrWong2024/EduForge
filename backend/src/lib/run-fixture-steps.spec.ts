@@ -1,4 +1,6 @@
 import { ConfigService } from '@nestjs/config';
+import type { mongo } from 'mongoose';
+import { runFixtureDeletesAndVerify } from '../../test/helpers/cleanup-fixture-rows';
 import { runConcurrentOperations } from '../../test/helpers/run-concurrent-operations';
 import {
   readFixtureCounts,
@@ -271,5 +273,46 @@ describe('readFixtureCounts', () => {
     expect(failure.errors).toHaveLength(2);
     expect(failure.errors[0]).toBe(feedbackFailure);
     expect(failure.errors[1]).toBe(submissionsFailure);
+  });
+});
+
+describe('runFixtureDeletesAndVerify', () => {
+  it('continues scoped deletion and readback after an explicit delete rejection', async () => {
+    const writer = {} as mongo.Db;
+    const failure = new Error('First scoped delete rejected before dispatch');
+    const events: string[] = [];
+    const verify = jest.fn((deleted: boolean) => {
+      expect(deleted).toBe(false);
+      events.push('scoped residual readback');
+    });
+
+    await expect(
+      runFixtureSteps(
+        {
+          cleanup: () =>
+            runFixtureDeletesAndVerify(
+              writer,
+              {
+                sessions: () => {
+                  events.push('session delete rejected');
+                  throw failure;
+                },
+                resets: () => events.push('independent reset delete ended'),
+              },
+              verify,
+            ),
+          close: () => events.push('connection closed'),
+        },
+        'serial',
+      ),
+    ).rejects.toBe(failure);
+
+    expect(verify).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([
+      'session delete rejected',
+      'independent reset delete ended',
+      'scoped residual readback',
+      'connection closed',
+    ]);
   });
 });

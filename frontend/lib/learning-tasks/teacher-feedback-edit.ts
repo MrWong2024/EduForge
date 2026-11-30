@@ -6,10 +6,8 @@ import {
   type UpdateTeacherFeedbackRequest,
 } from "@/lib/api/types-teacher";
 import { toMultilineInputValue } from "@/lib/form-text-values";
-import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import {
-  confirmSubmissionViewer,
-  SubmissionViewerUnavailableError,
+  confirmSubmissionReviewViewer,
   type ReadSubmissionJson,
   type SubmissionWithFeedback,
 } from "./read-submission-with-feedback";
@@ -72,17 +70,7 @@ export async function readTeacherFeedbackForViewer(
     `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`,
     { cache: "no-store", signal },
   );
-  try {
-    await confirmSubmissionViewer({ id: viewerId, role: "TEACHER" }, readJson, signal);
-  } catch (error) {
-    if (
-      error instanceof BrowserFetchJsonError &&
-      (error.status === 401 || error.status === 403)
-    ) {
-      throw error;
-    }
-    throw new SubmissionViewerUnavailableError(error);
-  }
+  await confirmSubmissionReviewViewer({ id: viewerId, role: "TEACHER" }, readJson, signal);
   const { items } = toTeacherFeedbackListResponse(payload);
   if (!Array.isArray(payload) || items.length !== payload.length ||
     items.some((item) => !item.id || item.submissionId !== submissionId)) {
@@ -107,6 +95,28 @@ export const sameTeacherFeedbackValues = (
   left.severity === right.severity &&
   left.tags.length === right.tags.length &&
   left.tags.every((tag, index) => tag === right.tags[index]);
+
+export type PendingTeacherFeedbackSave = {
+  receipt: TeacherFeedbackItem;
+  resume: () => boolean;
+};
+
+export function findPersistedTeacherFeedback(
+  work: SubmissionWithFeedback,
+  receipt: TeacherFeedbackItem,
+): TeacherFeedbackItem | undefined {
+  const submissionId = work.detail.id;
+  if (!submissionId || !canEditTeacherFeedback(receipt, submissionId) || !receipt.message) return;
+  const matching = work.feedback.items.filter((item) => item.id === receipt.id);
+  const [saved] = matching;
+  return matching.length === 1 &&
+    canEditTeacherFeedback(saved, submissionId) &&
+    saved.createdBy === receipt.createdBy &&
+    saved.scoreHint === receipt.scoreHint &&
+    sameTeacherFeedbackValues(saved, receipt)
+    ? saved
+    : undefined;
+}
 
 export function applyTeacherFeedbackSavedRow(
   page: SubmissionWithFeedback | null,

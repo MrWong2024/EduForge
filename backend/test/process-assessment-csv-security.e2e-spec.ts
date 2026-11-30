@@ -1,10 +1,14 @@
+import { runFixtureDeletesAndVerify } from './helpers/cleanup-fixture-rows';
+import {
+  readFixtureCounts,
+  runFixtureSteps,
+} from './helpers/run-fixture-steps';
 import {
   authTestEnvironment,
   assertAuthTestConnection,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
-import { assertAuthTestWritesConfirmed } from './helpers/auth-test-writes';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import { randomUUID } from 'node:crypto';
@@ -288,12 +292,11 @@ describe('Process assessment CSV security (real HTTP and Mongo)', () => {
   });
 
   afterAll(async () => {
-    try {
+    const cleanup = async () => {
       if (connection && users) {
         await assertAuthTestConnection(connection);
         const db = connection.db;
         if (!db) throw new Error('CSV_SECURITY_DATABASE_REQUIRED');
-        assertAuthTestWritesConfirmed(db);
         const deleteOwnedRows = (
           collection: string,
           filter: mongo.Document,
@@ -406,76 +409,88 @@ describe('Process assessment CSV security (real HTTP and Mongo)', () => {
         )
           throw new Error('CSV_SECURITY_RESET_OWNERSHIP_MISMATCH');
 
-        for (const membership of membershipRows)
-          await deleteOwnedRows(enrollments.collection.name, {
-            _id: membership._id,
-            classroomId: membership.classroomId,
-            userId: membership.userId,
-          });
-        for (const classroom of classroomRows)
-          await deleteOwnedRows(classrooms.collection.name, {
-            _id: classroom._id,
-            teacherId: owner.id,
-            courseId: classroom.courseId,
-            name: namespace,
-          });
-        for (const course of courseRows)
-          await deleteOwnedRows(courses.collection.name, {
-            _id: course._id,
-            createdBy: owner.id,
-            code: namespace,
-          });
-        await deleteOwnedRows(
-          sessions.collection.name,
-          { userId: { $in: userIds } },
-          0,
-        );
-        for (const { id, email } of fixtures) {
-          await deleteOwnedRows(
-            resets.collection.name,
-            { userId: id, email },
+        const deletions: Record<string, () => unknown> = {};
+        for (const membership of membershipRows) {
+          deletions['enrollments ' + membership._id.toHexString()] = () =>
+            deleteOwnedRows(enrollments.collection.name, {
+              _id: membership._id,
+              classroomId: membership.classroomId,
+              userId: membership.userId,
+            });
+        }
+        for (const classroom of classroomRows) {
+          deletions['classrooms ' + classroom._id.toHexString()] = () =>
+            deleteOwnedRows(classrooms.collection.name, {
+              _id: classroom._id,
+              teacherId: owner.id,
+              courseId: classroom.courseId,
+              name: namespace,
+            });
+        }
+        for (const course of courseRows) {
+          deletions['courses ' + course._id.toHexString()] = () =>
+            deleteOwnedRows(courses.collection.name, {
+              _id: course._id,
+              createdBy: owner.id,
+              code: namespace,
+            });
+        }
+        deletions.sessions = () =>
+          deleteOwnedRows(
+            sessions.collection.name,
+            { userId: { $in: userIds } },
             0,
           );
+        for (const { id, email } of fixtures) {
+          deletions['password reset ' + id.toHexString()] = () =>
+            deleteOwnedRows(resets.collection.name, { userId: id, email }, 0);
         }
-        for (const fixture of fixtures)
-          await deleteOwnedRows(users.collection.name, {
-            _id: fixture.id,
-            email: fixture.email,
-            roles: [fixture.role],
-          });
+        for (const fixture of fixtures) {
+          deletions['users ' + fixture.id.toHexString()] = () =>
+            deleteOwnedRows(users.collection.name, {
+              _id: fixture.id,
+              email: fixture.email,
+              roles: [fixture.role],
+            });
+        }
         const readback = independentConnection?.db;
         if (!readback) throw new Error('CSV_SECURITY_READBACK_DB_REQUIRED');
-        const count = (collection: string, filter: mongo.Document) =>
-          readback.collection(collection).countDocuments(filter, readOptions());
-        const residual = await Promise.all([
-          count(enrollments.collection.name, enrollmentFilter),
-          count(classrooms.collection.name, classroomFilter),
-          count(courses.collection.name, courseFilter),
-          count(sessions.collection.name, { userId: { $in: userIds } }),
-          count(resets.collection.name, { userId: { $in: userIds } }),
-          count(users.collection.name, userFilter),
-        ]);
-        expect(residual).toEqual([0, 0, 0, 0, 0, 0]);
-        console.info(
-          'CSV security residual: Enrollment/Classroom/Course/Session/ResetToken/User = 0/0/0/0/0/0.',
-        );
+        await runFixtureDeletesAndVerify(db, deletions, async (deleted) => {
+          const residual = await readFixtureCounts(
+            {
+              enrollment: [enrollments.collection.name, enrollmentFilter],
+              classroom: [classrooms.collection.name, classroomFilter],
+              course: [courses.collection.name, courseFilter],
+              session: [sessions.collection.name, { userId: { $in: userIds } }],
+              reset: [resets.collection.name, { userId: { $in: userIds } }],
+              users: [users.collection.name, userFilter],
+            } satisfies Record<string, [string, mongo.Document]>,
+            ([collection, filter]) =>
+              readback
+                .collection(collection)
+                .countDocuments(filter, readOptions()),
+          );
+          console.info('CSV security scoped residual', residual);
+          if (deleted)
+            expect(Object.values(residual)).toEqual([0, 0, 0, 0, 0, 0]);
+        });
       }
+    };
+    try {
+      await runFixtureSteps(
+        {
+          cleanup,
+          closeApp: () => (app ? app.close() : moduleFixture?.close()),
+          closeFixtureConnection: () => {
+            if (connection && connection.readyState !== STATES.disconnected)
+              return connection.close();
+          },
+          closeIndependent: () => independentConnection?.close(),
+        },
+        'serial',
+      );
     } finally {
-      try {
-        if (app) await app.close();
-        else await moduleFixture?.close();
-      } finally {
-        try {
-          if (connection && connection.readyState !== STATES.disconnected)
-            await connection.close();
-        } finally {
-          try {
-            await independentConnection?.close();
-          } finally {
-            authTestEnvironment.restore();
-          }
-        }
-      }
+      authTestEnvironment.restore();
     }
   });
 
@@ -495,7 +510,7 @@ describe('Process assessment CSV security (real HTTP and Mongo)', () => {
       .setOptions(readOptions())
       .exec();
     expect(storedProfile).toEqual({ name: expectedName, studentNo: '-1' });
-    const sessionRead = jest.spyOn(sessions.collection, 'findOne');
+    const sessionRead = jest.spyOn(sessions.collection, 'aggregate');
     try {
       const me = await get(studentAgent, '/api/users/me').expect(200);
       expect((me.body as Profile).name).toBe(expectedName);
@@ -510,7 +525,7 @@ describe('Process assessment CSV security (real HTTP and Mongo)', () => {
         ),
       ).toBe(true);
       console.info(
-        'GET /api/users/me session model read supplied a signal and positive maxTimeMS within 10s.',
+        'GET /api/users/me session aggregation supplied a signal and positive maxTimeMS within 10s.',
       );
     } finally {
       sessionRead.mockRestore();

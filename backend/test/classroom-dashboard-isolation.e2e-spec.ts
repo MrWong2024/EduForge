@@ -4,6 +4,8 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -219,52 +221,54 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     const submissions = owned(createdSubmissionIds);
     const classrooms = owned(createdClassroomIds);
     const users = { $in: createdUserIds };
-    const scopes = [
-      [feedbackModel.collection.name, { submissionId: submissions }],
-      [aiFeedbackJobModel.collection.name, { submissionId: submissions }],
-      [submissionModel.collection.name, { _id: submissions }],
-      [
-        classroomTaskModel.collection.name,
-        { _id: owned(createdClassroomTaskIds) },
-      ],
-      [taskModel.collection.name, { _id: owned(taskId ? [taskId] : []) }],
-      [enrollmentModel.collection.name, { classroomId: classrooms }],
-      [classroomModel.collection.name, { _id: classrooms }],
-      [courseModel.collection.name, { _id: owned(courseId ? [courseId] : []) }],
-      [sessionModel.collection.name, { userId: users }],
-      [resetTokenModel.collection.name, { userId: users }],
-      [userModel.collection.name, { _id: users }],
-    ] as const;
-    for (const [collection, filter] of scopes) {
-      await writeDb
-        .collection(collection)
-        .deleteMany(filter, { timeoutMS: 5000 });
-      expect(
-        await readDb.collection(collection).countDocuments(filter, {
-          timeoutMS: 5000,
-          readPreference: 'primary',
-        }),
-      ).toBe(0);
-    }
-    console.info(
-      'Dashboard isolation independent business/auth cleanup verified: residual=0',
+    await cleanupFixtureRows(
+      writeDb,
+      readDb,
+      {
+        feedbacks: [
+          feedbackModel.collection.name,
+          { submissionId: submissions },
+        ],
+        jobs: [
+          aiFeedbackJobModel.collection.name,
+          { submissionId: submissions },
+        ],
+        submissions: [submissionModel.collection.name, { _id: submissions }],
+        classroomTasks: [
+          classroomTaskModel.collection.name,
+          { _id: owned(createdClassroomTaskIds) },
+        ],
+        tasks: [
+          taskModel.collection.name,
+          { _id: owned(taskId ? [taskId] : []) },
+        ],
+        enrollments: [
+          enrollmentModel.collection.name,
+          { classroomId: classrooms },
+        ],
+        classrooms: [classroomModel.collection.name, { _id: classrooms }],
+        courses: [
+          courseModel.collection.name,
+          { _id: owned(courseId ? [courseId] : []) },
+        ],
+        sessions: [sessionModel.collection.name, { userId: users }],
+        resetTokens: [resetTokenModel.collection.name, { userId: users }],
+        users: [userModel.collection.name, { _id: users }],
+      },
+      'Dashboard isolation independent business/auth cleanup',
     );
   };
 
   afterAll(async () => {
-    try {
-      if (databaseVerified) await cleanupOwnedFixtures();
-    } finally {
-      try {
-        await app?.close();
-      } finally {
-        try {
-          await readbackConnection?.close();
-        } finally {
-          authTestEnvironment.restore();
-        }
-      }
-    }
+    await runFixtureSteps(
+      {
+        cleanup: () => databaseVerified && cleanupOwnedFixtures(),
+        closeApp: () => app?.close(),
+        closeReadback: () => readbackConnection?.close(),
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
 
   it('isolates submissions and AI stats per classroomTaskId', async () => {

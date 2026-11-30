@@ -15,6 +15,7 @@ import {
 import {
   buildTeacherFeedbackEditPatch,
   rebaseTeacherFeedbackDraft,
+  type PendingTeacherFeedbackSave,
   type TeacherFeedbackEditSession,
   type TeacherFeedbackEditValues,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
@@ -45,6 +46,7 @@ type TeacherFeedbackEditFormProps = {
   readFeedback: (signal: AbortSignal) => Promise<unknown[] | null>;
   onLatestRead: (payload: unknown) => void;
   onSaved: (feedback: TeacherFeedbackItem) => void;
+  onSavePending: (pending: PendingTeacherFeedbackSave) => void;
   onAccessDenied: (status: 401 | 403) => void;
 };
 
@@ -87,6 +89,7 @@ export function TeacherFeedbackEditForm({
   readFeedback,
   onLatestRead,
   onSaved,
+  onSavePending,
   onAccessDenied,
 }: TeacherFeedbackEditFormProps) {
   const fetchJson = usePageFetch();
@@ -177,11 +180,17 @@ export function TeacherFeedbackEditForm({
         `${feedbackPath}/${encodeURIComponent(feedbackId)}`,
         {
           method: "PATCH",
+          signal: AbortSignal.timeout(30_000),
           headers: {
             "content-type": "application/json",
             accept: "application/json",
           },
           body: JSON.stringify(payload),
+        },
+        (response) => {
+          const receipt = toUpdateTeacherFeedbackResponse(response, submissionId, feedbackId);
+          if (!receipt?.message) return;
+          return (resume) => onSavePending({ receipt, resume });
         },
       );
       const savedFeedback = toUpdateTeacherFeedbackResponse(

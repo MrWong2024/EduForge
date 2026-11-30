@@ -13,6 +13,7 @@ import {
   applyTeacherFeedbackSavedRow,
   buildTeacherFeedbackEditPatch,
   captureTeacherFeedbackHistoryRead,
+  findPersistedTeacherFeedback,
   findTeacherFeedbackForReview,
   getCheckedFeedbackRevision,
   readTeacherFeedbackForViewer,
@@ -107,6 +108,27 @@ test("a same-count body edit invalidates confirmation even when feedback time an
   }], 5);
   expect(applyTeacherFeedbackDraftPage(checked, changedPage)).toBeNull();
   expect(getCheckedFeedbackRevision(checked, changedPage)).toBeNull();
+});
+
+test("recovering a history save verifies its exact row and keeps a previous new-draft comparison blocked", () => {
+  const initial = reviewedPage([feedback]);
+  const checked = { result: initial, page: initial };
+  const saved = { ...feedback, message: "正文 B\n\t仍保留换行" };
+  const persisted = reviewedPage([saved]);
+  const [receipt] = persisted.feedback.items;
+  expect(findPersistedTeacherFeedback(persisted, receipt)).toBe(receipt);
+  expect(applyTeacherFeedbackDraftPage(checked, persisted)).toBeNull();
+  expect(findPersistedTeacherFeedback(initial, receipt)).toBeUndefined();
+  for (const rows of [
+    [{ ...saved, id: "unrelated-row" }],
+    [{ ...saved, submissionId: "another-submission" }],
+    [{ ...saved, source: "AI" }],
+    [{ ...saved, suggestion: "另一个持久化建议" }],
+    [{ ...saved, tags: ["style"] }],
+    [saved, saved],
+  ]) {
+    expect(findPersistedTeacherFeedback(reviewedPage(rows), receipt)).toBeUndefined();
+  }
 });
 
 test("the teacher feedback list preserves raw multiline text and keeps normalized metadata", () => {

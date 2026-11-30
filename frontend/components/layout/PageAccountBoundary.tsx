@@ -68,6 +68,11 @@ function ReopenPage({ message }: { message: string }) {
 
 type AccountWriteScope = Omit<PageAccountScope, "capturePage" | "onUnconfirmedSuccess">;
 
+type PendingPageWrite = {
+  page: ReturnType<typeof useCurrentPage>;
+  recoverable: boolean;
+};
+
 function PageWriteBoundary({
   account,
   suspended = false,
@@ -78,16 +83,35 @@ function PageWriteBoundary({
   children: ReactNode;
 }) {
   const capturePage = useCurrentPage();
-  const waitingForConfirmation = useRef<typeof capturePage | null>(null);
-  const [unconfirmedPage, setUnconfirmedPage] = useState<typeof capturePage | null>(null);
+  const waitingForConfirmation = useRef<PendingPageWrite | null>(null);
+  const [unconfirmedWrite, setUnconfirmedWrite] = useState<PendingPageWrite | null>(null);
   const scope = useMemo<PageAccountScope>(
     () => ({
       ...account,
       capturePage,
-      canWrite: () => account.canWrite() && waitingForConfirmation.current !== capturePage,
-      onUnconfirmedSuccess() {
-        waitingForConfirmation.current = capturePage;
-        setUnconfirmedPage(() => capturePage);
+      canWrite: () => account.canWrite() && waitingForConfirmation.current?.page !== capturePage,
+      onUnconfirmedSuccess(recoverable) {
+        const pending = {
+          page: capturePage,
+          // A second unconfirmed write requires full reopening. One receipt
+          // cannot resolve two writes, even when both have a local recovery.
+          recoverable: recoverable === true && waitingForConfirmation.current?.page !== capturePage,
+        };
+        waitingForConfirmation.current = pending;
+        setUnconfirmedWrite(pending);
+        if (!pending.recoverable) return;
+
+        const isOriginalPage = capturePage();
+        const isOriginalAccount = account.capture();
+        return () => {
+          if (
+            waitingForConfirmation.current !== pending ||
+            !isOriginalPage() || !isOriginalAccount() || !account.canWrite()
+          ) return false;
+          waitingForConfirmation.current = null;
+          setUnconfirmedWrite(null);
+          return true;
+        };
       },
     }),
     [account, capturePage],
@@ -95,7 +119,7 @@ function PageWriteBoundary({
 
   return (
     <PageAccountContext.Provider value={scope}>
-      {!suspended && unconfirmedPage === capturePage ? (
+      {!suspended && unconfirmedWrite?.page === capturePage && !unconfirmedWrite.recoverable ? (
         <ReopenPage message={PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE} />
       ) : null}
       {children}

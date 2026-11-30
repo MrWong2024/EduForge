@@ -1,7 +1,14 @@
+import {
+  authTestEnvironment,
+  openAuthTestConnection,
+} from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { Model, Types } from 'mongoose';
+import { type Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -12,16 +19,9 @@ import { Session } from '../src/modules/auth/schemas/session.schema';
 
 jest.setTimeout(30000);
 
-const ensureMongoUri = () => {
-  if (!process.env.MONGO_URI) {
-    throw new Error(
-      'MONGO_URI is required for learning-tasks ai-feedback e2e tests.',
-    );
-  }
-};
-
 describe('LearningTasks AI Feedback Ops (e2e) - debug gate OFF', () => {
   let app: INestApplication<App>;
+  let independentConnection: Connection;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let teacherAgent: ReturnType<typeof request.agent>;
@@ -29,8 +29,6 @@ describe('LearningTasks AI Feedback Ops (e2e) - debug gate OFF', () => {
 
   let teacherId = '';
   let adminId = '';
-  let previousDebugEnabled: string | undefined;
-  let previousWorkerEnabled: string | undefined;
 
   const teacherEmail = `teacher.debugoff.${Date.now()}@example.com`;
   const adminEmail = `admin.debugoff.${Date.now()}@example.com`;
@@ -55,11 +53,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - debug gate OFF', () => {
   };
 
   beforeAll(async () => {
-    ensureMongoUri();
-
-    previousWorkerEnabled = process.env.AI_FEEDBACK_WORKER_ENABLED;
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
-    previousDebugEnabled = process.env.AI_FEEDBACK_DEBUG_ENABLED;
     process.env.AI_FEEDBACK_DEBUG_ENABLED = 'false';
 
     const moduleFixture: TestingModule = await Test.createTestingModule({
@@ -76,6 +70,8 @@ describe('LearningTasks AI Feedback Ops (e2e) - debug gate OFF', () => {
       }),
     );
     app.use(cookieParser());
+    independentConnection = await openAuthTestConnection();
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
@@ -112,47 +108,39 @@ describe('LearningTasks AI Feedback Ops (e2e) - debug gate OFF', () => {
   });
 
   afterAll(async () => {
-    if (previousWorkerEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_WORKER_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_WORKER_ENABLED = previousWorkerEnabled;
-    }
-    if (previousDebugEnabled === undefined) {
-      delete process.env.AI_FEEDBACK_DEBUG_ENABLED;
-    } else {
-      process.env.AI_FEEDBACK_DEBUG_ENABLED = previousDebugEnabled;
-    }
-
-    const cleanupErrors: unknown[] = [];
     try {
-      const userIds = [teacherId, adminId]
-        .filter(Boolean)
-        .map((id) => new Types.ObjectId(id));
-      if (userIds.length > 0) {
-        await sessionModel.deleteMany({ userId: { $in: userIds } });
-        await userModel.deleteMany({ _id: { $in: userIds } });
-        expect(
-          await sessionModel.countDocuments({ userId: { $in: userIds } }),
-        ).toBe(0);
-        expect(await userModel.countDocuments({ _id: { $in: userIds } })).toBe(
-          0,
-        );
-      }
-    } catch (error: unknown) {
-      cleanupErrors.push(error);
-    } finally {
-      try {
-        await app.close();
-      } catch (error: unknown) {
-        cleanupErrors.push(error);
-      }
-    }
-    if (cleanupErrors.length === 1) throw cleanupErrors[0];
-    if (cleanupErrors.length > 1)
-      throw new AggregateError(
-        cleanupErrors,
-        'Debug-off fixture cleanup and app close failed',
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            if (!(teacherId || adminId)) return;
+            const writer = userModel.db.db;
+            const reader = independentConnection?.db;
+            if (!writer || !reader)
+              throw new Error('AI feedback scoped cleanup databases required');
+            const accounts = {
+              $in: [teacherId, adminId]
+                .filter(Boolean)
+                .map((id) => new Types.ObjectId(id)),
+            };
+            await cleanupFixtureRows(
+              writer,
+              reader,
+              {
+                sessions: [sessionModel.collection.name, { userId: accounts }],
+                resets: ['passwordresettokens', { userId: accounts }],
+                users: [userModel.collection.name, { _id: accounts }],
+              },
+              'AI feedback debug off',
+            );
+          },
+          closeApp: () => app?.close(),
+          closeIndependent: () => independentConnection?.close(),
+        },
+        'serial',
       );
+    } finally {
+      authTestEnvironment.restore();
+    }
   });
 
   it('returns 404 for teacher and admin on debug ops routes', async () => {

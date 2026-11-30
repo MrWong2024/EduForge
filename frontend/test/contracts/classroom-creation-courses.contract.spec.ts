@@ -10,6 +10,7 @@ import {
   classroomCoursePagePath,
   mergeClassroomCourseOptions,
   readClassroomCreationCourse,
+  readClassroomCreationLists,
   resolveClassroomCreationCourses,
   selectClassroomCreationCourseId,
 } from "../../lib/classroom-creation-courses";
@@ -29,6 +30,51 @@ const firstPage = toCourseListResponse({
   page: 1,
   limit: 100,
   total: 101,
+});
+
+for (const [listName, failedPath] of [
+  ["classroom", "classrooms?page=2&limit=1&status=ARCHIVED"],
+  ["course", "courses?page=1&limit=100"],
+] as const) {
+  test(`the creation screen requires the ${listName} list before restoring its verified options`, async () => {
+    const classroomQuery = "page=2&limit=1&status=ARCHIVED";
+    const failure = new BrowserFetchJsonError(503, {});
+    const requests: string[] = [];
+    let unavailable = true;
+    const read = async (path: string) => {
+      requests.push(path);
+      if (unavailable && path === failedPath) throw failure;
+      return path.startsWith("classrooms?") ? { items: [], page: 2 } : firstPage;
+    };
+
+    await expect(readClassroomCreationLists(classroomQuery, "course-002", read))
+      .rejects.toBe(failure);
+    expect(requests).toEqual([`classrooms?${classroomQuery}`, "courses?page=1&limit=100"]);
+
+    unavailable = false;
+    await expect(readClassroomCreationLists(classroomQuery, "course-002", read))
+      .resolves.toMatchObject({
+        response: { items: [], page: 2 },
+        creationCourses: { accountId: teacherA, initialCourseId: "course-002" },
+      });
+    expect(requests).toHaveLength(4);
+  });
+}
+
+test("a required list denial wins when the other list also failed temporarily", async () => {
+  const failure = new BrowserFetchJsonError(503, {});
+  const denial = new BrowserFetchJsonError(403, {});
+  const read = async (path: string) => {
+    throw path.startsWith("classrooms?") ? failure : denial;
+  };
+
+  await expect(readClassroomCreationLists("page=1", undefined, read)).rejects.toBe(denial);
+});
+
+test("a classroom response without an items array cannot open creation", async () => {
+  const read = async (path: string) => path.startsWith("classrooms?") ? { page: 1 } : firstPage;
+
+  await expect(readClassroomCreationLists("page=1", undefined, read)).rejects.toThrow();
 });
 
 test("ordinary and first-page entry points choose the expected course without a detail request", async () => {

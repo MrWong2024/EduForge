@@ -4,10 +4,13 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import {
   Enrollment,
   EnrollmentStatus,
 } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
+import { EnrollmentService } from '../src/modules/classrooms/enrollments/services/enrollment.service';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -331,11 +334,13 @@ describe('Classroom Dashboards (e2e)', () => {
   });
 
   afterAll(async () => {
-    try {
+    const cleanup = async () => {
       if (!databaseVerified) return;
       await assertAuthTestConnection(userModel.db);
       const db = readbackConnection?.db;
-      if (!db) throw new Error('Missing guarded dashboard cleanup readback');
+      const writer = userModel.db.db;
+      if (!db || !writer)
+        throw new Error('Missing guarded dashboard cleanup connection');
       if (raceSubmissionScopes.length > 0) {
         const submissions = await db
           .collection(submissionModel.collection.name)
@@ -364,60 +369,49 @@ describe('Classroom Dashboards (e2e)', () => {
         getModelToken(PasswordResetToken.name),
       );
       const ownedAuthRef = { userId: { $in: ownedUserIds } };
-      await feedbackModel.deleteMany(ownedSubmissionRef);
-      await aiFeedbackJobModel.deleteMany(ownedSubmissionRef);
-      await submissionModel.deleteMany({ _id: { $in: ownedSubmissionIds } });
-      await classroomTaskModel.deleteMany(ownedInstanceFilter);
-      await taskModel.deleteMany({ _id: { $in: ownedTaskIds } });
       const enrollmentModel = app.get<Model<Enrollment>>(
         getModelToken(Enrollment.name),
       );
-      await enrollmentModel.deleteMany({
-        classroomId: { $in: ownedClassroomIds },
-      });
-      await classroomModel.deleteMany({ _id: { $in: ownedClassroomIds } });
-      await courseModel.deleteMany({ _id: { $in: ownedCourseIds } });
-      await sessionModel.deleteMany(ownedAuthRef);
-      await resetTokenModel.deleteMany(ownedAuthRef);
-      await userModel.deleteMany({ _id: { $in: ownedUserIds } });
-      const ownedScopes = [
-        [feedbackModel.collection.name, ownedSubmissionRef],
-        [aiFeedbackJobModel.collection.name, ownedSubmissionRef],
-        [submissionModel.collection.name, ownedSubmissionFilter],
-        [classroomTaskModel.collection.name, ownedInstanceFilter],
-        [taskModel.collection.name, { _id: { $in: ownedTaskIds } }],
-        [
-          enrollmentModel.collection.name,
-          { classroomId: { $in: ownedClassroomIds } },
-        ],
-        [classroomModel.collection.name, { _id: { $in: ownedClassroomIds } }],
-        [courseModel.collection.name, { _id: { $in: ownedCourseIds } }],
-        [sessionModel.collection.name, ownedAuthRef],
-        [resetTokenModel.collection.name, ownedAuthRef],
-        [userModel.collection.name, { _id: { $in: ownedUserIds } }],
-      ] as const;
-      for (const [collection, filter] of ownedScopes) {
-        expect(
-          await db.collection(collection).countDocuments(filter, {
-            readPreference: 'primary',
-            timeoutMS: 5000,
-          }),
-        ).toBe(0);
-      }
-      console.info(
-        'Dashboard independent business/auth cleanup verified: residual=0',
+      await cleanupFixtureRows(
+        writer,
+        db,
+        {
+          feedback: [feedbackModel.collection.name, ownedSubmissionRef],
+          aiJobs: [aiFeedbackJobModel.collection.name, ownedSubmissionRef],
+          submissions: [submissionModel.collection.name, ownedSubmissionFilter],
+          classroomTasks: [
+            classroomTaskModel.collection.name,
+            ownedInstanceFilter,
+          ],
+          tasks: [taskModel.collection.name, { _id: { $in: ownedTaskIds } }],
+          enrollments: [
+            enrollmentModel.collection.name,
+            { classroomId: { $in: ownedClassroomIds } },
+          ],
+          classrooms: [
+            classroomModel.collection.name,
+            { _id: { $in: ownedClassroomIds } },
+          ],
+          courses: [
+            courseModel.collection.name,
+            { _id: { $in: ownedCourseIds } },
+          ],
+          sessions: [sessionModel.collection.name, ownedAuthRef],
+          passwordResetTokens: [resetTokenModel.collection.name, ownedAuthRef],
+          users: [userModel.collection.name, { _id: { $in: ownedUserIds } }],
+        },
+        'Dashboard',
       );
-    } finally {
-      try {
-        await app?.close();
-      } finally {
-        try {
-          await readbackConnection?.close();
-        } finally {
-          authTestEnvironment.restore();
-        }
-      }
-    }
+    };
+    await runFixtureSteps(
+      {
+        cleanup,
+        closeApp: () => app?.close(),
+        closeReadback: () => readbackConnection?.close(),
+        restoreEnvironment: () => authTestEnvironment.restore(),
+      },
+      'serial',
+    );
   });
   it('keeps the task list and archive advice on the same read during publication', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
@@ -1352,13 +1346,32 @@ describe('Classroom Dashboards (e2e)', () => {
         .get(`/api/classrooms/${classroomId}/tasks/${classroomTaskId}`)
         .expect(403);
       const classroomsPath = `/api/classrooms/${classroomId}`;
+      const taskPath = `${classroomsPath}/tasks/${classroomTaskId}`;
       for (const agent of [teacherAgent, studentAgent]) {
+        const classroomDetail = await agent.get(classroomsPath).expect(200);
+        expect(classroomDetail.body).toMatchObject({
+          id: classroomId,
+          course: { id: courseId, name: 'RBAC Class' },
+        });
+        const taskDetail = await agent.get(taskPath).expect(200);
+        expect(taskDetail.body).toMatchObject({
+          id: classroomTaskId,
+          taskId,
+          task: { title: 'RBAC Task' },
+          taskPublisher: { id: teacherId.toHexString() },
+        });
         const list = await agent.get(`${classroomsPath}/tasks`).expect(200);
         expect(list.body).toMatchObject({
           total: 1,
           items: [{ id: classroomTaskId }],
         });
       }
+      await teacherAgent
+        .get(`/api/classrooms/${new Types.ObjectId().toHexString()}`)
+        .expect(404);
+      await teacherAgent
+        .get(`${classroomsPath}/tasks/${new Types.ObjectId().toHexString()}`)
+        .expect(404);
       const detailPath = `${classroomsPath}/tasks/${classroomTaskId}/my-task-detail`;
       const detail = await studentAgent.get(detailPath).expect(200);
       expect(detail.body).toMatchObject({
@@ -1385,6 +1398,127 @@ describe('Classroom Dashboards (e2e)', () => {
       await request(app.getHttpServer())
         .get(`/api/classrooms/${classroomId}`)
         .expect(401);
+
+      const db = readbackConnection?.db;
+      if (!db) throw new Error('Missing independent classroom readback');
+      const courses = db.collection<Course>(courseModel.collection.name);
+      const users = db.collection<User>(userModel.collection.name);
+      const primary = { readPreference: 'primary', timeoutMS: 5000 } as const;
+      const publisherBefore = await users.findOne({ _id: teacherId }, primary);
+      const enrollments = app.get<EnrollmentService>(EnrollmentService);
+      const active = enrollments.isStudentActiveInClassroom.bind(
+        enrollments,
+      ) as EnrollmentService['isStudentActiveInClassroom'];
+      let observed!: () => void;
+      const bothRead = new Promise<void>((resolve) => {
+        observed = resolve;
+      });
+      let release!: () => void;
+      const resume = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const sessions: unknown[] = [];
+      const spy = jest
+        .spyOn(enrollments, 'isStudentActiveInClassroom')
+        .mockImplementation(async (...args) => {
+          const member = await active(...args);
+          if (
+            String(args[0]) === classroomId &&
+            args[1] === studentId.toHexString()
+          ) {
+            expect(member).toBe(true);
+            sessions.push(args[2]?.session);
+            if (sessions.length === 2) observed();
+            await waitForDashboardBarrier(
+              resume,
+              'Release authorized detail reads',
+              8000,
+            );
+          }
+          return member;
+        });
+      const requests = [
+        studentAgent
+          .get(classroomsPath)
+          .timeout({ deadline: 12000 })
+          .expect(200),
+        studentAgent.get(taskPath).timeout({ deadline: 12000 }).expect(200),
+      ].map((read) => read.then((response) => response));
+      const pending = Promise.all(requests);
+      const settlePending = Promise.allSettled(requests);
+      try {
+        await waitForDashboardBarrier(
+          Promise.race([
+            bothRead,
+            pending.then(() => {
+              throw new Error(
+                'Student detail completed before the membership barrier',
+              );
+            }),
+          ]),
+          'Both detail requests have read ACTIVE membership',
+          5000,
+        );
+        expect(sessions).toHaveLength(2);
+        expect(sessions.every(Boolean)).toBe(true);
+        await teacherAgent
+          .post(`${classroomsPath}/students/${studentId.toHexString()}/remove`)
+          .timeout({ deadline: 5000 })
+          .expect(201);
+        const updatedCourse = await courses.updateOne(
+          { _id: new Types.ObjectId(courseId), createdBy: teacherId },
+          { $set: { name: 'Course after removal' } },
+          { timeoutMS: 5000 },
+        );
+        expect(updatedCourse.modifiedCount).toBe(1);
+        await users.updateOne(
+          { _id: teacherId },
+          { $set: { name: 'Publisher after removal' } },
+          { timeoutMS: 5000 },
+        );
+        expect(
+          await courses.findOne({ _id: new Types.ObjectId(courseId) }, primary),
+        ).toMatchObject({ name: 'Course after removal' });
+        expect(await users.findOne({ _id: teacherId }, primary)).toMatchObject({
+          name: 'Publisher after removal',
+        });
+        release();
+        const [classroomDuring, taskDuring] = await pending;
+        expect(classroomDuring.body).toMatchObject({
+          course: { name: 'RBAC Class' },
+        });
+        expect(taskDuring.body).toMatchObject({
+          taskId,
+          task: { title: 'RBAC Task' },
+        });
+        const taskBody = taskDuring.body as {
+          taskPublisher: { name?: string };
+        };
+        expect(taskBody.taskPublisher.name).toBe(
+          publisherBefore?.name?.trim() || undefined,
+        );
+      } finally {
+        release();
+        await settlePending;
+        spy.mockRestore();
+        await users.updateOne(
+          { _id: teacherId, name: 'Publisher after removal' },
+          publisherBefore?.name === undefined
+            ? { $unset: { name: 1 } }
+            : { $set: { name: publisherBefore.name } },
+          { timeoutMS: 5000 },
+        );
+      }
+      await studentAgent.get(classroomsPath).expect(403);
+      await studentAgent.get(taskPath).expect(403);
+      console.info(
+        '73 student detail snapshot before and after member removal',
+        {
+          classroom: [200, 403],
+          task: [200, 403],
+          course: 'RBAC Class',
+        },
+      );
     } finally {
       await sessionModel.deleteMany({ userId: outsider._id });
       await userModel.deleteOne({ _id: outsider._id });
@@ -1616,10 +1750,17 @@ describe('Classroom Dashboards (e2e)', () => {
     'dashboard',
     'ai-metrics',
     'dashboard-after-member-removal',
+    'submissions',
+    'submissions-after-member-removal',
   ] as const)(
-    '71 %s keeps report scope, Job state and first AI feedback on one read',
+    '%s keeps report scope, Job state and first AI feedback on one read',
     async (report) => {
-      const removeMember = report === 'dashboard-after-member-removal';
+      const listSubmissions =
+        report === 'submissions' ||
+        report === 'submissions-after-member-removal';
+      const removeMember =
+        report === 'dashboard-after-member-removal' ||
+        report === 'submissions-after-member-removal';
       await login(teacherAgent, teacherEmail, teacherPassword);
       await login(studentAgent, studentEmail, studentPassword);
       const course = await teacherAgent
@@ -1715,6 +1856,29 @@ describe('Classroom Dashboards (e2e)', () => {
 
       const classroomPath = `/api/classrooms/${classroom.id}`;
       const getReport = async () => {
+        if (listSubmissions) {
+          const response = await teacherAgent
+            .get(`${classroomPath}/tasks/${instance.id}/submissions`)
+            .timeout({ deadline: 15000 })
+            .expect(200);
+          const { total, items } = response.body as {
+            total: number;
+            items: Array<{
+              id: string;
+              aiFeedbackStatus: string;
+              feedbackCount: number;
+            }>;
+          };
+          expect(items.every((item) => item.id === submission.id)).toBe(true);
+          return {
+            total,
+            items: items.map((item) => ({
+              id: item.id,
+              job: item.aiFeedbackStatus,
+              count: item.feedbackCount,
+            })),
+          };
+        }
         if (report !== 'ai-metrics') {
           const response = await teacherAgent
             .get(`${classroomPath}/dashboard`)
@@ -1749,21 +1913,23 @@ describe('Classroom Dashboards (e2e)', () => {
         const { running, succeeded } = body.summary.jobs;
         return { running, succeeded, ...body.feedback };
       };
-      const before = {
-        running: 1,
-        succeeded: 0,
-        topTags: [],
-        ...(report === 'ai-metrics'
-          ? { totalItems: 0, avgItemsPerSubmission: 0 }
-          : {}),
-        ...(removeMember
-          ? {
-              studentsCount: 1,
-              submissionsCount: 1,
-              lastSubmissionAt: submission.createdAt,
-            }
-          : {}),
-      };
+      const before = listSubmissions
+        ? { total: 1, items: [{ id: submission.id, job: 'RUNNING', count: 0 }] }
+        : {
+            running: 1,
+            succeeded: 0,
+            topTags: [],
+            ...(report === 'ai-metrics'
+              ? { totalItems: 0, avgItemsPerSubmission: 0 }
+              : {}),
+            ...(removeMember
+              ? {
+                  studentsCount: 1,
+                  submissionsCount: 1,
+                  lastSubmissionAt: submission.createdAt,
+                }
+              : {}),
+          };
       expect(await getReport()).toEqual(before);
 
       let observeRows!: (rows: unknown) => void;
@@ -1786,42 +1952,66 @@ describe('Classroom Dashboards (e2e)', () => {
       const transactionConnection = app.get<Connection>(
         getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
       );
-      const readSpy = jest
-        .spyOn(Aggregate.prototype, 'exec')
-        .mockImplementation(async function (this: Aggregate<unknown>) {
-          const model = this.model();
-          if (model.modelName === Feedback.name) {
-            await waitForDashboardBarrier(
-              completion,
-              'Release report feedback read after Job completion',
-              8000,
-            );
-          }
-          const rows: unknown = await Reflect.apply(originalExec, this, []);
-          if (
-            model.modelName === AiFeedbackJob.name ||
-            model.modelName === Feedback.name ||
-            (removeMember && model.modelName === Submission.name)
-          ) {
-            reads.push({
-              model: model.modelName,
-              connection: model.db,
-              session: this.options.session,
+      const readSpy = listSubmissions
+        ? undefined
+        : jest
+            .spyOn(Aggregate.prototype, 'exec')
+            .mockImplementation(async function (this: Aggregate<unknown>) {
+              const model = this.model();
+              if (model.modelName === Feedback.name) {
+                await waitForDashboardBarrier(
+                  completion,
+                  'Release report feedback read after Job completion',
+                  8000,
+                );
+              }
+              const rows: unknown = await Reflect.apply(originalExec, this, []);
+              if (
+                model.modelName === AiFeedbackJob.name ||
+                model.modelName === Feedback.name ||
+                (removeMember && model.modelName === Submission.name)
+              ) {
+                reads.push({
+                  model: model.modelName,
+                  connection: model.db,
+                  session: this.options.session,
+                });
+              }
+              if (
+                model.modelName ===
+                (removeMember ? Submission.name : AiFeedbackJob.name)
+              ) {
+                observeRows(rows);
+                await waitForDashboardBarrier(
+                  completion,
+                  'Release the report snapshot after completion',
+                  8000,
+                );
+              }
+              return rows;
             });
-          }
-          if (
-            model.modelName ===
-            (removeMember ? Submission.name : AiFeedbackJob.name)
-          ) {
-            observeRows(rows);
-            await waitForDashboardBarrier(
-              completion,
-              'Release the report snapshot after completion',
-              8000,
-            );
-          }
-          return rows;
-        });
+      const enrollment = app.get<EnrollmentService>(EnrollmentService);
+      const listActive = enrollment.listActiveStudentIds.bind(
+        enrollment,
+      ) as EnrollmentService['listActiveStudentIds'];
+      const memberSpy = listSubmissions
+        ? jest
+            .spyOn(enrollment, 'listActiveStudentIds')
+            .mockImplementation(async (...args) => {
+              const members = await listActive(...args);
+              if (String(args[0]) === classroom.id) {
+                expect(args[1]?.session).toBeDefined();
+                expect(members).toEqual([studentId.toHexString()]);
+                observeRows(members);
+                await waitForDashboardBarrier(
+                  completion,
+                  'Release the submission list after membership read',
+                  8000,
+                );
+              }
+              return members;
+            })
+        : undefined;
       const pending = getReport();
       const feedbackId = new Types.ObjectId();
       const tag = 'first-ai-feedback';
@@ -1844,9 +2034,16 @@ describe('Classroom Dashboards (e2e)', () => {
           count: 1,
         };
         if (removeMember) {
-          expect(rows).toMatchObject([
-            { _id: classroomTaskId, countedSubmissionIds: [submissionId] },
-          ]);
+          expect(rows).toMatchObject(
+            listSubmissions
+              ? [studentId.toHexString()]
+              : [
+                  {
+                    _id: classroomTaskId,
+                    countedSubmissionIds: [submissionId],
+                  },
+                ],
+          );
           await teacherAgent
             .post(`${classroomPath}/students/${studentId.toHexString()}/remove`)
             .timeout({ deadline: 5000 })
@@ -1870,9 +2067,11 @@ describe('Classroom Dashboards (e2e)', () => {
           ).toMatchObject({ status: AiFeedbackJobStatus.Running });
         } else {
           expect(rows).toMatchObject(
-            report === 'ai-metrics'
-              ? [{ statusCounts: [statusRow] }]
-              : [statusRow],
+            listSubmissions
+              ? [studentId.toHexString()]
+              : report === 'ai-metrics'
+                ? [{ statusCounts: [statusRow] }]
+                : [statusRow],
           );
         }
         await runClassroomTaskTransaction(
@@ -1923,35 +2122,45 @@ describe('Classroom Dashboards (e2e)', () => {
       } finally {
         release();
         await Promise.allSettled([pending]);
-        readSpy.mockRestore();
+        readSpy?.mockRestore();
+        memberSpy?.mockRestore();
       }
-      expect(reads.map((read) => read.model)).toEqual([
-        ...(removeMember ? [Submission.name] : []),
-        AiFeedbackJob.name,
-        Feedback.name,
-      ]);
-      expect(reads[0].session).toBeDefined();
-      for (const read of reads) {
-        expect(read.connection).toBe(transactionConnection);
-        expect(read.session).toBe(reads[0].session);
+      if (!listSubmissions) {
+        expect(reads.map((read) => read.model)).toEqual([
+          ...(removeMember ? [Submission.name] : []),
+          AiFeedbackJob.name,
+          Feedback.name,
+        ]);
+        expect(reads[0].session).toBeDefined();
+        for (const read of reads) {
+          expect(read.connection).toBe(transactionConnection);
+          expect(read.session).toBe(reads[0].session);
+        }
       }
-      const after = removeMember
-        ? {
-            running: 0,
-            succeeded: 0,
-            topTags: [],
-            studentsCount: 0,
-            submissionsCount: 0,
-            lastSubmissionAt: submission.createdAt,
-          }
-        : {
-            running: 0,
-            succeeded: 1,
-            topTags: [{ tag, count: 1 }],
-            ...(report === 'ai-metrics'
-              ? { totalItems: 1, avgItemsPerSubmission: 1 }
-              : {}),
-          };
+      const after = listSubmissions
+        ? removeMember
+          ? { total: 0, items: [] }
+          : {
+              total: 1,
+              items: [{ id: submission.id, job: 'SUCCEEDED', count: 1 }],
+            }
+        : removeMember
+          ? {
+              running: 0,
+              succeeded: 0,
+              topTags: [],
+              studentsCount: 0,
+              submissionsCount: 0,
+              lastSubmissionAt: submission.createdAt,
+            }
+          : {
+              running: 0,
+              succeeded: 1,
+              topTags: [{ tag, count: 1 }],
+              ...(report === 'ai-metrics'
+                ? { totalItems: 1, avgItemsPerSubmission: 1 }
+                : {}),
+            };
       expect(during).toEqual(before);
       expect(await getReport()).toEqual(after);
       expect(
@@ -1962,15 +2171,21 @@ describe('Classroom Dashboards (e2e)', () => {
         await feedback.findOne({ _id: feedbackId, ...feedbackScope }, primary),
       ).toMatchObject({ tags: [tag] });
 
-      if (removeMember) {
-        console.info('71 removed member snapshot', {
-          ...scope,
-          jobId,
-          feedbackId,
-          before,
-          during,
-          after,
-        });
+      if (removeMember || listSubmissions) {
+        console.info(
+          listSubmissions
+            ? '50 submission list snapshot'
+            : '71 removed member snapshot',
+          {
+            ...scope,
+            jobId,
+            feedbackId,
+            before,
+            during,
+            after,
+            removed: removeMember,
+          },
+        );
         return;
       }
 

@@ -16,7 +16,11 @@ import {
   type SubmissionDetailResponse,
   type UpdateSubmissionRequest,
 } from "@/lib/api/types-student";
-import type { SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
+import {
+  readSubmissionDetailForViewer,
+  SubmissionViewerUnavailableError,
+  type SubmissionWithFeedback,
+} from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
   acceptSubmissionEditingRead,
   acceptSubmissionEditingSnapshot,
@@ -39,6 +43,7 @@ import {
   toDisplaySubmissionLanguage,
 } from "@/lib/learning-tasks/submission-language";
 import { paths } from "@/lib/routes/paths";
+import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
 
 type Draft = UpdateSubmissionRequest["content"] & {
@@ -134,12 +139,13 @@ function SubmissionEditor({
   onAccessDenied: (status: 401 | 403) => void;
 }) {
   const router = useRouter();
+  const captureCurrentPage = useCurrentPage();
   const fetchJson = usePageFetch();
   const aiReview = useRef<SubmissionAiReviewHandle>(null);
   const [viewerId] = useState(() => context?.viewerId ?? "");
   const [{ snapshot, saved }, setEditingRead] =
     useState<SubmissionEditingReadState>(() => ({ snapshot: context, saved: null }));
-  const [unavailable, setUnavailable] = useState<number | null>(null);
+  const [unavailable, setUnavailable] = useState<number | "viewer" | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
   const [blocked, setBlocked] = useState(false);
   const [checked, setChecked] = useState<SubmissionDetailResponse | null>(null);
@@ -239,21 +245,18 @@ function SubmissionEditor({
     }
     inFlight.current = true;
     const sequence = ++readSequence.current;
+    const isOriginalPage = captureCurrentPage();
+    const isCurrent = () => isOriginalPage() && sequence === readSequence.current;
     setBusy(true);
     setBlocked(true);
     setChecked(null);
     try {
-      const result = toSubmissionDetailResponse(
-        await fetchJson<unknown>(path, {
-          signal: AbortSignal.timeout(30_000),
-          cache: "no-store",
-        }),
+      const result = await readSubmissionDetailForViewer(
+        submissionId,
+        { id: viewerId, role: "STUDENT" },
+        fetchJson,
       );
-      if (
-        result.id !== submissionId ||
-        !isValidContentRevision(result.contentRevision)
-      )
-        throw new Error("Incomplete detail");
+      if (!isCurrent()) return;
       acceptRead(result, sequence);
       setChecked(result);
       if (!draft) setBlocked(false);
@@ -264,11 +267,16 @@ function SubmissionEditor({
       );
       refreshPage();
     } catch (error) {
+      if (!isCurrent()) return;
       if (
         error instanceof BrowserFetchJsonError &&
         (error.status === 401 || error.status === 403)
       ) {
         onAccessDenied(error.status);
+        return;
+      }
+      if (error instanceof SubmissionViewerUnavailableError) {
+        setUnavailable("viewer");
         return;
       }
       setChecked(null);
@@ -575,7 +583,9 @@ function SubmissionEditor({
         </>
       ) : (
         <>
-          {context === null ? loadError : (
+          {context === null ? loadError : unavailable === "viewer" ? (
+            <ErrorState status={503} title="当前账号身份无法确认" />
+          ) : (
             <ErrorState status={unavailable ?? 500} title="提交详情加载失败" />
           )}
           {unavailable !== 403 ? (

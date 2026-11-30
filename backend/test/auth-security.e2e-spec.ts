@@ -5,7 +5,8 @@ import {
 } from './helpers/auth-test-environment';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
-import { deleteFixtureRows } from './helpers/delete-fixture-rows';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import { createHash, randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
@@ -263,87 +264,39 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       });
     }
     try {
-      if (users && ids.length) {
-        await assertAuthTestConnection(users.db);
-        const db = users.db.db;
-        if (!db) throw new Error('AUTH_TEST_CLEANUP_DATABASE_REQUIRED');
-        if (!importConnection?.db)
-          throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');
-        await assertAuthTestConnection(importConnection);
-        const readback = importConnection.db;
-        const filter = { userId: { $in: ids } };
-        const userFilter = { _id: { $in: ids } };
-        const timeout = 10000;
-        const targetSessions = db.collection(sessions.collection.name);
-        const targetResets = db.collection(resets.collection.name);
-        const targetUsers = db.collection(users.collection.name);
-        try {
-          await deleteFixtureRows(
-            db,
-            targetSessions.collectionName,
-            filter,
-            0,
-            timeout,
-          );
-          await deleteFixtureRows(
-            db,
-            targetResets.collectionName,
-            filter,
-            0,
-            timeout,
-          );
-          await deleteFixtureRows(
-            db,
-            targetUsers.collectionName,
-            userFilter,
-            0,
-            timeout,
-          );
-        } catch (error) {
-          console.error(
-            'Auth security cleanup requires read-only reconciliation for owned user IDs.',
-            ids.map((id) => id.toString()),
-          );
-          throw error;
-        }
-        const residual = await Promise.all([
-          readback
-            .collection(targetSessions.collectionName)
-            .countDocuments(filter, {
-              signal: AbortSignal.timeout(timeout),
-            }),
-          readback
-            .collection(targetResets.collectionName)
-            .countDocuments(filter, {
-              signal: AbortSignal.timeout(timeout),
-            }),
-          readback
-            .collection(targetUsers.collectionName)
-            .countDocuments(userFilter, {
-              signal: AbortSignal.timeout(timeout),
-            }),
-        ]);
-        if (residual.some((count) => count !== 0))
-          throw new Error('AUTH_TEST_CLEANUP_RESIDUAL');
-        console.info(
-          'Auth security scoped cleanup: User/Session/PasswordResetToken zero residual.',
-        );
-        if (controlledFailure) {
-          expect(controlledFailure).toEqual({ dispatched: 2, ended: 2 });
-          expect(inFlightAtCleanup).toBe(0);
-        }
-      }
+      await runFixtureSteps(
+        {
+          cleanup: async () => {
+            if (!users || !ids.length) return;
+            await assertAuthTestConnection(users.db);
+            const db = users.db.db;
+            if (!db) throw new Error('AUTH_TEST_CLEANUP_DATABASE_REQUIRED');
+            if (!importConnection?.db)
+              throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');
+            await assertAuthTestConnection(importConnection);
+            await cleanupFixtureRows(
+              db,
+              importConnection.db,
+              {
+                sessions: [sessions.collection.name, { userId: { $in: ids } }],
+                resets: [resets.collection.name, { userId: { $in: ids } }],
+                users: [users.collection.name, { _id: { $in: ids } }],
+              },
+              'Auth security',
+            );
+            if (controlledFailure) {
+              expect(controlledFailure).toEqual({ dispatched: 2, ended: 2 });
+              expect(inFlightAtCleanup).toBe(0);
+            }
+          },
+          closeIndependent: () => importConnection?.close(),
+          closeApp: () => app?.close(),
+        },
+        'serial',
+      );
     } finally {
-      try {
-        await importConnection?.close();
-      } finally {
-        try {
-          await app?.close();
-        } finally {
-          authTestEnvironment.restore();
-          mail.clear();
-        }
-      }
+      authTestEnvironment.restore();
+      mail.clear();
     }
   });
 

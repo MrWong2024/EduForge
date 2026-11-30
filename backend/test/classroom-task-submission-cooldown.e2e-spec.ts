@@ -1,3 +1,8 @@
+import { runFixtureDeletesAndVerify } from './helpers/cleanup-fixture-rows';
+import {
+  readFixtureCounts,
+  runFixtureSteps,
+} from './helpers/run-fixture-steps';
 import { deleteFixtureRows } from './helpers/delete-fixture-rows';
 import {
   authTestEnvironment,
@@ -741,10 +746,9 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
   });
 
   afterAll(async () => {
-    try {
+    const cleanup = async () => {
       if (connection && db) {
         await assertAuthTestConnection(connection);
-        assertAuthTestWritesConfirmed(db);
         const userIds = accounts.map(({ id }) => id);
         const userFilter = {
           $or: [
@@ -896,153 +900,154 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
           throw new Error('COOLDOWN_RESET_OWNERSHIP_MISMATCH');
         // All discoveries above are restricted to registered users and verified
         // ownership links, including records whose create response was lost.
-        for (const row of feedback)
-          await deleteFixtureRows(db, 'feedbacks', {
-            _id: row._id,
-            submissionId: row.submissionId,
-          });
-        for (const row of jobs)
-          await deleteFixtureRows(db, 'aifeedbackjobs', {
-            _id: row._id,
-            studentId: row.studentId,
-          });
-        for (const row of submissions)
-          await deleteFixtureRows(db, 'submissions', {
-            _id: row._id,
-            studentId: row.studentId,
-            classroomTaskId: row.classroomTaskId,
-          });
-        for (const row of instances)
-          await deleteFixtureRows(db, 'classroomtasks', {
-            _id: row._id,
-            createdBy: teacherId,
-            classroomId: row.classroomId,
-            taskId: row.taskId,
-          });
-        for (const row of tasks)
-          await deleteFixtureRows(db, 'tasks', {
-            _id: row._id,
-            createdBy: teacherId,
-          });
-        for (const row of memberships)
-          await deleteFixtureRows(db, 'enrollments', {
-            _id: row._id,
-            userId: row.userId,
-            classroomId: row.classroomId,
-          });
-        for (const row of classrooms)
-          await deleteFixtureRows(db, 'classrooms', {
-            _id: row._id,
-            teacherId,
-            courseId: row.courseId,
-          });
-        for (const row of courses)
-          await deleteFixtureRows(db, 'courses', {
-            _id: row._id,
-            createdBy: teacherId,
-          });
-        await deleteFixtureRows(
-          db,
-          'sessions',
-          { userId: { $in: userIds } },
-          0,
-        );
-        for (const account of accounts) {
-          await deleteFixtureRows(
-            db,
-            'passwordresettokens',
-            { userId: account.id, email: account.email },
+        const writer = db;
+        const deletions: Record<string, () => unknown> = {};
+        for (const row of feedback) {
+          deletions['feedbacks ' + row._id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'feedbacks', {
+              _id: row._id,
+              submissionId: row.submissionId,
+            });
+        }
+        for (const row of jobs) {
+          deletions['aifeedbackjobs ' + row._id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'aifeedbackjobs', {
+              _id: row._id,
+              studentId: row.studentId,
+            });
+        }
+        for (const row of submissions) {
+          deletions['submissions ' + row._id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'submissions', {
+              _id: row._id,
+              studentId: row.studentId,
+              classroomTaskId: row.classroomTaskId,
+            });
+        }
+        for (const row of instances) {
+          deletions['classroomtasks ' + row._id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'classroomtasks', {
+              _id: row._id,
+              createdBy: teacherId,
+              classroomId: row.classroomId,
+              taskId: row.taskId,
+            });
+        }
+        for (const row of tasks) {
+          deletions['tasks ' + row._id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'tasks', {
+              _id: row._id,
+              createdBy: teacherId,
+            });
+        }
+        for (const row of memberships) {
+          deletions['enrollments ' + row._id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'enrollments', {
+              _id: row._id,
+              userId: row.userId,
+              classroomId: row.classroomId,
+            });
+        }
+        for (const row of classrooms) {
+          deletions['classrooms ' + row._id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'classrooms', {
+              _id: row._id,
+              teacherId,
+              courseId: row.courseId,
+            });
+        }
+        for (const row of courses) {
+          deletions['courses ' + row._id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'courses', {
+              _id: row._id,
+              createdBy: teacherId,
+            });
+        }
+        deletions.sessions = () =>
+          deleteFixtureRows(
+            writer,
+            'sessions',
+            { userId: { $in: userIds } },
             0,
           );
-          await deleteFixtureRows(db, 'users', {
-            _id: account.id,
-            email: account.email,
-            roles: [account.role],
-          });
+        for (const account of accounts) {
+          deletions['password reset ' + account.id.toHexString()] = () =>
+            deleteFixtureRows(
+              writer,
+              'passwordresettokens',
+              { userId: account.id, email: account.email },
+              0,
+            );
+          deletions['user ' + account.id.toHexString()] = () =>
+            deleteFixtureRows(writer, 'users', {
+              _id: account.id,
+              email: account.email,
+              roles: [account.role],
+            });
         }
-        const residual = await Promise.all([
-          db.collection('feedbacks').countDocuments(feedbackFilter, {
-            maxTimeMS: 5000,
-            signal: AbortSignal.timeout(5000),
-          }),
-          db.collection('aifeedbackjobs').countDocuments(jobFilter, {
-            maxTimeMS: 5000,
-            signal: AbortSignal.timeout(5000),
-          }),
-          db.collection('submissions').countDocuments(submissionFilter, {
-            maxTimeMS: 5000,
-            signal: AbortSignal.timeout(5000),
-          }),
-          db.collection('classroomtasks').countDocuments(taskFilter, {
-            maxTimeMS: 5000,
-            signal: AbortSignal.timeout(5000),
-          }),
-          db
-            .collection('tasks')
-            .countDocuments(
-              { createdBy: teacherId },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-          db.collection('enrollments').countDocuments(enrollmentFilter, {
-            maxTimeMS: 5000,
-            signal: AbortSignal.timeout(5000),
-          }),
-          db
-            .collection('classrooms')
-            .countDocuments(
-              { teacherId },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-          db
-            .collection('courses')
-            .countDocuments(
-              { createdBy: teacherId },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-          db
-            .collection('sessions')
-            .countDocuments(
-              { userId: { $in: userIds } },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-          db
-            .collection('passwordresettokens')
-            .countDocuments(
-              { userId: { $in: userIds } },
-              { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-            ),
-          db.collection('users').countDocuments(userFilter, {
-            maxTimeMS: 5000,
-            signal: AbortSignal.timeout(5000),
-          }),
-        ]);
-        expect(residual).toEqual(Array<number>(11).fill(0));
-        console.info(
-          'Cooldown fixture residual: all 11 scoped collections = 0.',
-        );
-      }
-    } finally {
-      try {
-        if (app) await app.close();
-        else await moduleFixture?.close();
-      } finally {
-        try {
-          if (connection && connection.readyState !== STATES.disconnected)
-            await connection.close();
-          if (connection)
-            expect(connection.readyState).toBe(STATES.disconnected);
-          if (httpServer) expect(httpServer.listening).toBe(false);
-          console.info(
-            'Cooldown cleanup: Mongo disconnected; HTTP server closed or not started.',
+        const readback = readbackConnection?.db;
+        if (!readback)
+          throw new Error(
+            'Cooldown independent cleanup readback is unavailable',
           );
-        } finally {
-          try {
-            await readbackConnection?.close();
-          } finally {
-            authTestEnvironment.restore();
-          }
-        }
+        await runFixtureDeletesAndVerify(writer, deletions, async (deleted) => {
+          const residual = await readFixtureCounts(
+            {
+              feedbacks: ['feedbacks', feedbackFilter] as const,
+              aifeedbackjobs: ['aifeedbackjobs', jobFilter] as const,
+              submissions: ['submissions', submissionFilter] as const,
+              classroomtasks: ['classroomtasks', taskFilter] as const,
+              tasks: ['tasks', { createdBy: teacherId }] as const,
+              enrollments: ['enrollments', enrollmentFilter] as const,
+              classrooms: ['classrooms', { teacherId }] as const,
+              courses: ['courses', { createdBy: teacherId }] as const,
+              sessions: ['sessions', { userId: { $in: userIds } }] as const,
+              passwordresettokens: [
+                'passwordresettokens',
+                { userId: { $in: userIds } },
+              ] as const,
+              users: ['users', userFilter] as const,
+            },
+            ([collection, filter]) =>
+              readback.collection(collection).countDocuments(filter, {
+                readPreference: 'primary',
+                maxTimeMS: 5000,
+                signal: AbortSignal.timeout(5000),
+              }),
+          );
+          console.info('Cooldown fixture scoped residual', residual);
+          if (deleted)
+            expect(Object.values(residual)).toEqual(Array<number>(11).fill(0));
+        });
       }
+    };
+    try {
+      await runFixtureSteps(
+        {
+          cleanup,
+          closeApp: () => (app ? app.close() : moduleFixture?.close()),
+          closeFixtureConnection: async () => {
+            if (connection && connection.readyState !== STATES.disconnected)
+              await connection.close();
+            if (connection)
+              expect(connection.readyState).toBe(STATES.disconnected);
+          },
+          closeIndependent: async () => {
+            await readbackConnection?.close();
+            if (readbackConnection)
+              expect(readbackConnection.readyState).toBe(STATES.disconnected);
+          },
+          verifyClosed: () => {
+            if (httpServer) expect(httpServer.listening).toBe(false);
+            console.info(
+              'Cooldown cleanup: Mongo disconnected; HTTP server closed or not started.',
+            );
+          },
+        },
+        'serial',
+      );
+    } finally {
+      authTestEnvironment.restore();
     }
   });
 

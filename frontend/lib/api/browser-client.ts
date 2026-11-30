@@ -67,7 +67,15 @@ export function isPageAccountMismatch(error: unknown): boolean {
   );
 }
 
-export type PageFetch = <T>(path: string, options?: RequestInit) => Promise<T>;
+type PreparePageWriteRecovery = (
+  receipt: unknown,
+) => ((resume: () => boolean) => void) | undefined;
+
+export type PageFetch = <T>(
+  path: string,
+  options?: RequestInit,
+  prepareRecovery?: PreparePageWriteRecovery,
+) => Promise<T>;
 
 export type PageAccountScope = {
   expectedUserId: string;
@@ -75,7 +83,7 @@ export type PageAccountScope = {
   capturePage: () => () => boolean;
   canWrite: () => boolean;
   onMismatch: () => void;
-  onUnconfirmedSuccess: () => void;
+  onUnconfirmedSuccess: (recoverable?: boolean) => (() => boolean) | void;
 };
 
 export const buildProxyPath = (path: string): string => {
@@ -105,6 +113,7 @@ async function requestJson<T>(
   options: RequestInit = {},
   scope?: PageAccountScope,
   pageUserId: unknown = scope?.expectedUserId,
+  prepareRecovery?: PreparePageWriteRecovery,
 ): Promise<T> {
   const { cache, headers: suppliedHeaders, ...requestInit } = options;
   const headers = new Headers(suppliedHeaders);
@@ -168,7 +177,9 @@ async function requestJson<T>(
     }
     if (!isOriginalPage()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
     if (!currentUserId) {
-      scope.onUnconfirmedSuccess();
+      const registerRecovery = prepareRecovery?.(body);
+      const resume = scope.onUnconfirmedSuccess(registerRecovery !== undefined);
+      if (resume) registerRecovery?.(resume);
       throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
     }
     if (!scope.canWrite()) {
@@ -179,8 +190,8 @@ async function requestJson<T>(
 }
 
 export function createPageFetch(scope?: PageAccountScope): PageFetch {
-  return <T>(path: string, options?: RequestInit) =>
-    requestJson<T>(path, options, scope);
+  return <T>(path: string, options?: RequestInit, prepareRecovery?: PreparePageWriteRecovery) =>
+    requestJson<T>(path, options, scope, scope?.expectedUserId, prepareRecovery);
 }
 
 export const fetchJson = createPageFetch();
