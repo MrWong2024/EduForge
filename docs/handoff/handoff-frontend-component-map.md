@@ -17,7 +17,7 @@
 | StudentShell | `components/layout/StudentShell.tsx` | 学生端顶栏、主导航、登出与账户入口的组合；窄屏按组换行，短入口保持整词、账户摘要允许收缩截断；不要在业务页重复学生导航 |
 | Teacher Gate | `app/teacher/layout.tsx` | 统一调用教师 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立教师业务页面的账号边界 |
 | Student Gate | `app/student/layout.tsx` | 统一调用学生 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立学生业务页面的账号边界 |
-| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。同一作品详情或教师模板编辑页的布局身份暂态不可读时，仅在原标签内存保留该路径的编辑子树，并暂停写入。恢复展示须由本轮布局和页面读取确认同一访问者。明确拒绝、换号或切换详情结束暂存会话。已成功写入的身份核对在发起操作的页面访问内提示并限制再次写入。同路径客户端刷新延续该访问，离开再返回建立新的访问。建班表单内层边界沿用账号保护，并按表单挂载周期管理回执门禁 |
+| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。作品详情、学生课堂任务详情、教师模板编辑和模板创建所在列表的布局身份暂态不可读时，仅在原标签内存保留该路径的编辑子树，由页面隐藏业务内容并暂停操作。恢复展示须确认同一访问者。明确拒绝、换号或离开原路径结束暂存会话。已成功写入的身份核对在发起操作的页面访问内提示并限制再次写入。同路径客户端刷新延续该访问，离开再返回建立新的访问。建班表单内层边界沿用账号保护，并按表单挂载周期管理回执门禁 |
 | LogoutButton | `components/auth/LogoutButton.tsx` | 师生 Shell 以服务端页面账号绑定顶栏退出，并单独处理退出回执。账号缺失或不匹配时提示重新打开页面，成功后回首页 |
 
 ## 3) Shared Blocks
@@ -77,7 +77,7 @@
 | CreateClassroomForm | `components/teacher/CreateClassroomForm.tsx` | 管理建班选课、班名和提交。提交期间锁住所属课程和班级名称，候选加载结果不替换已提交的选择。结果不明时保留输入，需前往班级列表核对并显式确认后才可再次主动建班。首屏、后续课程和按 ID 补读依据响应的 `createdBy` 核对归属，再投影为候选并按 ID 去重。新首屏替换旧候选，过期响应不改变选项。原选择缺席时只核对该课程，确认归属后保留选择。空页、未能确认归属的 404 和普通读取失败分别反馈，保留班名和可用草稿。成功导航及所需刷新只作用于仍有效的原表单。固定课程入口与通用入口的表单各自拥有草稿和成功回执核对门禁。同一表单的客户端刷新和列表翻页延续该门禁。切换入口时按目标课程上下文建立新表单。名称示例不自动成为输入值，班级列表由页面加载 |
 | EditClassroomForm | `components/teacher/EditClassroomForm.tsx` | 只编辑班名，合法原文提交，按单行控件去除 CR/LF 后的基准判断净变化，无变化不发请求；失败保留草稿，原页面仍有效时成功返回看板并刷新。所属课程、状态与加入码只读，归档、恢复、删除等生命周期动作归 ClassroomLifecycleActions |
 | ClassroomLifecycleActions | `components/teacher/ClassroomLifecycleActions.tsx` | 班级列表生命周期“更多”菜单：ACTIVE 归档/删除，ARCHIVED 恢复/删除；拥有菜单、pending、确认与结果状态，组合 FloatingMoreMenu 并保留当前列表视图；删除限制由后端判定，不混入基础编辑表单 |
-| CreateLearningTaskForm | `components/teacher/CreateLearningTaskForm.tsx` | 模板内容、课程分类、可见性、可选任务难度及单一“评阅标准（可选）”多行文字输入。描述仅检查非空白并按输入原文发出。difficulty/rubric 请求构造复用各自纯 helper，难度成功创建后重置。描述和评阅标准默认均为10行且可纵向调整。提供草稿和直接发布，创建省略资料引用。两个创建动作共用同步提交锁，结果不明时保留全部输入，前往我的模板核对并显式确认后可再主动创建 |
+| CreateLearningTaskForm | `components/teacher/CreateLearningTaskForm.tsx` | 模板内容、课程分类、可见性、可选任务难度及单一“评阅标准（可选）”多行文字输入。描述仅检查非空白并按输入原文发出。difficulty/rubric 请求构造复用各自纯 helper。描述和评阅标准默认均为10行且可纵向调整。提供草稿和直接发布，创建省略资料引用。两个创建动作共用同步提交锁，结果不明时保留全部输入，前往我的模板核对并显式确认后可再主动创建。收到创建回执后重置该次表单并允许继续填写，后续列表暂态失败及重试保留新稿；布局身份暂不可确认时隐藏表单和列表，同一教师确认后恢复 |
 | EditLearningTaskPageContent | `components/teacher/EditLearningTaskPageContent.tsx` | 将模板详情和当前教师的确认结果交给编辑器。同一身份和模板的必需读取暂不可用时，仅在本标签内保留编辑会话，隐藏模板和操作并提供页内重试。重新确认后恢复草稿。明确拒绝、更换访问者或切换模板时结束会话。当前核对已确认换号或角色不符时，即使详情暂态失败也结束旧会话，换回原账号后从已保存内容开始。迟到的旧核对不作用于新会话 |
 | EditLearningTaskForm | `components/teacher/EditLearningTaskForm.tsx` | 描述和“评阅标准（可选）”默认均为10行，编辑态可纵向调整，只读长文本可滚动。保存确认后按正式回执同步字段与状态。发布回执与详情刷新同步未改字段，保留有净修改字段的原始比较值和草稿，包括未完成的引用 JSON。内容冲突时展示草稿与正式已保存值，重新读取与明确确认后提供主动保存入口。普通 409 仍提示刷新。本页主动归档后展示正式结果，外部归档后保留本人可复制草稿。引用栏显隐取首次成功读取，清空保存及刷新保留已显示栏目。保存和生命周期操作共用同步门禁，保留列表返回上下文。字段写入见 [API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) |
 | TaskAiContextRefs | `components/teacher/TaskAiContextRefs.tsx` | 普通多行引用 JSON 编辑、就近结构错误与格式化；只读时有引用才按包展示全部路径，无 JSON/复制控件或空配置占位；不渲染路径链接/HTML，不读 ZIP，不进入学生或课堂实例页 |
@@ -117,8 +117,8 @@
 | Component / Module | File | Responsibility / Boundary |
 |---|---|---|
 | JoinClassroomForm | `components/student/JoinClassroomForm.tsx` | 将加入码输入中的 ASCII 小写字母转为大写，提交时去除首尾空白。提交期间锁住加入码，成功后在原页面仍有效时进入学生看板并刷新。后端返回已归档时显示专属页内提示，失败保留输入并恢复编辑 |
-| SubmissionForm | `components/student/SubmissionForm.tsx` | 原文源码与独立可选说明输入、码点校验、请求防重复及公开业务错误安全适配；同一学生、班级与课堂任务在当前页成功刷新后保留内存草稿，失去提交资格时显示原因并保留语言选择、可复制的只读源码和说明，资格恢复后可继续编辑；任务详情暂态读取失败时隐藏表单与历史，页内重试确认同一身份后按最新资格恢复原文及待核对状态，明确拒绝或身份变化结束原草稿保留；成功保存后锁住当前表单，自动导航只作用于仍有效的原操作页面，导航恢复只打开同一提交详情，结果未确认先核对历史；多文件粘贴格式提示与示例由此维护，单文件无需 FILE 标记；不提供上传/结构化文件提交，不以模板当前状态自行阻断 |
-| EditSubmissionForm | `components/student/EditSubmissionForm.tsx` | 同次提交的受控代码/语言/说明与 baseRevision，语言复用共享选项。正常保存采用权威详情，取消保留已保存内容，刷新保留未保存输入及草稿起始版本。按接纳顺序合并组合结果的编辑资格，任务重开后原标签普通刷新可恢复同版本编辑资格。较新保存或拒绝优先于迟到旧读，已进入评阅持续只读，版本无效时关闭编辑。冲突或未知结果仍保留当前输入并锁住保存，通过本页显式读取作品、核对确认后继续，取消草稿时保留待核对门禁。评阅时保留可复制的未保存修改，作品展示与共享 AI 区块使用同一当前详情。复用作品编辑净变化判断，有未保存修改时先确认评阅已保存版本。作品、反馈或当前身份暂态不可读时暂停展示与操作，保留原稿、基线、保存结果和 AI 核对状态，确认同一访问者和作品后恢复 |
+| SubmissionForm | `components/student/SubmissionForm.tsx` | 原文源码与独立可选说明输入、码点校验、请求防重复及公开业务错误安全适配。课堂任务详情或布局身份暂不可确认时，隐藏任务、历史和表单，保留原标签内存中的语言、源码、说明及提交结果待核对状态。原标签重试后，布局身份和任务响应确认同一学生及同一任务才按最新资格恢复原稿，明确拒绝或身份变化结束编辑会话。失去提交资格时显示原因并保留可复制的只读源码和说明，资格恢复后可继续编辑。成功保存后锁住当前表单，自动导航只作用于仍有效的原操作页面，导航恢复只打开同一提交详情，结果未确认先核对历史。多文件粘贴格式提示与示例由此维护，单文件无需 FILE 标记 |
+| EditSubmissionForm | `components/student/EditSubmissionForm.tsx` | 同次提交的受控代码/语言/说明与 baseRevision，语言复用共享选项。正常保存采用权威详情，取消保留已保存内容，刷新保留未保存输入及草稿起始版本。按接纳顺序合并组合结果的编辑资格，任务重开后原标签普通刷新可恢复同版本编辑资格。较新保存或拒绝优先于迟到旧读，已进入评阅持续只读，版本无效时关闭编辑。冲突或未知结果仍保留当前输入并锁住保存，通过本页显式读取作品、核对确认后继续，取消草稿时保留待核对门禁。显式核对的详情 GET 返回 401/403 时卸载编辑会话，清掉作品、反馈、草稿和操作入口，重新打开时按当前权限加载。该 GET 暂态失败保留草稿、起始版本和核对门禁。评阅时或因任务关闭收到保存 PATCH 的 403 时，未保存原文仍可复制。作品展示与共享 AI 区块使用同一当前详情。复用作品编辑净变化判断，有未保存修改时先确认评阅已保存版本。作品、反馈组合读取或当前身份暂态不可读时暂停展示与操作，保留原稿、基线、保存结果和 AI 核对状态，确认同一访问者和作品后恢复 |
 | RequestAiFeedbackButton | `components/student/RequestAiFeedbackButton.tsx` | 师生复用的申请按钮展示；disabled/pending 与动作回调由 SubmissionAiReview 提供，不独立持有资格或请求时序 |
 | AiProcessingHint | `components/student/AiProcessingHint.tsx` | 统一 AI 处理中提示；通用状态文案复用 UI Status |
 | SubmissionAutoRefresh | `components/student/SubmissionAutoRefresh.tsx` | 仅学生提交详情：以共享区块已接纳状态在 PENDING/RUNNING 或 FAILED 且计划重试时调用局部读取；操作中和待显式确认时暂停；终态及信息不足停止；沿用退避、失焦暂停和定时器清理，不用于草稿页 |

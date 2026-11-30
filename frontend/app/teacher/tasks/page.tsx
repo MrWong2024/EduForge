@@ -1,8 +1,10 @@
 import type { Metadata } from "next";
+import type { ReactNode } from "react";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
+import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { CreateLearningTaskForm } from "@/components/teacher/CreateLearningTaskForm";
 import { LearningTaskFilters } from "@/components/teacher/LearningTaskFilters";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
@@ -80,6 +82,61 @@ export default async function TeacherLearningTasksPage({
   const query = await searchParams;
   const fromClassroomId =
     getSingleSearchParam(query.fromClassroomId)?.trim() || undefined;
+  const renderPage = (list: ReactNode) => (
+    <section className="space-y-4">
+      <PageHeader
+        title="任务模板"
+        description="创建并管理可复用的任务模板；创建后请到班级任务页发布到具体班级。"
+        actions={
+          <div className="flex flex-wrap items-center gap-3 text-sm">
+            {fromClassroomId ? (
+              <Link
+                href={paths.teacher.classroomTasks(fromClassroomId)}
+                className="text-blue-700 hover:underline"
+              >
+                返回当前班级任务页
+              </Link>
+            ) : null}
+            <Link
+              href={paths.teacher.classrooms}
+              className="text-blue-700 hover:underline"
+            >
+              返回班级列表
+            </Link>
+          </div>
+        }
+      />
+
+      <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
+        <p>本页用于创建任务模板。</p>
+        <p className="mt-1">
+          在班级任务页选择模板后，可将任务布置到班级。
+        </p>
+        <p className="mt-1">
+          班级发布页当前只显示已发布模板；创建区使用“保存为草稿 /
+          发布模板”动作决定初始状态。
+        </p>
+        <p className="mt-1">先筛选模板，再去班级任务页发布，效率更高。</p>
+        <p className="mt-1">
+          评阅标准在模板中填写，班级发布页不单独配置。
+        </p>
+        <p className="mt-1">
+          课程分类仅用于模板治理，不代表班级绑定课程，也不限制跨课程复用。
+        </p>
+        <p className="mt-1">
+          默认视图为“我的模板”；切换到共享/全部视图只影响可见性，不改变作者权限边界。
+        </p>
+        {fromClassroomId ? (
+          <p className="mt-2 text-sm text-blue-700">
+            你正从班级任务页进入。建议先筛选已发布
+            模板，选定后返回班级发布。
+          </p>
+        ) : null}
+      </section>
+
+      <CreateLearningTaskForm list={list} />
+    </section>
+  );
   const initialPage = parsePositiveInt(getSingleSearchParam(query.page), 1, {
     min: 1,
   });
@@ -141,12 +198,20 @@ export default async function TeacherLearningTasksPage({
   }
 
   if (viewModel.mode === "error") {
-    return (
+    const error = (
       <ErrorState
         status={viewModel.status}
         title="任务模板加载失败"
         description={viewModel.description}
       />
+    );
+    if (viewModel.status < 500) return error;
+
+    return renderPage(
+      <>
+        {error}
+        <RefreshButton label="重试加载任务模板" />
+      </>,
     );
   }
 
@@ -196,60 +261,8 @@ export default async function TeacherLearningTasksPage({
   const showTaskTemplatePagination =
     totalTaskTemplates > TASK_TEMPLATE_PAGE_LIMIT;
 
-  return (
-    <section className="space-y-4">
-      <PageHeader
-        title="任务模板"
-        description="创建并管理可复用的任务模板；创建后请到班级任务页发布到具体班级。"
-        actions={
-          <div className="flex flex-wrap items-center gap-3 text-sm">
-            {fromClassroomId ? (
-              <Link
-                href={paths.teacher.classroomTasks(fromClassroomId)}
-                className="text-blue-700 hover:underline"
-              >
-                返回当前班级任务页
-              </Link>
-            ) : null}
-            <Link
-              href={paths.teacher.classrooms}
-              className="text-blue-700 hover:underline"
-            >
-              返回班级列表
-            </Link>
-          </div>
-        }
-      />
-
-      <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
-        <p>本页用于创建任务模板。</p>
-        <p className="mt-1">
-          在班级任务页选择模板后，可将任务布置到班级。
-        </p>
-        <p className="mt-1">
-          班级发布页当前只显示已发布模板；创建区使用“保存为草稿 /
-          发布模板”动作决定初始状态。
-        </p>
-        <p className="mt-1">先筛选模板，再去班级任务页发布，效率更高。</p>
-        <p className="mt-1">
-          评阅标准在模板中填写，班级发布页不单独配置。
-        </p>
-        <p className="mt-1">
-          课程分类仅用于模板治理，不代表班级绑定课程，也不限制跨课程复用。
-        </p>
-        <p className="mt-1">
-          默认视图为“我的模板”；切换到共享/全部视图只影响可见性，不改变作者权限边界。
-        </p>
-        {fromClassroomId ? (
-          <p className="mt-2 text-sm text-blue-700">
-            你正从班级任务页进入。建议先筛选已发布
-            模板，选定后返回班级发布。
-          </p>
-        ) : null}
-      </section>
-
-      <CreateLearningTaskForm />
-
+  return renderPage(
+    <>
       <p className="text-sm text-zinc-600">
         共 {totalTaskTemplates} 个任务模板，当前显示{" "}
         {viewModel.taskList.items.length} 个
@@ -295,6 +308,6 @@ export default async function TeacherLearningTasksPage({
           )}
         </div>
       ) : null}
-    </section>
+    </>,
   );
 }

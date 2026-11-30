@@ -41,8 +41,10 @@ import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
 } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
+import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
 import { DefaultStubAiFeedbackProvider } from '../src/modules/learning-tasks/ai-feedback/services/default-stub-ai-feedback.provider';
+import { LearningTasksModule } from '../src/modules/learning-tasks/learning-tasks.module';
 import { ClassroomTaskResponseDto } from '../src/modules/classrooms/classroom-tasks/dto/classroom-task-response.dto';
 import { SubmissionResponseDto } from '../src/modules/learning-tasks/dto/submission-response.dto';
 import { SubmissionDetailResponseDto } from '../src/modules/learning-tasks/dto/submission-detail-response.dto';
@@ -65,16 +67,49 @@ type TemplateIssues = {
 };
 const dbOptions = { timeoutMS: 5000, readPreference: 'primary' } as const;
 
-function withinReadBarrier<T>(promise: Promise<T>): Promise<T> {
+function withinReadBarrier<T>(
+  promise: Promise<T>,
+  phase = '33C report read barrier',
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout>;
   const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error('33C report read barrier expired')),
-      7000,
-    );
+    timer = setTimeout(() => reject(new Error(`${phase} expired`)), 7000);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
+
+function createReadBarrier(phase: string) {
+  let reach = () => {};
+  let release = () => {};
+  const reached = new Promise<void>((resolve) => {
+    reach = resolve;
+  });
+  const released = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    waitUntilHeld: <T>(
+      request: Promise<T>,
+      describeEarlyResponse?: (value: T) => string,
+    ) =>
+      withinReadBarrier(
+        Promise.race([
+          reached,
+          request.then((value) => {
+            const details = describeEarlyResponse?.(value) ?? '';
+            throw new Error(`Request completed before ${phase}${details}`);
+          }),
+        ]),
+        phase,
+      ),
+    hold: () => {
+      reach();
+      return withinReadBarrier(released, phase);
+    },
+    release: () => release(),
+  };
+}
+
 const missingSnapshot = '该课堂任务未保存发布内容，请教师重新布置后继续。';
 const oldContent = {
   title: 'Frozen A requirements',
@@ -1063,6 +1098,247 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       }),
     ).toBe(0);
   });
+
+  it.each(['student mine', 'teacher page'] as const)(
+    '64 %s keeps each row consistent across editing and AI review acceptance',
+    async (entry) => {
+      const template = await makeTask(teacherA);
+      const instance = await publish(teacherA, classA, template);
+      const initialContent = {
+        codeText: 'const revision = "A";',
+        language: 'typescript',
+        submissionNote: 'original source',
+      };
+      const editedContent = {
+        ...initialContent,
+        codeText: 'const revision = "B";',
+        submissionNote: 'edited source',
+      };
+      const created = await submit(studentA, classA, instance, initialContent);
+      const submissionId = new Types.ObjectId(created.id);
+      const submissionUrl = `/api/learning-tasks/submissions/${created.id}`;
+      const scope = {
+        taskId: new Types.ObjectId(template),
+        classroomTaskId: new Types.ObjectId(instance.id),
+        studentId: studentIds[0],
+      };
+      const rowIdentity = {
+        id: created.id,
+        taskId: template,
+        classroomTaskId: instance.id,
+        studentId: studentIds[0].toHexString(),
+      };
+      const isMine = entry === 'student mine';
+      const listPath = `/api/learning-tasks/tasks/${template}/submissions`;
+      const readRow = async () => {
+        const response = await (
+          isMine
+            ? studentA.get(`${listPath}/mine`)
+            : teacherA.get(listPath).query({ page: 1, limit: 1 })
+        )
+          .timeout({ response: 12000, deadline: 15000 })
+          .expect(200);
+        const page = response.body as {
+          items: SubmissionResponseDto[];
+          total: number;
+          page: number;
+          limit: number;
+        };
+        if (!isMine)
+          expect(page).toMatchObject({ total: 1, page: 1, limit: 1 });
+        const rows = isMine
+          ? (response.body as SubmissionResponseDto[])
+          : page.items;
+        expect(rows).toHaveLength(1);
+        const {
+          id,
+          taskId,
+          classroomTaskId,
+          studentId,
+          contentRevision,
+          reviewStartedAt,
+          aiFeedbackStatus,
+          content,
+        } = rows[0];
+        return {
+          id,
+          taskId,
+          classroomTaskId,
+          studentId,
+          contentRevision,
+          reviewStartedAt,
+          aiFeedbackStatus,
+          content,
+        };
+      };
+      const before = await readRow();
+      expect(before).toEqual({
+        ...rowIdentity,
+        contentRevision: 0,
+        reviewStartedAt: null,
+        aiFeedbackStatus: 'NOT_REQUESTED',
+        content: initialContent,
+      });
+
+      const listBarrier = createReadBarrier('64 template submission row read');
+      const jobBarrier = createReadBarrier(
+        '64 fixed review before Job creation',
+      );
+      // ClassroomsModule also provides the Job service. Only the learning-tasks
+      // instance handles the public AI request used here.
+      const jobService = app
+        .select(LearningTasksModule)
+        .get(AiFeedbackJobService, { strict: true });
+      const actualExec = Object.getOwnPropertyDescriptor(
+        Query.prototype,
+        'exec',
+      )?.value as (this: Query<unknown, unknown>) => Promise<unknown>;
+      let held = false;
+      const listSpy = jest
+        .spyOn(Query.prototype, 'exec')
+        .mockImplementation(async function (this: Query<unknown, unknown>) {
+          const rows: unknown = await Reflect.apply(actualExec, this, []);
+          const query = this as Query<unknown, unknown> & { op: string };
+          const task: unknown = this.getFilter().taskId;
+          if (
+            !held &&
+            query.op === 'find' &&
+            this.model.modelName === Submission.name &&
+            task instanceof Types.ObjectId &&
+            task.equals(scope.taskId)
+          ) {
+            held = true;
+            expect(rows).toMatchObject([
+              {
+                _id: submissionId,
+                contentRevision: 0,
+                content: initialContent,
+              },
+            ]);
+            await listBarrier.hold();
+          }
+          return rows;
+        });
+      const ensureJob = jobService.ensureJobForSubmission.bind(
+        jobService,
+      ) as AiFeedbackJobService['ensureJobForSubmission'];
+      const jobSpy = jest
+        .spyOn(jobService, 'ensureJobForSubmission')
+        .mockImplementationOnce(async (submission) => {
+          expect(submission._id).toEqual(submissionId);
+          await jobBarrier.hold();
+          return ensureJob(submission);
+        });
+      const inFlight = readRow();
+      const requestAi = async () =>
+        studentA
+          .post(`${submissionUrl}/ai-feedback/request`)
+          .send({ expectedRevision: 1 })
+          .timeout({ response: 12000, deadline: 15000 })
+          .ok(() => true);
+      let aiRequest: ReturnType<typeof requestAi> | undefined;
+      try {
+        await listBarrier.waitUntilHeld(inFlight);
+        const patch = await studentA
+          .patch(submissionUrl)
+          .send({ expectedRevision: 0, content: editedContent })
+          .expect(200);
+        expect(patch.body).toMatchObject({
+          ...rowIdentity,
+          contentRevision: 1,
+          reviewStartedAt: null,
+          aiFeedbackStatus: 'NOT_REQUESTED',
+          content: editedContent,
+        });
+
+        aiRequest = requestAi();
+        await jobBarrier.waitUntilHeld(aiRequest, (response) => {
+          const body = response.body as { message?: unknown } | null;
+          const message =
+            typeof body?.message === 'string' ? ` ${body.message}` : '';
+          return ` (HTTP ${response.status}${message})`;
+        });
+        const stored = database().collection<Submission>(
+          submissions.collection.name,
+        );
+        const jobCollection = database().collection<AiFeedbackJob>(
+          jobs.collection.name,
+        );
+        const pinned = await stored.findOne(
+          { _id: submissionId, ...scope },
+          dbOptions,
+        );
+        expect(pinned).toMatchObject({
+          contentRevision: 1,
+          content: editedContent,
+        });
+        if (!pinned?.reviewStartedAt)
+          throw new Error('Missing review pin in independent Mongo readback');
+        expect(
+          await jobCollection.countDocuments({ submissionId }, dbOptions),
+        ).toBe(0);
+        const fixedWithoutJob = await readRow();
+        expect(fixedWithoutJob).toEqual({
+          ...rowIdentity,
+          contentRevision: 1,
+          reviewStartedAt: pinned.reviewStartedAt.toISOString(),
+          aiFeedbackStatus: 'NOT_REQUESTED',
+          content: editedContent,
+        });
+
+        jobBarrier.release();
+        const accepted = await aiRequest;
+        expect(accepted.status).toBe(200);
+        const { jobId } = accepted.body as { jobId: string };
+        expect(accepted.body).toMatchObject({
+          submissionId: created.id,
+          status: 'PENDING',
+          aiFeedbackStatus: 'PENDING',
+        });
+        listBarrier.release();
+        const during = await inFlight;
+        const after = await readRow();
+        expect(after).toEqual({
+          ...fixedWithoutJob,
+          aiFeedbackStatus: 'PENDING',
+        });
+        expect([before, after]).toContainEqual(during);
+        const [persisted, job] = await Promise.all([
+          stored.findOne({ _id: submissionId, ...scope }, dbOptions),
+          jobCollection.findOne(
+            { _id: new Types.ObjectId(jobId), submissionId, ...scope },
+            dbOptions,
+          ),
+        ]);
+        expect(persisted).toMatchObject({
+          _id: submissionId,
+          ...scope,
+          contentRevision: 1,
+          reviewStartedAt: pinned.reviewStartedAt,
+          content: editedContent,
+        });
+        expect(job).toMatchObject({ status: AiFeedbackJobStatus.Pending });
+        console.info('64 template submission row interleave', {
+          entry,
+          patchHttpStatus: patch.status,
+          aiRequestHttpStatus: accepted.status,
+          before,
+          fixedWithoutJob,
+          during,
+          after,
+          job: { jobId, submissionId: job?.submissionId, status: job?.status },
+        });
+      } finally {
+        jobBarrier.release();
+        listBarrier.release();
+        await Promise.allSettled(
+          aiRequest ? [inFlight, aiRequest] : [inFlight],
+        );
+        jobSpy.mockRestore();
+        listSpy.mockRestore();
+      }
+    },
+  );
 
   it.each(['stats', 'reports/common-issues'] as const)(
     '33C %s reads one authorized submission set during a first submit',

@@ -43,6 +43,7 @@ import {
   runClassroomTaskTransaction,
 } from '../src/lib/classroom-task-transaction';
 import type * as AppModuleExports from '../src/app.module';
+import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import {
   assertLocalStandardTestAuthentication,
   assertLocalStandardTestEnvironment,
@@ -1057,12 +1058,13 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       const readEvidence = async (
         phase: 'paused' | 'committed' | 'rolled-back',
       ) => {
-        const [job, rows, response] = await Promise.all([
-          jobs.findOne({ _id: claim._id }, options),
-          feedback.find({ submissionId: submission }, options).toArray(),
-          studentAgent
-            .get('/api/learning-tasks/submissions/' + id + '/feedback')
-            .expect(200),
+        const [job, rows, response] = await runConcurrentOperations([
+          () => jobs.findOne({ _id: claim._id }, options),
+          () => feedback.find({ submissionId: submission }, options).toArray(),
+          () =>
+            studentAgent
+              .get('/api/learning-tasks/submissions/' + id + '/feedback')
+              .expect(200),
         ]);
         const publicRows = response.body as FeedbackResponseDto[];
         const newCount = rows.filter(
@@ -1781,13 +1783,16 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     clearCapturedPayloads();
     setResponses([]);
     const id = await submitAndRequest();
-    const requests = await Promise.all(
-      Array.from({ length: 3 }, () => requestContext(id)),
+    const requests = await runConcurrentOperations(
+      Array.from({ length: 3 }, () => () => requestContext(id)),
     );
     expect(
       new Set(requests.map((r) => (r.body as { jobId: string }).jobId)).size,
     ).toBe(1);
-    const processed = await Promise.all([processOwned(1), processOwned(1)]);
+    const processed = await runConcurrentOperations([
+      () => processOwned(1),
+      () => processOwned(1),
+    ]);
     expect(processed.reduce((n, r) => n + r.processed, 0)).toBe(1);
     expect(getCapturedPayloads()).toHaveLength(1);
     expect(

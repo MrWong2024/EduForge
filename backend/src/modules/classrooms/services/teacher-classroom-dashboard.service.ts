@@ -24,8 +24,6 @@ import { User } from '../../users/schemas/user.schema';
 
 type ClassroomLean = Classroom & WithId & WithTimestamps;
 
-type ActiveSubmissionRef = Pick<Submission, 'classroomTaskId'> & WithId;
-
 type ClassroomTaskDashboardRow = {
   _id: Types.ObjectId;
   taskId: Types.ObjectId;
@@ -55,7 +53,7 @@ type ArchiveSuggestion = {
 
 type SubmissionStats = {
   _id: Types.ObjectId;
-  submissionsCount: number;
+  countedSubmissionIds: Types.ObjectId[];
   distinctStudentsSubmitted: number;
   lateSubmissionsCount: number;
   lateStudentIds: Types.ObjectId[];
@@ -215,22 +213,8 @@ export class TeacherClassroomDashboardService {
       };
     }
 
-    const activeSubmissionFilter =
-      activeStudentObjectIds.length === 0
-        ? null
-        : {
-            classroomTaskId: { $in: classroomTaskIds },
-            studentId: { $in: activeStudentObjectIds },
-          };
-    const activeSubmissions = activeSubmissionFilter
-      ? await this.submissionModel
-          .find(activeSubmissionFilter)
-          .select('_id classroomTaskId')
-          .lean<ActiveSubmissionRef[]>()
-          .exec()
-      : [];
-    const activeSubmissionIds = activeSubmissions.map(
-      (submission) => submission._id,
+    const activeSubmissionIds = submissionStats.flatMap(
+      (stat) => stat.countedSubmissionIds,
     );
     const aiFeedbackStatsPipeline: PipelineStage[] = [
       {
@@ -370,7 +354,7 @@ export class TeacherClassroomDashboardService {
       tasks: visibleClassroomTasks.map((task) => {
         const key = task._id.toString();
         const submissions = submissionStatsMap.get(key);
-        const submissionsCount = submissions?.submissionsCount ?? 0;
+        const submissionsCount = submissions?.countedSubmissionIds.length ?? 0;
         const lateSubmissionsCount = submissions?.lateSubmissionsCount ?? 0;
         const lateDistinctStudentsCount =
           submissions?.lateStudentIds.length ?? 0;
@@ -446,7 +430,9 @@ export class TeacherClassroomDashboardService {
         $group: {
           _id: '$classroomTaskId',
           latestSubmissionAt: { $max: '$createdAt' },
-          submissionsCount: { $sum: { $cond: ['$countsTowardTask', 1, 0] } },
+          countedSubmissionIds: {
+            $addToSet: { $cond: ['$countsTowardTask', '$_id', null] },
+          },
           studentIds: {
             $addToSet: { $cond: ['$countsTowardTask', '$studentId', null] },
           },
@@ -459,7 +445,9 @@ export class TeacherClassroomDashboardService {
       {
         $project: {
           latestSubmissionAt: 1,
-          submissionsCount: 1,
+          countedSubmissionIds: {
+            $setDifference: ['$countedSubmissionIds', [null]],
+          },
           distinctStudentsSubmitted: {
             $size: { $setDifference: ['$studentIds', [null]] },
           },

@@ -1,6 +1,80 @@
+import { ConfigService } from '@nestjs/config';
+import { runConcurrentOperations } from '../../test/helpers/run-concurrent-operations';
 import { runFixtureSteps } from '../../test/helpers/run-fixture-steps';
+import { AiFeedbackGuardsService } from '../modules/learning-tasks/ai-feedback/services/ai-feedback-guards.service';
 
 describe('runFixtureSteps', () => {
+  it('drains a failed batch before resetting the guard and closing fixtures', async () => {
+    const guard = new AiFeedbackGuardsService(
+      new ConfigService({ AI_FEEDBACK_MAX_CONCURRENCY: '1' }),
+    );
+    const events: string[] = [];
+    const failure = new Error('Controlled process-once rejection');
+    let finishActive!: () => void;
+    const activeWork = new Promise<void>((resolve) => {
+      finishActive = resolve;
+    });
+    const releaseDeadline = setTimeout(finishActive, 1000);
+
+    const teardown = runFixtureSteps(
+      {
+        batch: () =>
+          runConcurrentOperations([
+            async () => {
+              events.push('active dispatched');
+              const release = await guard.acquire();
+              events.push('active acquired');
+              try {
+                await activeWork;
+              } finally {
+                release();
+                events.push('active finished');
+              }
+            },
+            async () => {
+              events.push('queued dispatched');
+              const release = await guard.acquire();
+              release();
+              events.push('queued finished');
+            },
+            () => {
+              events.push('failure dispatched', 'failure finished');
+              throw failure;
+            },
+          ]),
+        reset: () => events.push('guard reset'),
+        cleanup: () => events.push('fixtures cleaned'),
+        close: () => events.push('fixtures closed'),
+      },
+      'serial',
+    );
+    const settled = Promise.allSettled([teardown]);
+    const duringFailure = [
+      'active dispatched',
+      'queued dispatched',
+      'failure dispatched',
+      'failure finished',
+      'active acquired',
+    ];
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(events).toEqual(duringFailure);
+    } finally {
+      clearTimeout(releaseDeadline);
+      finishActive();
+      const [result] = await settled;
+      expect(result.status === 'rejected' && result.reason).toBe(failure);
+    }
+    expect(events).toEqual([
+      ...duringFailure,
+      'active finished',
+      'queued finished',
+      'guard reset',
+      'fixtures cleaned',
+      'fixtures closed',
+    ]);
+  });
+
   it('waits for both close operations before restoring the environment', async () => {
     const events: string[] = [];
     const fault = new Error('APP close failed');

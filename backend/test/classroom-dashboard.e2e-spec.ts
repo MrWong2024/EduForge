@@ -27,7 +27,10 @@ import {
   SubmissionStatus,
 } from '../src/modules/learning-tasks/schemas/submission.schema';
 import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
-import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
+import {
+  AiFeedbackJob,
+  AiFeedbackJobStatus,
+} from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
 
 type CreatedCourseResponse = {
@@ -58,6 +61,13 @@ type CreatedSubmissionResponse = {
   aiFeedbackStatus?: string;
 };
 
+type RequestAiFeedbackResponse = {
+  submissionId: string;
+  jobId: string;
+  status: string;
+  aiFeedbackStatus: string;
+};
+
 type StoredSubmission = Submission & { _id: Types.ObjectId; createdAt: Date };
 
 type TeacherDashboardResponse = {
@@ -73,6 +83,14 @@ type TeacherDashboardResponse = {
     submissionsCount: number;
     distinctStudentsSubmitted: number;
     lateSubmissionsCount: number;
+    aiFeedback: {
+      pending: number;
+      running: number;
+      succeeded: number;
+      failed: number;
+      dead: number;
+      notRequested: number;
+    };
   }>;
 };
 
@@ -570,7 +588,7 @@ describe('Classroom Dashboards (e2e)', () => {
     );
   });
 
-  it('keeps task submission counts and archive advice on the same read during a late submission', async () => {
+  it('keeps task submission counts, AI scope, and archive advice consistent during the first late submission', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(studentAgent, studentEmail, studentPassword);
     const courseResponse = await teacherAgent
@@ -630,6 +648,9 @@ describe('Classroom Dashboards (e2e)', () => {
     const submissions = db.collection<StoredSubmission>(
       submissionModel.collection.name,
     );
+    const jobs = db.collection<AiFeedbackJob>(
+      aiFeedbackJobModel.collection.name,
+    );
     const readOptions = { readPreference: 'primary', timeoutMS: 5000 } as const;
 
     const getDashboard = () =>
@@ -645,6 +666,7 @@ describe('Classroom Dashboards (e2e)', () => {
         submissionsCount: row?.submissionsCount,
         distinctStudentsSubmitted: row?.distinctStudentsSubmitted,
         lateSubmissionsCount: row?.lateSubmissionsCount,
+        aiFeedback: row?.aiFeedback,
         lastSubmissionAt: body.archiveSuggestion.lastSubmissionAt,
         suggested: body.archiveSuggestion.suggested,
       };
@@ -652,10 +674,19 @@ describe('Classroom Dashboards (e2e)', () => {
     const before = summarize(
       (await getDashboard()).body as TeacherDashboardResponse,
     );
+    const emptyAiCounts = {
+      pending: 0,
+      running: 0,
+      succeeded: 0,
+      failed: 0,
+      dead: 0,
+      notRequested: 0,
+    };
     expect(before).toEqual({
       submissionsCount: 0,
       distinctStudentsSubmitted: 0,
       lateSubmissionsCount: 0,
+      aiFeedback: emptyAiCounts,
       lastSubmissionAt: null,
       suggested: true,
     });
@@ -703,8 +734,10 @@ describe('Classroom Dashboards (e2e)', () => {
       });
     const pending = getDashboard().then((response) => response);
 
-    let persisted: StoredSubmission | null;
-    let httpStatus: number;
+    let submitted: CreatedSubmissionResponse;
+    let requested: RequestAiFeedbackResponse;
+    let submissionHttpStatus: number;
+    let aiRequestHttpStatus: number;
     try {
       await waitForDashboardBarrier(
         Promise.race([
@@ -725,29 +758,56 @@ describe('Classroom Dashboards (e2e)', () => {
         .send({ content: { codeText: 'return 52;', language: 'typescript' } })
         .timeout({ deadline: 6000 })
         .expect(201);
-      httpStatus = submission.status;
-      const body = submission.body as CreatedSubmissionResponse;
-      const id = new Types.ObjectId(body.id);
-      ownedSubmissionIds.push(id);
-      persisted = await submissions.findOne(
-        { _id: id, ...submissionScope },
-        readOptions,
-      );
-      expect(persisted).toMatchObject({
-        _id: id,
-        taskId: new Types.ObjectId(template.id),
-        ...submissionScope,
-        createdAt: new Date(body.createdAt),
-        isLate: true,
-        attemptNo: 1,
+      submissionHttpStatus = submission.status;
+      submitted = submission.body as CreatedSubmissionResponse;
+      ownedSubmissionIds.push(new Types.ObjectId(submitted.id));
+      const aiRequest = await studentAgent
+        .post(
+          `/api/learning-tasks/submissions/${submitted.id}/ai-feedback/request`,
+        )
+        .send({ expectedRevision: submitted.contentRevision })
+        .timeout({ deadline: 5000 })
+        .expect(200);
+      aiRequestHttpStatus = aiRequest.status;
+      requested = aiRequest.body as RequestAiFeedbackResponse;
+      expect(requested).toMatchObject({
+        submissionId: submitted.id,
+        status: AiFeedbackJobStatus.Pending,
+        aiFeedbackStatus: 'PENDING',
       });
     } finally {
       releaseRead();
       await Promise.allSettled([pending]);
       readSpy.mockRestore();
     }
-    if (!persisted)
-      throw new Error('Missing independently verified late submission');
+    const submissionId = new Types.ObjectId(submitted.id);
+    const [persisted, job] = await Promise.all([
+      submissions.findOne(
+        { _id: submissionId, ...submissionScope },
+        readOptions,
+      ),
+      jobs.findOne({ submissionId }, readOptions),
+    ]);
+    if (!persisted || !job) {
+      throw new Error(
+        'Missing independently verified late submission or AI job',
+      );
+    }
+    expect(persisted).toMatchObject({
+      _id: submissionId,
+      taskId: new Types.ObjectId(template.id),
+      ...submissionScope,
+      createdAt: new Date(submitted.createdAt),
+      isLate: true,
+      attemptNo: 1,
+    });
+    expect(job).toMatchObject({
+      _id: new Types.ObjectId(requested.jobId),
+      submissionId,
+      taskId: persisted.taskId,
+      ...submissionScope,
+      status: AiFeedbackJobStatus.Pending,
+    });
     const during = summarize((await pending).body as TeacherDashboardResponse);
     const after = summarize(
       (await getDashboard()).body as TeacherDashboardResponse,
@@ -759,13 +819,22 @@ describe('Classroom Dashboards (e2e)', () => {
         classroomId: classroom.id,
         before,
         submission: {
-          httpStatus,
+          httpStatus: submissionHttpStatus,
           id: persisted._id,
           classroomTaskId: persisted.classroomTaskId,
           taskId: persisted.taskId,
           studentId: persisted.studentId,
           createdAt,
           isLate: persisted.isLate,
+        },
+        job: {
+          httpStatus: aiRequestHttpStatus,
+          id: job._id,
+          submissionId: job.submissionId,
+          classroomTaskId: job.classroomTaskId,
+          taskId: job.taskId,
+          studentId: job.studentId,
+          status: job.status,
         },
         during,
         after,
@@ -775,6 +844,7 @@ describe('Classroom Dashboards (e2e)', () => {
       submissionsCount: 1,
       distinctStudentsSubmitted: 1,
       lateSubmissionsCount: 1,
+      aiFeedback: { ...emptyAiCounts, pending: 1 },
       lastSubmissionAt: createdAt,
       suggested: false,
     });

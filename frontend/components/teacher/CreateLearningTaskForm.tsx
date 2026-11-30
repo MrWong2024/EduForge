@@ -1,8 +1,13 @@
 "use client";
 
 import { useRef, useState } from "react";
+import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
+import {
+  LayoutIdentityUnavailable,
+  usePageLayoutAccount,
+} from "@/components/layout/PageAccountBoundary";
 import { CreateOutcomeReview } from "@/components/teacher/CreateOutcomeReview";
 import { isDefiniteCreateRejection } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
@@ -55,7 +60,8 @@ const getCreateErrorSummary = (status: number): string => {
   return "创建任务模板失败，请稍后重试。";
 };
 
-export function CreateLearningTaskForm() {
+export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
+  const layout = usePageLayoutAccount();
   const fetchJson = usePageFetch();
   const router = useRouter();
   const [title, setTitle] = useState("");
@@ -87,7 +93,12 @@ export function CreateLearningTaskForm() {
   };
 
   const submitCreate = async (action: CreateAction) => {
-    if (submitLocked.current || isSubmitting || outcomeUncertain) {
+    if (
+      layout?.suspended ||
+      submitLocked.current ||
+      isSubmitting ||
+      outcomeUncertain
+    ) {
       return;
     }
 
@@ -180,7 +191,9 @@ export function CreateLearningTaskForm() {
     void submitCreate("draft");
   };
 
-  return (
+  if (layout?.suspended) return <LayoutIdentityUnavailable />;
+
+  const form = (
     <section
       id="create-learning-task-form"
       className="rounded-lg border border-zinc-200 bg-white p-4"
@@ -380,5 +393,11 @@ export function CreateLearningTaskForm() {
         </div>
       ) : null}
     </section>
+  );
+  return (
+    <>
+      {form}
+      {list}
+    </>
   );
 }

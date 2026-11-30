@@ -177,7 +177,7 @@ const createHarness = (data: HarnessData = {}) => {
       string,
       {
         _id: Types.ObjectId;
-        submissionsCount: number;
+        countedSubmissionIds: Types.ObjectId[];
         studentIds: Set<string>;
         lateSubmissionsCount: number;
         lateStudentIds: Map<string, Types.ObjectId>;
@@ -191,7 +191,7 @@ const createHarness = (data: HarnessData = {}) => {
       }
       const current = statsByTask.get(taskKey) ?? {
         _id: submission.classroomTaskId,
-        submissionsCount: 0,
+        countedSubmissionIds: [],
         studentIds: new Set<string>(),
         lateSubmissionsCount: 0,
         lateStudentIds: new Map<string, Types.ObjectId>(),
@@ -206,7 +206,7 @@ const createHarness = (data: HarnessData = {}) => {
       }
       const studentId = submission.studentId.toString();
       if (visibleTaskIds.has(taskKey) && studentIds.has(studentId)) {
-        current.submissionsCount += 1;
+        current.countedSubmissionIds.push(submission._id);
         current.studentIds.add(studentId);
         if (submission.isLate) {
           current.lateSubmissionsCount += 1;
@@ -217,7 +217,7 @@ const createHarness = (data: HarnessData = {}) => {
     }
     return Array.from(statsByTask.values()).map((stat) => ({
       _id: stat._id,
-      submissionsCount: stat.submissionsCount,
+      countedSubmissionIds: stat.countedSubmissionIds,
       distinctStudentsSubmitted: stat.studentIds.size,
       lateSubmissionsCount: stat.lateSubmissionsCount,
       lateStudentIds: Array.from(stat.lateStudentIds.values()),
@@ -354,31 +354,8 @@ const createHarness = (data: HarnessData = {}) => {
       ),
   };
 
-  const findActiveSubmissions = (filter: Record<string, unknown>) => {
-    const classroomTaskIds = toIdSet(
-      (filter.classroomTaskId as { $in?: Types.ObjectId[] })?.$in ?? [],
-    );
-    const studentIds = toIdSet(
-      (filter.studentId as { $in?: Types.ObjectId[] })?.$in ?? [],
-    );
-    return submissions.filter((submission) => {
-      if (!classroomTaskIds.has(submission.classroomTaskId.toString())) {
-        return false;
-      }
-      if (
-        studentIds.size > 0 &&
-        !studentIds.has(submission.studentId.toString())
-      ) {
-        return false;
-      }
-      return true;
-    });
-  };
   const submissionModel = {
     aggregate: submissionAggregate,
-    find: jest.fn((filter: Record<string, unknown>) =>
-      makeQuery(findActiveSubmissions(filter)),
-    ),
   };
 
   const service = new TeacherClassroomDashboardService(

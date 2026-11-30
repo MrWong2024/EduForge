@@ -49,17 +49,19 @@ export type EditSubmissionContext = SubmissionWithFeedback & {
   viewerId: string;
 };
 
+type SubmissionEditorProps = {
+  submissionId: string;
+  context: EditSubmissionContext | null;
+  overview: ReactNode;
+  loadError: ReactNode;
+};
+
 export function EditSubmissionForm({
   submissionId,
   context,
   overview,
   loadError,
-}: {
-  submissionId: string;
-  context: EditSubmissionContext | null;
-  overview: ReactNode;
-  loadError: ReactNode;
-}) {
+}: SubmissionEditorProps) {
   const layout = usePageLayoutAccount();
   const layoutSuspended = layout?.suspended === true;
   const mismatched =
@@ -88,7 +90,7 @@ export function EditSubmissionForm({
           <RefreshButton label="重试加载提交详情" />
         </>
       ) : (
-        <SubmissionEditor
+        <SubmissionEditorSession
           key={editorKey}
           submissionId={submissionId}
           context={verified}
@@ -100,16 +102,36 @@ export function EditSubmissionForm({
   );
 }
 
+function SubmissionEditorSession(props: SubmissionEditorProps) {
+  const [accessDenied, setAccessDenied] = useState<401 | 403 | null>(null);
+  if (accessDenied !== null) {
+    return (
+      <>
+        <ErrorState
+          status={accessDenied}
+          description={accessDenied === 403 ? "无权限查看该提交。" : undefined}
+        />
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="text-sm text-blue-700 underline"
+        >
+          重新打开提交详情
+        </button>
+      </>
+    );
+  }
+  return <SubmissionEditor {...props} onAccessDenied={setAccessDenied} />;
+}
+
 function SubmissionEditor({
   submissionId,
   context,
   overview,
   loadError,
-}: {
-  submissionId: string;
-  context: EditSubmissionContext | null;
-  overview: ReactNode;
-  loadError: ReactNode;
+  onAccessDenied,
+}: SubmissionEditorProps & {
+  onAccessDenied: (status: 401 | 403) => void;
 }) {
   const router = useRouter();
   const fetchJson = usePageFetch();
@@ -241,7 +263,14 @@ function SubmissionEditor({
           : "已读取最新已保存作品，下方展示当前已保存作品；修改资格与可用操作以当前页面为准。",
       );
       refreshPage();
-    } catch {
+    } catch (error) {
+      if (
+        error instanceof BrowserFetchJsonError &&
+        (error.status === 401 || error.status === 403)
+      ) {
+        onAccessDenied(error.status);
+        return;
+      }
       setChecked(null);
       setMessage(
         draft

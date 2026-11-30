@@ -19,6 +19,7 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
+import { readPageAccountId } from "@/lib/api/page-account";
 import type { StudentTaskCompletionStatus } from "@/lib/api/types-student";
 import { toMyTaskDetailResponse } from "@/lib/api/types-student";
 import { paths } from "@/lib/routes/paths";
@@ -305,6 +306,7 @@ type TaskDetailViewModel =
       data: ReturnType<typeof toMyTaskDetailResponse>;
       query: TaskDetailQueryState;
       submissionIdentity: string;
+      viewerId: string;
     }
   | {
       mode: "error";
@@ -325,16 +327,14 @@ export default async function StudentTaskDetailPage({
     submissionDetail: SubmissionFormDetail | null,
     history?: ReactNode,
   ) => (
-    <section className="min-w-0 space-y-4">
-      {overview}
-      <SubmissionForm
-        key={JSON.stringify([classroomId, classroomTaskId])}
-        classroomId={classroomId}
-        classroomTaskId={classroomTaskId}
-        detail={submissionDetail}
-      />
-      {history}
-    </section>
+    <SubmissionForm
+      key={JSON.stringify([classroomId, classroomTaskId])}
+      classroomId={classroomId}
+      classroomTaskId={classroomTaskId}
+      detail={submissionDetail}
+      overview={overview}
+      history={history}
+    />
   );
 
   let viewModel: TaskDetailViewModel = {
@@ -354,17 +354,20 @@ export default async function StudentTaskDetailPage({
     );
 
     const data = toMyTaskDetailResponse(payload);
-    const identity = [
-      data.me.studentId,
-      data.classroom.id,
-      data.classroomTask.id,
-    ];
-    if (identity.every((id) => typeof id === "string" && id.length > 0)) {
+    const viewerId = readPageAccountId(data.me.studentId);
+    const { id: renderedClassroomId } = data.classroom;
+    const { id: renderedTaskId } = data.classroomTask;
+    if (viewerId && renderedClassroomId && renderedTaskId) {
       viewModel = {
         mode: "ready",
         data,
         query: queryState,
-        submissionIdentity: JSON.stringify(identity),
+        submissionIdentity: JSON.stringify([
+          viewerId,
+          renderedClassroomId,
+          renderedTaskId,
+        ]),
+        viewerId,
       };
     }
   } catch (error) {
@@ -724,6 +727,7 @@ export default async function StudentTaskDetailPage({
     overview,
     {
       identity: viewModel.submissionIdentity,
+      viewerId: viewModel.viewerId,
       canSubmit,
       submitDisabledMessage,
     },

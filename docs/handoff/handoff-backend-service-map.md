@@ -146,7 +146,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`SubmissionModel`、`FeedbackModel`、`AiFeedbackJobModel`、`UserModel`、`EnrollmentService`。
 - Consistency / State / Idempotency:
   - 一次批量读取班级 ClassroomTask 与关联模板，展示列表、已发布任务数和归档建议均从这批数据派生。展示只纳入状态符合筛选且有模板的实例，模板当前状态不参与展示筛选。同一次作品聚合派生归档建议的最近提交时间与可见任务行的提交、迟交统计。最近时间覆盖本班全部实例，包括不可见、缺模板和学生已不在班的历史作品。
-  - 默认教学统计只纳入当前 ACTIVE Enrollment 学生的提交、迟交、AI 与 tags；移除学生的历史记录保留，但不进入这些统计。tags 仅取 AI 来源并保留 top 5；未请求数为 `max(0, submissionsCount-requestedCount)`，缺失聚合补零。
+  - 默认教学统计只纳入当前 ACTIVE Enrollment 学生的作品。可见任务行的提交数、AI 分类和 tags 共用同一次作品聚合纳入的作品 ID。tags 仅取 AI 来源并保留 top 5；未请求数为 `max(0, submissionsCount-requestedCount)`，缺失聚合补零。
   - 归档建议只针对 ACTIVE 班级，要求无当前活跃任务、最近 30 天无学生提交且通过 30 天新班级保护；建议专用的活跃任务判定要求实例 ACTIVE、模板 PUBLISHED，且截止未超 30 天缓冲，或无截止但发布在 90 天内。该判定不受是否包含关闭任务影响。
 - Isolation: 先校验班级 `teacherId`。最近提交限定本班全部实例，行统计、AI 和 tags 限定最终可见 `classroomTaskIds`。
 - Side Effects: 只读聚合；归档建议不执行归档或其他写操作。
@@ -208,12 +208,13 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 首提与后续提交保存作品，不创建 AI Job、不写 reviewStartedAt；无 Job 时返回 NOT_REQUESTED。手工请求复用 `ensureJobForSubmission`，不重复创建已有 Job；ensure 前统一校验提交/实例关联与快照，学生还重验本人、Enrollment ACTIVE 和班级/实例运行态，教师保留班级 ownership 评阅边界。缺失或残留的旧策略字段均不参与判断。
   - 教师反馈 PATCH 复用 submission 管理上下文。按反馈 ID、submissionId、TEACHER 来源和允许的作者条件执行单文档 `findOneAndUpdate`，用 `$set` 更新显式提供的白名单字段。旧教师反馈无 createdBy 时在授权更新中补写。响应通过 `toFeedbackResponse` 投影该写操作直接返回的写后文档。仅命中既有反馈复合唯一键的 E11000 映射为重复反馈冲突，其余错误继续传播。
   - 本次要改的正文或建议若携带原文预期，则加入同一 `findOneAndUpdate` 谓词。授权核对成立后，原文条件未命中返回专用 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`，整笔无写入。其他字段的并行更新保留，写后回执继续使用本次文档。
-  - 同次作品修改：身份、课堂关联/快照、成员、运行态、输入、截止及历史 Feedback/Job 检查完成后，按 `_id + expectedRevision + 未进入评阅` 单文档条件更新，原子替换允许内容、成对写修改时间/迟交事实并递增 revision。PATCH 成功回执中的内容与版本来自本次原子写返回的文档；详情 GET 读取当前作品。回执的编辑资格继续核对当前资格和评阅受理状态。revision=0 的条件显式兼容字段缺失；已有非法版本/评阅状态 fail-closed。任何历史 Feedback/任意状态 Job 都禁止编辑，不要求最新 attempt；不建新 Submission、不增加 attempt、不触发 AI，也不套用创建冷却。首次提交/报表事实保持不变。
+  - 同次作品修改：用命名连接的一次只读快照核对本人、课堂关联/快照、有效成员、班级和任务运行态及历史 Feedback/Job，并用该快照的截止规则及本次受理时间一同判定修改资格与迟交。合法受理后按 `_id + expectedRevision + 已提交且未进入评阅` 单文档条件更新，原子替换允许内容、成对写修改时间/迟交事实并递增 revision。PATCH 成功回执中的内容与版本来自本次原子写返回的文档；详情 GET 读取当前作品。回执的编辑资格继续核对当前资格和评阅受理状态。revision=0 的条件显式兼容字段缺失；已有非法版本/评阅状态 fail-closed。任何历史 Feedback/任意状态 Job 都禁止编辑，不要求最新 attempt；不建新 Submission、不增加 attempt、不触发 AI，也不套用创建冷却。首次提交/报表事实保持不变。
   - 评阅固定：新增教师反馈与师生手动 AI request 先完成全部权限、关联、快照及业务输入校验，再以同一 revision 条件原子写入 reviewStartedAt，成功即正式受理；已有有效固定时间且 revision 相同允许继续合法评阅。学生先保存则旧评阅 409；评阅先受理则旧编辑 409，绝不读取新版替换 expectedRevision 重放。GET/轮询/资格读取无固定写入。
   - Submission 与 Feedback/Job 不组成跨集合事务。固定后关联写失败、超时或返回不确定均不解锁；详情仍显示不能修改，客户端保留草稿，先读权威详情/反馈列表再由用户明确续行。Job 始终沿 submissionId 唯一键幂等，不重置 FAILED/DEAD/SUCCEEDED、不重新排队。
   - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按原键回查并核对作者及完整 payload，完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。历史缺字段只读兼容、不迁移、不修复。
   - 提交详情复用 `buildAiReviewSummary` 对同一 Job 的所有预留请求（含失败尝试）构造用量摘要：各细分独立检查完整性，派生项先逐请求验证再汇总，避免跨请求异常相互抵消；未知及超安全范围不输出失真数值。摘要只读派生，不写回 requests 或升级 budgetVersion；公开字段、包含关系及历史口径见 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - `getSubmissionWithFeedback` 在命名连接的 `runClassroomReadSnapshot` 内串行读取作品、课堂关联、作者展示资料、Job、Feedback 及适用的 ACTIVE Enrollment。复用授权、反馈投影及资格规则，使用已读 Job、反馈存在性和课堂成员事实计算结果，以快照的 `referenceTime` 判断截止。Job 状态与统计仅来自 Job，反馈历史使用同一 session 中的 Feedback 查询。
+  - 模板级学生作品列表与教师分页作品列表分别在一笔只读快照内读取作品和 Job 状态。正文、版本、评阅固定时间和 AI 状态按同一时点投影。教师分页计数也在该快照读取。评阅已固定且尚无 Job 时，AI 状态为 `NOT_REQUESTED`。
   - 模板统计和共性问题各自在既有命名连接上开启一笔只读快照。作者、班级与实例范围、作品数、去重学生数及反馈均读取同一时点。模板统计在数据库内关联反馈，保留全来源标签和最多 5 项的口径。共性问题见 [Card 09](#service-card-09)。
 - Isolation: 学生只访问本人 Submission；单条读取及写入复用课堂关联上下文校验，教师管理权仅沿实例定位所属班级 owner。Schema required 不替代运行时异常数据保护，关联失败早于内容更新、评阅固定和关联写入；AI 明细仍在授权之后读取。教师默认提交列表与计数共同过滤当前 Enrollment ACTIVE，移除学生历史记录保留。模板级 list/stats 与 ReportsService 共用 teacherSubmissionScope，在分页/计数/去重/反馈聚合前限定自有班级中属于当前 Task 的实例及标量 ObjectId 关联；listMySubmissions 同样排除无关联和非法类型记录。
 - Side Effects: 写模板、课堂任务版本键、Submission、Feedback；正式手工申请委托 JobService 确保 Job。课堂提交冷却及 AI 执行参数见 [Config Matrix](./handoff-backend-config-matrix.md)。

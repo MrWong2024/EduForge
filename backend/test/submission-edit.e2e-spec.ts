@@ -13,6 +13,10 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import {
+  CLASSROOM_TASK_TRANSACTION_CONNECTION,
+  getClassroomTaskTransactionModel,
+} from '../src/lib/classroom-task-transaction';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
@@ -605,6 +609,148 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(saved.lateBySeconds).toBe(0);
     expect((await raw(created.id))?.submittedAt).toEqual(before?.submittedAt);
   });
+
+  it.each([false, true])(
+    'requires simultaneous save eligibility even if the membership changes during admission (initially active: %s)',
+    async (initiallyActive) => {
+      const published = await publish();
+      const created = await submit(published);
+      const instanceId = new Types.ObjectId(published.id);
+      const submissionId = new Types.ObjectId(created.id);
+      const readback = readbackConnection?.db;
+      if (!readback) throw new Error('Missing guarded submission readback');
+      const stored = readback.collection<Submission>(
+        submissions.collection.name,
+      );
+      const read = () =>
+        stored.findOne(
+          { _id: submissionId },
+          { readPreference: 'primary', signal: AbortSignal.timeout(5000) },
+        );
+      const before = await read();
+      expect(before).toMatchObject({ content: original, contentRevision: 0 });
+      if (!initiallyActive) {
+        await teacher
+          .post(
+            `/api/classrooms/${classroom.id}/students/${userIds[1].toHexString()}/remove`,
+          )
+          .send({})
+          .expect(201);
+      }
+
+      const reached = requestCheckpoint();
+      const released = requestCheckpoint();
+      let paused = false;
+      const watchTaskRead = (model: Model<ClassroomTask>) => {
+        const collection: {
+          findOne(
+            filter: mongo.Filter<mongo.Document>,
+            options?: mongo.FindOptions,
+          ): Promise<mongo.Document | null>;
+        } = model.collection;
+        const findOne = collection.findOne.bind(
+          collection,
+        ) as typeof collection.findOne;
+        return jest
+          .spyOn(collection, 'findOne')
+          .mockImplementation(async (filter, options) => {
+            const result = await findOne(filter, options);
+            if (
+              !paused &&
+              filter._id instanceof Types.ObjectId &&
+              instanceId.equals(filter._id)
+            ) {
+              paused = true;
+              reached.resolve();
+              let timer: ReturnType<typeof setTimeout> | undefined;
+              try {
+                await Promise.race([
+                  released.promise,
+                  new Promise<never>((_, reject) => {
+                    timer = setTimeout(
+                      () =>
+                        reject(new Error('Save admission release timed out')),
+                      8000,
+                    );
+                  }),
+                ]);
+              } finally {
+                clearTimeout(timer);
+              }
+            }
+            return result;
+          });
+      };
+      const transactionConnection = app.get<Connection>(
+        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+      );
+      const spies = [
+        watchTaskRead(instances),
+        watchTaskRead(
+          getClassroomTaskTransactionModel(transactionConnection, instances),
+        ),
+      ];
+      const pending = edit(created.id, 0, changed).then((result) => result);
+      let response: request.Response;
+      try {
+        await waitForRequestCheckpoint(
+          reached.promise,
+          pending,
+          'Save admission',
+        );
+        await teacher
+          .patch(instanceUrl(published.id) + '/status')
+          .send({ status: 'CLOSED' })
+          .expect(200);
+        if (!initiallyActive) {
+          await student
+            .post('/api/classrooms/join')
+            .send({ joinCode: classroom.joinCode })
+            .expect(201);
+        }
+        released.resolve();
+        response = await pending;
+      } finally {
+        released.resolve();
+        await Promise.allSettled([pending]);
+        for (const spy of spies) spy.mockRestore();
+      }
+
+      const after = await read();
+      if (initiallyActive) {
+        expect(response.status).toBe(200);
+        expect(response.body).toMatchObject({
+          content: changed,
+          contentRevision: 1,
+          lastEditIsLate: false,
+        });
+        expect(after).toMatchObject({
+          content: changed,
+          contentRevision: 1,
+          lastEditIsLate: false,
+          submittedAt: before?.submittedAt,
+        });
+        expect(after?.lastEditedAt).toBeInstanceOf(Date);
+        expect(after?.lastEditedAt?.toISOString()).toBe(
+          (response.body as Detail).lastEditedAt,
+        );
+      } else {
+        expect(response.status).toBe(403);
+        expect(after).toEqual(before);
+      }
+      console.info('60 admission and independent readback', {
+        initiallyActive,
+        status: response.status,
+        before: { content: before?.content, revision: before?.contentRevision },
+        after: {
+          content: after?.content,
+          revision: after?.contentRevision,
+          lastEditedAt: after?.lastEditedAt,
+          lastEditIsLate: after?.lastEditIsLate,
+        },
+      });
+    },
+  );
 
   it('rejects removed memberships, closed tasks, archived classrooms and missing publication context without side effects', async () => {
     const published = await publish();

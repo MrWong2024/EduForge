@@ -39,7 +39,7 @@ export function usePageLayoutAccount() {
   return useContext(PageLayoutAccountContext);
 }
 
-function LayoutIdentityUnavailable() {
+export function LayoutIdentityUnavailable() {
   return (
     <div className="space-y-4">
       <ErrorState status={503} title="当前账号暂时无法确认" />
@@ -170,32 +170,34 @@ export function PageAccountBoundary({
 }) {
   const accountId = readPageAccountId(userId);
   const pathname = usePathname();
-  const detailPath =
+  const recoveryPath =
     pathname && (
       /^\/(student|teacher)\/submissions\/[\da-f]{24}$/i.test(pathname) ||
-      /^\/teacher\/tasks\/[\da-f]{24}\/edit$/i.test(pathname)
+      /^\/student\/classrooms\/[\da-f]{24}\/tasks\/[\da-f]{24}$/i.test(pathname) ||
+      /^\/teacher\/tasks\/[\da-f]{24}\/edit$/i.test(pathname) ||
+      pathname === "/teacher/tasks"
     )
       ? pathname
       : null;
   const [previous, setPrevious] = useState(
-    accountId && detailPath ? { accountId, pathname: detailPath } : null,
+    accountId && recoveryPath ? { accountId, pathname: recoveryPath } : null,
   );
-  const previousOnThisDetail = previous?.pathname === detailPath ? previous : null;
-  if (accountId && detailPath) {
-    if (previousOnThisDetail?.accountId !== accountId) {
-      setPrevious({ accountId, pathname: detailPath });
+  const previousOnThisPage = previous?.pathname === recoveryPath ? previous : null;
+  if (accountId && recoveryPath) {
+    if (previousOnThisPage?.accountId !== accountId) {
+      setPrevious({ accountId, pathname: recoveryPath });
     }
-  } else if (previous && (!suspended || !previousOnThisDetail)) {
+  } else if (previous && (!suspended || !previousOnThisPage)) {
     setPrevious(null);
   }
 
-  // A temporarily unavailable layout can preserve only this mounted detail.
-  const boundaryAccount = suspended ? previousOnThisDetail?.accountId : accountId;
+  // A temporarily unavailable layout can preserve only the mounted recovery page.
+  const boundaryAccount = suspended ? previousOnThisPage?.accountId : accountId;
   if (!boundaryAccount) {
     if (!suspended) {
       return <ReopenPage message={PAGE_ACCOUNT_UNAVAILABLE_MESSAGE} />;
     }
-    if (!detailPath) return <LayoutIdentityUnavailable />;
+    if (!recoveryPath) return <LayoutIdentityUnavailable />;
     return (
       <PageLayoutAccountContext.Provider value={suspendedLayoutAccount}>
         {children}

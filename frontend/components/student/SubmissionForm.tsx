@@ -1,10 +1,14 @@
 "use client";
 
 import { useRef, useState } from "react";
-import type { FormEvent } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { ErrorState } from "@/components/blocks/ErrorState";
+import {
+  LayoutIdentityUnavailable,
+  usePageLayoutAccount,
+} from "@/components/layout/PageAccountBoundary";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { toSubmissionDetailResponse } from "@/lib/api/types-student";
@@ -27,6 +31,7 @@ type SubmissionEligibility = {
 
 export type SubmissionFormDetail = SubmissionEligibility & {
   identity: string;
+  viewerId: string;
 };
 
 type SubmissionTarget = {
@@ -36,6 +41,8 @@ type SubmissionTarget = {
 
 type SubmissionFormProps = SubmissionTarget & {
   detail: SubmissionFormDetail | null;
+  overview: ReactNode;
+  history?: ReactNode;
 };
 
 type SubmissionErrorState = {
@@ -43,17 +50,35 @@ type SubmissionErrorState = {
   summary: string;
 };
 
-export function SubmissionForm({ detail, ...target }: SubmissionFormProps) {
+export function SubmissionForm({
+  detail,
+  overview,
+  history,
+  ...target
+}: SubmissionFormProps) {
+  const layout = usePageLayoutAccount();
+  const suspended = layout?.suspended === true;
+  const mismatched =
+    !!layout && !suspended && !!detail && layout.accountId !== detail.viewerId;
+  const verified = suspended || mismatched ? null : detail;
   const [lastConfirmedIdentity, setLastConfirmedIdentity] = useState(
-    detail?.identity ?? null,
+    verified?.identity ?? null,
   );
-  const identity = detail?.identity ?? lastConfirmedIdentity;
+  const identity = mismatched ? null : verified?.identity ?? lastConfirmedIdentity;
   if (identity !== lastConfirmedIdentity) {
     setLastConfirmedIdentity(identity);
   }
-  if (identity === null) return null;
+  if (mismatched) return <ErrorState status={403} />;
 
-  return <SubmissionEditor key={identity} {...target} eligibility={detail} />;
+  return (
+    <section className="min-w-0 space-y-4">
+      {suspended ? <LayoutIdentityUnavailable /> : overview}
+      {identity !== null ? (
+        <SubmissionEditor key={identity} {...target} eligibility={verified} />
+      ) : null}
+      {verified ? history : null}
+    </section>
+  );
 }
 
 function SubmissionEditor({

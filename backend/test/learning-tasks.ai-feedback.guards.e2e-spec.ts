@@ -3,6 +3,7 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { isFixtureDeleteUnconfirmed } from './helpers/is-fixture-delete-unconfirmed';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
@@ -188,18 +189,14 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
 
   const resetGuardsState = () => {
     const guards = app.get<AiFeedbackGuardsService>(AiFeedbackGuardsService);
-    const internals = guards as unknown as {
-      usageMap?: Map<string, number[]>;
-      queue?: unknown[];
-      inFlight?: number;
+    const { usageMap, queue, inFlight } = guards as unknown as {
+      usageMap: Map<string, number[]>;
+      queue: unknown[];
+      inFlight: number;
     };
-    internals.usageMap?.clear();
-    if (Array.isArray(internals.queue)) {
-      internals.queue.length = 0;
-    }
-    if (typeof internals.inFlight === 'number') {
-      internals.inFlight = 0;
-    }
+    expect(queue).toHaveLength(0);
+    expect(inFlight).toBe(0);
+    usageMap.clear();
   };
 
   const login = async (
@@ -293,7 +290,11 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
     expect(
       await aiFeedbackJobModel.countDocuments({
         status: {
-          $in: [AiFeedbackJobStatus.Pending, AiFeedbackJobStatus.Failed],
+          $in: [
+            AiFeedbackJobStatus.Pending,
+            AiFeedbackJobStatus.Failed,
+            AiFeedbackJobStatus.Running,
+          ],
         },
       }),
     ).toBe(0);
@@ -381,7 +382,10 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   afterEach(() => {
     process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE =
       describeDefaultMaxPerMinute;
-    if (app) applyMaxPerMinuteFromEnv();
+    if (app) {
+      applyMaxPerMinuteFromEnv();
+      resetGuardsState();
+    }
   });
 
   afterAll(async () => {
@@ -579,8 +583,8 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
         .expect(200);
     }
 
-    const responses = await Promise.all(
-      Array.from({ length: 5 }, () => aiFeedbackProcessor.processOnce(1)),
+    const responses = await runConcurrentOperations(
+      Array.from({ length: 5 }, () => () => aiFeedbackProcessor.processOnce(1)),
     );
 
     expect(responses.length).toBe(5);
@@ -600,7 +604,9 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
       return job;
     };
 
-    const jobs = await Promise.all(submissions.map(waitForSucceededJob));
+    const jobs = await runConcurrentOperations(
+      submissions.map((id) => () => waitForSucceededJob(id)),
+    );
     jobs.forEach((job) => {
       expect(job).toBeTruthy();
       expect(job?.status).toBe('SUCCEEDED');
@@ -622,7 +628,6 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   it('local rate limit marks second job as failed with notBefore', async () => {
     process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE = '1';
     applyMaxPerMinuteFromEnv();
-    resetGuardsState();
     try {
       const createSubmission = async (label: string) => {
         const created = await studentAgent
@@ -680,9 +685,9 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
         return job ?? null;
       };
 
-      const [jobAAfterFirst, jobBAfterFirst] = await Promise.all([
-        findJobWithRetry(submissionAId),
-        findJobWithRetry(submissionBId),
+      const [jobAAfterFirst, jobBAfterFirst] = await runConcurrentOperations([
+        () => findJobWithRetry(submissionAId),
+        () => findJobWithRetry(submissionBId),
       ]);
       const succeededAfterFirst = [jobAAfterFirst, jobBAfterFirst].filter(
         (job) => job?.status === AiFeedbackJobStatus.Succeeded,

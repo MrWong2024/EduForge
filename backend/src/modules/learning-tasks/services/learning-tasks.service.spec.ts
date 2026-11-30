@@ -188,13 +188,17 @@ const createHarness = (
   const snapshotEnrollmentModel = {
     exists: jest.fn(() => makeQuery({ _id: objectId() })),
   };
+  const snapshotFeedbackModel = {
+    ...feedbackModel,
+    exists: jest.fn(() => makeQuery(null)),
+  };
   const transactionModels: Record<string, unknown> = {
     [ClassroomTask.name]: classroomTaskModel,
     [Classroom.name]: classroomModel,
     [Submission.name]: submissionModel,
     [Task.name]: taskModel,
     [User.name]: userModel,
-    [Feedback.name]: feedbackModel,
+    [Feedback.name]: snapshotFeedbackModel,
     [Enrollment.name]: snapshotEnrollmentModel,
   };
   const transactionConnection = {
@@ -231,6 +235,7 @@ const createHarness = (
     aiFeedbackJobService,
     enrollmentModel,
     snapshotEnrollmentModel,
+    snapshotFeedbackModel,
     classroomTaskModel,
     classroomModel,
     transactionConnection,
@@ -1539,7 +1544,9 @@ describe('Student submission save receipt (no database)', () => {
       editing: { canEdit: false, reason: 'REVIEW_STARTED' },
     });
     expect(receipt.aiFeedbackStatus).toBe(AiFeedbackStatus.NotRequested);
-    expect(h.feedbackModel.exists).toHaveBeenCalledTimes(1);
+    expect(h.snapshotFeedbackModel.exists).toHaveBeenCalledWith({
+      submissionId: h.ids.submissionId,
+    });
   });
 });
 

@@ -588,60 +588,17 @@ export class LearningTasksService {
     dto: UpdateSubmissionDto,
     user: { id: string; roles?: string[] },
   ): Promise<SubmissionDetailResponseDto> {
-    const submission = await this.submissionModel
-      .findById(submissionId)
-      .lean<SubmissionWithMeta>()
-      .exec();
-    if (!submission) throw new NotFoundException('Submission not found');
-    if (
-      !hasAnyRole(user.roles ?? [], STUDENT_ROLES) ||
-      submission.studentId.toString() !== user.id
-    ) {
-      throw new ForbiddenException(
-        'Only the student who submitted may edit this submission',
+    const { submission, lastEditedAt, lastEditIsLate } =
+      await runClassroomReadSnapshot(
+        this.classroomTaskTransactionConnection,
+        (snapshot) =>
+          this.admitSubmissionEdit(
+            submissionId,
+            dto.expectedRevision,
+            user,
+            snapshot,
+          ),
       );
-    }
-    this.assertExpectedRevision(dto.expectedRevision);
-    const { classroomTask: initialClassroomTask } =
-      await this.loadSubmissionAuthContext(submission);
-    const editing = await this.getSubmissionEditing(
-      submission,
-      user,
-      initialClassroomTask,
-    );
-    if (!editing.canEdit) {
-      if (editing.reason === 'REVIEW_STARTED')
-        this.throwSubmissionConflict('SUBMISSION_REVIEW_STARTED');
-      if (editing.reason === 'INVALID_STATE')
-        this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
-      throw new ForbiddenException({
-        statusCode: 403,
-        code: 'SUBMISSION_EDIT_NOT_ALLOWED',
-        reason: editing.reason,
-        message: editing.message,
-      });
-    }
-
-    // Capture the server save time after eligibility IO. The current deadline is
-    // checked again against this time, without changing the first-submit facts.
-    const classroomTask = await this.classroomTaskModel
-      .findById(submission.classroomTaskId)
-      .lean<ClassroomTaskDeadlineConfig>()
-      .exec();
-    if (!classroomTask) throw new NotFoundException('Classroom task not found');
-    const lastEditedAt = new Date();
-    const lastEditIsLate = Boolean(
-      classroomTask.dueAt &&
-      lastEditedAt.getTime() > classroomTask.dueAt.getTime(),
-    );
-    if (lastEditIsLate && classroomTask.settings?.allowLate === false) {
-      throw new ForbiddenException({
-        statusCode: 403,
-        code: 'SUBMISSION_EDIT_NOT_ALLOWED',
-        reason: 'DEADLINE_PASSED',
-        message: '已超过截止时间，当前课堂任务不允许迟交或修改。',
-      });
-    }
     const updated = await this.submissionModel
       .findOneAndUpdate(
         {
@@ -672,30 +629,109 @@ export class LearningTasksService {
     return this.readSubmissionDetail(submissionId, user, updated);
   }
 
-  async listMySubmissions(taskId: string, userId: string) {
-    const task = await this.taskModel.findById(taskId).select('_id').lean();
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-    const submissions = await this.submissionModel
-      .find({
-        taskId: new Types.ObjectId(taskId),
-        studentId: new Types.ObjectId(userId),
-        $expr: { $eq: [{ $type: '$classroomTaskId' }, 'objectId'] },
-      })
-      .sort({ attemptNo: 1 })
-      .lean<SubmissionWithMeta[]>()
+  private async admitSubmissionEdit(
+    submissionId: string,
+    expectedRevision: number,
+    user: { id: string; roles?: string[] },
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    const submission = await snapshot
+      .model(this.submissionModel)
+      .findById(submissionId)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .lean<SubmissionWithMeta>()
       .exec();
-    const statusMap =
-      await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
-        submissions.map((submission) => submission._id),
+    if (!submission) throw new NotFoundException('Submission not found');
+    if (
+      !hasAnyRole(user.roles ?? [], STUDENT_ROLES) ||
+      submission.studentId.toString() !== user.id
+    ) {
+      throw new ForbiddenException(
+        'Only the student who submitted may edit this submission',
       );
-    return submissions.map((submission) =>
-      this.toSubmissionResponse(
-        submission,
-        statusMap.get(submission._id.toString()) ??
-          AiFeedbackStatus.NotRequested,
+    }
+    this.assertExpectedRevision(expectedRevision);
+    const context = await this.loadSubmissionAuthContext(submission, snapshot);
+    const hasActiveEnrollment = await this.hasActiveSubmissionEnrollment(
+      context.classroomTask,
+      submission.studentId,
+      snapshot,
+    );
+    const feedback = await snapshot
+      .model(this.feedbackModel)
+      .exists({ submissionId: submission._id })
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .exec();
+    const job = await this.aiFeedbackJobService.getReviewJob(
+      submission._id,
+      snapshot,
+    );
+    // Compare the deadline from this snapshot with the server time after the
+    // eligibility reads. The subsequent submission CAS still guards the write.
+    const lastEditedAt = new Date();
+    const editing = await this.getSubmissionEditing(
+      submission,
+      user,
+      context.classroomTask,
+      Boolean(job),
+      {
+        ...context,
+        hasActiveEnrollment,
+        hasFeedback: Boolean(feedback),
+        referenceTime: lastEditedAt,
+      },
+    );
+    if (!editing.canEdit) {
+      if (editing.reason === 'REVIEW_STARTED')
+        this.throwSubmissionConflict('SUBMISSION_REVIEW_STARTED');
+      if (editing.reason === 'INVALID_STATE')
+        this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: 'SUBMISSION_EDIT_NOT_ALLOWED',
+        reason: editing.reason,
+        message: editing.message,
+      });
+    }
+    const { dueAt } = context.classroomTask;
+    return {
+      submission,
+      lastEditedAt,
+      lastEditIsLate: Boolean(
+        dueAt && lastEditedAt.getTime() > dueAt.getTime(),
       ),
+    };
+  }
+
+  async listMySubmissions(taskId: string, userId: string) {
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      async (snapshot) => {
+        const task = await snapshot
+          .model(this.taskModel)
+          .findById(taskId)
+          .select('_id')
+          .session(snapshot.session)
+          .setOptions(snapshot.readOptions())
+          .lean<WithId>()
+          .exec();
+        if (!task) throw new NotFoundException('Task not found');
+        const submissions = await snapshot
+          .model(this.submissionModel)
+          .find({
+            taskId: new Types.ObjectId(taskId),
+            studentId: new Types.ObjectId(userId),
+            $expr: { $eq: [{ $type: '$classroomTaskId' }, 'objectId'] },
+          })
+          .sort({ attemptNo: 1 })
+          .session(snapshot.session)
+          .setOptions(snapshot.readOptions())
+          .lean<SubmissionWithMeta[]>()
+          .exec();
+        return this.projectSubmissionList(submissions, snapshot);
+      },
     );
   }
 
@@ -705,9 +741,27 @@ export class LearningTasksService {
     page = 1,
     limit = 20,
   ) {
-    const task = await this.taskModel
+    return runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      (snapshot) =>
+        this.readTaskSubmissions(taskId, userId, page, limit, snapshot),
+    );
+  }
+
+  private async readTaskSubmissions(
+    taskId: string,
+    userId: string,
+    page: number,
+    limit: number,
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    const task = await snapshot
+      .model(this.taskModel)
       .findById(taskId)
-      .lean<TaskWithMeta>()
+      .select('createdBy')
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .lean<Pick<Task, 'createdBy'>>()
       .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
@@ -722,34 +776,49 @@ export class LearningTasksService {
       userId,
       this.classroomModel,
       this.classroomTaskModel,
+      snapshot,
     );
-    const [items, total] = await Promise.all([
-      this.submissionModel
-        .find(filter)
-        .sort({ createdAt: -1 })
-        .skip((page - 1) * safeLimit)
-        .limit(safeLimit)
-        .lean<SubmissionWithMeta[]>()
-        .exec(),
-      this.submissionModel.countDocuments(filter),
-    ]);
-    const statusMap =
-      await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
-        items.map((submission) => submission._id),
-      );
+    const submissions = snapshot.model(this.submissionModel);
+    const items = await submissions
+      .find(filter)
+      .sort({ createdAt: -1 })
+      .skip((page - 1) * safeLimit)
+      .limit(safeLimit)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .lean<SubmissionWithMeta[]>()
+      .exec();
+    const total = await submissions
+      .countDocuments(filter)
+      .session(snapshot.session)
+      .setOptions(snapshot.readOptions())
+      .exec();
 
     return {
-      items: items.map((submission) =>
-        this.toSubmissionResponse(
-          submission,
-          statusMap.get(submission._id.toString()) ??
-            AiFeedbackStatus.NotRequested,
-        ),
-      ),
+      items: await this.projectSubmissionList(items, snapshot),
       total,
       page,
       limit: safeLimit,
     };
+  }
+
+  private async projectSubmissionList(
+    submissions: SubmissionWithMeta[],
+    snapshot: ClassroomReadSnapshot,
+  ) {
+    const statusMap =
+      await this.aiFeedbackJobService.getStatusMapBySubmissionIds(
+        submissions.map((submission) => submission._id),
+        undefined,
+        snapshot,
+      );
+    return submissions.map((submission) =>
+      this.toSubmissionResponse(
+        submission,
+        statusMap.get(submission._id.toString()) ??
+          AiFeedbackStatus.NotRequested,
+      ),
+    );
   }
 
   async createFeedback(
