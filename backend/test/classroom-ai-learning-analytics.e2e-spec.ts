@@ -401,6 +401,9 @@ describe('Classroom AI learning analytics (e2e)', () => {
     await feedbackModel.create({
       submissionId: params.submissionId,
       source: params.source ?? FeedbackSource.AI,
+      ...(params.source === FeedbackSource.Teacher
+        ? { createdBy: teacherId }
+        : {}),
       type: FeedbackType.Other,
       severity: params.severity,
       message: `Controlled analytics feedback ${new Types.ObjectId().toString()}`,

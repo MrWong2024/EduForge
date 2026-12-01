@@ -22,7 +22,8 @@ const refs = [
 ];
 
 test("teacher template response adapters retain exact paths and configured order", () => {
-  const payload = { id: "task", aiContextRefs: refs };
+  const template = { id: "task", visibility: "PRIVATE" };
+  const payload = { ...template, aiContextRefs: refs };
   for (const adapt of [
     toLearningTaskDetailResponse,
     toLearningTaskCreateResponse,
@@ -30,13 +31,13 @@ test("teacher template response adapters retain exact paths and configured order
   ]) {
     expect(adapt(payload).aiContextRefs).toEqual(refs);
     expect(adapt({ data: payload }).aiContextRefs).toEqual(refs);
-    expect(adapt({ id: "legacy" }).aiContextRefs).toBeUndefined();
-    const absentDisplay = adapt({ aiContextRefs: null });
+    expect(adapt(template).aiContextRefs).toBeUndefined();
+    const absentDisplay = adapt({ ...template, aiContextRefs: null });
     expect(absentDisplay.aiContextRefs).toBeUndefined();
     expect(absentDisplay.raw.aiContextRefs).toBeNull();
-    expect(adapt({ aiContextRefs: [] }).aiContextRefs).toEqual([]);
+    expect(adapt({ ...template, aiContextRefs: [] }).aiContextRefs).toEqual([]);
     for (const invalid of [{}, [{ ...refs[0], entryPaths: null }]]) {
-      expect(() => adapt({ aiContextRefs: invalid })).toThrow();
+      expect(() => adapt({ ...template, aiContextRefs: invalid })).toThrow();
     }
   }
   expect(
@@ -109,6 +110,7 @@ test("sends the full modified configuration and explicit clear, preserving signi
 test("the successful response is the next baseline; subsequent unrelated saves omit references", () => {
   const saved = toLearningTaskUpdateResponse({
     id: "task",
+    visibility: "PRIVATE",
     aiContextRefs: [refs[1]],
   });
   expect(buildAiContextRefsPatch(JSON.stringify([refs[1]]), refs)).toEqual({

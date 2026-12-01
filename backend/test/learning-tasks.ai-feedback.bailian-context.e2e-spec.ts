@@ -263,6 +263,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
   let previousDebugEnabled: string | undefined;
 
   const fixtureNamespace = 'ai-bailian-bailian-context-' + Date.now();
+  const teacherObjectId = new Types.ObjectId();
   const teacherEmail = 'teacher.' + fixtureNamespace + '@example.invalid';
   const studentEmail = 'student.' + fixtureNamespace + '@example.invalid';
   const teacherPassword = 'TeacherPass123!';
@@ -786,6 +787,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       ]);
 
       await userModel.create({
+        _id: teacherObjectId,
         email: teacherEmail,
         passwordHash: teacherHash,
         roles: ['teacher'],
@@ -1031,6 +1033,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       const teacher = await feedbackModel.create({
         submissionId: submission,
         source: FeedbackSource.Teacher,
+        createdBy: teacherObjectId,
         ...novel,
       });
       const database = independentConnection.db;

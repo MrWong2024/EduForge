@@ -546,6 +546,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       {
         submissionId: secondSubmissionObjectId,
         source: FeedbackSource.Teacher,
+        createdBy: teacherObjectId,
         type: FeedbackType.Style,
         severity: FeedbackSeverity.Error,
         message: 'Second attempt teacher error',
@@ -659,6 +660,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     await feedbackModel.create({
       submissionId: studentBSubmissionId,
       source: FeedbackSource.Teacher,
+      createdBy: teacherObjectId,
       type: FeedbackType.Style,
       severity: FeedbackSeverity.Error,
       message: 'Only teacher feedback for this attempt',

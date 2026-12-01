@@ -1964,7 +1964,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     }
   });
 
-  it('keeps teacher feedback PATCH compatible with missing authors, explicit clears and same values', async () => {
+  it('requires the stored teacher feedback author and preserves explicit clears and same-value saves', async () => {
     const created = await submit(await publish());
     const url = submissionUrl(created.id) + '/feedback';
     const initial = (await giveFeedback(created.id).expect(201))
@@ -1972,6 +1972,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const id = new Types.ObjectId(initial.id);
     const scope = { _id: id, submissionId: new Types.ObjectId(created.id) };
     const target = `${url}/${initial.id}`;
+    expect(initial.createdBy).toBe(userIds[0].toHexString());
+    expect(await feedback.collection.findOne(scope)).toMatchObject({
+      createdBy: userIds[0],
+      createdAt: new Date(initial.createdAt),
+    });
     await student.patch(target).send({ suggestion: 'denied' }).expect(403);
     await teacher.patch(target).send({}).expect(400);
     await teacher.patch(target).send({ severity: 'invalid' }).expect(400);
@@ -1982,16 +1987,28 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       { $set: { createdBy: userIds[1] } },
     );
     expect(changedAuthor.modifiedCount).toBe(1);
+    const mismatchedAuthor = await feedback.collection.findOne(scope);
     await teacher.patch(target).send({ suggestion: 'denied' }).expect(403);
+    expect(await feedback.collection.findOne(scope)).toEqual(mismatchedAuthor);
     expect((await teacher.get(url).expect(200)).body).toEqual([
       { ...initial, createdBy: userIds[1].toHexString() },
     ]);
 
-    const update = await feedback.collection.updateOne(
+    const removedAuthor = await feedback.collection.updateOne(
       { ...scope, createdBy: userIds[1] },
       { $unset: { createdBy: '' } },
     );
-    expect(update.modifiedCount).toBe(1);
+    expect(removedAuthor.modifiedCount).toBe(1);
+    const missingAuthor = await feedback.collection.findOne(scope);
+    expect(missingAuthor).toMatchObject({ _id: id });
+    expect(missingAuthor).not.toHaveProperty('createdBy');
+    await teacher.patch(target).send({ suggestion: 'denied' }).expect(403);
+    expect(await feedback.collection.findOne(scope)).toEqual(missingAuthor);
+    const restoredAuthor = await feedback.collection.updateOne(
+      { ...scope, createdBy: { $exists: false } },
+      { $set: { createdBy: userIds[0] } },
+    );
+    expect(restoredAuthor.modifiedCount).toBe(1);
 
     const response = await teacher
       .patch(target)
@@ -2019,11 +2036,28 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     ).toMatchObject({
       _id: id,
       createdBy: userIds[0],
+      createdAt: new Date(initial.createdAt),
       suggestion: '',
       tags: ['other'],
       scoreHint: 0,
       updatedAt: new Date(updatedAt),
     });
+
+    const ai = await feedback.create({
+      submissionId: scope.submissionId,
+      source: FeedbackSource.AI,
+      type: FeedbackType.Style,
+      severity: FeedbackSeverity.Info,
+      message: 'AI feedback is read-only',
+    });
+    const aiScope = { ...scope, _id: ai._id };
+    const storedAi = await feedback.collection.findOne(aiScope);
+    expect(storedAi).not.toHaveProperty('createdBy');
+    await teacher
+      .patch(`${url}/${ai._id.toHexString()}`)
+      .send({ suggestion: 'denied' })
+      .expect(403);
+    expect(await feedback.collection.findOne(aiScope)).toEqual(storedAi);
   });
 
   it('rejects duplicate teacher feedback edits without changing either record', async () => {
@@ -2193,6 +2227,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         type: FeedbackType.Other,
         severity: FeedbackSeverity.Info,
         message: 'Historical review',
+        ...(source === FeedbackSource.Teacher ? { createdBy: userIds[0] } : {}),
       });
       const before = await raw(created.id);
       expect((await detail(student, created.id)).editing.reason).toBe(

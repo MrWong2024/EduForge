@@ -204,7 +204,7 @@ Notes:
 - archive 为 teacher only、作者 only；仅 PUBLISHED 可归档，其余返回 `400 Only published task templates can be archived`。被 ClassroomTask 引用仍可归档，不影响已发布实例运行。
 - 并发发布的成功响应返回同一首次发布时间。同一模板的并发归档只有一个请求可成功，归档后的发布或编辑继续返回原 `400`。写入前已校验的 ZIP 引用被替换且操作仍需依赖该校验时，返回普通 `409`「任务模板已变化，请刷新后再操作。」。服务端不重放请求。
 - restore 仅作为 teacher/作者的兼容入口，稳定返回 `400 Archived task templates cannot be restored to draft; clone as draft instead`，不再恢复归档模板。
-- 列表 scope 语义：mine 是本人全部模板；shared 是共享池（包含本人共享模板和旧数据缺省 visibility）；all 是本人全部与共享池的可见全集。createdBy 仅保留字段兼容，不能成为越权筛选入口。详情允许作者读取，其他人仅可读共享模板（旧数据缺省也视为共享），他人的 PRIVATE 模板返回 `404`。
+- 列表 scope 中，mine 包含本人全部模板，shared 只包含明确保存为 `SHARED` 的模板（含本人共享模板），all 是两者的并集。`createdBy` 查询沿用现有授权范围。详情允许作者读取，其他教师仅能读取明确共享的模板。不可见的模板返回 `404`。
 - 新作品只经课堂实例入口创建；旧通用提交 POST 返回 409，message=“请从班级任务入口提交。”。模板级 submissions/stats/common-issues 继续要求模板作者权限，仅纳入该教师自有班级中属于当前模板的课堂实例；范围过滤先于分页、total、学生去重和反馈聚合。共享模板不授予作者访问他人班级作品的权限。学生 mine 仍仅本人；这些列表及学生看板只接受标量 ObjectId 的 classroomTaskId，不纳入无关联或非法类型提交，不按 taskId 推测归属。
 - 提交详情与反馈读取要求有效课堂关联：学生本人可读合法历史作品，不额外要求当前 ACTIVE Enrollment 或 ACTIVE 班级；教师权限仅来自所属班级 owner，不回退模板作者。正常无权用户仍为 `403`；Submission、Task、Feedback 不存在及 Feedback 不属于该提交时保留相应 `404`。字段及 detail/list 的代码暴露区别见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
 - 独立详情 GET 和组合 GET 均沿用上述授权及关联校验。作品内容、版本、评阅固定、AI 状态和资格基于同一读取时点。组合 GET 同时返回该时点的反馈列表，空数组表示该时点没有反馈。反馈 GET 与提交 PATCH 的响应见各自入口。
@@ -218,8 +218,8 @@ Notes:
 - 教师反馈 PATCH 可携带 `expected.message`、`expected.suggestion` 表示编辑起始的服务端原文，只校验同次实际提交更新的长字段。`expected.suggestion: null` 匹配缺省或 null，空字符串按原值比较。任一预期不符时整笔不写，返回 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`。省略整个 `expected` 的旧调用兼容，单独提供 `expected` 仍是空 PATCH。
 - Submission PATCH 只允许具备学生角色的提交本人；校验有效课堂关联、发布快照、ACTIVE Enrollment 与班级/课堂任务运行态及保存时截止规则，不以是否最新 attempt 代替资格。已进入评阅或已有任何 Feedback/Job 均禁止修改；请求及详情字段见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
 - 新增教师反馈与产品 AI request 均要求必填 `expectedRevision`，先完成权限、关联、快照和输入校验，再正式受理评阅；已有 Job 也不能跳过本次版本和权限校验。竞争失败明确返回 409；查看详情、反馈列表及轮询不固定作品，不回填、清理历史字段或改写时间戳。既有冻结及 Job/反馈/用量事实保留；符合既有执行条件的 Job 继续处理，不补建或重置。版本竞争、固定成功后关联写失败的续行与幂等由 [Service Card 08](./handoff-backend-service-map.md#service-card-08) 维护；教师反馈 PATCH 保留原合同。
-- 教师反馈更新要求有效课堂关联及所属班级 owner 管理权；feedback 不存在或不属于该 submission 返回 `404`。仅 TEACHER 来源可改，非 TEACHER 返回 `403 Only teacher feedback can be updated`；已有 createdBy 时还必须是该作者，否则 `403 Not allowed to update feedback`。
-- 新建 TEACHER feedback 记录当前教师作者；旧 TEACHER feedback 缺失 createdBy 时，有管理权教师可更新并补写作者，保留原 createdAt。字段白名单与兼容投影仅见 [DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)，内部协作见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
+- 教师反馈更新要求有效课堂关联、所属班级 owner 管理权及已记录作者为当前教师。反馈不存在或不属于该作品时返回 `404`。非 TEACHER 来源返回 `403 Only teacher feedback can be updated`。作者缺失或不匹配返回 `403 Not allowed to update feedback`。
+- 新建 TEACHER 反馈由后端记录当前教师为作者。PATCH 保留原作者与创建时间。字段合同见 [DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)，内部协作见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
 
 ## AI Feedback Debug / Ops（门禁接口）
 

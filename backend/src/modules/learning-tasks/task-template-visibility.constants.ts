@@ -8,6 +8,11 @@ export const TASK_VISIBILITIES = [
 
 export type TaskVisibility = (typeof TASK_VISIBILITIES)[number];
 
+// MongoDB equality alone also matches arrays containing the requested value.
+export const SHARED_TASK_VISIBILITY_FILTER = {
+  visibility: { $eq: TASK_VISIBILITY_SHARED, $not: { $type: 'array' } },
+} as const;
+
 export const TASK_TEMPLATE_SCOPE_MINE = 'mine';
 export const TASK_TEMPLATE_SCOPE_SHARED = 'shared';
 export const TASK_TEMPLATE_SCOPE_ALL = 'all';

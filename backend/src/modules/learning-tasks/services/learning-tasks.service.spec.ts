@@ -34,6 +34,7 @@ import {
 import { Task, TaskStatus } from '../schemas/task.schema';
 import {
   TASK_TEMPLATE_SCOPE_ALL,
+  TASK_VISIBILITY_PRIVATE,
   TASK_VISIBILITY_SHARED,
 } from '../task-template-visibility.constants';
 import { LearningTasksService } from './learning-tasks.service';
@@ -288,6 +289,7 @@ const createTaskManagementHarness = (
     title: 'Task',
     description: 'Description',
     knowledgeModule: 'Module',
+    visibility: TASK_VISIBILITY_PRIVATE,
     status: options.taskStatus ?? TaskStatus.Archived,
     createdBy: options.createdBy ?? teacherId,
     createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -386,6 +388,7 @@ describe('LearningTasksService task template lifecycle', () => {
     expect(result).toMatchObject({
       id: harness.ids.taskId.toString(),
       status: TaskStatus.Draft,
+      visibility: TASK_VISIBILITY_PRIVATE,
       createdBy: harness.ids.teacherId.toString(),
       publishedAt: undefined,
     });
@@ -396,6 +399,7 @@ describe('LearningTasksService task template lifecycle', () => {
     expect(harness.taskModel.create).toHaveBeenCalledWith(
       expect.objectContaining({
         status: TaskStatus.Draft,
+        visibility: TASK_VISIBILITY_PRIVATE,
       }),
     );
   });
@@ -1328,6 +1332,31 @@ describe('LearningTasksService task template publisher contract', () => {
     expect(result).not.toHaveProperty('stage');
     expect(userModel.find).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    { visibility: undefined },
+    { visibility: null },
+    { visibility: '' },
+    { visibility: 'UNKNOWN' },
+    { visibility: ' shared ' },
+    { visibility: ['SHARED'] },
+  ])(
+    'denies detail to a non-author when stored visibility is $visibility',
+    async ({ visibility }) => {
+      const task = {
+        ...createTask({ createdBy: objectId(), title: 'Out of scope' }),
+        visibility,
+      };
+      const harness = createTaskManagementHarness({ findByIdResult: task });
+
+      await expect(
+        harness.service.getTask(
+          task._id.toString(),
+          harness.ids.teacherId.toString(),
+        ),
+      ).rejects.toThrow('Task not found');
+    },
+  );
 });
 
 describe('LearningTasksService student participation status gates', () => {
@@ -1632,6 +1661,9 @@ describe('Submission with feedback (no database)', () => {
             _id: feedbackId,
             submissionId: h.ids.submissionId,
             source: expected.source,
+            ...(expected.source === FeedbackSource.Teacher
+              ? { createdBy: h.ids.teacherId }
+              : {}),
             type: FeedbackType.Style,
             severity: FeedbackSeverity.Error,
             message: 'Recorded feedback',
@@ -2007,7 +2039,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
         _id: h.feedback._id,
         submissionId: h.ids.submissionId,
         source: FeedbackSource.Teacher,
-        $or: [{ createdBy: h.ids.teacherId }, { createdBy: null }],
+        createdBy: h.ids.teacherId,
       },
       {
         $set: {
@@ -2022,29 +2054,29 @@ describe('Teacher feedback atomic edit (no database)', () => {
     );
   });
 
-  it('backfills the author on a same-value patch without writing omitted fields', async () => {
-    const h = setup();
-    h.feedbackModel.findById.mockReturnValue(
-      makeQuery({ ...h.feedback, createdBy: undefined }),
-    );
-    h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(h.feedback));
+  it.each(['missing', 'null', 'string', 'array'] as const)(
+    'rejects a same-value patch when the stored author has shape %s',
+    async (shape) => {
+      const h = setup();
+      const invalidAuthors = {
+        missing: undefined,
+        null: null,
+        string: h.ids.teacherId.toHexString(),
+        array: [h.ids.teacherId],
+      };
+      h.feedbackModel.findById.mockReturnValue(
+        makeQuery({ ...h.feedback, createdBy: invalidAuthors[shape] }),
+      );
 
-    await expect(
-      h.update({ message: h.feedback.message }),
-    ).resolves.toMatchObject({
-      createdBy: h.ids.teacherId.toString(),
-      message: h.feedback.message,
-      tags: h.feedback.tags,
-    });
-    const [[filter, update]] = h.feedbackModel.findOneAndUpdate.mock.calls;
-    expect(filter.$or).toEqual([
-      { createdBy: h.ids.teacherId },
-      { createdBy: null },
-    ]);
-    expect(update).toEqual({
-      $set: { message: h.feedback.message, createdBy: h.ids.teacherId },
-    });
-  });
+      await expect(
+        h.update({ message: h.feedback.message }),
+      ).rejects.toMatchObject({
+        status: 403,
+        message: 'Not allowed to update feedback',
+      });
+      expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
+    },
+  );
 
   it('filters the atomic update on the raw expected text of supplied fields', async () => {
     const h = setup();
@@ -2059,7 +2091,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
         _id: h.feedback._id,
         submissionId: h.ids.submissionId,
         source: FeedbackSource.Teacher,
-        $or: [{ createdBy: h.ids.teacherId }, { createdBy: null }],
+        createdBy: h.ids.teacherId,
         message,
       },
       { $set: { message: 'New text' } },
@@ -2106,6 +2138,12 @@ describe('Teacher feedback atomic edit (no database)', () => {
     {
       reason: 'another teacher became the author',
       latest: { createdBy: objectId() },
+      status: 403,
+      message: 'Not allowed to update feedback',
+    },
+    {
+      reason: 'the stored author disappeared',
+      latest: { createdBy: undefined },
       status: 403,
       message: 'Not allowed to update feedback',
     },

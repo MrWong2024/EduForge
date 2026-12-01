@@ -20,12 +20,11 @@ import {
 import { TeacherFeedbackForm } from "@/components/teacher/TeacherFeedbackForm";
 import { TeacherFeedbackHistory } from "@/components/teacher/TeacherFeedbackHistory";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
-import type { TeacherFeedbackItem } from "@/lib/api/types-teacher";
+import { isTeacherFeedbackByViewer, type TeacherFeedbackItem } from "@/lib/api/types-teacher";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { readSubmissionForViewer, type SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
   applyTeacherFeedbackSavedRow,
-  canEditTeacherFeedback,
   captureTeacherFeedbackHistoryRead,
   findPersistedTeacherFeedback,
   type PendingTeacherFeedbackSave,
@@ -192,10 +191,10 @@ function TeacherSubmissionReviewContent({
   }, [refreshPage, retrying]);
 
   const acceptFeedbackSave = (receipt: TeacherFeedbackItem) => {
-    if (!active.current || !canEditTeacherFeedback(receipt, submissionId)) return;
+    if (!active.current || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId)) return;
     // A response issued before the write receipt cannot replace its confirmed row.
     ++readOrder.current;
-    setSnapshot((current) => applyTeacherFeedbackSavedRow(current, receipt));
+    setSnapshot((current) => applyTeacherFeedbackSavedRow(current, receipt, viewerId));
     if (pageRefreshActive.current) refreshQueuedAfterSave.current = true;
     else refreshPage();
   };
@@ -220,7 +219,7 @@ function TeacherSubmissionReviewContent({
     try {
       const work = await readSubmissionForViewer(submissionId, { id: viewerId, role: "TEACHER" }, fetchJson);
       if (!mayAccept()) return;
-      const saved = findPersistedTeacherFeedback(work, pending.receipt);
+      const saved = findPersistedTeacherFeedback(work, pending.receipt, viewerId);
       if (!saved || !pending.resume()) {
         setFeedbackRecoveryFailed(true);
         return;

@@ -8,7 +8,7 @@ import {
   type TaskCourseLabel,
 } from "@/lib/learning-tasks/course-labels";
 import {
-  normalizeTaskTemplateVisibility,
+  readTaskTemplateVisibility,
   type TaskTemplateScope,
   type TaskTemplateVisibility,
 } from "@/lib/learning-tasks/template-visibility-scope";
@@ -395,7 +395,7 @@ export type LearningTaskOption = {
   status?: string;
   knowledgeModule?: string;
   courseLabel?: string;
-  visibility?: TaskTemplateVisibility;
+  visibility: TaskTemplateVisibility;
   createdById?: string;
   publisher?: PublisherSummary | null;
   createdAt?: string;
@@ -445,6 +445,13 @@ export type ClassroomTaskSubmissionsResponse = {
 };
 
 export type TeacherFeedbackItem = FeedbackItem;
+
+export type AuthoredTeacherFeedbackItem = TeacherFeedbackItem & {
+  id: string;
+  submissionId: string;
+  source: "TEACHER";
+  createdBy: string;
+};
 
 export type TeacherFeedbackListResponse = ListFeedbackResponse;
 
@@ -1256,6 +1263,8 @@ export const toSubmitTaskResponse = (payload: unknown): SubmitTaskResponse =>
 
 export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
   const record = asRecord(value);
+  const visibility = readTaskTemplateVisibility(record.visibility);
+  if (!visibility) throw new Error("Invalid task template response");
   const createdByRecord = asRecord(record.createdBy);
   const rubricRecord = asRecord(record.rubric);
   return {
@@ -1270,7 +1279,7 @@ export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
     status: asString(record.status),
     knowledgeModule: asString(record.knowledgeModule),
     courseLabel: asString(record.courseLabel),
-    visibility: normalizeTaskTemplateVisibility(record.visibility),
+    visibility,
     createdById:
       asString(record.createdBy) ??
       asString(createdByRecord.id) ??
@@ -1341,8 +1350,12 @@ export function isConfirmedLearningTaskCreateResponse(
   payload: unknown,
   status: LearningTaskStatus,
 ): boolean {
-  const task = toLearningTaskCreateResponse(payload);
-  return Boolean(task.id && task.status === status);
+  try {
+    const task = toLearningTaskCreateResponse(payload);
+    return Boolean(task.id && task.status === status);
+  } catch {
+    return false;
+  }
 }
 
 export const toLearningTaskUpdateResponse = (
@@ -2512,15 +2525,31 @@ export const toTeacherFeedbackListResponse = (
   payload: unknown,
 ): TeacherFeedbackListResponse => toListFeedbackResponse(payload);
 
-export const toUpdateTeacherFeedbackResponse = (
+export const isTeacherFeedbackByViewer = (
+  item: TeacherFeedbackItem,
+  submissionId: string,
+  viewerId: string,
+): item is AuthoredTeacherFeedbackItem =>
+  !!item.id &&
+  !!viewerId &&
+  item.submissionId === submissionId &&
+  item.source === "TEACHER" &&
+  item.createdBy === viewerId &&
+  item.raw.createdBy === viewerId;
+
+export const toTeacherFeedbackWriteReceipt = (
   payload: unknown,
   submissionId: string,
-  feedbackId: string,
-): TeacherFeedbackItem | null => {
+  viewerId: string,
+  feedbackId?: string,
+): AuthoredTeacherFeedbackItem | null => {
   const item = toFeedbackItem(payload);
-  return item.id === feedbackId &&
-    item.submissionId === submissionId &&
-    item.source === "TEACHER"
+  return isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
+    item.raw.id === item.id &&
+    item.raw.submissionId === submissionId &&
+    item.raw.source === "TEACHER" &&
+    (feedbackId === undefined || item.id === feedbackId) &&
+    !!item.message?.trim()
     ? item
     : null;
 };
@@ -2547,7 +2576,8 @@ export const resolveTeacherFeedbackItem = (
     confirmed.source !== "TEACHER" ||
     item.source !== "TEACHER" ||
     confirmed.id !== item.id ||
-    confirmed.submissionId !== item.submissionId
+    confirmed.submissionId !== item.submissionId ||
+    confirmed.createdBy !== item.createdBy
   ) {
     return item;
   }

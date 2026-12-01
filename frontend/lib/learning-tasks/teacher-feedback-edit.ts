@@ -1,7 +1,9 @@
 import {
   hasSameTeacherFeedbackTime,
+  isTeacherFeedbackByViewer,
   resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
+  type AuthoredTeacherFeedbackItem,
   type TeacherFeedbackItem,
   type UpdateTeacherFeedbackRequest,
 } from "@/lib/api/types-teacher";
@@ -79,12 +81,6 @@ export async function readTeacherFeedbackForViewer(
   return payload;
 }
 
-export const canEditTeacherFeedback = (
-  item: TeacherFeedbackItem,
-  submissionId: string,
-): boolean =>
-  item.source === "TEACHER" && item.submissionId === submissionId && !!item.id;
-
 export const sameTeacherFeedbackValues = (
   left: TeacherFeedbackItem,
   right: TeacherFeedbackItem,
@@ -97,21 +93,21 @@ export const sameTeacherFeedbackValues = (
   left.tags.every((tag, index) => tag === right.tags[index]);
 
 export type PendingTeacherFeedbackSave = {
-  receipt: TeacherFeedbackItem;
+  receipt: AuthoredTeacherFeedbackItem;
   resume: () => boolean;
 };
 
 export function findPersistedTeacherFeedback(
   work: SubmissionWithFeedback,
   receipt: TeacherFeedbackItem,
+  viewerId: string,
 ): TeacherFeedbackItem | undefined {
   const submissionId = work.detail.id;
-  if (!submissionId || !canEditTeacherFeedback(receipt, submissionId) || !receipt.message) return;
+  if (!submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId) || !receipt.message) return;
   const matching = work.feedback.items.filter((item) => item.id === receipt.id);
   const [saved] = matching;
   return matching.length === 1 &&
-    canEditTeacherFeedback(saved, submissionId) &&
-    saved.createdBy === receipt.createdBy &&
+    isTeacherFeedbackByViewer(saved, submissionId, viewerId) &&
     saved.scoreHint === receipt.scoreHint &&
     sameTeacherFeedbackValues(saved, receipt)
     ? saved
@@ -121,15 +117,15 @@ export function findPersistedTeacherFeedback(
 export function applyTeacherFeedbackSavedRow(
   page: SubmissionWithFeedback | null,
   receipt: TeacherFeedbackItem,
+  viewerId: string,
 ): SubmissionWithFeedback | null {
   const submissionId = page?.detail.id;
-  if (!page || !submissionId || !canEditTeacherFeedback(receipt, submissionId)) {
+  if (!page || !submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId)) {
     return page;
   }
 
   const existing = page.feedback.items.find(
-    (item) =>
-      item.id === receipt.id && canEditTeacherFeedback(item, submissionId),
+    (item) => item.id === receipt.id && isTeacherFeedbackByViewer(item, submissionId, viewerId),
   );
   if (!existing || resolveTeacherFeedbackItem(existing, receipt) === existing) {
     return page;
@@ -226,6 +222,7 @@ export function applyAutomaticTeacherFeedbackRead(
   candidates: ReadonlyMap<string, TeacherFeedbackConfirmation>,
   latest: TeacherFeedbackItem[],
   submissionId: string,
+  viewerId: string,
 ): TeacherFeedbackHistoryState {
   if (history.items !== listAtStart) return history;
   let confirmed = history.confirmed;
@@ -234,7 +231,7 @@ export function applyAutomaticTeacherFeedbackRead(
     const known = history.confirmed.get(id);
     if (known !== startedAfter || !known.item) continue;
     const item = latest.find(
-      (entry) => entry.id === id && canEditTeacherFeedback(entry, submissionId),
+      (entry) => entry.id === id && isTeacherFeedbackByViewer(entry, submissionId, viewerId),
     );
     const resolved = item
       ? resolveTeacherFeedbackItem(item, known.item, known.item)
@@ -255,6 +252,7 @@ export function applyTeacherFeedbackConflictRead(
   itemAtStart: TeacherFeedbackItem,
   listAtStart: TeacherFeedbackItem[],
   payload: unknown,
+  viewerId: string,
 ): TeacherFeedbackHistoryState {
   const { editing } = history;
   const { id, submissionId } = itemAtStart;
@@ -262,7 +260,7 @@ export function applyTeacherFeedbackConflictRead(
     return history;
   }
   const row = history.items?.find(
-    (item) => item.id === id && canEditTeacherFeedback(item, submissionId),
+    (item) => item.id === id && isTeacherFeedbackByViewer(item, submissionId, viewerId),
   );
   if (!row) return history;
   const current = resolveTeacherFeedbackHistoryItem(
@@ -271,7 +269,7 @@ export function applyTeacherFeedbackConflictRead(
   );
   if (!current) return history;
 
-  const latest = findTeacherFeedbackForReview(payload, submissionId, id);
+  const latest = findTeacherFeedbackForReview(payload, submissionId, id, viewerId);
   if (!latest) {
     return { ...history, editing: { ...editing, conflict: { state: "failed" } } };
   }
@@ -376,11 +374,11 @@ export function findTeacherFeedbackForReview(
   payload: unknown,
   submissionId: string,
   feedbackId: string,
+  viewerId: string,
 ): TeacherFeedbackItem | undefined {
   return toTeacherFeedbackListResponse(payload).items.find(
     (item) =>
-      item.source === "TEACHER" &&
-      item.submissionId === submissionId &&
+      isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
       item.id === feedbackId &&
       typeof item.message === "string",
   );

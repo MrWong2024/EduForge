@@ -821,6 +821,7 @@ describe('Classroom Review Pack (e2e)', () => {
         {
           submissionId: studentCLatest._id,
           source: FeedbackSource.Teacher,
+          createdBy: new Types.ObjectId(teacherId),
           type: FeedbackType.Style,
           severity: FeedbackSeverity.Error,
           message: 'Teacher error feedback should not affect latestErrorCount',

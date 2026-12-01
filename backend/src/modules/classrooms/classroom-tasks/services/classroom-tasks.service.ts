@@ -50,10 +50,9 @@ import { Task, TaskStatus } from '../../../learning-tasks/schemas/task.schema';
 import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../../../learning-tasks/task-course-labels.constants';
 import { TASK_DIFFICULTY_WRITE_VALUES } from '../../../learning-tasks/task-difficulty-filter.constants';
 import {
-  TASK_VISIBILITY_PRIVATE,
+  SHARED_TASK_VISIBILITY_FILTER,
   TASK_VISIBILITY_SHARED,
 } from '../../../learning-tasks/task-template-visibility.constants';
-import type { TaskVisibility } from '../../../learning-tasks/task-template-visibility.constants';
 import {
   Feedback,
   FeedbackSeverity,
@@ -328,8 +327,7 @@ export class ClassroomTasksService {
         if (
           !task ||
           (task.createdBy.toString() !== userId &&
-            this.toTaskVisibilityForRead(task.visibility) !==
-              TASK_VISIBILITY_SHARED)
+            task.visibility !== TASK_VISIBILITY_SHARED)
         ) {
           throw new NotFoundException('Task not found');
         }
@@ -793,7 +791,7 @@ export class ClassroomTasksService {
       andFilters.push({
         $or: [
           { createdBy: teacherObjectId },
-          ...this.getSharedVisibilityFilter(),
+          SHARED_TASK_VISIBILITY_FILTER,
         ],
       });
     }
@@ -2085,15 +2083,6 @@ export class ClassroomTasksService {
     return order === 'asc' ? diff : -diff;
   }
 
-  private getSharedVisibilityFilter(): Record<string, unknown>[] {
-    return [
-      { visibility: TASK_VISIBILITY_SHARED },
-      { visibility: { $exists: false } },
-      { visibility: null },
-      { visibility: '' },
-    ];
-  }
-
   private getUnclassifiedCourseLabelFilter(): Record<string, unknown>[] {
     return [
       { courseLabel: TASK_COURSE_LABEL_UNCLASSIFIED },
@@ -2101,30 +2090,6 @@ export class ClassroomTasksService {
       { courseLabel: null },
       { courseLabel: '' },
     ];
-  }
-
-  private toSanitizedTaskVisibility(
-    value: unknown,
-  ): TaskVisibility | undefined {
-    if (typeof value !== 'string') {
-      return undefined;
-    }
-    const trimmed = value.trim().toUpperCase();
-    if (!trimmed) {
-      return undefined;
-    }
-    if (trimmed === TASK_VISIBILITY_PRIVATE) {
-      return TASK_VISIBILITY_PRIVATE;
-    }
-    if (trimmed === TASK_VISIBILITY_SHARED) {
-      return TASK_VISIBILITY_SHARED;
-    }
-    return undefined;
-  }
-
-  private toTaskVisibilityForRead(value: unknown): TaskVisibility {
-    const sanitized = this.toSanitizedTaskVisibility(value);
-    return sanitized ?? TASK_VISIBILITY_SHARED;
   }
 
   private toSanitizedCourseLabel(value: unknown): string | undefined {
@@ -2305,7 +2270,7 @@ export class ClassroomTasksService {
   private toPublishableTaskTemplateItemResponse(
     task: TaskWithMeta,
     publisher?: PublisherSummary | null,
-  ) {
+  ): PublishableTaskTemplateItemResponseDto {
     const createdById = task.createdBy.toString();
     return {
       id: task._id.toString(),
@@ -2313,7 +2278,7 @@ export class ClassroomTasksService {
       description: task.description,
       knowledgeModule: task.knowledgeModule,
       courseLabel: this.toSanitizedCourseLabel(task.courseLabel),
-      visibility: this.toTaskVisibilityForRead(task.visibility),
+      visibility: task.visibility,
       difficulty: task.difficulty,
       status: task.status,
       createdBy: createdById,
@@ -2322,7 +2287,7 @@ export class ClassroomTasksService {
       createdAt: task.createdAt ?? new Date(0),
       updatedAt: task.updatedAt ?? new Date(0),
       publishedAt: task.publishedAt,
-    } as PublishableTaskTemplateItemResponseDto;
+    };
   }
 
   private toClassroomTaskStatusForRead(

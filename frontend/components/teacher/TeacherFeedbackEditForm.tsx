@@ -9,7 +9,7 @@ import {
   extractRawDetail,
 } from "@/lib/api/error-presenter";
 import {
-  toUpdateTeacherFeedbackResponse,
+  toTeacherFeedbackWriteReceipt,
   type TeacherFeedbackItem,
 } from "@/lib/api/types-teacher";
 import {
@@ -36,6 +36,7 @@ import { safeGet } from "@/lib/ui/format";
 type TeacherFeedbackEditFormProps = {
   session: TeacherFeedbackEditSession;
   submissionId: string;
+  viewerId: string;
   isBusy: boolean;
   onChange: (
     update: (current: TeacherFeedbackEditSession) => TeacherFeedbackEditSession,
@@ -81,6 +82,7 @@ const getUpdateFeedbackErrorSummary = (
 export function TeacherFeedbackEditForm({
   session,
   submissionId,
+  viewerId,
   isBusy,
   onChange,
   onCancel,
@@ -152,6 +154,7 @@ export function TeacherFeedbackEditForm({
           current.draft,
           latest,
         ),
+        errorState: null,
         conflict: null,
       };
     });
@@ -188,18 +191,23 @@ export function TeacherFeedbackEditForm({
           body: JSON.stringify(payload),
         },
         (response) => {
-          const receipt = toUpdateTeacherFeedbackResponse(response, submissionId, feedbackId);
-          if (!receipt?.message) return;
+          const receipt = toTeacherFeedbackWriteReceipt(response, submissionId, viewerId, feedbackId);
+          if (!receipt) return;
           return (resume) => onSavePending({ receipt, resume });
         },
       );
-      const savedFeedback = toUpdateTeacherFeedbackResponse(
+      const savedFeedback = toTeacherFeedbackWriteReceipt(
         response,
         submissionId,
+        viewerId,
         feedbackId,
       );
       if (!savedFeedback) {
-        setErrors(null, { summary: "无法确认保存结果，请刷新页面核对。" });
+        onChange((current) => ({
+          ...current,
+          conflict: { state: "required" },
+          errorState: { summary: "无法确认保存结果，请核对已保存反馈。" },
+        }));
         return;
       }
       onSaved(savedFeedback);
@@ -356,7 +364,7 @@ export function TeacherFeedbackEditForm({
           aria-label="先核对已保存反馈"
         >
           <h4 className="font-medium">先核对已保存反馈</h4>
-          <p>正文或建议已有新保存的内容。你的草稿仍保留，请核对后再继续。</p>
+          <p>你的草稿仍保留，请核对最新保存的内容后再继续。</p>
           {conflict.state === "failed" ? (
             <p role="alert">读取最新反馈失败。请重试，暂不能保存。</p>
           ) : null}

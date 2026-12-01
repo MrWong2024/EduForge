@@ -8,7 +8,10 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
-import type { CreateTeacherFeedbackRequest } from "@/lib/api/types-teacher";
+import {
+  toTeacherFeedbackWriteReceipt,
+  type CreateTeacherFeedbackRequest,
+} from "@/lib/api/types-teacher";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import {
   readSubmissionForViewer,
@@ -154,7 +157,7 @@ export function TeacherFeedbackForm({
         payload.tags = selectedTags;
       }
 
-      await fetchJson<unknown>(
+      const response = await fetchJson<unknown>(
         `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`,
         {
           method: "POST",
@@ -166,6 +169,15 @@ export function TeacherFeedbackForm({
           body: JSON.stringify(payload),
         },
       );
+
+      if (!toTeacherFeedbackWriteReceipt(response, submissionId, viewerId)) {
+        setNeedsReview(true);
+        setChecked(null);
+        setErrorState({
+          summary: "反馈提交结果待核对。评语草稿已保留，请读取当前作品和反馈历史，避免重复提交。",
+        });
+        return;
+      }
 
       setSuccessText("已添加教师反馈。");
       setType("OTHER");

@@ -33,20 +33,13 @@ export const TASK_TEMPLATE_SCOPE_LABELS: Record<TaskTemplateScope, string> = {
   all: "全部模板",
 };
 
-export const normalizeTaskTemplateVisibility = (
+export const readTaskTemplateVisibility = (
   value: unknown
 ): TaskTemplateVisibility | undefined => {
-  if (typeof value !== "string") {
-    return undefined;
-  }
-  const trimmed = value.trim().toUpperCase();
-  if (trimmed === TASK_TEMPLATE_VISIBILITY_PRIVATE) {
-    return TASK_TEMPLATE_VISIBILITY_PRIVATE;
-  }
-  if (trimmed === TASK_TEMPLATE_VISIBILITY_SHARED) {
-    return TASK_TEMPLATE_VISIBILITY_SHARED;
-  }
-  return undefined;
+  return value === TASK_TEMPLATE_VISIBILITY_PRIVATE ||
+    value === TASK_TEMPLATE_VISIBILITY_SHARED
+    ? value
+    : undefined;
 };
 
 export const normalizeTaskTemplateScope = (
@@ -66,10 +59,4 @@ export const normalizeTaskTemplateScope = (
     return TASK_TEMPLATE_SCOPE_ALL;
   }
   return undefined;
-};
-
-export const toTaskTemplateVisibilityLabel = (value: unknown): string => {
-  const normalized =
-    normalizeTaskTemplateVisibility(value) ?? TASK_TEMPLATE_VISIBILITY_SHARED;
-  return TASK_TEMPLATE_VISIBILITY_LABELS[normalized];
 };

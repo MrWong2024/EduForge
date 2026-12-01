@@ -813,6 +813,145 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     await studentA.get(candidatesUrl).query({ difficulty: 'easy' }).expect(403);
   });
 
+  it('persists template visibility and enforces the same owner and shared access in list, detail and publication', async () => {
+    const knowledgeModule = namespace + '-visibility';
+    const templatesUrl = '/api/learning-tasks/tasks';
+    const classroomTasksUrl = '/api/classrooms/' + classA.id + '/tasks';
+    const candidatesUrl =
+      '/api/classrooms/' + classA.id + '/publishable-task-templates';
+    const content = { ...oldContent, knowledgeModule, status: 'PUBLISHED' };
+    const createdPrivate = await teacherA
+      .post(templatesUrl)
+      .send(content)
+      .expect(201);
+    const ownPrivate = (createdPrivate.body as Resource).id;
+    const savedTask = (id: string) =>
+      tasks.collection.findOne({ _id: new Types.ObjectId(id) }, dbOptions);
+    expect(createdPrivate.body).toMatchObject({ visibility: 'PRIVATE' });
+    expect(await savedTask(ownPrivate)).toMatchObject({
+      createdBy: userIds[0],
+      visibility: 'PRIVATE',
+    });
+
+    const ownShared = await makeTask(teacherA, content, ' shared ');
+    const foreignPrivate = await makeTask(teacherB, content, 'PRIVATE');
+    const foreignShared = await makeTask(teacherB, content, 'SHARED');
+    const draft = await teacherB
+      .post(templatesUrl)
+      .send({ ...content, status: 'DRAFT', visibility: 'SHARED' })
+      .expect(201);
+    const foreignDraft = (draft.body as Resource).id;
+
+    const editedTitle = 'Renamed shared template';
+    await teacherA
+      .patch(templatesUrl + '/' + ownShared)
+      .send({ title: editedTitle })
+      .expect(200)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ title: editedTitle, visibility: 'SHARED' }),
+      );
+    expect(await savedTask(ownShared)).toMatchObject({
+      title: editedTitle,
+      visibility: 'SHARED',
+    });
+
+    const assertVisibilityList = async (
+      url: string,
+      query: Record<string, unknown>,
+      expected: Record<string, string>,
+    ) => {
+      const response = await teacherA
+        .get(url)
+        .query({ knowledgeModule, limit: 100, ...query })
+        .expect(200);
+      const result = response.body as {
+        total: number;
+        items: Array<{ id: string; visibility: string }>;
+      };
+      expect(result.total).toBe(Object.keys(expected).length);
+      expect(result.items).toHaveLength(result.total);
+      expect(
+        Object.fromEntries(
+          result.items.map(({ id, visibility }) => [id, visibility]),
+        ),
+      ).toEqual(expected);
+    };
+    const mine = { [ownPrivate]: 'PRIVATE', [ownShared]: 'SHARED' };
+    const shared = {
+      [ownShared]: 'SHARED',
+      [foreignShared]: 'SHARED',
+      [foreignDraft]: 'SHARED',
+    };
+    await assertVisibilityList(templatesUrl, { scope: 'mine' }, mine);
+    await assertVisibilityList(templatesUrl, { scope: 'shared' }, shared);
+    await assertVisibilityList(templatesUrl, { scope: 'all' }, {
+      ...mine,
+      ...shared,
+    });
+    await assertVisibilityList(candidatesUrl, {}, {
+      ...mine,
+      [foreignShared]: 'SHARED',
+    });
+
+    await teacherA
+      .get(templatesUrl + '/' + ownPrivate)
+      .expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ visibility: 'PRIVATE' }));
+    await teacherA.get(templatesUrl + '/' + foreignPrivate).expect(404);
+    await teacherA
+      .get(templatesUrl + '/' + foreignShared)
+      .expect(200)
+      .expect(({ body }) => expect(body).toMatchObject({ visibility: 'SHARED' }));
+    const beforeForeignEdit = await savedTask(foreignShared);
+    await teacherA
+      .patch(templatesUrl + '/' + foreignShared)
+      .send({ title: 'Not an owner' })
+      .expect(404);
+    expect(await savedTask(foreignShared)).toEqual(beforeForeignEdit);
+
+    await teacherA
+      .post(classroomTasksUrl)
+      .send({ taskId: foreignPrivate })
+      .expect(404)
+      .expect(({ body }) => expect(body).toMatchObject({ message: 'Task not found' }));
+    await teacherA
+      .post(classroomTasksUrl)
+      .send({ taskId: foreignDraft })
+      .expect(400)
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ message: 'Task must be published' }),
+      );
+    const classroomId = new Types.ObjectId(classA.id);
+    expect(
+      await instances.collection.countDocuments(
+        {
+          classroomId,
+          taskId: {
+            $in: [foreignPrivate, foreignDraft].map(
+              (id) => new Types.ObjectId(id),
+            ),
+          },
+        },
+        dbOptions,
+      ),
+    ).toBe(0);
+    for (const taskId of [ownPrivate, foreignShared]) {
+      const instance = await publish(teacherA, classA, taskId);
+      expect(instance).toMatchObject({ classroomId: classA.id, taskId });
+      expect(instance.task).not.toHaveProperty('visibility');
+      expect(
+        await instances.collection.findOne(
+          { _id: new Types.ObjectId(instance.id) },
+          dbOptions,
+        ),
+      ).toMatchObject({
+        classroomId,
+        taskId: new Types.ObjectId(taskId),
+        createdBy: userIds[0],
+      });
+    }
+  });
+
   it('rejects invalid template difficulty for new publication while historical snapshots stay readable and unchanged', async () => {
     const id = await makeTask(teacherA);
     const instance = await publish(teacherA, classA, id);

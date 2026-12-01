@@ -93,7 +93,7 @@
 | PublishTaskStatusButton | `components/teacher/PublishTaskStatusButton.tsx` | 单一模板发布操作；当前 classroomTask 详情页不使用，模板生命周期入口留在模板层 |
 | RemoveStudentButton | `components/teacher/RemoveStudentButton.tsx` | 确认移出当前展示姓名对应的成员。页面级汇总按学生 ID 保留具名结果，其他行发起、成功或同班刷新时仍展示未解决的失败。在行移除时承接仍位于该行的焦点，并在页面提供有效页链接时执行同路由替换。成员关系与历史记录由后端维护 |
 | TeacherFeedbackForm | `components/teacher/TeacherFeedbackForm.tsx` | 教师反馈创建输入与提交，复用统一反馈选项。评语草稿绑定实际查看版本，刷新保留起始版本。冲突或结果未知时保留草稿，显式核对读取作品与反馈，并在接纳前确认原教师。页面已接纳的反馈发生新增、删除或内容变化时重新核对。同页历史的显式核对和自动补读接纳变更后，旧比较及已在途的旧核对失效，同内容仍可确认。标签可选，不提供 scoreHint 入口，合同与归一化归 API Owner。新增反馈提交期间锁定输入。必需读取暂态失败期间保留输入、起始版本和核对状态，暂停表单展示与操作 |
-| TeacherFeedbackHistory | `components/teacher/TeacherFeedbackHistory.tsx` | 组合教师与 AI 反馈历史，管理单条历史编辑会话、共享保存状态和 PATCH 正式回执。列表暂态不可用时保留当前编辑，恢复须匹配同一作品的同一条教师反馈。匹配的保存回执收起编辑器并通知页面更新核对依据。显式核对和自动补读均在读取后核对原教师和同一作品会话。实际接纳的变更交付上方比较，同内容或过时的读取不触发变更通知。相同时间戳的列表和本地确认值不一致时，以可证明在确认后发起的正式读取接管历史行和下次编辑起点，保留已打开编辑的草稿与起始值。AI 与来源不明的反馈只读 |
+| TeacherFeedbackHistory | `components/teacher/TeacherFeedbackHistory.tsx` | 组合教师与 AI 反馈历史，管理单条历史编辑会话、共享保存状态和 PATCH 正式回执。凭页面 viewerId 仅允许编辑本人所写的教师反馈。列表暂态不可用时保留当前编辑，恢复须匹配同一作品的同一条本人反馈。匹配的保存回执收起编辑器并通知页面更新核对依据，回执条件见 [API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)。显式核对和自动补读均在读取后核对原教师和同一作品会话。实际接纳的变更交付上方比较，同内容或过时的读取不触发变更通知。相同时间戳的列表和本地确认值不一致时，以可证明在确认后发起的正式读取接管历史行和下次编辑起点，保留已打开编辑的草稿与起始值 |
 | TeacherFeedbackEditForm | `components/teacher/TeacherFeedbackEditForm.tsx` | 按起始值计算净变更，改正文或建议时同时发送对应服务端原文。文本冲突保留本地草稿，有效核对展示双方可复制原文。等待期间已应用更新的正式列表时，迟到的同毫秒旧值不更新历史行或比较区，保留草稿与起始值并提示重新读取。读取和明确确认都不保存。核对 GET 暂态失败可重试，明确拒绝结束批阅会话。单条 PATCH 的作者权限错误仍在编辑器处理 |
 | TeacherSubmissionDetailPage | `app/teacher/submissions/[submissionId]/page.tsx` | 按学生作品详情页相同规则读取作品与反馈，完整读取后核对作品 ID 及教师会话。暂态失败时仅显示错误与原页重试，明确拒绝结束旧批阅状态。负责返回导航与作品展示；可选评阅标准复用 TaskRubric，正式实例读源与失败边界见 API Map |
 | TeacherSubmissionReview | `components/teacher/TeacherSubmissionReview.tsx` | 以当前教师和作品身份维持批阅生命周期，持有已接纳的作品与反馈。原标签的页内刷新和服务端读取失败后的首次有效重试同步采用同次 AI 状态、资格和反馈历史。同页历史评语保存回执立即更新对应行及核对依据，使回执前发起的读取失效。历史评语已保存但写后身份暂不可确认时暂停操作。仅在发起访问内重新确认原教师、同一作品和该条反馈的持久值后恢复，继续保留新增评语的起始版本及独立核对要求。历史显式核对和自动补读接纳的变更仅交付上方比较，页面组合数据仍由其正式读取接纳。已有服务端刷新结算后，合并发起待执行的写后刷新。必需读取或身份暂态不可确认时隐藏批阅内容与操作，恢复后保留新增评语与历史编辑草稿。账号改变或整个作品明确拒绝时结束当前会话 |
@@ -166,7 +166,7 @@
 | Feedback Options | `lib/ui/feedback-options.ts` | 已知反馈类型、严重程度按“英文 value - 中文”双语显示，来源仍用中文；保留现有选项值、顺序及表单归一化，不把未知值伪装成已知分类 |
 | Feedback Tags | `lib/ui/feedback-tags.ts` | 预设反馈标签的 label 按“英文 value - 中文”双语显示，helper 直接返回 label，不重复拼接前缀；未知非空标签仍保留原文，value、顺序及业务文本不变 |
 | Task Course Labels | `lib/learning-tasks/course-labels.ts` | 课程分类候选、未分类口径、显示/归一化工具的前端单一来源；不从局部查询结果倒推候选 |
-| Task Template Visibility/Scope | `lib/learning-tasks/template-visibility-scope.ts` | 模板可见性与列表 scope 的值域、文案、normalize；不在页面和表单散落魔法字符串 |
+| Task Template Visibility/Scope | `lib/learning-tasks/template-visibility-scope.ts` | 维护模板可见性与列表 scope 的值域、显示和请求规范化。只按正式值识别共享可见性 |
 | Task Template List Sorting | `lib/learning-tasks/template-list-sorting.ts` | 当前页模板默认排序单一来源：mine 最近更新优先，shared 已发布优先后按时间，all 我的模板优先；不复制多套 compare |
 | Task Rubric | `lib/learning-tasks/rubric.ts` | 字符串 notes 读取、首尾 trim 与创建/编辑请求构造：创建空白省略 rubric，编辑空白发送 {}；不合并旧对象。共享只读/列表按文字判断填写状态，候选缺字段单独提示核对 |
 | Task Difficulty | `lib/learning-tasks/difficulty.ts` | 难度四状态的输入、安全显示和创建/编辑请求构造，以及独立的严格查询解析；未知输入只显示未设置，不生成自定义写入或隐式清理原值。由模板表单、模板选择/筛选 SSR 与组件及师生课堂详情复用，具体口径见 Frontend API Map |

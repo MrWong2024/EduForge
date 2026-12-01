@@ -5,6 +5,7 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
@@ -58,6 +59,7 @@ import { SubmissionDetailResponseDto } from '../dto/submission-detail-response.d
 import { SubmissionWithFeedbackResponseDto } from '../dto/submission-with-feedback-response.dto';
 import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../task-course-labels.constants';
 import {
+  SHARED_TASK_VISIBILITY_FILTER,
   TASK_TEMPLATE_SCOPE_ALL,
   TASK_TEMPLATE_SCOPE_DEFAULT,
   TASK_TEMPLATE_SCOPE_MINE,
@@ -476,12 +478,12 @@ export class LearningTasksService {
       // createdBy remains for legacy query compatibility, but mine scope is always current teacher.
       baseFilter.createdBy = userObjectId;
     } else if (scope === TASK_TEMPLATE_SCOPE_SHARED) {
-      andFilters.push({ $or: this.getSharedVisibilityConditions() });
+      Object.assign(baseFilter, SHARED_TASK_VISIBILITY_FILTER);
     } else if (scope === TASK_TEMPLATE_SCOPE_ALL) {
       andFilters.push({
         $or: [
           { createdBy: userObjectId },
-          ...this.getSharedVisibilityConditions(),
+          SHARED_TASK_VISIBILITY_FILTER,
         ],
       });
     }
@@ -530,7 +532,7 @@ export class LearningTasksService {
       throw new NotFoundException('Task not found');
     }
     const isOwner = task.createdBy.toString() === userId;
-    if (!isOwner && !this.isTaskSharedVisibility(task.visibility)) {
+    if (!isOwner && task.visibility !== TASK_VISIBILITY_SHARED) {
       throw new NotFoundException('Task not found');
     }
     const publisher = await this.getPublisherSummaryById(task.createdBy);
@@ -929,7 +931,10 @@ export class LearningTasksService {
       throw new NotFoundException('Submission not found');
     }
 
-    const feedback = await this.feedbackModel.findById(feedbackId).exec();
+    const feedback = await this.feedbackModel
+      .findById(feedbackId)
+      .lean<FeedbackWithMeta>()
+      .exec();
     if (!feedback) {
       throw new NotFoundException('Feedback not found');
     }
@@ -947,11 +952,11 @@ export class LearningTasksService {
     if (feedback.source !== FeedbackSource.Teacher) {
       throw new ForbiddenException('Only teacher feedback can be updated');
     }
-    if (feedback.createdBy && feedback.createdBy.toString() !== userId) {
+    const authorId = feedback.createdBy;
+    if (!(authorId instanceof Types.ObjectId) || !authorId.equals(userId)) {
       throw new ForbiddenException('Not allowed to update feedback');
     }
 
-    const authorId = feedback.createdBy ?? new Types.ObjectId(userId);
     const expectedText: NonNullable<UpdateFeedbackDto['expected']> = {};
     const fields: Partial<Feedback> = {};
     if (dto.type !== undefined) {
@@ -978,10 +983,6 @@ export class LearningTasksService {
     if (dto.scoreHint !== undefined) {
       fields.scoreHint = dto.scoreHint;
     }
-    if (!feedback.createdBy) {
-      fields.createdBy = authorId;
-    }
-
     let updated: FeedbackWithMeta | null;
     try {
       updated = await this.feedbackModel
@@ -990,7 +991,7 @@ export class LearningTasksService {
             _id: feedback._id,
             submissionId: feedback.submissionId,
             source: FeedbackSource.Teacher,
-            $or: [{ createdBy: authorId }, { createdBy: null }],
+            createdBy: authorId,
             ...expectedText,
           },
           { $set: fields },
@@ -1007,14 +1008,20 @@ export class LearningTasksService {
     }
 
     if (!updated) {
-      const current = await this.feedbackModel.findById(feedbackId).exec();
+      const current = await this.feedbackModel
+        .findById(feedbackId)
+        .lean<FeedbackWithMeta>()
+        .exec();
       if (!current || current.submissionId.toString() !== submissionId) {
         throw new NotFoundException('Feedback not found');
       }
       if (current.source !== FeedbackSource.Teacher) {
         throw new ForbiddenException('Only teacher feedback can be updated');
       }
-      if (current.createdBy && current.createdBy.toString() !== userId) {
+      if (
+        !(current.createdBy instanceof Types.ObjectId) ||
+        !current.createdBy.equals(userId)
+      ) {
         throw new ForbiddenException('Not allowed to update feedback');
       }
       if (
@@ -1329,14 +1336,14 @@ export class LearningTasksService {
   private toTaskResponse(
     task: TaskWithMeta,
     publisher?: PublisherSummary | null,
-  ) {
+  ): TaskResponseDto {
     return {
       id: task._id.toString(),
       title: task.title,
       description: task.description,
       knowledgeModule: task.knowledgeModule,
       courseLabel: this.toSanitizedCourseLabel(task.courseLabel),
-      visibility: this.toTaskVisibilityForRead(task.visibility),
+      visibility: task.visibility,
       difficulty: task.difficulty,
       rubric: task.rubric,
       aiContextRefs:
@@ -1350,7 +1357,7 @@ export class LearningTasksService {
       createdAt: task.createdAt ?? new Date(0),
       updatedAt: task.updatedAt ?? new Date(0),
       publishedAt: task.publishedAt,
-    } as TaskResponseDto;
+    };
   }
 
   private async getPublisherSummaryById(
@@ -1438,24 +1445,6 @@ export class LearningTasksService {
       return TASK_TEMPLATE_SCOPE_ALL;
     }
     return TASK_TEMPLATE_SCOPE_DEFAULT;
-  }
-
-  private getSharedVisibilityConditions(): Record<string, unknown>[] {
-    return [
-      { visibility: TASK_VISIBILITY_SHARED },
-      { visibility: { $exists: false } },
-      { visibility: null },
-      { visibility: '' },
-    ];
-  }
-
-  private isTaskSharedVisibility(visibility: unknown): boolean {
-    return this.toTaskVisibilityForRead(visibility) === TASK_VISIBILITY_SHARED;
-  }
-
-  private toTaskVisibilityForRead(visibility: unknown): TaskVisibility {
-    const sanitized = this.toSanitizedTaskVisibility(visibility);
-    return sanitized ?? TASK_VISIBILITY_SHARED;
   }
 
   private toSubmissionResponse(
@@ -2383,12 +2372,10 @@ export class LearningTasksService {
     return mapped ?? AiFeedbackStatus.NotRequested;
   }
 
-  private toFeedbackResponse(feedback: FeedbackWithMeta) {
-    return {
+  private toFeedbackResponse(feedback: FeedbackWithMeta): FeedbackResponseDto {
+    const fields = {
       id: feedback._id.toString(),
       submissionId: feedback.submissionId.toString(),
-      createdBy: feedback.createdBy ? feedback.createdBy.toString() : undefined,
-      source: feedback.source,
       type: feedback.type,
       severity: feedback.severity,
       message: feedback.message,
@@ -2397,7 +2384,18 @@ export class LearningTasksService {
       scoreHint: feedback.scoreHint,
       createdAt: feedback.createdAt ?? new Date(0),
       updatedAt: feedback.updatedAt ?? new Date(0),
-    } as FeedbackResponseDto;
+    };
+    const createdBy =
+      feedback.createdBy instanceof Types.ObjectId
+        ? feedback.createdBy.toHexString()
+        : undefined;
+    if (feedback.source === FeedbackSource.Teacher) {
+      if (createdBy === undefined) {
+        throw new InternalServerErrorException();
+      }
+      return { ...fields, source: feedback.source, createdBy };
+    }
+    return { ...fields, source: feedback.source, createdBy };
   }
 
   private toSanitizedCourseLabel(value: unknown): string | undefined {

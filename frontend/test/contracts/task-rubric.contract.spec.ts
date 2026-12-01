@@ -58,11 +58,12 @@ test("candidate field absence remains unknown rather than claiming no notes", ()
 test("successful response notes can seed consecutive edit, clear and refill saves", () => {
   const edited = toLearningTaskUpdateResponse({
     id: "task",
+    visibility: "PRIVATE",
     rubric: { notes },
   });
   expect(getRubricNotes(edited.rubric)).toBe(notes);
   expect(buildUpdateTaskRubric("")).toEqual({});
-  const cleared = toLearningTaskUpdateResponse({ id: "task", rubric: {} });
+  const cleared = toLearningTaskUpdateResponse({ id: "task", visibility: "PRIVATE", rubric: {} });
   expect(cleared.rubric).toBeUndefined();
   expect(getRubricNotes(cleared.rubric)).toBe("");
   expect(buildUpdateTaskRubric("  重新填写\n保留换行  ")).toEqual({

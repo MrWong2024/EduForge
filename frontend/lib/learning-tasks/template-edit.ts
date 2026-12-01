@@ -25,11 +25,7 @@ import {
 } from "./course-labels";
 import { toDifficultyInputValue, updateDifficultyPayload } from "./difficulty";
 import { buildUpdateTaskRubric, getRubricNotes } from "./rubric";
-import {
-  normalizeTaskTemplateVisibility,
-  TASK_TEMPLATE_VISIBILITY_SHARED,
-  type TaskTemplateVisibility,
-} from "./template-visibility-scope";
+import type { TaskTemplateVisibility } from "./template-visibility-scope";
 
 export type TaskTemplateEditDraft = {
   title: string;
@@ -180,9 +176,7 @@ export function toTaskTemplateEditDraft(
     description: task.description ?? "",
     knowledgeModule: task.knowledgeModule ?? "",
     courseLabel: courseLabelInput(task.courseLabel),
-    visibility:
-      normalizeTaskTemplateVisibility(task.visibility) ??
-      TASK_TEMPLATE_VISIBILITY_SHARED,
+    visibility: task.visibility,
     difficulty: toDifficultyInputValue(task.difficulty),
     rubricNotes: getRubricNotes(task.rubric),
     aiContextText: formatAiContextRefs(task.aiContextRefs ?? []),
@@ -460,7 +454,6 @@ export function confirmTaskTemplateEditReceipt(
       (source.status !== "DRAFT" &&
         source.status !== "PUBLISHED" &&
         source.status !== "ARCHIVED") ||
-      (source.visibility !== "PRIVATE" && source.visibility !== "SHARED") ||
       (source.courseLabel !== undefined &&
         typeof source.courseLabel !== "string") ||
       (source.difficulty !== undefined &&

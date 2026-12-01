@@ -58,7 +58,7 @@ import {
 } from "../../lib/learning-tasks/publishable-template-pagination";
 
 test("publishable template pages advance through repeat rows and stop on an empty response", () => {
-  const items = [{ id: "A" }, { id: "B" }];
+  const items = [{ id: "A", visibility: "PRIVATE" }, { id: "B", visibility: "SHARED" }];
   const first = toPublishableTaskTemplateListResponse({
     items,
     page: 1,
@@ -88,7 +88,7 @@ test("publishable template pages advance through repeat rows and stop on an empt
 });
 
 test("publishable template pagination stops on a short or full last page", () => {
-  const items = [{ id: "C", raw: {} }, { id: "D", raw: {} }];
+  const items = ["C", "D"].map((id) => toLearningTaskOption({ id, visibility: "SHARED" }));
   const expected = { page: 2, limit: 2, total: 5 };
   expect(
     resolvePublishableTemplatePage({ items: items.slice(0, 1) }, expected),
@@ -105,6 +105,7 @@ test("template difficulty comes from the top level without changing raw values",
   for (const difficulty of ["easy", "综合", "  综合\n设计  ", ""]) {
     const payload = Object.freeze({
       id: "template-1",
+      visibility: "PRIVATE",
       difficulty,
       task: Object.freeze({ difficulty: "hard" }),
     });
@@ -113,7 +114,7 @@ test("template difficulty comes from the top level without changing raw values",
     expect(option.raw).toBe(payload);
   }
   for (const difficulty of [undefined, null, 1, true, {}]) {
-    expect(toLearningTaskOption({ difficulty }).difficulty).toBeUndefined();
+    expect(toLearningTaskOption({ difficulty, visibility: "PRIVATE" }).difficulty).toBeUndefined();
   }
 });
 

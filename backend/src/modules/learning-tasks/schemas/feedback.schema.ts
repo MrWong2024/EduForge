@@ -31,7 +31,13 @@ export class Feedback {
   @Prop({ type: Types.ObjectId, ref: Submission.name, required: true })
   submissionId!: Types.ObjectId;
 
-  @Prop({ type: Types.ObjectId, ref: User.name })
+  @Prop({
+    type: Types.ObjectId,
+    ref: User.name,
+    required: function (this: Feedback) {
+      return this.source === FeedbackSource.Teacher;
+    },
+  })
   createdBy?: Types.ObjectId;
 
   @Prop({ type: String, required: true, enum: FeedbackSource })

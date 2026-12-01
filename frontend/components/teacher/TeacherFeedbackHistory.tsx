@@ -12,6 +12,7 @@ import { TeacherFeedbackEditForm } from "@/components/teacher/TeacherFeedbackEdi
 import {
   groupTeacherFeedbackItems,
   hasSameTeacherFeedbackTime,
+  isTeacherFeedbackByViewer,
   resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
   type TeacherFeedbackItem,
@@ -21,7 +22,6 @@ import { usePageFetch } from "@/lib/api/use-page-fetch";
 import {
   applyAutomaticTeacherFeedbackRead,
   applyTeacherFeedbackConflictRead,
-  canEditTeacherFeedback,
   readTeacherFeedbackForViewer,
   resolveTeacherFeedbackHistoryItem,
   sameTeacherFeedbackValues,
@@ -123,7 +123,7 @@ export function TeacherFeedbackHistory({
   if (items && history.items !== items) {
     const confirmed = new Map<string, TeacherFeedbackConfirmation>();
     for (const item of items) {
-      if (!item.id || !canEditTeacherFeedback(item, submissionId)) continue;
+      if (!isTeacherFeedbackByViewer(item, submissionId, viewerId)) continue;
       const known = history.confirmed.get(item.id);
       if (!known) continue;
       const resolved =
@@ -162,7 +162,7 @@ export function TeacherFeedbackHistory({
     if (!items) return;
     const candidates = new Map<string, TeacherFeedbackConfirmation>();
     for (const item of items) {
-      if (!item.id || !canEditTeacherFeedback(item, submissionId)) continue;
+      if (!isTeacherFeedbackByViewer(item, submissionId, viewerId)) continue;
       const known = history.confirmed.get(item.id);
       if (
         known?.item &&
@@ -187,7 +187,7 @@ export function TeacherFeedbackHistory({
         if (controller.signal.aborted || !payload) return;
         const latest = toTeacherFeedbackListResponse(payload).items;
         setHistory((current) =>
-          applyAutomaticTeacherFeedbackRead(current, items, candidates, latest, submissionId),
+          applyAutomaticTeacherFeedbackRead(current, items, candidates, latest, submissionId, viewerId),
         );
       } catch {
         // The last accepted history remains visible after an ordinary list failure.
@@ -195,13 +195,13 @@ export function TeacherFeedbackHistory({
     };
     void read();
     return () => controller.abort();
-  }, [history.confirmed, items, readFeedback, submissionId]);
+  }, [history.confirmed, items, readFeedback, submissionId, viewerId]);
 
   if (items === null) return null;
 
   const visibleFeedback = items.flatMap((item) => {
     const known =
-      item.id && canEditTeacherFeedback(item, submissionId)
+      isTeacherFeedbackByViewer(item, submissionId, viewerId)
         ? history.confirmed.get(item.id)
         : undefined;
     const visible = resolveTeacherFeedbackHistoryItem(item, known);
@@ -213,7 +213,7 @@ export function TeacherFeedbackHistory({
     !visibleFeedback.some(
       (item) =>
         item.id === editing.feedbackId &&
-        canEditTeacherFeedback(item, submissionId),
+        isTeacherFeedbackByViewer(item, submissionId, viewerId),
     )
   ) {
     setHistory((current) => ({ ...current, editing: null }));
@@ -222,12 +222,11 @@ export function TeacherFeedbackHistory({
   const groupedFeedback = groupTeacherFeedbackItems(visibleFeedback);
 
   const openEditor = (item: TeacherFeedbackItem) => {
-    const id = item.id;
-    if (!id || !canEditTeacherFeedback(item, submissionId)) return;
+    if (!isTeacherFeedbackByViewer(item, submissionId, viewerId)) return;
     setHistory((current) => ({
       ...current,
       editing: {
-        feedbackId: id,
+        feedbackId: item.id,
         original: item,
         draft: toTeacherFeedbackEditValues(item),
         validationError: null,
@@ -256,12 +255,12 @@ export function TeacherFeedbackHistory({
   };
 
   const acceptSaved = (feedback: TeacherFeedbackItem) => {
+    if (!isTeacherFeedbackByViewer(feedback, submissionId, viewerId)) return;
     const id = feedback.id;
-    if (!id || !canEditTeacherFeedback(feedback, submissionId)) return;
     setHistory((current) => {
       if (
         !current.items?.some(
-          (item) => item.id === id && canEditTeacherFeedback(item, submissionId),
+          (item) => item.id === id && isTeacherFeedbackByViewer(item, submissionId, viewerId),
         )
       ) {
         return current;
@@ -319,7 +318,7 @@ export function TeacherFeedbackHistory({
             ) : (
               <ul className="mt-3 space-y-3">
                 {section.items.map((item, index) => {
-                  const canEdit = canEditTeacherFeedback(item, submissionId);
+                  const canEdit = isTeacherFeedbackByViewer(item, submissionId, viewerId);
                   const session =
                     canEdit && editing?.feedbackId === item.id ? editing : null;
 
@@ -362,6 +361,7 @@ export function TeacherFeedbackHistory({
                         <TeacherFeedbackEditForm
                           session={session}
                           submissionId={submissionId}
+                          viewerId={viewerId}
                           isBusy={isBusy}
                           onChange={(update) =>
                             setHistory((current) =>
@@ -387,6 +387,7 @@ export function TeacherFeedbackHistory({
                                 item,
                                 items,
                                 payload,
+                                viewerId,
                               ),
                             )
                           }

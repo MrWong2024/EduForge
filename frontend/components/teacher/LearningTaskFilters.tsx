@@ -23,9 +23,8 @@ import {
 import {
   TASK_TEMPLATE_SCOPE_LABELS,
   TASK_TEMPLATE_SCOPES,
-  toTaskTemplateVisibilityLabel,
   normalizeTaskTemplateScope,
-  normalizeTaskTemplateVisibility,
+  TASK_TEMPLATE_VISIBILITY_LABELS,
   type TaskTemplateScope,
 } from "@/lib/learning-tasks/template-visibility-scope";
 import { sortTaskTemplatesByScope } from "@/lib/learning-tasks/template-list-sorting";
@@ -515,13 +514,11 @@ export function LearningTaskFilters({
                 const rubricBadgeClass = rubricSummary === "已填写"
                   ? "border-sky-200 bg-sky-100 text-sky-700"
                   : "border-zinc-200 bg-zinc-100 text-zinc-700";
-                const visibility = normalizeTaskTemplateVisibility(
-                  task.visibility,
-                );
+                const visibility = task.visibility;
                 const visibilityBadgeClass =
-                  visibility === "PRIVATE"
-                    ? "border-zinc-300 bg-zinc-100 text-zinc-700"
-                    : "border-emerald-200 bg-emerald-100 text-emerald-700";
+                  visibility === "SHARED"
+                    ? "border-emerald-200 bg-emerald-100 text-emerald-700"
+                    : "border-zinc-300 bg-zinc-100 text-zinc-700";
                 const isKnownStatus = isKnownLearningTaskStatus(statusUpper);
                 const isOwner = Boolean(
                   currentUserId &&
@@ -625,7 +622,7 @@ export function LearningTaskFilters({
                           <span
                             className={`inline-flex max-w-full rounded border px-2 py-0.5 text-xs font-semibold ${visibilityBadgeClass}`}
                           >
-                            {toTaskTemplateVisibilityLabel(task.visibility)}
+                            {TASK_TEMPLATE_VISIBILITY_LABELS[visibility]}
                           </span>
                         </div>
                       </div>

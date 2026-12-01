@@ -1,8 +1,9 @@
 import { expect, test } from "@playwright/test";
 import {
+  isTeacherFeedbackByViewer,
   resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
-  toUpdateTeacherFeedbackResponse,
+  toTeacherFeedbackWriteReceipt,
 } from "../../lib/api/types-teacher";
 import { toSubmissionDetailResponse } from "../../lib/api/types-student";
 import { BrowserFetchJsonError } from "../../lib/api/browser-client";
@@ -28,10 +29,12 @@ import { SubmissionAiOperations } from "../../lib/learning-tasks/submission-ai-o
 
 const feedbackId = "teacher-feedback-contract";
 const submissionId = "submission-feedback-contract";
+const viewerId = "000000000000000000000001";
 const feedback = {
   id: feedbackId,
   submissionId,
   source: "TEACHER",
+  createdBy: viewerId,
   type: "STYLE",
   severity: "WARN",
   message: "\r\n  正文 A\r\n\t检查变量名\r末行  \r\n",
@@ -43,6 +46,54 @@ const feedback = {
 
 const [openingItem] = toTeacherFeedbackListResponse([feedback]).items;
 const openingValues = toTeacherFeedbackEditValues(openingItem);
+
+test("only the page teacher's own feedback can open an editor or confirm a write", () => {
+  expect(isTeacherFeedbackByViewer(openingItem, submissionId, viewerId)).toBe(true);
+  expect(isTeacherFeedbackByViewer(openingItem, submissionId, "another-teacher")).toBe(false);
+  expect(toTeacherFeedbackWriteReceipt(feedback, submissionId, viewerId, feedbackId))
+    .toMatchObject({ id: feedbackId, submissionId, createdBy: viewerId });
+  expect(toTeacherFeedbackWriteReceipt(feedback, submissionId, viewerId))
+    .toMatchObject({ id: feedbackId, createdBy: viewerId });
+
+  for (const value of [
+    { ...feedback, createdBy: undefined },
+    { ...feedback, createdBy: "another-teacher" },
+    { ...feedback, createdBy: ` ${viewerId} ` },
+    { ...feedback, source: "AI", createdBy: undefined },
+  ]) {
+    const [item] = toTeacherFeedbackListResponse([value]).items;
+    expect(isTeacherFeedbackByViewer(item, submissionId, viewerId)).toBe(false);
+    expect(toTeacherFeedbackWriteReceipt(value, submissionId, viewerId, feedbackId)).toBeNull();
+    expect(toTeacherFeedbackWriteReceipt(value, submissionId, viewerId)).toBeNull();
+  }
+});
+
+test("conflict review keeps the saved baseline and draft until a matching author is read", () => {
+  const draft = { ...openingValues, message: "仍待核对的草稿" };
+  const items = [openingItem];
+  const history: TeacherFeedbackHistoryState = {
+    items,
+    confirmed: new Map(),
+    readChanges: new Map(),
+    editing: {
+      feedbackId,
+      original: openingItem,
+      draft,
+      validationError: null,
+      errorState: null,
+      conflict: { state: "required" },
+    },
+  };
+  for (const createdBy of [undefined, "another-teacher"]) {
+    const result = applyTeacherFeedbackConflictRead(
+      history, openingItem, items, [{ ...feedback, createdBy }], viewerId,
+    );
+    expect(result.editing?.conflict).toEqual({ state: "failed" });
+    expect(result.editing?.original).toBe(openingItem);
+    expect(result.editing?.draft).toBe(draft);
+    expect(result.confirmed).toBe(history.confirmed);
+  }
+});
 
 const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) => ({
   detail: toSubmissionDetailResponse({
@@ -116,18 +167,19 @@ test("recovering a history save verifies its exact row and keeps a previous new-
   const saved = { ...feedback, message: "正文 B\n\t仍保留换行" };
   const persisted = reviewedPage([saved]);
   const [receipt] = persisted.feedback.items;
-  expect(findPersistedTeacherFeedback(persisted, receipt)).toBe(receipt);
+  expect(findPersistedTeacherFeedback(persisted, receipt, viewerId)).toBe(receipt);
   expect(applyTeacherFeedbackDraftPage(checked, persisted)).toBeNull();
-  expect(findPersistedTeacherFeedback(initial, receipt)).toBeUndefined();
+  expect(findPersistedTeacherFeedback(initial, receipt, viewerId)).toBeUndefined();
   for (const rows of [
     [{ ...saved, id: "unrelated-row" }],
     [{ ...saved, submissionId: "another-submission" }],
     [{ ...saved, source: "AI" }],
+    [{ ...saved, createdBy: "another-teacher" }],
     [{ ...saved, suggestion: "另一个持久化建议" }],
     [{ ...saved, tags: ["style"] }],
     [saved, saved],
   ]) {
-    expect(findPersistedTeacherFeedback(reviewedPage(rows), receipt)).toBeUndefined();
+    expect(findPersistedTeacherFeedback(reviewedPage(rows), receipt, viewerId)).toBeUndefined();
   }
 });
 
@@ -323,10 +375,10 @@ for (const firstDelivery of ["old read", "PATCH receipt"] as const) {
 
     const historicalPatch = Promise.withResolvers<unknown>();
     const applyingReceipt = historicalPatch.promise.then((payload) => {
-      const receipt = toUpdateTeacherFeedbackResponse(payload, submissionId, feedbackId);
+      const receipt = toTeacherFeedbackWriteReceipt(payload, submissionId, viewerId, feedbackId);
       if (!receipt) return;
       ++readOrder;
-      const next = applyTeacherFeedbackSavedRow(page, receipt);
+      const next = applyTeacherFeedbackSavedRow(page, receipt, viewerId);
       if (next) acceptPage(next);
     });
 
@@ -387,10 +439,12 @@ test("historical PATCH without an accepted receipt leaves the matching compariso
     { ...savedFeedback, id: "different-feedback" },
     { ...savedFeedback, submissionId: "different-submission" },
     { ...savedFeedback, source: "AI" },
+    { ...savedFeedback, createdBy: undefined },
+    { ...savedFeedback, createdBy: "another-teacher" },
   ]) {
-    const receipt = toUpdateTeacherFeedbackResponse(payload, submissionId, feedbackId);
+    const receipt = toTeacherFeedbackWriteReceipt(payload, submissionId, viewerId, feedbackId);
     expect(receipt).toBeNull();
-    const next = receipt ? applyTeacherFeedbackSavedRow(current, receipt) : current;
+    const next = receipt ? applyTeacherFeedbackSavedRow(current, receipt, viewerId) : current;
     const nextCheck = applyTeacherFeedbackDraftPage(check, next);
     expect(nextCheck).toBe(check);
     expect(getCheckedFeedbackRevision(nextCheck, next)).toBe(4);
@@ -398,9 +452,10 @@ test("historical PATCH without an accepted receipt leaves the matching compariso
 });
 
 test("a matching PATCH receipt preserves the confirmed fields and starts the next diff", () => {
-  const confirmed = toUpdateTeacherFeedbackResponse(
+  const confirmed = toTeacherFeedbackWriteReceipt(
     savedFeedback,
     submissionId,
+    viewerId,
     feedbackId,
   );
   expect(confirmed).toMatchObject({
@@ -430,15 +485,16 @@ test("a PATCH receipt must belong to the requested teacher feedback and submissi
     { ...savedFeedback, source: "AI" },
   ]) {
     expect(
-      toUpdateTeacherFeedbackResponse(receipt, submissionId, feedbackId),
+      toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, feedbackId),
     ).toBeNull();
   }
 });
 
 test("a list begun before the PATCH receipt cannot roll back its equal-time body", () => {
-  const confirmed = toUpdateTeacherFeedbackResponse(
+  const confirmed = toTeacherFeedbackWriteReceipt(
     savedFeedback,
     submissionId,
+    viewerId,
     feedbackId,
   );
   if (!confirmed) throw new Error("Missing matching receipt");
@@ -463,9 +519,10 @@ test("a list begun before the PATCH receipt cannot roll back its equal-time body
 });
 
 test("a list read issued after the PATCH receipt can incorporate an equal-time edit", () => {
-  const confirmed = toUpdateTeacherFeedbackResponse(
+  const confirmed = toTeacherFeedbackWriteReceipt(
     savedFeedback,
     submissionId,
+    viewerId,
     feedbackId,
   );
   if (!confirmed) throw new Error("Missing matching receipt");
@@ -507,6 +564,7 @@ test("explicit conflict review takes the matching formal read independently of a
     formalResponse,
     submissionId,
     feedbackId,
+    viewerId,
   );
   expect(latest?.message).toBe(latestMessage);
   if (!latest) throw new Error("Missing matching feedback");
@@ -520,9 +578,10 @@ test("explicit conflict review takes the matching formal read independently of a
   expect(resolveTeacherFeedbackItem(changedSource, latest, latest)).toBe(changedSource);
 
   const draft = { ...openingValues, message: "  我的正文\n\n\t保留草稿  " };
-  const receipt = toUpdateTeacherFeedbackResponse(
+  const receipt = toTeacherFeedbackWriteReceipt(
     savedFeedback,
     submissionId,
+    viewerId,
     feedbackId,
   );
   if (!receipt) throw new Error("Missing matching receipt");
@@ -544,6 +603,7 @@ test("explicit conflict review takes the matching formal read independently of a
     receipt,
     listAtStart,
     formalResponse,
+    viewerId,
   );
   expect(accepted.editing?.conflict).toMatchObject({
     state: "read",
@@ -568,7 +628,9 @@ test("explicit conflict review takes the matching formal read independently of a
   expect(findTeacherFeedbackForReview([
     { ...latestFeedback, source: "AI" },
     { ...latestFeedback, message: null },
-  ], submissionId, feedbackId)).toBeUndefined();
+    { ...latestFeedback, createdBy: undefined },
+    { ...latestFeedback, createdBy: "another-teacher" },
+  ], submissionId, feedbackId, viewerId)).toBeUndefined();
 });
 
 test("a delayed explicit conflict read cannot replace a newer equal-time history row or enable confirmation", async () => {
@@ -594,6 +656,7 @@ test("a delayed explicit conflict read cannot replace a newer equal-time history
       openingItem,
       listAtStart,
       payload,
+      viewerId,
     );
   });
 
@@ -626,6 +689,7 @@ test("a delayed explicit conflict read cannot replace a newer equal-time history
     displayed,
     newerList,
     [newerFeedback],
+    viewerId,
   );
   expect(retried.editing?.conflict).toMatchObject({
     state: "read",
@@ -741,17 +805,17 @@ test("an accepted equal-time automatic read reaches both comparisons while prese
   let latestReads = history.readChanges;
   const lateUpperRead = captureTeacherFeedbackHistoryRead(() => latestReads);
 
-  const equal = applyAutomaticTeacherFeedbackRead(history, list, candidates, [openingItem], submissionId);
+  const equal = applyAutomaticTeacherFeedbackRead(history, list, candidates, [openingItem], submissionId, viewerId);
   expect(equal.readChanges).toBe(history.readChanges);
   expect(applyTeacherFeedbackDraftPage(oldCheck, firstPage, equal.readChanges)).toBe(oldCheck);
-  const accepted = applyAutomaticTeacherFeedbackRead(history, list, candidates, list, submissionId);
+  const accepted = applyAutomaticTeacherFeedbackRead(history, list, candidates, list, submissionId, viewerId);
   latestReads = accepted.readChanges;
   expect(resolveTeacherFeedbackHistoryItem(changed, accepted.confirmed.get(feedbackId))?.message).toBe(changed.message);
   expect(accepted.editing?.draft).toBe(draft);
   expect(accepted.editing?.conflict).toStrictEqual({ state: "outdated" });
   expect(applyTeacherFeedbackDraftPage(oldCheck, firstPage, latestReads)).toBeNull();
   expect(lateUpperRead()).toBe(false);
-  expect(applyAutomaticTeacherFeedbackRead(accepted, list, candidates, [openingItem], submissionId)).toBe(accepted);
+  expect(applyAutomaticTeacherFeedbackRead(accepted, list, candidates, [openingItem], submissionId, viewerId)).toBe(accepted);
 
   const freshCheck = { result: changedPage, page: changedPage, historyReads: latestReads };
   const equalPage = reviewedPage([{ ...feedback, message: changed.message! }]);

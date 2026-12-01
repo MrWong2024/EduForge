@@ -3,7 +3,9 @@ import {
   isConfirmedLearningTaskCreateResponse,
   toLearningTaskCreateResponse,
   toLearningTaskDetailResponse,
+  toLearningTaskListResponse,
   toLearningTaskUpdateResponse,
+  toPublishableTaskTemplateListResponse,
   type UpdateLearningTaskRequest,
 } from "../../lib/api/types-teacher";
 import {
@@ -74,6 +76,28 @@ test("both create actions require a usable template ID and the requested state",
     expect(isConfirmedLearningTaskCreateResponse(payload, "DRAFT")).toBe(false);
   }
   expect(isConfirmedLearningTaskCreateResponse(receipt, "PUBLISHED")).toBe(false);
+});
+
+test("teacher assets and publish candidates require exact visibility before opening a draft", () => {
+  const identity = { status: "fulfilled", value: { id: "000000000000000000000001", roles: ["teacher"] } } as const;
+  for (const visibility of ["PRIVATE", "SHARED"]) {
+    const value = { ...receipt, visibility };
+    const view = resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity);
+    expect(view.mode).toBe("ready");
+    if (view.mode !== "ready") throw new Error("Missing editable template");
+    expect(toTaskTemplateEditDraft(view.task).visibility).toBe(visibility);
+    expect(toLearningTaskListResponse([value]).items[0].visibility).toBe(visibility);
+    expect(toPublishableTaskTemplateListResponse({ items: [value] }).items[0].visibility).toBe(visibility);
+  }
+  for (const visibility of [undefined, null, "", "PUBLIC", " shared "]) {
+    const value = { ...receipt, visibility };
+    expect(() => toLearningTaskListResponse([value])).toThrow();
+    expect(() => toPublishableTaskTemplateListResponse({ items: [value] })).toThrow();
+    expect(resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity))
+      .toMatchObject({ mode: "unavailable" });
+    expect(isConfirmedLearningTaskCreateResponse(value, "DRAFT")).toBe(false);
+    expect(confirmTaskTemplateEditReceipt(receipt.id, value, {})).toMatchObject({ kind: "invalid" });
+  }
 });
 
 test("an archived snapshot advances only the matching edit session and stale props cannot reopen it", () => {

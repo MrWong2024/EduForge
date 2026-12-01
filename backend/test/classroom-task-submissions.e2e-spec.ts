@@ -157,6 +157,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
   const createdUserIds: string[] = [];
   const interleavedSubmissionIds: string[] = [];
 
+  const ownerTeacherObjectId = new Types.ObjectId();
   const ownerTeacherEmail = `teacher.sub.list.owner.${Date.now()}@example.com`;
   const otherTeacherEmail = `teacher.sub.list.other.${Date.now()}@example.com`;
   const studentAEmail = `student.sub.list.a.${Date.now()}@example.com`;
@@ -225,7 +226,6 @@ describe('Classroom Task Submissions List (e2e)', () => {
         bcrypt.hash(studentPassword, 10),
       ]);
 
-    const ownerTeacherObjectId = new Types.ObjectId();
     const otherTeacherObjectId = new Types.ObjectId();
     const studentAObjectId = new Types.ObjectId();
     const studentBObjectId = new Types.ObjectId();
@@ -543,6 +543,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
       {
         submissionId: new Types.ObjectId(submissionAId),
         source: FeedbackSource.Teacher,
+        createdBy: ownerTeacherObjectId,
         type: FeedbackType.Style,
         severity: FeedbackSeverity.Info,
         message: `Teacher feedback ${Date.now()}`,

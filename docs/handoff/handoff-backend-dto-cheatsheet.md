@@ -418,7 +418,7 @@ summary、taskTrend 和学生 metrics 均有 `evidenceSummary={sourceUncertainCo
 - `courseLabel` 使用 `TASK_COURSE_LABELS` 单选白名单（如未分类、通用编程、Java 程序设计、数据结构、人工智能），不是 Course 外键。创建沿用 trim 后空白视为未设置；PATCH 省略保留原分类，合法分类 trim 后更新，显式空串、纯空白或 null 清空并采用既有可选字段表示；非法枚举或类型返回 400。列表“未分类”查询语义不变。
 - Task 的新写入值域由 CreateTaskDto / UpdateTaskDto 与 Schema 共同约束：字段缺失或空串 `""` 表示未设置，三个准确英文值 `easy/medium/hard` 表示标准档位。创建省略不设置默认档位，PATCH 省略保留原值，显式空串清空；仅 undefined 跳过字段校验，null、空白、未知值、中文标签、大小写或首尾空格变体、数组、对象及数字均拒绝，不做值转换。UI 选项与安全显示约定由 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) 维护。
 - 难度查询合同：`QueryTaskDto` 与 `QueryPublishableTaskTemplateDto` 的可选 `difficulty` 仅接受准确单值 `easy/medium/hard`；省略表示不限制。显式空串、空白、未知值、大小写变体或数组均返回 400，不 trim、不转大小写、不推断别名。写入允许空串不代表查询也允许空串。
-- `visibility: PRIVATE | SHARED`，trim + uppercase，空白视为未传；创建默认 PRIVATE；公开读取旧数据缺省时按 SHARED 兼容。
+- `visibility: PRIVATE | SHARED` 是模板和发布候选的必有字段。请求值 trim + uppercase，空白视为未传。创建省略时写入 `PRIVATE`，PATCH 省略时保留原值。
 - `courseLabel=未分类` 查询兼容匹配字段缺省/空值。`createdBy` 保留输入兼容但不提供越权筛选；scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
 - `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。`rubric` 和 `aiContextRefs` 的读取保留存储缺省、null 和空值。`publisher={id,name?}|null`，不返回完整 User。
 
@@ -475,7 +475,7 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 
 更新至少一个可写字段，`expected` 只提供前置条件。更新字段和整个 `expected` 对象都拒绝显式 null，只有 `expected.suggestion` 接受 null。更新白名单不含 `source/submissionId/createdBy/createdAt/updatedAt` 或任何任务、学生、课堂归属字段。
 
-`FeedbackResponseDto`：`{id,submissionId,createdBy?,source,type,severity,message,suggestion?,tags?,scoreHint?,createdAt,updatedAt}`。`createdBy` 为作者 id，不是 User 对象；旧 TEACHER feedback 可缺省，createdAt 是原创建时间。新建/更新时作者补写、可修改来源及权限见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
+`FeedbackResponseDto` 包含 `{id,submissionId,source,type,severity,message,suggestion?,tags?,scoreHint?,createdAt,updatedAt}` 及作者 ID `createdBy`。`source=TEACHER` 时作者必有，`source=AI` 时可省略。`createdAt` 为原创建时间。写入和权限见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
 
 ## AI Feedback diagnostics / request family
 

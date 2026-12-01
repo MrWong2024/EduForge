@@ -7,6 +7,7 @@ it('deep copies internal references and explicitly projects public teaching fiel
     description: 'description',
     knowledgeModule: 'module',
     courseLabel: '通用编程',
+    visibility: 'PRIVATE',
     difficulty: 'easy',
     rubric: { nested: { points: 1 } },
     status: TaskStatus.Published,
@@ -18,6 +19,7 @@ it('deep copies internal references and explicitly projects public teaching fiel
   const legacyTask = { ...task, stage: 4 };
   const snapshot = snapshotTask(legacyTask);
   expect(snapshot).not.toHaveProperty('stage');
+  expect(snapshot).not.toHaveProperty('visibility');
   task.aiContextRefs![0].entryPaths.push('new.md');
   task.aiContextRefs![0].archivePath = 'new/book.zip';
   expect(snapshot.aiContextRefs).toEqual([
