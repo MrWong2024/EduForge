@@ -16,6 +16,7 @@ import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import type { WithTimestamps } from '../src/common/types/with-timestamps.type';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   getClassroomTaskTransactionModel,
@@ -326,11 +327,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   }
   const raw = (id: string) =>
     submissions.collection.findOne({ _id: new Types.ObjectId(id) });
-  const noReviewRecords = async (id: string) => {
-    const filter = { submissionId: new Types.ObjectId(id) };
-    expect(await feedback.countDocuments(filter)).toBe(0);
-    expect(await jobs.countDocuments(filter)).toBe(0);
-  };
   const independentDatabase = () => {
     if (!readbackConnection?.db)
       throw new Error('Missing independent readback');
@@ -341,6 +337,41 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       readPreference: 'primary',
       signal: AbortSignal.timeout(5000),
     }) as const;
+  const storedSubmissions = () =>
+    independentDatabase().collection<Submission & WithTimestamps>(
+      submissions.collection.name,
+    );
+  const readStoredSubmission = (id: string) =>
+    storedSubmissions().findOne({ _id: new Types.ObjectId(id) }, readOptions());
+  const removeStoredRevision = async (id: string) => {
+    const result = await storedSubmissions().updateOne(
+      {
+        _id: new Types.ObjectId(id),
+        studentId: userIds[1],
+        contentRevision: 0,
+        reviewStartedAt: { $exists: false },
+      },
+      { $unset: { contentRevision: '' } },
+      { timeoutMS: 5000 },
+    );
+    expect(result).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+  };
+  const noReviewRecords = async (id: string) => {
+    const database = independentDatabase();
+    const filter = { submissionId: new Types.ObjectId(id) };
+    for (const name of [feedback.collection.name, jobs.collection.name])
+      expect(
+        await database.collection(name).countDocuments(filter, readOptions()),
+      ).toBe(0);
+  };
+  const expectInvalidSubmissionState = (response: request.Response) => {
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({
+      statusCode: 409,
+      message: '提交的版本或评阅状态无效，当前操作已停止，请联系教师核对。',
+    });
+    expect(response.body).not.toHaveProperty('code');
+  };
   const removeOwnerStudent = () =>
     teacher
       .post(
@@ -541,7 +572,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   it('replaces original text on the same attempt without changing first-submission facts or creating review records', async () => {
     const published = await publish();
     const created = await submit(published);
-    const before = await raw(created.id);
+    const before = await readStoredSubmission(created.id);
     expect(before?.contentRevision).toBe(0);
     expect(before).not.toHaveProperty('lastEditedAt');
     expect(before).not.toHaveProperty('lastEditIsLate');
@@ -562,7 +593,13 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(saved.lastEditedAt).toEqual(expect.any(String));
     expect(saved.lastEditIsLate).toBe(false);
     expect(saved.reviewStartedAt).toBeNull();
-    const after = await raw(created.id);
+    const after = await readStoredSubmission(created.id);
+    expect(after).toMatchObject({
+      _id: before?._id,
+      attemptNo: 1,
+      contentRevision: 1,
+      content: changed,
+    });
     expect(after?.submittedAt).toEqual(before?.submittedAt);
     expect(after?.createdAt).toEqual(before?.createdAt);
     expect(after?.isLate).toBe(before?.isLate);
@@ -575,6 +612,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       }),
     ).toBe(1);
     await noReviewRecords(created.id);
+    console.info(
+      JSON.stringify({
+        stage: 'submission-revision-initial-edit',
+        postedRevision: before?.contentRevision,
+        savedRevision: after?.contentRevision,
+        attemptNo: after?.attemptNo,
+        firstSubmissionFactsPreserved: true,
+      }),
+    );
     expect((await detail(teacher, created.id)).content).toEqual(changed);
     const omittedNote = (
       await student
@@ -2594,37 +2640,120 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     ).toBe(1);
   });
 
-  it('projects historical missing revisions as zero without read backfill and supports all new write entry points', async () => {
-    for (const action of ['edit', 'feedback', 'ai']) {
-      const created = await submit(await publish());
-      await submissions.collection.updateOne(
-        { _id: new Types.ObjectId(created.id) },
-        { $unset: { contentRevision: '', reviewStartedAt: '' } },
-      );
-      const before = await raw(created.id);
-      const legacy = await detail(student, created.id);
-      expect(legacy.contentRevision).toBe(0);
-      expect(legacy.editing.canEdit).toBe(true);
-      expect(await raw(created.id)).toEqual(before);
-      if (action === 'edit') {
-        await edit(created.id).expect(200);
-        expect((await raw(created.id))?.contentRevision).toBe(1);
-      } else {
-        await (
-          action === 'feedback' ? giveFeedback(created.id) : askAi(created.id)
-        ).expect(action === 'feedback' ? 201 : 200);
-        expect((await detail(student, created.id)).contentRevision).toBe(0);
-        expect((await detail(student, created.id)).reviewStartedAt).toEqual(
-          expect.any(String),
-        );
-      }
-    }
+  it('projects a missing revision as invalid and rejects editing, teacher feedback, and AI without backfill', async () => {
+    const created = await submit(await publish());
+    await removeStoredRevision(created.id);
+    const before = await readStoredSubmission(created.id);
+    expect(before).toMatchObject({ content: original });
+    expect(before).not.toHaveProperty('contentRevision');
+    expect(before).not.toHaveProperty('reviewStartedAt');
+    const view = await detail(student, created.id);
+    expect(view).toMatchObject({
+      contentRevision: null,
+      editing: { canEdit: false, reason: 'INVALID_STATE' },
+      reviewStartedAt: null,
+    });
+    expect(await readStoredSubmission(created.id)).toEqual(before);
+
+    const edited = await edit(created.id);
+    const reviewed = await giveFeedback(created.id);
+    const requested = await askAi(created.id);
+    for (const response of [edited, reviewed, requested])
+      expectInvalidSubmissionState(response);
+    expect(await readStoredSubmission(created.id)).toEqual(before);
+    await noReviewRecords(created.id);
+    console.info(
+      JSON.stringify({
+        stage: 'submission-revision-missing',
+        getRevision: view.contentRevision,
+        canEdit: view.editing.canEdit,
+        editingReason: view.editing.reason,
+        http: {
+          edit: edited.status,
+          feedback: reviewed.status,
+          ai: requested.status,
+        },
+        missingRevisionPreserved: true,
+        reviewStartedAtPresent: false,
+        feedbacks: 0,
+        jobs: 0,
+      }),
+    );
   });
+
+  it.each(['content PATCH', 'review pin'] as const)(
+    'rejects %s when a real conditional write sees the revision removed after admission',
+    async (entry) => {
+      const created = await submit(await publish());
+      const before = await readStoredSubmission(created.id);
+      expect(before).toMatchObject({ content: original, contentRevision: 0 });
+      expect(before).not.toHaveProperty('reviewStartedAt');
+      const collection = submissions.collection;
+      const write = collection.findOneAndUpdate.bind(
+        collection,
+      ) as typeof collection.findOneAndUpdate;
+      const attempts: ReturnType<typeof write>[] = [];
+      let removed: Awaited<ReturnType<typeof readStoredSubmission>> | undefined;
+      const spy = jest
+        .spyOn(collection, 'findOneAndUpdate')
+        .mockImplementation((...args) => {
+          const [filter, update] = args;
+          if (!matchesId(filter._id, created.id)) return write(...args);
+          const attempt =
+            attempts.length === 0
+              ? (async () => {
+                  expect(Array.isArray(update)).toBe(entry === 'review pin');
+                  await removeStoredRevision(created.id);
+                  removed = await readStoredSubmission(created.id);
+                  expect(removed).toMatchObject({ content: original });
+                  expect(removed).not.toHaveProperty('contentRevision');
+                  expect(removed).not.toHaveProperty('reviewStartedAt');
+                  return write(...args);
+                })()
+              : write(...args);
+          attempts.push(attempt);
+          return attempt;
+        });
+      try {
+        const response = await (entry === 'content PATCH'
+          ? edit(created.id)
+          : giveFeedback(created.id));
+        const results = await Promise.all(attempts);
+        expect(attempts).toHaveLength(1);
+        expect(results).toEqual([null]);
+        expectInvalidSubmissionState(response);
+        expect(await readStoredSubmission(created.id)).toEqual(removed);
+        await noReviewRecords(created.id);
+        console.info(
+          JSON.stringify({
+            stage: 'submission-revision-removed-before-write',
+            entry,
+            initialRevision: before?.contentRevision,
+            http: response.status,
+            writeAttempts: attempts.length,
+            matched: results[0] !== null,
+            missingRevisionPreserved: true,
+            reviewStartedAtPresent: false,
+            feedbacks: 0,
+            jobs: 0,
+          }),
+        );
+      } finally {
+        try {
+          await Promise.allSettled(attempts);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    },
+  );
 
   it('rejects illegal persisted revisions and review states at every write entry without repairing them', async () => {
     // Raw collection writes are restricted to these intentional corruption-only fixtures.
     const invalidFields: Record<string, unknown>[] = [
-      ...[null, '0', -1, 0.5].map((contentRevision) => ({ contentRevision })),
+      ...[null, '0', [0], mongo.Decimal128.fromString('0'), -1, 0.5].map(
+        (contentRevision) => ({ contentRevision }),
+      ),
       ...[null, '2026-01-01', 0].map((reviewStartedAt) => ({
         reviewStartedAt,
       })),
@@ -2648,12 +2777,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         await giveFeedback(created.id),
         await askAi(created.id),
       ]) {
-        expect(response.status).toBe(409);
-        expect(response.body).toMatchObject({
-          statusCode: 409,
-          message: '提交的版本或评阅状态无效，当前操作已停止，请联系教师核对。',
-        });
-        expect(response.body).not.toHaveProperty('code');
+        expectInvalidSubmissionState(response);
       }
       expect(await raw(created.id)).toEqual(before);
       await noReviewRecords(created.id);

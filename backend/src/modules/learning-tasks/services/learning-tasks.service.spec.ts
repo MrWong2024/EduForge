@@ -1498,6 +1498,7 @@ describe('LearningTasksService student participation status gates', () => {
         submittedAt: new Date('2026-01-02T00:00:00.000Z'),
         isLate: false,
         lateBySeconds: 0,
+        contentRevision: 0,
         content: submissionDto.content,
         meta: undefined,
         status: 'SUBMITTED',
@@ -1744,6 +1745,7 @@ describe('Submission classroom association contract (no database)', () => {
       taskId: objectId(),
       studentId: objectId(),
       attemptNo: 1,
+      contentRevision: 0,
       content: submissionDto.content,
       status: SubmissionStatus.Submitted,
     };
@@ -1759,6 +1761,41 @@ describe('Submission classroom association contract (no database)', () => {
     expect(
       new model({ ...fields, classroomTaskId: objectId() }).validateSync(),
     ).toBeUndefined();
+  });
+
+  it('requires a non-negative safe content revision without a Schema default', async () => {
+    const schema = SubmissionSchema.clone();
+    schema.set('autoCreate', false);
+    schema.set('autoIndex', false);
+    const model = new Mongoose().model<Submission>('OfflineSubmission', schema);
+    const fields = {
+      taskId: objectId(),
+      classroomTaskId: objectId(),
+      studentId: objectId(),
+      attemptNo: 1,
+      content: submissionDto.content,
+      status: SubmissionStatus.Submitted,
+    };
+    const missing = new model(fields);
+    expect(missing.contentRevision).toBeUndefined();
+    await expect(missing.validate()).rejects.toMatchObject({
+      errors: { contentRevision: { kind: 'required' } },
+    });
+    for (const contentRevision of [
+      null,
+      -1,
+      0.5,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      await expect(
+        new model({ ...fields, contentRevision }).validate(),
+      ).rejects.toHaveProperty('errors.contentRevision');
+    }
+    for (const contentRevision of [0, 1, Number.MAX_SAFE_INTEGER]) {
+      await expect(
+        new model({ ...fields, contentRevision }).validate(),
+      ).resolves.toBeUndefined();
+    }
   });
 
   it.each([

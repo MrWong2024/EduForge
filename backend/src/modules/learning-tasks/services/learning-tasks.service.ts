@@ -718,6 +718,8 @@ export class LearningTasksService {
         message: editing.message,
       });
     }
+    if (submission.contentRevision !== expectedRevision)
+      this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
     return { submission, lastEditedAt, lastEditIsLate };
   }
 
@@ -1721,7 +1723,6 @@ export class LearningTasksService {
     submission: SubmissionWithMeta,
   ): number | null {
     const revision: unknown = submission.contentRevision;
-    if (revision === undefined) return 0;
     return typeof revision === 'number' &&
       Number.isSafeInteger(revision) &&
       revision >= 0
@@ -1773,15 +1774,19 @@ export class LearningTasksService {
     }
   }
 
-  private submissionRevisionFilter(expectedRevision: number) {
-    return expectedRevision === 0
-      ? {
-          $or: [
-            { contentRevision: 0 },
-            { contentRevision: { $exists: false } },
-          ],
-        }
-      : { contentRevision: expectedRevision };
+  private submissionRevisionFilter(
+    expectedRevision: number,
+  ): QueryFilter<Submission> {
+    // Match the stored scalar and the numeric BSON types read as JS numbers
+    // for safe integers. MongoDB field equality can also match array elements.
+    return {
+      $expr: {
+        $and: [
+          { $eq: ['$contentRevision', expectedRevision] },
+          { $in: [{ $type: '$contentRevision' }, ['int', 'long', 'double']] },
+        ],
+      },
+    };
   }
 
   private throwSubmissionConflict(
@@ -1830,6 +1835,8 @@ export class LearningTasksService {
     this.assertExpectedRevision(expectedRevision);
     if (!this.hasValidSubmissionState(submission))
       this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
+    if (submission.contentRevision !== expectedRevision)
+      this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
     // This single-document update competes with content PATCH. Existing valid
     // review dates are preserved so retrying the same revision cannot unlock or
     // replace the original acceptance time. It is not a cross-collection txn.

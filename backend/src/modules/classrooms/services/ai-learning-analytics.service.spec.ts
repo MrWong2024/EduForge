@@ -56,7 +56,7 @@ const submission = (params: {
   attemptNo: number;
   submittedAt: string;
   codeText: string;
-  contentRevision?: number;
+  contentRevision: number;
   lastEditedAt?: string;
 }) => ({
   _id: params.id ?? objectId(),
@@ -921,6 +921,40 @@ describe('V1.2 independently specified timelines (no database)', () => {
     expect(sample.comparisonWarnings).toEqual(['TIME_UNKNOWN']);
   });
 
+  it.each([
+    [undefined],
+    [null],
+    ['0'],
+    [[0]],
+    [-1],
+    [0.5],
+    [Number.MAX_SAFE_INTEGER + 1],
+  ])(
+    'keeps resubmission evidence without content timing for revision %j',
+    (contentRevision) => {
+      const t = timeline();
+      const baseline = t.draft(1, 0);
+      const later = t.draft(2, 2, 'new text');
+      const [sample] = buildAiLearningAnalyticsStandardSamples(
+        [baseline, { ...later, contentRevision }],
+        [t.reviewed(baseline, 1), t.reviewed(later, 3)],
+        [t.item(baseline), t.item(later)],
+      );
+      expect(sample).toMatchObject({
+        attemptsCount: 2,
+        aiDelivered: true,
+        postFeedbackResubmitted: true,
+        postFeedbackRevised: true,
+        postFeedbackCodeChanged: false,
+        qualityComparable: false,
+        comparisonReview: null,
+        latestRevision: null,
+        hasNewerUncomparedRevision: null,
+        comparisonWarnings: ['TIME_UNKNOWN'],
+      });
+    },
+  );
+
   it('does not fall back to creation time for a positive revision missing its edit time or invent a completion time', () => {
     const t = timeline();
     const a = t.draft(1, 0),
@@ -1078,6 +1112,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-01-01T00:00:00.000Z',
       codeText: 'anchor',
     });
@@ -1086,6 +1121,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-01-01T00:00:00.000Z',
       codeText: 'not-anchor',
     });
@@ -1094,6 +1130,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 2,
+      contentRevision: 0,
       submittedAt: '2026-01-03T00:00:00.000Z',
       codeText: 'post',
     });
@@ -1156,6 +1193,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-02-01T00:00:00.000Z',
       codeText: 'before',
     });
@@ -1163,6 +1201,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 2,
+      contentRevision: 0,
       submittedAt: '2026-02-01T01:00:00.000Z',
       codeText: 'ignored',
     });
@@ -1170,6 +1209,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 3,
+      contentRevision: 0,
       submittedAt: '2026-02-01T03:00:00.000Z',
       codeText: 'after',
     });
@@ -1212,6 +1252,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-02-01T00:00:00.000Z',
       codeText: 'before',
     });
@@ -1219,6 +1260,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 2,
+      contentRevision: 0,
       submittedAt: '2026-02-01T01:00:00.000Z',
       codeText: 'after',
     });
@@ -1264,6 +1306,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-03-01T00:00:00.000Z',
       codeText: 'a',
     });
@@ -1271,6 +1314,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 2,
+      contentRevision: 0,
       submittedAt: '2026-03-02T00:00:00.000Z',
       codeText: 'b',
     });
@@ -1333,6 +1377,7 @@ describe('AI learning analytics standard sample rules', () => {
         studentId,
         classroomTaskId,
         attemptNo: 1,
+        contentRevision: 0,
         submittedAt: '2026-04-01T00:00:00.000Z',
         codeText: 'a',
       });
@@ -1340,6 +1385,7 @@ describe('AI learning analytics standard sample rules', () => {
         studentId,
         classroomTaskId,
         attemptNo: 2,
+        contentRevision: 0,
         submittedAt: '2026-04-02T00:00:00.000Z',
         codeText: 'b',
       });
@@ -1385,6 +1431,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-05-01T00:00:00.000Z',
       codeText: 'a',
     });
@@ -1392,6 +1439,7 @@ describe('AI learning analytics standard sample rules', () => {
       studentId,
       classroomTaskId,
       attemptNo: 2,
+      contentRevision: 0,
       submittedAt: '2026-05-02T00:00:00.000Z',
       codeText: 'b',
     });
@@ -1431,6 +1479,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
       studentId,
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-01-01T02:00:00.000Z',
       codeText: 'work in review',
     });
@@ -1521,6 +1570,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
       studentId: alice,
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-01-07T00:00:00.000Z',
       codeText: 'reviewed work',
     });
@@ -1834,6 +1884,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
         studentId: studentIds[index],
         classroomTaskId,
         attemptNo: 1,
+        contentRevision: 0,
         submittedAt: `2026-06-0${index + 1}T00:00:00.000Z`,
         codeText: 'before',
       });
@@ -1841,6 +1892,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
         studentId: studentIds[index],
         classroomTaskId,
         attemptNo: 2,
+        contentRevision: 0,
         submittedAt: `2026-06-0${index + 1}T03:00:00.000Z`,
         codeText: 'after',
       });
@@ -2068,6 +2120,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
       studentId: studentIds[0],
       classroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2026-07-01T00:00:00.000Z',
       codeText: 'before',
     });
@@ -2075,6 +2128,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
       studentId: studentIds[0],
       classroomTaskId,
       attemptNo: 2,
+      contentRevision: 0,
       submittedAt: '2026-07-02T00:00:00.000Z',
       codeText: 'after',
     });
@@ -2199,6 +2253,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
       studentId: activeStudentId,
       classroomTaskId: includedClassroomTaskId,
       attemptNo: 1,
+      contentRevision: 0,
       submittedAt: '2020-01-01T00:00:00.000Z',
       codeText: 'old but included',
     });
@@ -2235,7 +2290,7 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
       unknown
     >;
     expect(taskFilter.publishedAt?.$gte).toBeInstanceOf(Date);
-    expect(taskFilter).toHaveProperty('status.$in', ['ACTIVE', 'CLOSED', null]);
+    expect(taskFilter).toHaveProperty('status.$in', ['ACTIVE', 'CLOSED']);
     expect(taskFilter._id?.$nin?.map((id) => id.toString())).toEqual([
       excludedClassroomTaskId.toString(),
     ]);

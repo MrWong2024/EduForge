@@ -358,6 +358,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
       studentId: params.studentId,
       attemptNo: params.attemptNo,
       submittedAt: params.submittedAt,
+      contentRevision: 0,
       isLate: false,
       lateBySeconds: 0,
       content: {
@@ -2396,6 +2397,8 @@ describe('Classroom AI learning analytics (e2e)', () => {
       submissionId: baseline.id,
       attemptNo: 2,
       contentRevision: 0,
+      submittedAt: baseline.submittedAt,
+      contentVersionAt: baseline.submittedAt,
       feedbackCompletedAt: completedAt.toISOString(),
       provider: 'bailian',
       model: 'synthetic-model-a',
@@ -2441,7 +2444,97 @@ describe('Classroom AI learning analytics (e2e)', () => {
       },
     });
     console.info(
-      'Analytics formal edited chain: baseline attempt 2/revision 0 -> comparison attempt 1/revision 1; resubmitted=false revised=true codeChanged=true; GET facts unchanged',
+      JSON.stringify({
+        stage: 'analytics-legal-content-revision-times',
+        baselineReview: point.baselineReview,
+        comparisonReview: point.comparisonReview,
+        postFeedbackResubmitted: point.postFeedbackResubmitted,
+        qualityComparable: point.qualityComparable,
+      }),
+    );
+  });
+
+  it('keeps resubmission and AI delivery facts without treating a missing revision as a comparable version', async () => {
+    const instance = await publishOwnedTask('Unknown content revision timing');
+    const taskId = new Types.ObjectId(instance.taskId);
+    const classroomTaskId = new Types.ObjectId(instance.id);
+    const at = (hour: number) => new Date(Date.UTC(2026, 0, 1, hour));
+    const submissionIds: Types.ObjectId[] = [];
+    for (const attemptNo of [1, 2]) {
+      const submission = await createSubmission({
+        classroomTaskId,
+        taskId,
+        studentId: activeStudentId,
+        attemptNo,
+        submittedAt: at(2 * attemptNo - 1),
+        codeText: `Attempt ${attemptNo}`,
+      });
+      submissionIds.push(submission._id);
+      await insertJob({
+        submissionId: submission._id,
+        taskId,
+        classroomTaskId,
+        studentId: activeStudentId,
+        status: AiFeedbackJobStatus.Succeeded,
+        updatedAt: at(2 * attemptNo),
+      });
+      await insertFeedback({
+        submissionId: submission._id,
+        severity: FeedbackSeverity.Warn,
+      });
+    }
+    const removed = await submissionModel.collection.updateMany(
+      { _id: { $in: submissionIds }, contentRevision: 0 },
+      { $unset: { contentRevision: '' } },
+      { timeoutMS: 5000 },
+    );
+    expect(removed).toMatchObject({ matchedCount: 2, modifiedCount: 2 });
+    const before = await rawTaskFacts(instance.id);
+    expect(before.submissions).toHaveLength(2);
+    for (const submission of before.submissions) {
+      expect(submission).not.toHaveProperty('contentRevision');
+    }
+
+    const { overview, detail } = await analysisForTask(instance.id);
+    const point = detail.taskPoints[0];
+    expect(point).toMatchObject({
+      classroomTaskId: instance.id,
+      attemptsCount: 2,
+      aiDelivered: true,
+      baselineReview: {
+        submissionId: submissionIds[0].toString(),
+        submittedAt: at(1).toISOString(),
+        feedbackCompletedAt: at(2).toISOString(),
+        contentRevision: null,
+        contentVersionAt: null,
+      },
+      comparisonReview: null,
+      latestRevision: null,
+      hasNewerUncomparedRevision: null,
+      postFeedbackResubmitted: true,
+      postFeedbackCodeChanged: false,
+      qualityComparable: false,
+    });
+    expect(point.comparisonWarnings).toContain('TIME_UNKNOWN');
+    expect(overview.summary).toMatchObject({
+      submittedStudentTaskCount: 1,
+      aiDeliveredStudentTaskCount: 1,
+      postFeedbackResubmittedStudentTaskCount: 1,
+      postFeedbackCodeChangedStudentTaskCount: 0,
+      qualityComparableStudentTaskCount: 0,
+    });
+    expect(await rawTaskFacts(instance.id)).toEqual(before);
+    console.info(
+      JSON.stringify({
+        stage: 'analytics-missing-content-revision-times',
+        attemptsCount: point.attemptsCount,
+        baselineReview: point.baselineReview,
+        comparisonReview: point.comparisonReview,
+        comparisonWarnings: point.comparisonWarnings,
+        aiDelivered: point.aiDelivered,
+        postFeedbackResubmitted: point.postFeedbackResubmitted,
+        qualityComparable: point.qualityComparable,
+      }),
     );
   });
 
