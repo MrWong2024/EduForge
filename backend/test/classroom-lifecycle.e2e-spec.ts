@@ -147,7 +147,7 @@ describe('Classroom Lifecycle (e2e)', () => {
   let otherTeacherAgent: Agent;
   let studentAgent: Agent;
   const classrooms: ClassroomRow[] = [];
-  const renamedClassrooms = new Map<string, string>();
+  const renamedClassrooms = new Map<string, Set<string>>();
   const emailFor = (account: (typeof accounts)[number]) =>
     `${namespace}.${account.name}@example.invalid`;
 
@@ -256,7 +256,7 @@ describe('Classroom Lifecycle (e2e)', () => {
 
   function assignEditedName(classroom: ClassroomRow) {
     const name = `${classroom.name}-edited`;
-    renamedClassrooms.set(classroom._id.toHexString(), name);
+    renamedClassrooms.set(classroom._id.toHexString(), new Set([name]));
     return name;
   }
 
@@ -647,7 +647,7 @@ describe('Classroom Lifecycle (e2e)', () => {
             ({ _id, name }) =>
               _id.equals(row._id) &&
               (name === row.name ||
-                renamedClassrooms.get(_id.toHexString()) === row.name),
+                renamedClassrooms.get(_id.toHexString())?.has(row.name)),
           ),
       )
     )
@@ -986,6 +986,116 @@ describe('Classroom Lifecycle (e2e)', () => {
       });
     },
   );
+
+  it('returns 409 without replaying a classroom rename after a real conditional miss', async () => {
+    const classroom = await createClassroom('rename-conflict-original');
+    const requestedName = `${namespace}-rename-conflict-requested`;
+    const winningName = `${namespace}-rename-conflict-winner`;
+    renamedClassrooms.set(
+      classroom._id.toHexString(),
+      new Set([requestedName, winningName]),
+    );
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = classroomModel.collection;
+    const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
+    const decision = observeResourceDecisionReads(
+      classroomModel.collection,
+      classroom._id,
+    );
+    const attempts: Promise<mongo.Document | null>[] = [];
+    let conditionalResult: mongo.Document | null | undefined;
+
+    async function renameFixture(from: string, to: string) {
+      const filter = {
+        _id: classroom._id,
+        teacherId: ownerId,
+        courseId,
+        status: ClassroomStatus.Active,
+        name: from,
+      };
+      const reply = await runAuthTestWrite(
+        database(),
+        {
+          update: 'classrooms',
+          updates: [{ q: filter, u: { $set: { name: to } }, multi: false }],
+        },
+        { collection: 'classrooms', filter },
+      );
+      expect(reply).toMatchObject({ n: 1, nModified: 1 });
+    }
+
+    const write = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementation((filter, update, options) => {
+        if (
+          !(filter._id instanceof Types.ObjectId) ||
+          !filter._id.equals(classroom._id)
+        ) {
+          return findOneAndUpdate(filter, update, options);
+        }
+        const attempt =
+          attempts.length === 0
+            ? (async () => {
+                await renameFixture(classroom.name, requestedName);
+                conditionalResult = await findOneAndUpdate(
+                  filter,
+                  update,
+                  options,
+                );
+                expect(conditionalResult).toBeNull();
+                await renameFixture(requestedName, winningName);
+                return conditionalResult;
+              })()
+            : findOneAndUpdate(filter, update, options);
+        attempts.push(attempt);
+        return attempt;
+      });
+    try {
+      const receipt = await patch(classroom, { name: requestedName });
+      const stored = await storedClassroom(classroom._id);
+      console.info(
+        JSON.stringify({
+          stage: 'classroom-rename-conflict-after-conditional-miss',
+          http: receipt.status,
+          conditionalAttempts: attempts.length,
+          conditionalMiss: conditionalResult === null,
+          reads: decision.reads,
+          winningName,
+          mongoName: stored?.name,
+        }),
+      );
+      await Promise.all(attempts);
+      expect(receipt.status).toBe(409);
+      expect(receipt.body).toMatchObject({ statusCode: 409, message: 'Conflict' });
+      expect(receipt.body).not.toHaveProperty('code');
+      expect(attempts).toHaveLength(1);
+      expect(conditionalResult).toBeNull();
+      expect(decision.reads).toEqual(
+        [classroom.name, winningName].map((name) => ({
+          preference: 'primary',
+          simulated: false,
+          name,
+          status: ClassroomStatus.Active,
+        })),
+      );
+      expect(stored).toMatchObject({
+        name: winningName,
+        status: ClassroomStatus.Active,
+      });
+    } finally {
+      try {
+        await Promise.allSettled(attempts);
+      } finally {
+        write.mockRestore();
+        decision.restore();
+      }
+    }
+  });
 
   it('preserves the first archive timestamp when two pure archives overlap', async () => {
     const classroom = await createClassroom('archive-overlap');

@@ -776,6 +776,116 @@ describe('Course Lifecycle (e2e)', () => {
     }
   });
 
+  it('returns 409 and keeps the competing course name after a conditional rename misses', async () => {
+    if (!app || !fixtureDb)
+      throw new Error('COURSE_LIFECYCLE_APPLICATION_AND_DATABASE_REQUIRED');
+    const db = fixtureDb;
+    const nameA = `${namespace}-rename-conflict-A`;
+    const nameB = `${namespace}-rename-conflict-B`;
+    const nameC = `${namespace}-rename-conflict-C`;
+    const courseId = await createCourse('rename-conflict', { name: nameA });
+    const target = new Types.ObjectId(courseId);
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = courseModel.collection;
+    const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
+    const changeFixtureName = async (from: string, to: string) => {
+      const filter = {
+        _id: target,
+        createdBy: ownerId,
+        status: CourseStatus.Active,
+        name: from,
+      };
+      const result = await runAuthTestWrite(
+        db,
+        {
+          update: 'courses',
+          updates: [{ q: filter, u: { $set: { name: to } } }],
+        },
+        { collection: 'courses', filter },
+      );
+      expect(result.n).toBe(1);
+      expect(result.nModified).toBe(1);
+    };
+    const decision = observeResourceDecisionReads(
+      courseModel.collection,
+      target,
+    );
+    const handler = jest.spyOn(app.get(CoursesService), 'updateCourse');
+    let writeAttempts = 0;
+    let firstWriteResult: mongo.Document | null | undefined;
+    const write = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementation(async (filter, update, options) => {
+        if (
+          !(filter._id instanceof Types.ObjectId) ||
+          !filter._id.equals(target)
+        ) {
+          return findOneAndUpdate(filter, update, options);
+        }
+        const firstAttempt = writeAttempts === 0;
+        if (firstAttempt) {
+          await changeFixtureName(nameA, nameB);
+        }
+        writeAttempts += 1;
+        const result = await findOneAndUpdate(filter, update, options);
+        if (firstAttempt) {
+          firstWriteResult = result;
+          if (result === null) {
+            await changeFixtureName(nameB, nameC);
+          }
+        }
+        return result;
+      });
+
+    try {
+      const receipt = await patch(courseId, { name: nameB });
+      const row = await storedCourse(courseId);
+      console.info(
+        JSON.stringify({
+          stage: 'course-rename-conflict-after-conditional-miss',
+          courseId,
+          http: receipt.status,
+          writeAttempts,
+          firstWriteResult: firstWriteResult ? 'matched' : firstWriteResult,
+          reads: decision.reads,
+          mongoName: row?.name ?? null,
+        }),
+      );
+      expect(receipt.status).toBe(409);
+      expect(receipt.body).toMatchObject({ statusCode: 409 });
+      expect(receipt.body).not.toHaveProperty('code');
+      expect(writeAttempts).toBe(1);
+      expect(firstWriteResult).toBeNull();
+      expect(decision.reads).toEqual(
+        [nameA, nameC].map((name) => ({
+          preference: 'primary',
+          simulated: false,
+          name,
+          status: CourseStatus.Active,
+        })),
+      );
+      expect(row).toMatchObject({ name: nameC, status: CourseStatus.Active });
+    } finally {
+      try {
+        // Drain the service even if the HTTP client timed out mid-interleaving.
+        await Promise.allSettled(
+          handler.mock.results.flatMap((result) =>
+            result.type === 'return' ? [result.value] : [],
+          ),
+        );
+      } finally {
+        write.mockRestore();
+        handler.mockRestore();
+        decision.restore();
+      }
+    }
+  });
+
   it.each(['archive', 'delete'] as const)(
     'keeps course write results consistent when %s finishes first',
     async (first) => {
