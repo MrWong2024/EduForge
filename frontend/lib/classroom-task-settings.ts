@@ -3,6 +3,10 @@ import {
   type ClassroomTask,
   type UpdateClassroomTaskRequest,
 } from "./api/types-teacher";
+import { readClassroomTaskStatus } from "./classroom-status";
+
+export const canEditClassroomTaskSettings = (status: unknown): boolean =>
+  status === "ACTIVE" || status === "CLOSED";
 
 export const getClassroomTaskSubmissionWindowStatus = (
   classroomArchived: boolean,
@@ -18,6 +22,14 @@ export const getClassroomTaskSubmissionWindowStatus = (
     return {
       label: "不可提交",
       title: "班级已归档，学生不能新提交。",
+      badgeClassName: "border-slate-200 bg-slate-50 text-slate-600",
+    };
+  }
+
+  if (!readClassroomTaskStatus(status)) {
+    return {
+      label: "状态未知",
+      title: "无法判断课堂任务的提交窗口状态。",
       badgeClassName: "border-slate-200 bg-slate-50 text-slate-600",
     };
   }
@@ -114,7 +126,7 @@ export function readSavedClassroomTaskSettings(
   classroomTaskId: string,
 ): ClassroomTaskSettingsDraft {
   const task = toClassroomTask(payload);
-  if (task.classroomId !== classroomId || task.id !== classroomTaskId) {
+  if (task.classroomId !== classroomId || task.id !== classroomTaskId || !canEditClassroomTaskSettings(task.status)) {
     throw new Error("Unexpected classroom task settings response");
   }
   return toClassroomTaskSettingsBaseline(task);

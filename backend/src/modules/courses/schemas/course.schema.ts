@@ -28,7 +28,6 @@ export class Course {
     type: String,
     required: true,
     enum: CourseStatus,
-    default: CourseStatus.Active,
   })
   status!: CourseStatus;
 

@@ -180,7 +180,7 @@ export default async function ClassroomTasksPage({
         { cache: "no-store" },
       ),
       classroomPromise.then(async ({ status }) => {
-        if (status === "ARCHIVED") {
+        if (status !== "ACTIVE") {
           return undefined;
         }
         const candidates = await fetchJson<unknown>(
@@ -192,6 +192,7 @@ export default async function ClassroomTasksPage({
       getMe().catch(() => null),
     ]);
 
+    if (!classroom.status) throw new Error("Invalid classroom response");
     viewModel = {
       mode: "ready",
       classroomName: classroom.name,

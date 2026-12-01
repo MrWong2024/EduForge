@@ -11,7 +11,7 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
+import { Classroom } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import { User } from '../../users/schemas/user.schema';
@@ -253,7 +253,7 @@ export class TeacherClassroomWeeklyReportService {
         id: classroom._id.toString(),
         name: classroom.name,
         courseId: classroom.courseId.toString(),
-        status: classroom.status ?? ClassroomStatus.Active,
+        status: classroom.status,
       },
       window: windowLabel,
       generatedAt: now.toISOString(),

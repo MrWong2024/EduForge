@@ -313,7 +313,9 @@ export function CreateClassroomForm({ creationCourses }: { creationCourses: Clas
         body: JSON.stringify(requestBody),
       });
 
-      classroomId = toClassroomCreateResponse(payload).id;
+      const response = toClassroomCreateResponse(payload);
+      if (response.status !== "ACTIVE") throw new Error("Unexpected classroom create response");
+      classroomId = response.id;
     } catch (error) {
       if (isDefiniteCreateRejection(error)) {
         const summary = getCreateErrorSummary(error.status);

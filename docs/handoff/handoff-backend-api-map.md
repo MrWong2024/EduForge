@@ -74,7 +74,7 @@ Notes:
 
 - teacher only；资源必须由当前教师创建，课程总览仅涵盖该教师名下班级，并遵守全局 Enrollment-only 与课堂任务隔离边界。
 - 总览是当前课程口径下的提交覆盖与 AI 运行概览，支持无时间下界的历史读取；各窗口、兼容提交率与整体覆盖率的区别见 [DTO 课程总览](./handoff-backend-dto-cheatsheet.md#课程总览)，聚合见 [Service Card 08C](./handoff-backend-service-map.md#service-card-08c)。
-- 课程状态为 `ACTIVE | ARCHIVED`；PATCH 支持归档与恢复。已归档课程可通过状态更新恢复，但不允许普通内容编辑。
+- 课程状态为 `ACTIVE | ARCHIVED`。PATCH 省略状态时保留原值，支持归档与恢复。已归档课程允许创建班级，普通内容编辑仍返回 `400`。重复提交已满足的合法状态保留原 `updatedAt`。
 - 编辑与归档交错时，归档先写入则含基础字段的 PATCH 整笔返回 `400 Archived courses cannot be updated`。编辑先写入时两项均可成功，归档回执包含已保存资料。DELETE 先删除空课程时，在途的资料更新或归档返回 `404 Course not found`。PATCH 成功返回 200，兼容 POST archive 成功返回 201。
 - 仅无任何班级引用的空课程可删除；非空时返回 `409 Conflict`，`code=COURSE_NOT_EMPTY`，message=`该课程下已有班级记录，不能删除，只能归档`。
 - 有权限的教师同时删除空课程并为该课程建班时，若删除先提交，DELETE 返回 `200 { ok: true }`，POST 返回 `404`。若建班先提交，POST 返回 `201`，DELETE 返回上述 `409 COURSE_NOT_EMPTY`。
@@ -114,13 +114,13 @@ Notes:
 - 学生看板的 `myLatestSubmission.aiFeedbackStatus` 和 `completionStatus` 使用同一读取时点的最新作品 Job 与反馈。完成态优先采用教师反馈，见 [Service Card 06](./handoff-backend-service-map.md#service-card-06)。
 - 看板的状态字段、公开摘要及缺失关联兼容见 [DTO Dashboard / Student state](./handoff-backend-dto-cheatsheet.md#teacher--student-dashboard-response-family)；归档建议与任务筛选计算分别见 [Service Card 05](./handoff-backend-service-map.md#service-card-05) / [06](./handoff-backend-service-map.md#service-card-06)。
 - Weekly report 是 teacher owner 的班级进度/风险/AI 概览，学生范围为当前 Enrollment ACTIVE；窗口与公开数据见 [DTO Weekly report](./handoff-backend-dto-cheatsheet.md#weekly-report)，内部计算见 [Service Card 08B](./handoff-backend-service-map.md#service-card-08b)。
-- Process Assessment JSON / CSV 均为 teacher owner 的过程性指标，不能作为正式成绩仲裁。二者使用相同窗口和临时排除口径，JSON 分页返回，CSV 默认分页并可显式导出全班，媒体类型为 `text/csv; charset=utf-8`。临时任务排除只改变本次分析，不修改教学数据；零提交及排除全部任务时仍返回当前 ACTIVE 学生。
+- Process Assessment JSON / CSV 均为 teacher owner 的过程性指标，不能作为正式成绩仲裁。二者使用同一窗口内状态明确为 `ACTIVE` 或 `CLOSED` 的课堂任务和相同临时排除口径。JSON 分页返回，CSV 默认分页并可显式导出全班，媒体类型为 `text/csv; charset=utf-8`。临时任务排除只改变本次分析，不修改教学数据；零提交及排除全部任务时仍返回当前 ACTIVE 学生。
 - PA 的合法窗口、term 旧链接兼容、零值、rubric 及 CSV 数据合同见 [DTO Process Assessment](./handoff-backend-dto-cheatsheet.md#process-assessment)；评分、risk 与排除重算见 [Service Card 08G](./handoff-backend-service-map.md#service-card-08g)。
 - AI Learning Analytics 三个入口统一 teacher only + classroom owner only；课堂不存在或非 owner 返回 `404 Classroom not found`。学生详情仅允许当前课堂 ACTIVE Enrollment 学生，REMOVED、外班及非法学生 id 均安全返回 `404`。
 - Analytics 以课堂任务发布时间界定范围，各入口统一保留有效 ACTIVE/CLOSED 任务的完整提交链，并支持当前查询临时排除。每次读取使用独立只读快照。组合入口接受学生列表 Query，其窗口和任务排除作用于两区，搜索、指标筛选和分页只作用于学生表。学生列表的 q 只匹配姓名或学号，使用不区分大小写的子串匹配，并与 overallOutcome、engagementStatus 采用 AND 组合。非法 Query 按 DTO 校验拒绝（`400`）。V1.2 区分新增提交与作品更新，公开响应见 [DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)，读取、配对和分页见 [Service Card 08I](./handoff-backend-service-map.md#service-card-08i)。
 - Analytics 为只读记录对照，不回填、重评、解锁或改写历史业务事实。可用反馈交付排除已知模拟评阅与成功空反馈，历史来源未知不认证为真实模型；不同来源/模型、未比较较新版本及证据不足均提供安全提示。分析仅反映现存作品更新与反馈条目负荷，不覆盖全部 AI 使用，不是缺陷数、正确率、正式成绩、学习能力或因果贡献结论，也不能证明已阅读、理解或采纳。净结果可能相互抵消，不代表时间序列趋势；反馈阶段不表示态度、AI 依赖、能力或风险。
 - Snapshot 是 teacher owner 的体积受控教学数据快照导出，超量数据附带截断提示；Query、meta/notes、公开投影与敏感省略见 [DTO Snapshot](./handoff-backend-dto-cheatsheet.md#classroom-export-snapshot)，组合与截断策略见 [Service Card 08H](./handoff-backend-service-map.md#service-card-08h)。
-- 班级状态为 `ACTIVE | ARCHIVED`，PATCH 支持归档/恢复，保留 POST archive。仅无 ClassroomTask 且无 Enrollment 记录（包含 REMOVED 历史）的空班级可删除；只有旧 studentIds 残留不再阻止删除。非空时返回 `409 Conflict`，`code=CLASSROOM_NOT_EMPTY`，message=`该班级已有成员或任务记录，不能删除，只能归档`。
+- 班级状态为 `ACTIVE | ARCHIVED`，PATCH 支持归档/恢复，保留 POST archive。省略状态或重复提交已满足的合法状态分别保留原状态或原 `updatedAt`。入班和发布要求班级为 `ACTIVE`。仅无 ClassroomTask 且无 Enrollment 记录（包含 REMOVED 历史）的空班级可删除；只有旧 studentIds 残留不再阻止删除。非空时返回 `409 Conflict`，`code=CLASSROOM_NOT_EMPTY`，message=`该班级已有成员或任务记录，不能删除，只能归档`。
 
 对同一初始为空的 ACTIVE 班级，合法删班请求分别与入班或发布请求并发时，结果如下。删班成功不级联删除关联资源。
 
@@ -156,7 +156,7 @@ Notes:
 - 发布需校验教师拥有班级且班级可发布，模板为 PUBLISHED 且属于该教师或共享可见；已知 ID 不能绕过可见性，他人不可见模板返回 404。服务端发布时保存教学内容，模板之后编辑/归档不改写实例；发布和更新均不接受 AI 策略字段，普通 PATCH 继续拒绝快照等禁止字段。外链文字被保存，不保证外部文件内容固定。
 - 新实例默认 ACTIVE。关闭（`ACTIVE -> CLOSED`）停止新提交，保留作品和反馈，实例仍可纳入过程性评价。恢复提交（`CLOSED -> ACTIVE`）沿用原截止时间和迟交设置，能否提交仍由提交入口按实际规则判定。
 - ACTIVE 或 CLOSED 均可撤回为 RECALLED，包括已有作品的实例。撤回停止新提交，保留作品、反馈和 AI Job，历史记录沿用既有读取权限。过程性评价排除该实例及其贡献；周报仍按既有活动时间口径统计，聚合边界见 [Service Card 08G](./handoff-backend-service-map.md#service-card-08g) 和 [08B](./handoff-backend-service-map.md#service-card-08b)。RECALLED 是生命周期终态，状态 PATCH 拒绝后续流转（`400`）。
-- 实例配置 PATCH 与状态 PATCH 分离，发布参数仅在 ACTIVE/CLOSED 可编辑。输入/返回字段及旧实例默认状态见 [DTO ClassroomTask](./handoff-backend-dto-cheatsheet.md#classroomtask-dto--response-family)。
+- 实例配置 PATCH 与状态 PATCH 分离，发布参数仅在 ACTIVE/CLOSED 可编辑。重复提交当前实例状态返回 `400`。输入和返回字段见 [DTO ClassroomTask](./handoff-backend-dto-cheatsheet.md#classroomtask-dto--response-family)。
 - 教师对同一实例的配置或状态竞争写入使用条件更新，成功仍为 `200`。条件未命中后按原班级范围复读实例状态。实例不存在时返回 `404`，当前状态拒绝该操作时沿用 `400`，当前状态仍允许时返回普通 `409` 并提示刷新后再操作。服务端不自动重试，不增加业务错误码。
 - 删除要求教师是路径中班级的 owner，且实例属于该班级。班级不可见、实例不存在或实例与班级不匹配时返回 `404`。ACTIVE、CLOSED、RECALLED 实例无直接关联记录时均可删除，成功返回 `200` 和 `{ ok: true }`，保留班级、源模板及其他班级的同模板实例。只要有 `Submission` 或 `AiFeedbackJob` 的 `classroomTaskId` 指向该实例，就返回 `409` 和 `code=CLASSROOM_TASK_NOT_EMPTY`，实例及关联记录全部保留。删除不级联，也不触发撤回。成功后再次删除或向该实例提交返回 `404`。
 - 教师删除与学生首次提交竞争同一空的 ACTIVE 实例时，删除先提交则 DELETE `200`、POST `404`，实例与作品均不存在。学生先提交则 POST `201`、DELETE `409`（`CLASSROOM_TASK_NOT_EMPTY`），实例保留，且该学生恰有一条 `attemptNo=1` 的作品。事务内的父实例写入见 [Service Card 07](./handoff-backend-service-map.md#service-card-07) 和 [08](./handoff-backend-service-map.md#service-card-08)。

@@ -84,50 +84,63 @@ export class CoursesService {
       ...(courseLabel !== undefined && { courseLabel }),
     };
     const differences: QueryFilter<Course>[] = Object.entries($set).map(
-      ([field, value]) =>
-        field === 'status' && status === CourseStatus.Active
-          ? { status: { $exists: true, $ne: CourseStatus.Active } }
-          : { [field]: { $ne: value } },
+      ([field, value]) => ({ [field]: { $ne: value } }),
     );
     if (clearCourseLabel) {
       differences.push({ courseLabel: { $exists: true } });
     }
 
-    try {
-      let course = await this.courseModel.findOne(scope).read('primary').exec();
-      while (course) {
-        if (course.status === CourseStatus.Archived && hasBaseFieldUpdate) {
-          throw new BadRequestException('Archived courses cannot be updated');
-        }
-        if (
-          (code === undefined || course.code === code) &&
-          (name === undefined || course.name === name) &&
-          (term === undefined || course.term === term) &&
-          (status === undefined || course.status === status) &&
-          (courseLabel === undefined || course.courseLabel === courseLabel) &&
-          (!clearCourseLabel || course.courseLabel === undefined)
-        ) {
-          return this.toCourseResponse(course);
-        }
-
-        const updated = await this.courseModel
-          .findOneAndUpdate(
-            {
-              ...scope,
-              ...(hasBaseFieldUpdate && {
-                status: { $ne: CourseStatus.Archived },
-              }),
-              $or: differences,
-            },
-            { $set, ...(clearCourseLabel && { $unset: { courseLabel: 1 } }) },
-            { returnDocument: 'after', runValidators: true },
-          )
-          .exec();
-        if (updated) return this.toCourseResponse(updated);
-        // A miss can mean the patch is already satisfied or the scope changed.
-        course = await this.courseModel.findOne(scope).read('primary').exec();
+    const readCourse = async () => {
+      const course = await this.courseModel
+        .findOne(scope)
+        .read('primary')
+        .lean<CourseWithMeta>()
+        .exec();
+      if (
+        !course ||
+        (course.status !== CourseStatus.Active &&
+          course.status !== CourseStatus.Archived)
+      ) {
+        throw new NotFoundException('Course not found');
       }
-      throw new NotFoundException('Course not found');
+      if (course.status === CourseStatus.Archived && hasBaseFieldUpdate) {
+        throw new BadRequestException('Archived courses cannot be updated');
+      }
+      return course;
+    };
+    const isSatisfied = (course: CourseWithMeta) =>
+      (code === undefined || course.code === code) &&
+      (name === undefined || course.name === name) &&
+      (term === undefined || course.term === term) &&
+      (status === undefined || course.status === status) &&
+      (courseLabel === undefined || course.courseLabel === courseLabel) &&
+      (!clearCourseLabel || course.courseLabel === undefined);
+
+    try {
+      const course = await readCourse();
+      if (isSatisfied(course)) return this.toCourseResponse(course);
+
+      const updated = await this.courseModel
+        .findOneAndUpdate(
+          {
+            ...scope,
+            status: {
+              $in: hasBaseFieldUpdate
+                ? [CourseStatus.Active]
+                : [CourseStatus.Active, CourseStatus.Archived],
+              $not: { $type: 'array' },
+            },
+            $or: differences,
+          },
+          { $set, ...(clearCourseLabel && { $unset: { courseLabel: 1 } }) },
+          { returnDocument: 'after', runValidators: true },
+        )
+        .exec();
+      if (updated) return this.toCourseResponse(updated);
+
+      const current = await readCourse();
+      if (isSatisfied(current)) return this.toCourseResponse(current);
+      throw new ConflictException();
     } catch (error) {
       const mongoError = error as { code?: number };
       if (mongoError.code === 11000) {
@@ -148,7 +161,7 @@ export class CoursesService {
       filter.term = query.term;
     }
     if (query.status) {
-      filter.status = query.status;
+      filter.status = { $eq: query.status, $not: { $type: 'array' } };
     }
 
     const [items, total] = await Promise.all([

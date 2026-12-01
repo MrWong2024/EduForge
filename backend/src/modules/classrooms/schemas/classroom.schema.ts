@@ -28,7 +28,6 @@ export class Classroom {
     type: String,
     required: true,
     enum: ClassroomStatus,
-    default: ClassroomStatus.Active,
   })
   status!: ClassroomStatus;
 }

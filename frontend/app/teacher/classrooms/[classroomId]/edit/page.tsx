@@ -95,7 +95,16 @@ export default async function EditClassroomPage({ params }: EditClassroomPagePro
         </p>
       </section>
 
-      <EditClassroomForm classroomId={resolvedClassroomId} initialClassroom={viewModel.classroom} />
+      {viewModel.classroom.status === "ACTIVE" ? (
+        <EditClassroomForm classroomId={resolvedClassroomId} initialClassroom={viewModel.classroom} />
+      ) : (
+        <ErrorState
+          title="班级不可编辑"
+          description={viewModel.classroom.status === "ARCHIVED"
+            ? "该班级已归档，请恢复后再编辑。"
+            : "请重新加载班级详情后再编辑。"}
+        />
+      )}
     </section>
   );
 }

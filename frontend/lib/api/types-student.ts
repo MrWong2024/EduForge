@@ -1,4 +1,10 @@
 import { safeGet } from "@/lib/ui/format";
+import {
+  readClassroomStatus,
+  readClassroomTaskStatus,
+  type ClassroomStatus,
+  type ClassroomTaskStatus,
+} from "@/lib/classroom-status";
 
 import {
   toAiReview,
@@ -143,7 +149,7 @@ export type StudentDashboardClassroomItem = {
   classroomId?: string;
   classroomName?: string;
   courseId?: string;
-  status?: string;
+  status?: ClassroomStatus;
   teacher: StudentDashboardClassroomTeacher;
   course: StudentDashboardClassroomCourse;
   tasks: StudentDashboardTaskItem[];
@@ -159,8 +165,9 @@ export type StudentDashboardResponse = {
 };
 
 export type MyTaskDetailResponse = {
-  classroom: UnknownRecord;
+  classroom: UnknownRecord & { status?: ClassroomStatus };
   classroomTask: UnknownRecord & {
+    status?: ClassroomTaskStatus;
     taskSnapshotAvailable?: boolean;
     settings: {
       allowLate?: boolean;
@@ -399,7 +406,9 @@ const toStudentDashboardClassroomItem = (
     classroomName:
       asString(classroomRecord.name) ?? asString(record.classroomName),
     courseId: asString(classroomRecord.courseId) ?? asString(record.courseId),
-    status: asString(classroomRecord.status) ?? asString(record.status),
+    status: readClassroomStatus(
+      Object.keys(classroomRecord).length === 0 ? record.status : classroomRecord.status,
+    ),
     teacher: {
       id: asString(teacherRecord.id) ?? "",
       name: asNullableString(teacherRecord.name) ?? null,
@@ -489,6 +498,7 @@ export const toMyTaskDetailResponse = (
 ): MyTaskDetailResponse => {
   const record = asRecord(payload);
   const latest = safeGet<unknown>(record, "latest", null);
+  const classroom = asRecord(record.classroom);
   const classroomTask = asRecord(record.classroomTask);
   const settings = asRecord(classroomTask.settings);
   const rawSubmissions = record.submissions;
@@ -512,9 +522,10 @@ export const toMyTaskDetailResponse = (
     .map(({ submission }) => submission);
 
   return {
-    classroom: asRecord(safeGet(record, "classroom", undefined)),
+    classroom: { ...classroom, status: readClassroomStatus(classroom.status) },
     classroomTask: {
       ...classroomTask,
+      status: readClassroomTaskStatus(classroomTask.status),
       taskSnapshotAvailable:
         asNullableBoolean(classroomTask.taskSnapshotAvailable) ?? undefined,
       settings: {

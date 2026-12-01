@@ -7,10 +7,11 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import {
-  normalizeClassroomTaskStatus,
+  toClassroomTask,
   type ClassroomTaskStatus,
   type UpdateClassroomTaskStatusRequest,
 } from "@/lib/api/types-teacher";
+import { readClassroomTaskStatus } from "@/lib/classroom-status";
 import { getClassroomTaskStatusLabel } from "@/lib/ui/status";
 import { useClassroomTaskListInteractions } from "./ClassroomTaskListInteractions";
 
@@ -135,13 +136,18 @@ export function ClassroomTaskLifecycleActions({
   const restoreListFocusOnRemoval = useRef(false);
 
   const actionDetails = classroomArchived ? ARCHIVED_CLASSROOM_ACTION_DETAILS : ACTION_DETAILS;
-  const statusValue = normalizeClassroomTaskStatus(status);
+  const statusValue = readClassroomTaskStatus(status);
   const statusBadge = statusValue ? STATUS_BADGE[statusValue] : UNKNOWN_STATUS_BADGE;
   const canRecall = statusValue === "ACTIVE" || statusValue === "CLOSED";
   const deletionPending = classroomTaskId !== undefined
     && deletions.get(classroomTaskId)?.kind === "pending";
   const isBusy = runningAction !== null || isRefreshing || deletionPending;
   const primaryAction = statusValue === "ACTIVE" ? "CLOSED" : "ACTIVE";
+  const currentAction = pendingAction && statusValue &&
+    pendingAction.classroomTaskId === classroomTaskId && (
+      pendingAction.action === "DELETE" ||
+      (canRecall && (pendingAction.action === "RECALLED" || pendingAction.action === primaryAction))
+    ) ? pendingAction : null;
 
   useLayoutEffect(() => {
     const row = actionsRef.current?.closest("tr");
@@ -153,9 +159,9 @@ export function ClassroomTaskLifecycleActions({
   }, [listHeadingId]);
 
   const handleConfirm = async () => {
-    if (!pendingAction || isBusy || confirmingRef.current) return;
+    if (!currentAction || isBusy || confirmingRef.current) return;
 
-    const { action, classroomTaskId: targetId } = pendingAction;
+    const { action, classroomTaskId: targetId } = currentAction;
     const path = `classrooms/${encodeURIComponent(classroomId)}/tasks/${encodeURIComponent(targetId)}`;
     const signal = AbortSignal.timeout(30_000);
     confirmingRef.current = true;
@@ -183,12 +189,15 @@ export function ClassroomTaskLifecycleActions({
         }
       } else {
         const payload: UpdateClassroomTaskStatusRequest = { status: action };
-        await fetchJson<unknown>(`${path}/status`, {
+        const response = toClassroomTask(await fetchJson<unknown>(`${path}/status`, {
           method: "PATCH",
           headers: { "content-type": "application/json" },
           body: JSON.stringify(payload),
           signal,
-        });
+        }));
+        if (response.classroomId !== classroomId || response.id !== targetId || response.status !== action) {
+          throw new Error("Unexpected classroom task status response");
+        }
         if (action === "RECALLED" && actionsRef.current?.contains(document.activeElement)) {
           deleteButtonRef.current?.focus();
         }
@@ -240,7 +249,7 @@ export function ClassroomTaskLifecycleActions({
         aria-haspopup="dialog"
         aria-disabled={isBusy}
         onClick={(event) => {
-          if (!classroomTaskId || isBusy || pendingAction || confirmingRef.current) return;
+          if (!classroomTaskId || isBusy || currentAction || confirmingRef.current) return;
           event.currentTarget.focus();
           setPendingAction({ action, classroomTaskId });
         }}
@@ -268,12 +277,12 @@ export function ClassroomTaskLifecycleActions({
         </div>
       ) : null}
 
-      {pendingAction ? (
+      {currentAction ? (
         <ConfirmDialog
-          title={`${actionDetails[pendingAction.action].label}：${taskTitle}`}
-          description={actionDetails[pendingAction.action].description}
-          confirmLabel={actionDetails[pendingAction.action].label}
-          destructive={pendingAction.action === "DELETE" || pendingAction.action === "RECALLED"}
+          title={`${actionDetails[currentAction.action].label}：${taskTitle}`}
+          description={actionDetails[currentAction.action].description}
+          confirmLabel={actionDetails[currentAction.action].label}
+          destructive={currentAction.action === "DELETE" || currentAction.action === "RECALLED"}
           onCancel={() => setPendingAction(null)}
           onConfirm={handleConfirm}
         />

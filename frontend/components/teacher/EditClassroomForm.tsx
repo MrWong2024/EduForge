@@ -130,6 +130,7 @@ export function EditClassroomForm({ classroomId, initialClassroom }: EditClassro
       });
 
       const response = toClassroomUpdateResponse(payload);
+      if (response.status !== "ACTIVE") throw new Error("Unexpected classroom update response");
       nextClassroomId = response.id?.trim() || classroomId;
     } catch (error) {
       if (error instanceof BrowserFetchJsonError) {

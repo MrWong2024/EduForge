@@ -1139,20 +1139,23 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(await storedClassroom(alreadyArchived._id)).toEqual(alreadyArchived);
   });
 
-  it('allows a name update with legacy missing classroom status', async () => {
+  it('does not grant editing, lifecycle, joining or publishing to a classroom without stored status', async () => {
     const classroom = await createClassroom('legacy-update-status', {}, true);
-    expect(await storedClassroom(classroom._id)).not.toHaveProperty('status');
-    const name = assignEditedName(classroom);
-    const result = await patch(classroom, { name }).expect(200);
-    expectClassroomReceipt(result, classroom, name, ClassroomStatus.Active);
     const stored = await storedClassroom(classroom._id);
-    expect(stored).toMatchObject({ name });
+    expect(stored).not.toBeNull();
     expect(stored).not.toHaveProperty('status');
-    const sameStatus = await patch(classroom, {
-      status: ClassroomStatus.Active,
-    }).expect(200);
-    expect(sameStatus.body).toEqual(result.body);
+
+    expect((await fetch(classroom).expect(200)).body).not.toHaveProperty(
+      'status',
+    );
+    await patch(classroom, { name: assignEditedName(classroom) }).expect(404);
+    await patch(classroom, { status: ClassroomStatus.Active }).expect(404);
+    await archive(classroom).expect(404);
+    await join(classroom).expect(404);
+    await publish(classroom).expect(400);
     expect(await storedClassroom(classroom._id)).toEqual(stored);
+    expect(await storedEnrollments(classroom._id)).toEqual([]);
+    expect(await storedTasks(classroom._id)).toEqual([]);
   });
 
   it.each([

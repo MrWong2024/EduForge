@@ -1,7 +1,11 @@
-import { mongo, Types } from 'mongoose';
-import { Course } from '../../courses/schemas/course.schema';
+import { mongo, Mongoose, Types } from 'mongoose';
+import { Course, CourseStatus } from '../../courses/schemas/course.schema';
 import { User } from '../../users/schemas/user.schema';
-import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
+import {
+  Classroom,
+  ClassroomSchema,
+  ClassroomStatus,
+} from '../schemas/classroom.schema';
 import { ClassroomsService } from './classrooms.service';
 
 const objectId = () => new Types.ObjectId();
@@ -199,13 +203,27 @@ describe('ClassroomsService createClassroom transaction', () => {
     expect(startSession).toHaveBeenCalledTimes(2);
     expect(updateCourse).toHaveBeenNthCalledWith(
       1,
-      { _id: courseId.toString(), createdBy: teacherId },
+      {
+        _id: courseId.toString(),
+        createdBy: teacherId,
+        status: {
+          $in: [CourseStatus.Active, CourseStatus.Archived],
+          $not: { $type: 'array' },
+        },
+      },
       { $inc: { __v: 1 } },
       expect.objectContaining({ session: firstSession, timestamps: false }),
     );
     expect(updateCourse).toHaveBeenNthCalledWith(
       2,
-      { _id: courseId.toString(), createdBy: teacherId },
+      {
+        _id: courseId.toString(),
+        createdBy: teacherId,
+        status: {
+          $in: [CourseStatus.Active, CourseStatus.Archived],
+          $not: { $type: 'array' },
+        },
+      },
       { $inc: { __v: 1 } },
       expect.objectContaining({ session: secondSession, timestamps: false }),
     );
@@ -296,11 +314,24 @@ describe('ClassroomsService updateClassroom', () => {
       [{ _id: classroomId.toHexString(), teacherId }],
     ]);
     expect(classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(classroomModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: { $in: [ClassroomStatus.Active], $not: { $type: 'array' } },
+      }),
+      { $set: { name: 'B' } },
+      { returnDocument: 'after', runValidators: true },
+    );
     for (const query of [firstQuery, secondQuery]) {
       expect(query.read).toHaveBeenCalledWith('primary');
+      expect(query.lean).toHaveBeenCalledTimes(1);
       expect(query.exec).toHaveBeenCalledTimes(1);
     }
   });
+});
+
+it('does not hydrate a missing classroom status as ACTIVE', () => {
+  const ClassroomModel = new Mongoose().model('Classroom', ClassroomSchema);
+  expect(ClassroomModel.hydrate({ _id: objectId() }).status).toBeUndefined();
 });
 
 describe('ClassroomsService classroom responses', () => {

@@ -92,7 +92,16 @@ export default async function EditCoursePage({ params }: EditCoursePageProps) {
         <p className="mt-1">课程总览页仍以展示统计信息为主，不承担编辑职责。</p>
       </section>
 
-      <EditCourseForm courseId={resolvedCourseId} initialCourse={viewModel.course} />
+      {viewModel.course.status === "ACTIVE" ? (
+        <EditCourseForm courseId={resolvedCourseId} initialCourse={viewModel.course} />
+      ) : (
+        <ErrorState
+          title="课程不可编辑"
+          description={viewModel.course.status === "ARCHIVED"
+            ? "该课程已归档，请恢复后再编辑。"
+            : "请重新加载课程详情后再编辑。"}
+        />
+      )}
     </section>
   );
 }

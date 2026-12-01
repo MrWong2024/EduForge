@@ -2205,7 +2205,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
       )
       .expect(404);
   });
-  it('excludes formally recalled and unknown tasks, retaining CLOSED and missing legacy state consistently', async () => {
+  it('retains CLOSED and excludes recalled, missing and invalid task states consistently', async () => {
     const baseline = (
       await teacherAgent
         .get(
@@ -2217,7 +2217,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
     ).body as AnalyticsOverview;
     const recalled = await publishOwnedTask('Empty recalled analytics task');
     const closed = await publishOwnedTask('Closed analytics task');
-    const legacy = await publishOwnedTask('Legacy active analytics task');
+    const missing = await publishOwnedTask('Missing state analytics task');
     const unknown = await publishOwnedTask('Unknown state analytics task');
     await teacherAgent
       .patch(
@@ -2239,9 +2239,9 @@ describe('Classroom AI learning analytics (e2e)', () => {
       )
       .send({ status: 'CLOSED' })
       .expect(200);
-    // Contract-specific historical/unknown status fixtures, restricted to this spec's exact IDs.
+    // Seed malformed status directly without passing through the lifecycle API.
     await classroomTaskModel.collection.updateOne(
-      { _id: new Types.ObjectId(legacy.id) },
+      { _id: new Types.ObjectId(missing.id) },
       { $unset: { status: '' } },
     );
     await classroomTaskModel.collection.updateOne(
@@ -2259,25 +2259,22 @@ describe('Classroom AI learning analytics (e2e)', () => {
         .get(base + '/students/' + activeStudentId.toString())
         .expect(200)
     ).body as AnalyticsStudentDetail;
-    expect(overview.context.effectiveTaskCount).toBe(9);
-    expect(students.context.effectiveTaskCount).toBe(9);
+    const effectiveTaskCount = baseline.context.effectiveTaskCount + 1;
+    expect(overview.context.effectiveTaskCount).toBe(effectiveTaskCount);
+    expect(students.context.effectiveTaskCount).toBe(effectiveTaskCount);
     expect(overview.summary).toEqual(baseline.summary);
     const effectiveTaskSets: Array<Array<{ classroomTaskId: string }>> = [
       overview.taskTrends,
       detail.taskPoints,
     ];
     for (const points of effectiveTaskSets) {
-      expect(points.map((item) => item.classroomTaskId)).toEqual(
-        expect.arrayContaining([closed.id, legacy.id]),
-      );
-      expect(points.map((item) => item.classroomTaskId)).not.toContain(
-        recalled.id,
-      );
-      expect(points.map((item) => item.classroomTaskId)).not.toContain(
-        unknown.id,
-      );
+      const ids = points.map((item) => item.classroomTaskId);
+      expect(ids).toContain(closed.id);
+      for (const excluded of [recalled, missing, unknown]) {
+        expect(ids).not.toContain(excluded.id);
+      }
     }
-    expect(detail.taskPoints).toHaveLength(9);
+    expect(detail.taskPoints).toHaveLength(effectiveTaskCount);
     expect(
       await submissionModel.countDocuments({
         classroomTaskId: new Types.ObjectId(recalled.id),

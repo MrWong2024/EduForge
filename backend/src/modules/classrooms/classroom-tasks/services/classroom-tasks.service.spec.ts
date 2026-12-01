@@ -1,9 +1,12 @@
 import { AiContextReaderService } from '../../../learning-tasks/ai-context/ai-context-reader.service';
-import { Model, mongo, Types } from 'mongoose';
+import { Model, mongo, Mongoose, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import { Classroom, ClassroomStatus } from '../../schemas/classroom.schema';
 import { Course } from '../../../courses/schemas/course.schema';
-import { ClassroomTask } from '../schemas/classroom-task.schema';
+import {
+  ClassroomTask,
+  ClassroomTaskSchema,
+} from '../schemas/classroom-task.schema';
 import { Task, TaskStatus } from '../../../learning-tasks/schemas/task.schema';
 import { Submission } from '../../../learning-tasks/schemas/submission.schema';
 import {
@@ -526,6 +529,13 @@ describe('ClassroomTasksService createClassroomTask transaction', () => {
     return { ...harness, publish };
   }
 
+  it('applies the default status only to a newly constructed document', () => {
+    const model = new Mongoose().model(ClassroomTask.name, ClassroomTaskSchema);
+    expect(new model().status).toBe(CLASSROOM_TASK_STATUS_ACTIVE);
+    expect(model.hydrate({}).status).toBeUndefined();
+    expect(model.hydrate({ status: null }).status).toBeNull();
+  });
+
   it('reuses the same validated snapshot if the transaction body retries', async () => {
     const harness = setup();
     const reference = { archivePath: 'task.zip', entryPaths: ['chapter.md'] };
@@ -567,6 +577,7 @@ describe('ClassroomTasksService createClassroomTask transaction', () => {
     expect(harness.classroomTaskModel.create).toHaveBeenCalledWith(
       [
         expect.objectContaining({
+          status: CLASSROOM_TASK_STATUS_ACTIVE,
           taskSnapshot: expect.objectContaining({
             description,
             aiContextRefs: [
@@ -576,6 +587,17 @@ describe('ClassroomTasksService createClassroomTask transaction', () => {
         }),
       ],
       { session: harness.transactionSession },
+    );
+  });
+
+  it('revokes publication if the classroom is no longer ACTIVE inside the write transaction', async () => {
+    const harness = setup();
+    harness.classroomModel.findOneAndUpdate.mockReturnValueOnce(makeQuery({}));
+
+    await expect(harness.publish()).rejects.toMatchObject({ status: 400 });
+    expect(harness.classroomTaskModel.create).not.toHaveBeenCalled();
+    expect(harness.transactionSession.abortTransaction).toHaveBeenCalledTimes(
+      1,
     );
   });
 
@@ -1872,15 +1894,13 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
 
 describe('ClassroomTasksService conditional classroom task writes', () => {
   const activeSource = {
-    $expr: {
-      $not: [{ $in: [{ $ifNull: ['$status', null] }, ['CLOSED', 'RECALLED']] }],
-    },
+    $expr: { $eq: ['$status', 'ACTIVE'] },
   };
   const closedSource = {
-    $expr: { $eq: [{ $ifNull: ['$status', null] }, 'CLOSED'] },
+    $expr: { $eq: ['$status', 'CLOSED'] },
   };
   const editableSettings = {
-    $expr: { $ne: [{ $ifNull: ['$status', null] }, 'RECALLED'] },
+    $expr: { $in: ['$status', ['ACTIVE', 'CLOSED']] },
   };
   const conflictMessage = '课堂任务状态已变化，请刷新后再操作。';
 
@@ -1973,37 +1993,50 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     });
   };
 
+  it('closes an exact ACTIVE source with one scoped write', async () => {
+    const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
+    harness.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(
+      makeQuery({ ...harness.initialTask, status: 'CLOSED' }),
+    );
+
+    await expect(
+      harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED),
+    ).resolves.toMatchObject({ status: 'CLOSED' });
+
+    expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
+      { ...harness.scope, ...activeSource },
+      { $set: { status: 'CLOSED' } },
+      { returnDocument: 'after' },
+    );
+    expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(harness.classroomTaskModel.findOne).toHaveBeenCalledTimes(1);
+    expect(harness.submissionModel.exists).not.toHaveBeenCalled();
+  });
+
   it.each([
-    ['ACTIVE', CLASSROOM_TASK_STATUS_ACTIVE],
     ['missing status', undefined],
     ['null status', null],
     ['unknown status', 'UNKNOWN'],
-    ['CLOSED inside an array', ['CLOSED']],
-    ['RECALLED inside an array', ['RECALLED']],
-  ] as const)(
-    'closes the normalized ACTIVE source group for %s with the exact scoped predicate',
-    async (_description, status) => {
-      const harness = setup(status);
-      harness.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(
-        makeQuery({ ...harness.initialTask, status: 'CLOSED' }),
-      );
+    ['array status', ['ACTIVE']],
+  ] as const)('refuses updates with %s without writing', async (_, status) => {
+    const harness = setup(status);
+    harness.classroomTaskModel.findOne.mockReturnValue(
+      makeQuery(harness.initialTask),
+    );
 
-      await expect(
-        harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED),
-      ).resolves.toMatchObject({ status: 'CLOSED' });
-
-      expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-        { ...harness.scope, ...activeSource },
-        { $set: { status: 'CLOSED' } },
-        { returnDocument: 'after' },
-      );
-      expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledTimes(
-        1,
-      );
-      expect(harness.classroomTaskModel.findOne).toHaveBeenCalledTimes(1);
-      expect(harness.submissionModel.exists).not.toHaveBeenCalled();
-    },
-  );
+    await expect(harness.setStatus('CLOSED')).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(harness.setStatus('RECALLED')).rejects.toMatchObject({
+      status: 400,
+    });
+    await expect(
+      harness.setSettings({ allowLate: false }),
+    ).rejects.toMatchObject({ status: 400 });
+    expect(harness.classroomTaskModel.findOneAndUpdate).not.toHaveBeenCalled();
+  });
 
   it.each([
     [CLASSROOM_TASK_STATUS_ACTIVE, activeSource],
@@ -2141,7 +2174,6 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     ['CLOSED', 'ACTIVE', 'CLOSED'],
     ['ACTIVE', 'RECALLED', 'ACTIVE'],
     ['ACTIVE', 'RECALLED', 'CLOSED'],
-    ['ACTIVE', 'CLOSED', ['RECALLED']],
   ] as const)(
     'returns plain 409 without replay when %s to %s remains allowed after a miss',
     async (source, target, current) => {
@@ -2158,12 +2190,8 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
   it.each([
     ['ACTIVE', CLASSROOM_TASK_STATUS_ACTIVE],
     ['CLOSED', CLASSROOM_TASK_STATUS_CLOSED],
-    ['missing status', undefined],
-    ['null status', null],
-    ['unknown status', 'UNKNOWN'],
-    ['RECALLED inside an array', ['RECALLED']],
   ] as const)(
-    'keeps settings editable for %s while excluding only exact RECALLED at the write',
+    'keeps settings editable for exact %s while allowing either editable state at the write',
     async (_description, status) => {
       const harness = setup(status, {
         classroomStatus: ClassroomStatus.Archived,
@@ -2253,15 +2281,9 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     expect(harness.submissionModel.exists).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['ACTIVE', 'ACTIVE'],
-    ['CLOSED', 'CLOSED'],
-    ['missing status', undefined],
-    ['null status', null],
-    ['RECALLED inside an array', ['RECALLED']],
-  ] as const)(
+  it.each(['ACTIVE', 'CLOSED'] as const)(
     'returns plain 409 without replay when settings remain editable for %s',
-    async (_description, status) => {
+    async (status) => {
       const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
       const reread = loseWrite(harness, { status });
 
@@ -2269,6 +2291,21 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
 
       expectScopedRereadWithoutReplay(harness, reread);
       expect(harness.submissionModel.exists).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['status', 'settings'] as const)(
+    'returns 400 without replay when the status is missing after the %s write miss',
+    async (operation) => {
+      const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
+      const reread = loseWrite(harness, {});
+      const action =
+        operation === 'status'
+          ? harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED)
+          : harness.setSettings({ allowLate: false });
+
+      await expect(action).rejects.toMatchObject({ status: 400 });
+      expectScopedRereadWithoutReplay(harness, reread);
     },
   );
 });

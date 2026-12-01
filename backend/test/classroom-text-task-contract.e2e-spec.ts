@@ -1841,6 +1841,72 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     expect(await jobs.countDocuments(related)).toBe(0);
   });
 
+  it('cannot edit, close, recall, or submit to an instance with no recorded status', async () => {
+    const taskId = await makeTask(teacherA);
+    const instance = await publish(teacherA, classA, taskId);
+    const scope = {
+      _id: new Types.ObjectId(instance.id),
+      classroomId: new Types.ObjectId(classA.id),
+    };
+    const collection = database().collection(instances.collection.name);
+    expect(instance.status).toBe('ACTIVE');
+    expect(await collection.findOne(scope, dbOptions)).toMatchObject({
+      status: 'ACTIVE',
+    });
+
+    const removed = await collection.updateOne(
+      scope,
+      { $unset: { status: '' } },
+      dbOptions,
+    );
+    expect(removed.modifiedCount).toBe(1);
+    const before = await collection.findOne(scope, dbOptions);
+    expect(before).not.toBeNull();
+    expect(before).not.toHaveProperty('status');
+
+    const url = '/api/classrooms/' + classA.id + '/tasks/' + instance.id;
+    const deadline = { deadline: 7000 };
+    const teacherDetail = await teacherA.get(url).timeout(deadline).expect(200);
+    expect(teacherDetail.body).not.toHaveProperty('status');
+    const studentDetail = await studentA
+      .get(url + '/my-task-detail')
+      .timeout(deadline)
+      .expect(200);
+    expect(studentDetail.body).not.toHaveProperty('classroomTask.status');
+    expect(studentDetail.body).toMatchObject({
+      participationStatus: {
+        readOnly: true,
+        canSubmit: false,
+        canRequestAiFeedback: false,
+        reason: 'CLASSROOM_TASK_NOT_ACTIVE',
+      },
+    });
+
+    await teacherA
+      .patch(url)
+      .send({ allowLate: false })
+      .timeout(deadline)
+      .expect(400);
+    for (const state of ['CLOSED', 'RECALLED']) {
+      await teacherA
+        .patch(url + '/status')
+        .send({ status: state })
+        .timeout(deadline)
+        .expect(400);
+    }
+    await studentA
+      .post(url + '/submissions')
+      .send({ content: { codeText: code, language: 'typescript' } })
+      .timeout(deadline)
+      .expect(409);
+    expect(await collection.findOne(scope, dbOptions)).toEqual(before);
+    expect(
+      await database()
+        .collection(submissions.collection.name)
+        .countDocuments({ classroomTaskId: scope._id }, dbOptions),
+    ).toBe(0);
+  });
+
   it('keeps allowLate defaults and false, clears dueAt, and rejects empty PATCH or null allowLate', async () => {
     const url = '/api/classrooms/' + classA.id + '/tasks';
     const created: ClassroomTaskResponseDto[] = [];

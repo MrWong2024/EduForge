@@ -1004,7 +1004,8 @@ export class AiLearningAnalyticsService {
     const taskFilter: Record<string, unknown> = {
       classroomId: classroomObjectId,
       status: {
-        $in: [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED, null],
+        $in: [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
+        $not: { $type: 'array' },
       },
     };
     if (lowerBound) {

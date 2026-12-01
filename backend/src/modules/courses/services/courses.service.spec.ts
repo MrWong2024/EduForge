@@ -1,5 +1,5 @@
-import { Types } from 'mongoose';
-import { CourseStatus } from '../schemas/course.schema';
+import { Mongoose, Types } from 'mongoose';
+import { CourseSchema, CourseStatus } from '../schemas/course.schema';
 import { CoursesService } from './courses.service';
 
 describe('CoursesService updateCourse', () => {
@@ -18,14 +18,18 @@ describe('CoursesService updateCourse', () => {
     const reread = { ...initial, name: 'B', updatedAt };
     const firstQuery = {
       read: jest.fn(),
+      lean: jest.fn(),
       exec: jest.fn().mockResolvedValue(initial),
     };
     const secondQuery = {
       read: jest.fn(),
+      lean: jest.fn(),
       exec: jest.fn().mockResolvedValue(reread),
     };
     firstQuery.read.mockReturnValue(firstQuery);
+    firstQuery.lean.mockReturnValue(firstQuery);
     secondQuery.read.mockReturnValue(secondQuery);
+    secondQuery.lean.mockReturnValue(secondQuery);
     const courseModel = {
       findOne: jest
         .fn()
@@ -62,9 +66,24 @@ describe('CoursesService updateCourse', () => {
       [{ _id: courseId.toHexString(), createdBy: teacherId }],
     ]);
     expect(courseModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(courseModel.findOneAndUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: { $in: [CourseStatus.Active], $not: { $type: 'array' } },
+      }),
+      { $set: { name: 'B' } },
+      { returnDocument: 'after', runValidators: true },
+    );
     for (const query of [firstQuery, secondQuery]) {
       expect(query.read).toHaveBeenCalledWith('primary');
+      expect(query.lean).toHaveBeenCalledTimes(1);
       expect(query.exec).toHaveBeenCalledTimes(1);
     }
   });
+});
+
+it('does not hydrate a missing course status as ACTIVE', () => {
+  const CourseModel = new Mongoose().model('Course', CourseSchema);
+  expect(
+    CourseModel.hydrate({ _id: new Types.ObjectId() }).status,
+  ).toBeUndefined();
 });

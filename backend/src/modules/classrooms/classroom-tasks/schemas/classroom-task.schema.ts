@@ -27,7 +27,9 @@ export class ClassroomTask {
     type: String,
     required: true,
     enum: CLASSROOM_TASK_STATUSES,
-    default: CLASSROOM_TASK_STATUS_ACTIVE,
+    default: function (this: { $isNew?: boolean } | undefined) {
+      return this?.$isNew ? CLASSROOM_TASK_STATUS_ACTIVE : undefined;
+    },
   })
   status!: ClassroomTaskStatus;
 

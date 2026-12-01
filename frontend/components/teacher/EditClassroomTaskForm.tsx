@@ -6,9 +6,9 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
-import { normalizeClassroomTaskStatus } from "@/lib/api/types-teacher";
 import {
   buildClassroomTaskSettingsRequest,
+  canEditClassroomTaskSettings,
   readSavedClassroomTaskSettings,
   toClassroomTaskSettingsBaseline,
   type ClassroomTaskSettingsDraft,
@@ -52,8 +52,7 @@ export function EditClassroomTaskForm({
     toClassroomTaskSettingsBaseline({ dueAt, allowLate }),
   );
 
-  const statusValue = normalizeClassroomTaskStatus(status) ?? "ACTIVE";
-  const canEdit = Boolean(classroomTaskId) && (statusValue === "ACTIVE" || statusValue === "CLOSED");
+  const canEdit = Boolean(classroomTaskId) && canEditClassroomTaskSettings(status);
 
   const settingsRequest = useMemo(
     () => buildClassroomTaskSettingsRequest(editingBaseline, {

@@ -575,6 +575,7 @@ export function PublishClassroomTaskForm({
         !response.id ||
         response.classroomId !== classroomId ||
         response.taskId !== publishTaskId ||
+        response.status !== "ACTIVE" ||
         typeof response.allowLate !== "boolean"
       ) {
         throw new Error("Unexpected classroom task publish response");

@@ -12,7 +12,10 @@ import {
 } from '../../../lib/classroom-task-transaction';
 import { Classroom } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
-import { CLASSROOM_TASK_STATUS_RECALLED } from '../classroom-tasks/classroom-task-status.constants';
+import {
+  CLASSROOM_TASK_STATUS_ACTIVE,
+  CLASSROOM_TASK_STATUS_CLOSED,
+} from '../classroom-tasks/classroom-task-status.constants';
 import {
   PROCESS_ASSESSMENT_SORT_FIELDS,
   PROCESS_ASSESSMENT_SORT_ORDERS,
@@ -321,7 +324,10 @@ export class ProcessAssessmentService {
     // tasks are still isolated by classroomId.
     const taskMatch: Record<string, unknown> = {
       classroomId: classroomObjectId,
-      status: { $ne: CLASSROOM_TASK_STATUS_RECALLED },
+      status: {
+        $in: [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
+        $not: { $type: 'array' },
+      },
     };
     if (lowerBound) {
       taskMatch.publishedAt = { $gte: lowerBound };

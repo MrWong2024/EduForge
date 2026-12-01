@@ -7,6 +7,7 @@ import {
 } from "../../components/teacher/ClassroomTaskListInteractions";
 import {
   buildClassroomTaskSettingsRequest,
+  canEditClassroomTaskSettings,
   getClassroomTaskSubmissionWindowStatus,
   readSavedClassroomTaskSettings,
   toClassroomTaskDueAtLocalValue,
@@ -150,6 +151,7 @@ test("reopening uses both values from the saved instance response", () => {
     {
       id: "task-1",
       classroomId: "class-1",
+      status: "CLOSED",
       dueAt: "2026-11-22T01:43:00.000Z",
       settings: { allowLate: false },
     },
@@ -171,7 +173,7 @@ test("reopening uses both values from the saved instance response", () => {
 
 test("an absent deadline in the saved instance becomes an empty opening value", () => {
   const saved = readSavedClassroomTaskSettings(
-    { id: "task-1", classroomId: "class-1", settings: { allowLate: false } },
+    { id: "task-1", classroomId: "class-1", status: "ACTIVE", settings: { allowLate: false } },
     "class-1",
     "task-1",
   );
@@ -188,12 +190,28 @@ test("a response for a different instance cannot supply the opening baseline", (
       {
         id: "other-task",
         classroomId: "class-1",
+        status: "ACTIVE",
         settings: { allowLate: false },
       },
       "class-1",
       "task-1",
     ),
   ).toThrow("Unexpected classroom task settings response");
+});
+
+test("only exact active and closed instances can edit settings and accept settings receipts", () => {
+  expect(canEditClassroomTaskSettings("ACTIVE")).toBe(true);
+  expect(canEditClassroomTaskSettings("CLOSED")).toBe(true);
+  for (const status of [undefined, null, "", " active ", "PUBLISHED", "ARCHIVED", "RECALLED"]) {
+    expect(canEditClassroomTaskSettings(status)).toBe(false);
+    expect(() => readSavedClassroomTaskSettings(
+      { id: "task-1", classroomId: "class-1", status }, "class-1", "task-1",
+    )).toThrow("Unexpected classroom task settings response");
+  }
+  for (const status of [undefined, "active", " ACTIVE ", "PUBLISHED"]) {
+    expect(getClassroomTaskSubmissionWindowStatus(false, status, null, true).label)
+      .toBe("状态未知");
+  }
 });
 
 test("starting and settling another classroom task's deletion keeps the first notice", () => {

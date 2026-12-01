@@ -77,7 +77,7 @@
 
 `code/name/term` 在 POST 中不得缺失；POST/PATCH 显式 null、非字符串、空串或纯空白均在 DTO 校验阶段返回 400，PATCH 仅省略时跳过。非空白判断不转换合法文本：`code` 沿用 Schema trim，`name/term` 保留原文。
 
-`CourseResponseDto`：`{id,code,name,term,courseLabel?,status,createdBy,createdAt,updatedAt}`。`courseLabel` 与 Task 共用 `TASK_COURSE_LABELS`，是可空的单选课程分类，不是外键。课程状态及归档期间编辑边界见 [API Courses](./handoff-backend-api-map.md#courses)；总览数据见[课程总览](#课程总览)。
+`CourseResponseDto`：`{id,code,name,term,courseLabel?,status,createdBy,createdAt,updatedAt}`。`status` 为持久化的 `ACTIVE | ARCHIVED`，新建写入 `ACTIVE`。`courseLabel` 与 Task 共用 `TASK_COURSE_LABELS`，是可空的单选课程分类，不是外键。课程状态及归档期间编辑边界见 [API Courses](./handoff-backend-api-map.md#courses)；总览数据见[课程总览](#课程总览)。
 
 ## Classrooms
 
@@ -87,7 +87,7 @@
 
 - 创建必填 `courseId`（`IsMongoId`）及含非空白内容的字符串 `name`；更新可省略 `name/status` 并保留原值，仅 undefined 跳过校验。POST/PATCH 的 `name` 显式 null、非字符串、空串或纯空白均返回 400，POST 缺失 name 同样拒绝；合法 name 保留原文。更新 `status` 仅接受 `ACTIVE | ARCHIVED`，显式 null 或非法枚举返回 400；入班必填字符串 `joinCode`。
 - `QueryClassroomDto`：可选 MongoId `courseId`、枚举 `status: ACTIVE | ARCHIVED` 与分页校验。
-- `ClassroomResponseDto`：`{id,courseId,course?,name,teacherId,joinCode,status,createdAt,updatedAt}`，不再输出 `studentIds`。只读 `course` 是 `{id,code?,name?,term?,courseLabel?,status?}`；关联缺失可省略，`courseId` 保留。成员权威边界见 [API Classrooms](./handoff-backend-api-map.md#classrooms)。
+- `ClassroomResponseDto`：`{id,courseId,course?,name,teacherId,joinCode,status,createdAt,updatedAt}`，不再输出 `studentIds`。`status` 为持久化的 `ACTIVE | ARCHIVED`，新建写入 `ACTIVE`。只读 `course` 是 `{id,code?,name?,term?,courseLabel?,status?}`；关联缺失可省略，`courseId` 保留。成员权威边界见 [API Classrooms](./handoff-backend-api-map.md#classrooms)。
 - [QueryClassroomStudentsDto](../../backend/src/modules/classrooms/dto/query-classroom-students.dto.ts)：分页校验，默认 `page=1,limit=20`；`includeRemoved?` 用 `IsBooleanString`，默认 false，`1/true` 启用。返回 `{items,total,page,limit}`，成员 item 为 `{id,email,roles,status,name,studentNo,employeeNo,joinedAt}`，不返回 `passwordHash`。成员状态筛选及默认排序见 API / [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
 
 ### Teacher / Student Dashboard response family
@@ -159,7 +159,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 
 `ClassroomTaskResponseDto`：`{id,classroomId,taskId,taskSnapshotAvailable,status,publishedAt,dueAt?,settings?,createdBy,createdAt,updatedAt,taskPublisher,task}`。
 
-- `status: ACTIVE | CLOSED | RECALLED`；普通列表/详情与 my-task-detail 对旧数据缺省按 ACTIVE 兼容输出。
+- 普通列表、详情和 my-task-detail 的实例状态来自持久化的 `ACTIVE | CLOSED | RECALLED`。新发布写入 `ACTIVE`。
 - `taskPublisher: {id,name?} | null` 来自模板发布者，安全字段仅 id/name。
 - `task={title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`；教学字段取实际快照，缺快照旧实例只作当前模板投影，不能称为发布原文。`status` 仍为当前模板资产状态。`taskSnapshotAvailable:boolean` 仅有实际快照时为 true。
 - 公开 `settings` 仅白名单投影 `allowLate`，保留原有缺省/可选语义；Mongo Mixed 中残留的 maxAttempts、旧策略或其它内部字段均不展开透出。发布、更新返回、教师列表/详情及学生详情使用同一公开边界；GET 不回填、不清理、不更新时间戳。

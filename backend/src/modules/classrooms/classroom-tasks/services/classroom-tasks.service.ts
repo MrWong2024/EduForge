@@ -311,7 +311,7 @@ export class ClassroomTasksService {
           .lean<Pick<Classroom, 'status'>>()
           .exec();
         if (!classroom) throw new NotFoundException('Classroom not found');
-        if (classroom.status === ClassroomStatus.Archived) {
+        if (classroom.status !== ClassroomStatus.Active) {
           throw new BadRequestException(
             'Archived classrooms cannot publish tasks',
           );
@@ -377,7 +377,7 @@ export class ClassroomTasksService {
         if (!currentClassroom) {
           throw new NotFoundException('Classroom not found');
         }
-        if (currentClassroom.status === ClassroomStatus.Archived) {
+        if (currentClassroom.status !== ClassroomStatus.Active) {
           throw new BadRequestException(
             'Archived classrooms cannot publish tasks',
           );
@@ -392,6 +392,7 @@ export class ClassroomTasksService {
                 classroomId: classroomObjectId,
                 taskId: taskObjectId,
                 taskSnapshot: candidateSnapshot,
+                status: CLASSROOM_TASK_STATUS_ACTIVE,
                 publishedAt,
                 dueAt,
                 settings,
@@ -535,9 +536,7 @@ export class ClassroomTasksService {
       throw new NotFoundException('Classroom task not found');
     }
 
-    this.assertSettingsEditable(
-      this.toClassroomTaskStatusForRead(classroomTask.status),
-    );
+    this.assertSettingsEditable(classroomTask.status);
 
     const hasDueAt = dto.dueAt !== undefined;
     const hasAllowLate = dto.allowLate !== undefined;
@@ -575,9 +574,9 @@ export class ClassroomTasksService {
         {
           ...scope,
           $expr: {
-            $ne: [
-              { $ifNull: ['$status', null] },
-              CLASSROOM_TASK_STATUS_RECALLED,
+            $in: [
+              '$status',
+              [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
             ],
           },
         },
@@ -641,34 +640,13 @@ export class ClassroomTasksService {
       throw new NotFoundException('Classroom task not found');
     }
 
-    const currentStatus = this.toClassroomTaskStatusForRead(
-      classroomTask.status,
-    );
+    const currentStatus = classroomTask.status;
     const targetStatus = dto.status;
     this.assertStatusTransition(currentStatus, targetStatus);
 
-    // Compare the whole value just as toClassroomTaskStatusForRead does.
-    // Anything other than the two exact terminal/closed values reads as ACTIVE.
-    const storedStatus = { $ifNull: ['$status', null] };
-    const sourceStatus =
-      currentStatus === CLASSROOM_TASK_STATUS_CLOSED
-        ? { $eq: [storedStatus, CLASSROOM_TASK_STATUS_CLOSED] }
-        : {
-            $not: [
-              {
-                $in: [
-                  storedStatus,
-                  [
-                    CLASSROOM_TASK_STATUS_CLOSED,
-                    CLASSROOM_TASK_STATUS_RECALLED,
-                  ],
-                ],
-              },
-            ],
-          };
     const updatedClassroomTask = await this.classroomTaskModel
       .findOneAndUpdate(
-        { ...scope, $expr: sourceStatus },
+        { ...scope, $expr: { $eq: ['$status', currentStatus] } },
         { $set: { status: targetStatus } },
         { returnDocument: 'after' },
       )
@@ -696,7 +674,7 @@ export class ClassroomTasksService {
   private async readStatusAfterWriteMiss(scope: {
     _id: Types.ObjectId;
     classroomId: Types.ObjectId;
-  }): Promise<ClassroomTaskStatus> {
+  }): Promise<unknown> {
     const task = await this.classroomTaskModel
       .findOne(scope)
       .read('primary')
@@ -704,19 +682,25 @@ export class ClassroomTasksService {
       .lean<Pick<ClassroomTask, 'status'> & WithId>()
       .exec();
     if (!task) throw new NotFoundException('Classroom task not found');
-    return this.toClassroomTaskStatusForRead(task.status);
+    return task.status;
   }
 
-  private assertSettingsEditable(status: ClassroomTaskStatus): void {
+  private assertSettingsEditable(status: unknown): void {
     if (status === CLASSROOM_TASK_STATUS_RECALLED) {
       throw new BadRequestException(
         'Recalled classroom tasks cannot be updated',
       );
     }
+    if (
+      status !== CLASSROOM_TASK_STATUS_ACTIVE &&
+      status !== CLASSROOM_TASK_STATUS_CLOSED
+    ) {
+      throw new BadRequestException();
+    }
   }
 
   private assertStatusTransition(
-    currentStatus: ClassroomTaskStatus,
+    currentStatus: unknown,
     targetStatus: ClassroomTaskStatus,
   ): void {
     if (targetStatus === currentStatus) {
@@ -728,6 +712,12 @@ export class ClassroomTasksService {
       throw new BadRequestException(
         'Recalled classroom tasks cannot be reopened or closed',
       );
+    }
+    if (
+      currentStatus !== CLASSROOM_TASK_STATUS_ACTIVE &&
+      currentStatus !== CLASSROOM_TASK_STATUS_CLOSED
+    ) {
+      throw new BadRequestException();
     }
     const allowed =
       targetStatus === CLASSROOM_TASK_STATUS_RECALLED ||
@@ -1048,10 +1038,7 @@ export class ClassroomTasksService {
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
     }
-    if (
-      this.toClassroomTaskStatusForRead(classroomTask.status) !==
-      CLASSROOM_TASK_STATUS_ACTIVE
-    ) {
+    if (classroomTask.status !== CLASSROOM_TASK_STATUS_ACTIVE) {
       throw new ConflictException('课堂任务已关闭，不能继续提交。');
     }
 
@@ -1667,12 +1654,9 @@ export class ClassroomTasksService {
     const completionStatus = latestSubmission
       ? buildCompletionStatus(latestSubmission.id, latestFeedbacks)
       : buildNotSubmittedCompletionStatus();
-    const classroomTaskStatus = this.toClassroomTaskStatusForRead(
-      classroomTask.status,
-    );
     const participationStatus = this.buildStudentTaskParticipationStatus(
       classroom.status,
-      classroomTaskStatus,
+      classroomTask.status,
       classroomTask,
     );
     const teachingContent = classroomTask.taskSnapshot ?? snapshotTask(task);
@@ -1688,7 +1672,7 @@ export class ClassroomTasksService {
         id: classroomTask._id.toString(),
         classroomId: classroomTask.classroomId.toString(),
         taskId: classroomTask.taskId.toString(),
-        status: classroomTaskStatus,
+        status: classroomTask.status,
         publishedAt: classroomTask.publishedAt,
         dueAt: classroomTask.dueAt,
         settings: {
@@ -2290,18 +2274,6 @@ export class ClassroomTasksService {
     };
   }
 
-  private toClassroomTaskStatusForRead(
-    status: ClassroomTask['status'] | undefined | null,
-  ): ClassroomTaskStatus {
-    if (status === CLASSROOM_TASK_STATUS_CLOSED) {
-      return CLASSROOM_TASK_STATUS_CLOSED;
-    }
-    if (status === CLASSROOM_TASK_STATUS_RECALLED) {
-      return CLASSROOM_TASK_STATUS_RECALLED;
-    }
-    return CLASSROOM_TASK_STATUS_ACTIVE;
-  }
-
   private toClassroomTaskResponse(
     classroomTask: ClassroomTaskWithMeta,
     task: Task,
@@ -2312,7 +2284,7 @@ export class ClassroomTasksService {
       id: classroomTask._id.toString(),
       classroomId: classroomTask.classroomId.toString(),
       taskId: classroomTask.taskId.toString(),
-      status: this.toClassroomTaskStatusForRead(classroomTask.status),
+      status: classroomTask.status,
       publishedAt: classroomTask.publishedAt,
       dueAt: classroomTask.dueAt,
       settings: {

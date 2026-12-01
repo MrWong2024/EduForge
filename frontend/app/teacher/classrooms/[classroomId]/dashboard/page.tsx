@@ -13,6 +13,7 @@ import {
   toDashboardResponse,
 } from "@/lib/api/types-teacher";
 import { getMe } from "@/lib/auth/session";
+import { readClassroomTaskStatus } from "@/lib/classroom-status";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
@@ -241,6 +242,7 @@ export default async function ClassroomDashboardPage({
     ]);
 
     const classroom = toClassroomSummary(classroomPayload);
+    if (!classroom.status) throw new Error("Invalid classroom response");
     const dashboard = toDashboardResponse(dashboardPayload);
     const dashboardItems = getDashboardItems(dashboard);
     const studentsCount = pickCount(
@@ -298,7 +300,7 @@ export default async function ClassroomDashboardPage({
   }
 
   const archiveSuggestion = viewModel.dashboard.archiveSuggestion;
-  const shouldShowArchiveSuggestion = archiveSuggestion?.suggested === true;
+  const shouldShowArchiveSuggestion = !viewModel.classroomArchived && archiveSuggestion?.suggested === true;
   const archiveSuggestionMessage =
     archiveSuggestion?.message ??
     "该班级近期无活跃任务和学生提交，可考虑归档。";
@@ -483,7 +485,7 @@ export default async function ClassroomDashboardPage({
                   );
                   const aiBreakdown = toTaskAiBreakdown(item);
                   const topTags = toTopTags(item);
-                  const classroomTaskStatus = toOptionalText(
+                  const classroomTaskStatus = readClassroomTaskStatus(
                     item.classroomTaskStatus,
                   );
                   const isClosedTask = classroomTaskStatus === "CLOSED";

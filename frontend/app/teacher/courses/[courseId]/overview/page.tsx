@@ -216,21 +216,25 @@ export default async function CourseOverviewPage({ params, searchParams }: Cours
         description={`课程代码：${toDisplayText(course?.code)} · 学期：${toDisplayText(course?.term)} · 课程分类：${toTaskCourseLabelDisplayText(course?.courseLabel)}`}
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
-            <Link
-              href={`${paths.teacher.classrooms}?courseId=${encodeURIComponent(courseId)}`}
-              className="rounded-md bg-zinc-900 px-3 py-1.5 font-medium text-white hover:bg-zinc-700"
-            >
-              基于该课程创建班级
-            </Link>
+            {course?.status ? (
+              <Link
+                href={`${paths.teacher.classrooms}?courseId=${encodeURIComponent(courseId)}`}
+                className="rounded-md bg-zinc-900 px-3 py-1.5 font-medium text-white hover:bg-zinc-700"
+              >
+                基于该课程创建班级
+              </Link>
+            ) : null}
             <Link href={paths.teacher.courses} className="text-blue-700 hover:underline">
               返回课程列表
             </Link>
-            <Link
-              href={paths.teacher.courseEdit(courseId)}
-              className="text-blue-700 hover:underline"
-            >
-              编辑课程
-            </Link>
+            {course?.status === "ACTIVE" ? (
+              <Link
+                href={paths.teacher.courseEdit(courseId)}
+                className="text-blue-700 hover:underline"
+              >
+                编辑课程
+              </Link>
+            ) : null}
             <Link href={paths.teacher.classrooms} className="text-blue-700 hover:underline">
               查看全部班级
             </Link>

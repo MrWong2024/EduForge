@@ -9,7 +9,7 @@ import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import { getCommonErrorSummary } from "@/lib/ui/status";
-import { type CourseStatus, type UpdateCourseRequest } from "@/lib/api/types-teacher";
+import { toCourseUpdateResponse, type CourseStatus, type UpdateCourseRequest } from "@/lib/api/types-teacher";
 import { useTeacherLifecycleList } from "./TeacherLifecycleList";
 
 type CourseLifecycleActionsProps = {
@@ -121,10 +121,13 @@ export function CourseLifecycleActions({
   const isRequestInFlight = useRef(false);
 
   const isBusy = runningAction !== null || isRefreshing;
-  const statusAction = status === "ARCHIVED" ? "restore" : "archive";
+  const statusAction = status === "ACTIVE" ? "archive" : status === "ARCHIVED" ? "restore" : null;
+  const currentConfirmation = confirmation === statusAction || confirmation === "delete"
+    ? confirmation
+    : null;
 
   const openConfirmation = (action: CourseLifecycleAction) => {
-    if (isBusy || confirmation || isRequestInFlight.current) return;
+    if (isBusy || currentConfirmation || isRequestInFlight.current) return;
 
     // The selected menu item will unmount. Let the dialog restore focus to More.
     triggerRef.current?.focus({ preventScroll: true });
@@ -133,9 +136,9 @@ export function CourseLifecycleActions({
   };
 
   const handleConfirm = async () => {
-    if (!confirmation || isRequestInFlight.current) return;
+    if (!currentConfirmation || isRequestInFlight.current) return;
 
-    const action = confirmation;
+    const action = currentConfirmation;
     const path = `courses/${encodeURIComponent(courseId)}`;
     isRequestInFlight.current = true;
     setConfirmation(null);
@@ -153,14 +156,17 @@ export function CourseLifecycleActions({
         const payload: UpdateCourseRequest = {
           status: action === "archive" ? "ARCHIVED" : "ACTIVE",
         };
-        await fetchJson<unknown>(path, {
+        const response = toCourseUpdateResponse(await fetchJson<unknown>(path, {
           method: "PATCH",
           headers: {
             accept: "application/json",
             "content-type": "application/json",
           },
           body: JSON.stringify(payload),
-        });
+        }));
+        if (response.id !== courseId || response.status !== payload.status) {
+          throw new Error("Unexpected course update response");
+        }
       }
 
       const departingRow = action === "delete" || hasStatusFilter
@@ -198,18 +204,21 @@ export function CourseLifecycleActions({
         disabled={isBusy}
         label={isBusy ? "处理中..." : "更多"}
       >
-        <button
-          type="button"
-          role="menuitem"
-          aria-haspopup="dialog"
-          onClick={() => openConfirmation(statusAction)}
-          disabled={isBusy}
-          className="block w-full px-3 py-1.5 text-left text-xs text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:text-zinc-400"
-        >
-          {statusAction === "archive" ? "归档" : "恢复"}
-        </button>
-
-        <div className="my-1 border-t border-zinc-100" />
+        {statusAction ? (
+          <>
+            <button
+              type="button"
+              role="menuitem"
+              aria-haspopup="dialog"
+              onClick={() => openConfirmation(statusAction)}
+              disabled={isBusy}
+              className="block w-full px-3 py-1.5 text-left text-xs text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:text-zinc-400"
+            >
+              {statusAction === "archive" ? "归档" : "恢复"}
+            </button>
+            <div className="my-1 border-t border-zinc-100" />
+          </>
+        ) : null}
 
         <button
           type="button"
@@ -223,12 +232,12 @@ export function CourseLifecycleActions({
         </button>
       </FloatingMoreMenu>
 
-      {confirmation ? (
+      {currentConfirmation ? (
         <ConfirmDialog
-          title={`${ACTION_DETAILS[confirmation].label}：${displayName}`}
-          description={ACTION_DETAILS[confirmation].description}
-          confirmLabel={ACTION_DETAILS[confirmation].label}
-          destructive={confirmation === "delete"}
+          title={`${ACTION_DETAILS[currentConfirmation].label}：${displayName}`}
+          description={ACTION_DETAILS[currentConfirmation].description}
+          confirmLabel={ACTION_DETAILS[currentConfirmation].label}
+          destructive={currentConfirmation === "delete"}
           onCancel={() => setConfirmation(null)}
           onConfirm={handleConfirm}
         />

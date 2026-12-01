@@ -2,12 +2,15 @@ import { test, expect } from "@playwright/test";
 import { BrowserFetchJsonError } from "../../lib/api/browser-client";
 import {
   toMyTaskDetailResponse,
+  toStudentDashboardResponse,
   toSubmissionDetailResponse,
 } from "../../lib/api/types-student";
 import {
   groupTeacherFeedbackItems,
   toClassroomTask,
   toClassroomTaskSummary,
+  toClassroomSummary,
+  toCourseSummary,
   toLearningTaskOption,
   toPublishableTaskTemplateListResponse,
   toSubmissionDetailResponse as toTeacherDetail,
@@ -1029,6 +1032,39 @@ test("keeps snapshot and allowLate without projecting retired classroom settings
   expect(studentDetail.classroomTask.settings).toEqual({ allowLate: false });
   expect(studentDetail.raw).toBe(studentPayload);
   expect(studentDetail.raw.classroomTask).toBe(legacy);
+});
+
+test("course and classroom states require exact official values while brief course summaries can omit state", () => {
+  for (const status of ["ACTIVE", "ARCHIVED"]) {
+    expect(toCourseSummary({ status }).status).toBe(status);
+    expect(toClassroomSummary({ status }).status).toBe(status);
+  }
+  for (const status of [undefined, null, "", "active", " ACTIVE ", "CLOSED", false]) {
+    expect(toCourseSummary({ status }).status).toBeUndefined();
+    expect(toClassroomSummary({ status }).status).toBeUndefined();
+  }
+  const response = toStudentDashboardResponse({ items: [
+    { classroom: { id: "class-1", status: "ACTIVE", course: { id: "course-1", name: "课程" } } },
+    { classroom: { id: "class-2", status: " ACTIVE " }, status: "ACTIVE" },
+  ] });
+  expect(response.items[0]).toMatchObject({ status: "ACTIVE", course: { id: "course-1", name: "课程" } });
+  expect(response.items[0].course).not.toHaveProperty("status");
+  expect(response.items[1].status).toBeUndefined();
+});
+
+test("the instance state is independent from the template state in lists and task details", () => {
+  for (const status of ["ACTIVE", "CLOSED", "RECALLED"]) {
+    const instance = { id: "class-task-1", status, task: { status: "PUBLISHED" } };
+    expect(toClassroomTask(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
+    expect(toClassroomTaskSummary(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
+    expect(toMyTaskDetailResponse({ classroomTask: instance }).classroomTask.status).toBe(status);
+  }
+  for (const status of [undefined, null, "", "active", " ACTIVE ", "ARCHIVED", "PUBLISHED", false]) {
+    const instance = { id: "class-task-1", status, task: { status: "PUBLISHED" } };
+    expect(toClassroomTask(instance).status).toBeUndefined();
+    expect(toClassroomTaskSummary(instance).status).toBeUndefined();
+    expect(toMyTaskDetailResponse({ classroomTask: instance }).classroomTask.status).toBeUndefined();
+  }
 });
 test("requires explicit snapshot and backend submit permission, independent of AI request permission", () => {
   const detail = toMyTaskDetailResponse({

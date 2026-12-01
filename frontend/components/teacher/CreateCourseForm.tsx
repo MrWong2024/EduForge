@@ -119,7 +119,9 @@ export function CreateCourseForm() {
         body: JSON.stringify(requestBody),
       });
 
-      courseId = toCourseCreateResponse(payload).id;
+      const response = toCourseCreateResponse(payload);
+      if (response.status !== "ACTIVE") throw new Error("Unexpected course create response");
+      courseId = response.id;
     } catch (error) {
       if (error instanceof BrowserFetchJsonError) {
         const summary = getCreateErrorSummary(error.status);

@@ -294,12 +294,14 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
                       {courseId ? (
                         <div className="space-y-2">
                           <div className="flex flex-wrap items-center gap-3">
-                            <Link
-                              href={paths.teacher.courseEdit(courseId)}
-                              className="text-blue-700 hover:underline"
-                            >
-                              编辑
-                            </Link>
+                            {course.status === "ACTIVE" ? (
+                              <Link
+                                href={paths.teacher.courseEdit(courseId)}
+                                className="text-blue-700 hover:underline"
+                              >
+                                编辑
+                              </Link>
+                            ) : null}
                             <Link
                               href={paths.teacher.courseOverview(courseId)}
                               className="text-blue-700 hover:underline"

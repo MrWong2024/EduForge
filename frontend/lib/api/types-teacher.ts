@@ -1,5 +1,11 @@
 import { safeGet } from "@/lib/ui/format";
 import {
+  readClassroomStatus,
+  readClassroomTaskStatus,
+  type ClassroomStatus,
+  type ClassroomTaskStatus,
+} from "@/lib/classroom-status";
+import {
   readAiContextRefs,
   type TaskAiContextRef,
 } from "@/lib/learning-tasks/ai-context-refs";
@@ -20,6 +26,8 @@ import {
   type ListFeedbackResponse,
   type SubmissionDetailResponse as StudentSubmissionDetailResponse,
 } from "@/lib/api/types-student";
+
+export type { ClassroomStatus, ClassroomTaskStatus } from "@/lib/classroom-status";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -96,7 +104,7 @@ export type ClassroomCourseSummary = {
   name?: string;
   term?: string;
   courseLabel?: string;
-  status?: string;
+  status?: CourseStatus;
 };
 
 export type ClassroomListResponse = {
@@ -194,13 +202,6 @@ export type CourseOverviewResponse = {
   raw: UnknownRecord;
 };
 
-export const CLASSROOM_TASK_STATUSES = [
-  "ACTIVE",
-  "CLOSED",
-  "RECALLED",
-] as const;
-export type ClassroomTaskStatus = (typeof CLASSROOM_TASK_STATUSES)[number];
-
 export type ClassroomTaskSummary = {
   taskSnapshotAvailable?: boolean;
   rubric?: Record<string, unknown>;
@@ -222,9 +223,6 @@ export type CreateClassroomRequest = {
   courseId: string;
   name: string;
 };
-
-export const CLASSROOM_STATUSES = ["ACTIVE", "ARCHIVED"] as const;
-export type ClassroomStatus = (typeof CLASSROOM_STATUSES)[number];
 
 export type UpdateClassroomRequest = {
   name?: string;
@@ -923,7 +921,7 @@ export const toClassroomSummary = (value: unknown): ClassroomSummary => {
     id: asString(record.id) ?? asString(record.classroomId),
     name: asString(record.name),
     joinCode: asString(record.joinCode),
-    status: normalizeClassroomStatus(record.status),
+    status: readClassroomStatus(record.status),
     courseId: asString(record.courseId),
     course: toClassroomCourseSummary(record.course),
   };
@@ -939,7 +937,7 @@ const toClassroomCourseSummary = (
     name: asString(record.name),
     term: asString(record.term),
     courseLabel: asString(record.courseLabel),
-    status: asString(record.status),
+    status: readCourseStatus(record.status),
   };
   const hasReadableCourse =
     Boolean(course.id) ||
@@ -961,7 +959,7 @@ export const toClassroomCreateResponse = (
     course: toClassroomCourseSummary(record.course),
     name: asString(record.name),
     joinCode: asString(record.joinCode),
-    status: normalizeClassroomStatus(record.status),
+    status: readClassroomStatus(record.status),
     raw: payload,
   };
 };
@@ -1033,7 +1031,7 @@ export const toCourseSummary = (value: unknown): CourseSummary => {
     name: asString(record.name),
     term: asString(record.term),
     courseLabel: normalizeTaskCourseLabel(record.courseLabel),
-    status: normalizeCourseStatus(record.status),
+    status: readCourseStatus(record.status),
     createdBy: asString(record.createdBy),
     createdAt: asString(record.createdAt),
     updatedAt: asString(record.updatedAt),
@@ -1051,7 +1049,7 @@ export const toCourseCreateResponse = (
     name: asString(record.name),
     term: asString(record.term),
     courseLabel: normalizeTaskCourseLabel(record.courseLabel),
-    status: normalizeCourseStatus(record.status),
+    status: readCourseStatus(record.status),
     raw: payload,
   };
 };
@@ -1200,7 +1198,7 @@ export const toClassroomTaskSummary = (
       asString(record.name),
     description:
       asString(taskRecord.description) ?? asString(record.description),
-    status: normalizeClassroomTaskStatus(record.status) ?? "ACTIVE",
+    status: readClassroomTaskStatus(record.status),
     taskStatus:
       asString(taskRecord.status) ??
       asString(record.taskStatus) ??
@@ -1237,7 +1235,7 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
     id: asString(record.id) ?? asString(record.classroomTaskId),
     classroomId: asString(record.classroomId),
     taskId: asString(record.taskId),
-    status: normalizeClassroomTaskStatus(record.status) ?? "ACTIVE",
+    status: readClassroomTaskStatus(record.status),
     title:
       asString(taskRecord.title) ??
       asString(record.title) ??
@@ -2331,51 +2329,8 @@ export const toExportSnapshotResponse = (
   };
 };
 
-export const normalizeClassroomTaskStatus = (
-  value: unknown,
-): ClassroomTaskStatus | undefined => {
-  const status = asString(value);
-  if (!status) {
-    return undefined;
-  }
-  const normalized = status.toUpperCase();
-  if (
-    normalized === "ACTIVE" ||
-    normalized === "CLOSED" ||
-    normalized === "RECALLED"
-  ) {
-    return normalized;
-  }
-  return undefined;
-};
-
-export const normalizeClassroomStatus = (
-  value: unknown,
-): ClassroomStatus | undefined => {
-  const status = asString(value);
-  if (!status) {
-    return undefined;
-  }
-  const normalized = status.toUpperCase();
-  if (normalized === "ACTIVE" || normalized === "ARCHIVED") {
-    return normalized;
-  }
-  return undefined;
-};
-
-export const normalizeCourseStatus = (
-  value: unknown,
-): CourseStatus | undefined => {
-  const status = asString(value);
-  if (!status) {
-    return undefined;
-  }
-  const normalized = status.toUpperCase();
-  if (normalized === "ACTIVE" || normalized === "ARCHIVED") {
-    return normalized;
-  }
-  return undefined;
-};
+const readCourseStatus = (value: unknown): CourseStatus | undefined =>
+  COURSE_STATUSES.find((status) => status === value);
 
 const normalizeStudentStatus = (value: unknown): string | undefined => {
   const status = asString(value);

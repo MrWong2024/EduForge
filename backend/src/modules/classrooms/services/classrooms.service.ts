@@ -34,7 +34,7 @@ import {
   ClassroomCourseSummaryDto,
   ClassroomResponseDto,
 } from '../dto/classroom-response.dto';
-import { Course } from '../../courses/schemas/course.schema';
+import { Course, CourseStatus } from '../../courses/schemas/course.schema';
 import { User } from '../../users/schemas/user.schema';
 import { TeacherClassroomDashboardService } from './teacher-classroom-dashboard.service';
 import { TeacherClassroomWeeklyReportService } from './teacher-classroom-weekly-report.service';
@@ -141,7 +141,14 @@ export class ClassroomsService {
             const course = await transaction
               .model(this.courseModel)
               .findOneAndUpdate(
-                { _id: dto.courseId, createdBy: teacherId },
+                {
+                  _id: dto.courseId,
+                  createdBy: teacherId,
+                  status: {
+                    $in: [CourseStatus.Active, CourseStatus.Archived],
+                    $not: { $type: 'array' },
+                  },
+                },
                 { $inc: { __v: 1 } },
                 {
                   session,
@@ -205,45 +212,56 @@ export class ClassroomsService {
       ...(hasName && { name }),
       ...(status !== undefined && { status }),
     };
-    const differences = Object.entries($set).map(([field, value]) =>
-      field === 'status' && status === ClassroomStatus.Active
-        ? { status: { $exists: true, $ne: ClassroomStatus.Active } }
-        : { [field]: { $ne: value } },
-    );
+    const differences = Object.entries($set).map(([field, value]) => ({
+      [field]: { $ne: value },
+    }));
 
-    let classroom = await this.classroomModel
-      .findOne(scope)
-      .read('primary')
-      .exec();
-    while (classroom) {
+    const readClassroom = async () => {
+      const classroom = await this.classroomModel
+        .findOne(scope)
+        .read('primary')
+        .lean<ClassroomWithMeta>()
+        .exec();
+      if (
+        !classroom ||
+        (classroom.status !== ClassroomStatus.Active &&
+          classroom.status !== ClassroomStatus.Archived)
+      ) {
+        throw new NotFoundException('Classroom not found');
+      }
       if (classroom.status === ClassroomStatus.Archived && hasName) {
         throw new BadRequestException('Archived classrooms cannot be updated');
       }
-      if (
-        (!hasName || classroom.name === name) &&
-        (status === undefined || classroom.status === status)
-      ) {
-        return this.toClassroomResponse(classroom);
-      }
+      return classroom;
+    };
+    const isSatisfied = (classroom: ClassroomWithMeta) =>
+      (!hasName || classroom.name === name) &&
+      (status === undefined || classroom.status === status);
 
-      const updated = await this.classroomModel
-        .findOneAndUpdate(
-          {
-            ...scope,
-            ...(hasName && { status: { $ne: ClassroomStatus.Archived } }),
-            $or: differences,
+    const classroom = await readClassroom();
+    if (isSatisfied(classroom)) return this.toClassroomResponse(classroom);
+
+    const updated = await this.classroomModel
+      .findOneAndUpdate(
+        {
+          ...scope,
+          status: {
+            $in: hasName
+              ? [ClassroomStatus.Active]
+              : [ClassroomStatus.Active, ClassroomStatus.Archived],
+            $not: { $type: 'array' },
           },
-          { $set },
-          { returnDocument: 'after', runValidators: true },
-        )
-        .exec();
-      if (updated) return this.toClassroomResponse(updated);
-      classroom = await this.classroomModel
-        .findOne(scope)
-        .read('primary')
-        .exec();
-    }
-    throw new NotFoundException('Classroom not found');
+          $or: differences,
+        },
+        { $set },
+        { returnDocument: 'after', runValidators: true },
+      )
+      .exec();
+    if (updated) return this.toClassroomResponse(updated);
+
+    const current = await readClassroom();
+    if (isSatisfied(current)) return this.toClassroomResponse(current);
+    throw new ConflictException();
   }
 
   async deleteClassroom(id: string, userId: string) {
@@ -300,7 +318,7 @@ export class ClassroomsService {
       filter.courseId = new Types.ObjectId(query.courseId);
     }
     if (query.status) {
-      filter.status = query.status;
+      filter.status = { $eq: query.status, $not: { $type: 'array' } };
     }
 
     const [items, total] = await Promise.all([
@@ -579,7 +597,10 @@ export class ClassroomsService {
         const classroomModel = transaction.model(this.classroomModel);
         const joinedClassroom = await classroomModel
           .findOneAndUpdate(
-            { ...scope, status: { $ne: ClassroomStatus.Archived } },
+            {
+              ...scope,
+              status: { $eq: ClassroomStatus.Active, $not: { $type: 'array' } },
+            },
             { $inc: { __v: 1 } },
             {
               session,
@@ -592,7 +613,13 @@ export class ClassroomsService {
           .exec();
         if (!joinedClassroom) {
           const archivedClassroom = await classroomModel
-            .exists({ ...scope, status: ClassroomStatus.Archived })
+            .exists({
+              ...scope,
+              status: {
+                $eq: ClassroomStatus.Archived,
+                $not: { $type: 'array' },
+              },
+            })
             .session(session)
             .setOptions(transaction.readOptions())
             .exec();

@@ -678,6 +678,9 @@ describe('Course Lifecycle (e2e)', () => {
 
   it('archives course via PATCH status and permits classroom creation on it', async () => {
     const courseId = await createCourse('archive');
+    expect(await storedCourse(courseId)).toMatchObject({
+      status: CourseStatus.Active,
+    });
     const archived = await teacherAgent
       .patch(`/api/courses/${courseId}`)
       .timeout(httpTimeout)
@@ -688,8 +691,16 @@ describe('Course Lifecycle (e2e)', () => {
       201,
     );
     expect(created.body).toMatchObject({
+      status: 'ACTIVE',
       course: { id: courseId, status: 'ARCHIVED' },
     });
+    const { id } = created.body as CreatedClassroomResponse;
+    expect(await storedClassrooms(courseId)).toEqual([
+      expect.objectContaining({
+        _id: new Types.ObjectId(id),
+        status: 'ACTIVE',
+      }),
+    ]);
   });
 
   it('restores course via PATCH status', async () => {
@@ -1196,7 +1207,7 @@ describe('Course Lifecycle (e2e)', () => {
     });
   });
 
-  it('edits a legacy course with no stored status using default ACTIVE semantics', async () => {
+  it('does not grant edit or lifecycle operations to a course with no stored status', async () => {
     const courseId = await createCourse('legacy-status');
     const db = fixtureDb;
     if (!db) throw new Error('COURSE_LIFECYCLE_DATABASE_REQUIRED');
@@ -1214,23 +1225,13 @@ describe('Course Lifecycle (e2e)', () => {
     expect(legacy).not.toBeNull();
     expect(legacy).not.toHaveProperty('status');
 
-    const edited = await patch(courseId, {
-      name: 'Legacy course edited',
-    }).expect(200);
-    expect(edited.body).toMatchObject({
-      name: 'Legacy course edited',
-      status: CourseStatus.Active,
-    });
-    const stored = await storedCourse(courseId);
-    expect(stored).toMatchObject({
-      name: 'Legacy course edited',
-    });
-    expect(stored).not.toHaveProperty('status');
-    const sameStatus = await patch(courseId, {
-      status: CourseStatus.Active,
-    }).expect(200);
-    expect(sameStatus.body).toEqual(edited.body);
-    expect(await storedCourse(courseId)).toEqual(stored);
+    expect((await get(courseId).expect(200)).body).not.toHaveProperty('status');
+    await patch(courseId, { name: 'Must not be saved' }).expect(404);
+    await patch(courseId, { status: CourseStatus.Active }).expect(404);
+    await archive(courseId).expect(404);
+    await buildClassroom(courseId, 'without-course-status').expect(404);
+    expect(await storedCourse(courseId)).toEqual(legacy);
+    expect(await storedClassrooms(courseId)).toEqual([]);
   });
 
   it('keeps role and course ownership checks for deletion and classroom creation', async () => {

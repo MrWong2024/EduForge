@@ -143,7 +143,7 @@ export class StudentLearningDashboardService {
       .model(this.classroomModel)
       .find({
         _id: { $in: enrollmentClassroomIds },
-        status: ClassroomStatus.Active,
+        status: { $eq: ClassroomStatus.Active, $not: { $type: 'array' } },
       })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
@@ -167,7 +167,10 @@ export class StudentLearningDashboardService {
       {
         $match: {
           classroomId: { $in: activeClassroomIds },
-          status: CLASSROOM_TASK_STATUS_ACTIVE,
+          status: {
+            $eq: CLASSROOM_TASK_STATUS_ACTIVE,
+            $not: { $type: 'array' },
+          },
         },
       },
       {

@@ -24,7 +24,7 @@ const teacherB = "bbbbbbbbbbbbbbbbbbbbbbbb";
 
 const firstPage = toCourseListResponse({
   items: [
-    { id: "course-001", code: "C001", name: "课程一", createdBy: teacherA },
+    { id: "course-001", code: "C001", name: "课程一", status: "ACTIVE", createdBy: teacherA },
     { id: "course-002", code: "C002", name: "课程二", status: "ARCHIVED", createdBy: teacherA },
   ],
   page: 1,
@@ -95,7 +95,7 @@ test("the matching supplemental course is selected and remains unique after the 
   const reads: string[] = [];
   const contextual = await resolveClassroomCreationCourses(firstPage, "course-101", async (id) => {
     reads.push(id);
-    return { data: { id: "course-101", code: "C101", name: "后页课程", createdBy: teacherA } };
+    return { data: { id: "course-101", code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA } };
   });
 
   expect(reads).toEqual(["course-101"]);
@@ -105,7 +105,7 @@ test("the matching supplemental course is selected and remains unique after the 
   expect(classroomCoursePagePath(2)).toBe("courses?page=2&limit=100");
 
   const remainingPage = toCourseListResponse({
-    items: [{ id: "course-101", code: "C101", name: "后页课程", createdBy: teacherA }],
+    items: [{ id: "course-101", code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA }],
     page: 2,
     limit: 100,
     total: 101,
@@ -122,7 +122,7 @@ test("the matching supplemental course is selected and remains unique after the 
 });
 
 test("a continuation applies options and paging only when every course belongs to the page account", () => {
-  const own = { id: "course-101", code: "C101", name: "后页课程", createdBy: teacherA };
+  const own = { id: "course-101", code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA };
   const foreign = { id: "course-201", code: "B201", name: "乙的课程", createdBy: teacherB };
   const ownerless = { id: "course-301", code: "C301", name: "归属未知" };
   const readPage = (items: unknown[]) => checkClassroomCreationCoursePage(
@@ -191,7 +191,7 @@ test("an exact read restores a valid later-page selection and uses the latest co
 
   const checked = await readClassroomCreationCourse(previousSelection, teacherA, async (id) => {
     reads.push(id);
-    return { data: { id: "course-101", code: "C101", name: "后页课程现名", createdBy: teacherA } };
+    return { data: { id: "course-101", code: "C101", name: "后页课程现名", status: "ARCHIVED", createdBy: teacherA } };
   });
   expect(reads).toEqual(["course-101"]);
   expect(checked).toEqual({
@@ -247,6 +247,14 @@ test("an explicit create rejection allows correction while transport and 5xx err
 });
 
 test("the classroom create receipt may omit its ID for the existing list fallback", () => {
-  expect(toClassroomCreateResponse({ id: "class-1", name: "班级" }).id).toBe("class-1");
-  expect(toClassroomCreateResponse({}).id).toBeUndefined();
+  expect(toClassroomCreateResponse({ id: "class-1", status: "ACTIVE", name: "班级" }).id).toBe("class-1");
+  expect(toClassroomCreateResponse({ status: "ACTIVE" }).id).toBeUndefined();
+});
+
+test("course statuses must be recognized before presenting classroom creation options", () => {
+  const course = { id: "course-1", name: "课程一", createdBy: teacherA };
+  for (const status of [undefined, null, " active ", "CLOSED"]) {
+    const response = toCourseListResponse({ items: [{ ...course, status }] });
+    expect(checkClassroomCreationCoursePage(response, 1, teacherA)).toEqual({ status: "unverified" });
+  }
 });

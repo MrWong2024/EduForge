@@ -91,6 +91,7 @@ export function EditCourseForm({ courseId, initialCourse }: EditCourseFormProps)
       });
 
       const response = toCourseUpdateResponse(payload);
+      if (response.status !== "ACTIVE") throw new Error("Unexpected course update response");
       nextCourseId = response.id?.trim() || courseId;
     } catch (error) {
       if (error instanceof BrowserFetchJsonError) {

@@ -456,7 +456,9 @@ export default async function StudentTaskDetailPage({
     hasLatestSubmission,
   );
   const participationStatus = viewModel.data.participationStatus;
-  const readOnly = participationStatus?.readOnly === true;
+  const readOnly = viewModel.data.classroom.status !== "ACTIVE" ||
+    viewModel.data.classroomTask.status !== "ACTIVE" ||
+    participationStatus?.readOnly === true;
   const canSubmitByStatus =
     !readOnly &&
     canSubmitTextTask(

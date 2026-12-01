@@ -182,11 +182,12 @@ const createHarness = (data: HarnessData = {}) => {
   const feedbacks = data.feedbacks ?? [];
   const filterClassrooms = (filter: Record<string, unknown>) => {
     const idFilter = filter._id as { $in?: Types.ObjectId[] } | undefined;
+    const status = (filter.status as { $eq?: string } | undefined)?.$eq;
     const ids = toIdSet(idFilter?.$in ?? []);
     return classrooms.filter(
       (item) =>
         (ids.size === 0 || ids.has(item._id.toString())) &&
-        (!filter.status || item.status === filter.status),
+        (!status || item.status === status),
     );
   };
   const filterUsers = (filter: Record<string, unknown>) => {
@@ -208,7 +209,7 @@ const createHarness = (data: HarnessData = {}) => {
       | {
           $match?: {
             classroomId?: { $in?: Types.ObjectId[] };
-            status?: string;
+            status?: { $eq?: string };
           };
         }
       | undefined;
@@ -223,7 +224,7 @@ const createHarness = (data: HarnessData = {}) => {
     return classroomTasks.filter(
       (task) =>
         (ids.size === 0 || ids.has(task.classroomId.toString())) &&
-        (!match.status || task.status === match.status) &&
+        (!match.status?.$eq || task.status === match.status.$eq) &&
         (!taskStatus ||
           (task.taskStatus ?? TaskStatus.Published) === taskStatus),
     );
@@ -1346,7 +1347,8 @@ describe('StudentLearningDashboardService', () => {
       const stageRecord = stage as Record<string, unknown>;
       const matchRecord = stageRecord.$match as
         Record<string, unknown> | undefined;
-      return matchRecord?.status === CLASSROOM_TASK_STATUS_ACTIVE;
+      const status = matchRecord?.status as { $eq?: string } | undefined;
+      return status?.$eq === CLASSROOM_TASK_STATUS_ACTIVE;
     });
     expect(activeStatusMatched).toBe(true);
   });

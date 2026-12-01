@@ -303,12 +303,14 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
                             >
                               进入班级
                             </Link>
-                            <Link
-                              href={paths.teacher.classroomEdit(classroomId)}
-                              className="text-blue-700 hover:underline"
-                            >
-                              编辑班级
-                            </Link>
+                            {item.status === "ACTIVE" ? (
+                              <Link
+                                href={paths.teacher.classroomEdit(classroomId)}
+                                className="text-blue-700 hover:underline"
+                              >
+                                编辑班级
+                              </Link>
+                            ) : null}
                           </div>
 
                           <ClassroomLifecycleActions
