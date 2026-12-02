@@ -185,6 +185,7 @@ const createHarness = (data: HarnessData = {}) => {
         _id: Types.ObjectId;
         countedSubmissionIds: Types.ObjectId[];
         studentIds: Set<string>;
+        hasInvalidIsLate: boolean;
         lateSubmissionsCount: number;
         lateStudentIds: Map<string, Types.ObjectId>;
         latestSubmissionAt: Date | null;
@@ -199,6 +200,7 @@ const createHarness = (data: HarnessData = {}) => {
         _id: submission.classroomTaskId,
         countedSubmissionIds: [],
         studentIds: new Set<string>(),
+        hasInvalidIsLate: false,
         lateSubmissionsCount: 0,
         lateStudentIds: new Map<string, Types.ObjectId>(),
         latestSubmissionAt: null,
@@ -214,7 +216,8 @@ const createHarness = (data: HarnessData = {}) => {
       if (visibleTaskIds.has(taskKey) && studentIds.has(studentId)) {
         current.countedSubmissionIds.push(submission._id);
         current.studentIds.add(studentId);
-        if (submission.isLate) {
+        current.hasInvalidIsLate ||= typeof submission.isLate !== 'boolean';
+        if (submission.isLate === true) {
           current.lateSubmissionsCount += 1;
           current.lateStudentIds.set(studentId, submission.studentId);
         }
@@ -225,6 +228,7 @@ const createHarness = (data: HarnessData = {}) => {
       _id: stat._id,
       countedSubmissionIds: stat.countedSubmissionIds,
       distinctStudentsSubmitted: stat.studentIds.size,
+      hasInvalidIsLate: stat.hasInvalidIsLate,
       lateSubmissionsCount: stat.lateSubmissionsCount,
       lateStudentIds: Array.from(stat.lateStudentIds.values()),
       latestSubmissionAt: stat.latestSubmissionAt,
@@ -629,11 +633,13 @@ describe('TeacherClassroomDashboardService', () => {
           _id: activeSubmissionId,
           classroomTaskId: activeTaskId,
           studentId,
+          isLate: false,
         },
         {
           _id: closedSubmissionId,
           classroomTaskId: closedTaskId,
           studentId,
+          isLate: false,
         },
         {
           _id: recalledSubmissionId,
@@ -895,6 +901,7 @@ describe('TeacherClassroomDashboardService', () => {
           _id: objectId(),
           classroomTaskId: draftTemplateTaskId,
           studentId: objectId(),
+          isLate: false,
         },
       ],
       users: [
@@ -1026,6 +1033,7 @@ describe('TeacherClassroomDashboardService', () => {
           classroomTaskId: oldTaskId,
           studentId: objectId(),
           createdAt: new Date('2026-03-01T00:00:00.000Z'),
+          isLate: false,
         },
       ],
     });
@@ -1067,6 +1075,7 @@ describe('TeacherClassroomDashboardService', () => {
           classroomTaskId: oldTaskId,
           studentId: objectId(),
           createdAt: new Date('2026-04-30T00:00:00.000Z'),
+          isLate: false,
         },
       ],
     });

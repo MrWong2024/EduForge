@@ -106,6 +106,8 @@ const createHarness = (
     studentId: options.submissionStudentId ?? studentId,
     attemptNo: 1,
     submittedAt: new Date('2026-01-01T00:00:00.000Z'),
+    isLate: false,
+    lateBySeconds: 0,
     contentRevision: 0,
     status: SubmissionStatus.Submitted,
   };
@@ -1756,6 +1758,9 @@ describe('Submission classroom association contract (no database)', () => {
       studentId: objectId(),
       attemptNo: 1,
       contentRevision: 0,
+      submittedAt: new Date(0),
+      isLate: false,
+      lateBySeconds: 0,
       content: submissionDto.content,
       status: SubmissionStatus.Submitted,
     };
@@ -1783,6 +1788,9 @@ describe('Submission classroom association contract (no database)', () => {
       classroomTaskId: objectId(),
       studentId: objectId(),
       attemptNo: 1,
+      submittedAt: new Date(0),
+      isLate: false,
+      lateBySeconds: 0,
       content: submissionDto.content,
       status: SubmissionStatus.Submitted,
     };
@@ -1806,6 +1814,55 @@ describe('Submission classroom association contract (no database)', () => {
         new model({ ...fields, contentRevision }).validate(),
       ).resolves.toBeUndefined();
     }
+  });
+
+  it('validates first-submission facts without casting or filling missing values', async () => {
+    const schema = SubmissionSchema.clone();
+    schema.set('autoCreate', false);
+    schema.set('autoIndex', false);
+    const model = new Mongoose().model<Submission>('OfflineSubmission', schema);
+    const fields = {
+      taskId: objectId(),
+      classroomTaskId: objectId(),
+      studentId: objectId(),
+      attemptNo: 1,
+      contentRevision: 0,
+      content: submissionDto.content,
+      status: SubmissionStatus.Submitted,
+    };
+    for (const field of ['submittedAt', 'isLate', 'lateBySeconds'] as const) {
+      expect(model.hydrate(fields)[field]).toBeUndefined();
+      await expect(new model(fields).validate()).rejects.toMatchObject({
+        errors: { [field]: { kind: 'required' } },
+      });
+    }
+
+    const firstFacts = {
+      submittedAt: new Date(0),
+      isLate: true,
+      lateBySeconds: 0,
+    };
+    await expect(
+      new model({ ...fields, ...firstFacts }).validate(),
+    ).resolves.toBeUndefined();
+    for (const [field, value] of [
+      ['submittedAt', '1970-01-01T00:00:00.000Z'],
+      ['isLate', 'true'],
+      ['lateBySeconds', 0.5],
+      ['lateBySeconds', Number.MAX_SAFE_INTEGER + 1],
+    ] as const) {
+      await expect(
+        new model({ ...fields, ...firstFacts, [field]: value }).validate(),
+      ).rejects.toHaveProperty('errors.' + field);
+    }
+    await expect(
+      new model({
+        ...fields,
+        ...firstFacts,
+        isLate: false,
+        lateBySeconds: 1,
+      }).validate(),
+    ).rejects.toHaveProperty('errors.lateBySeconds');
   });
 
   it.each([

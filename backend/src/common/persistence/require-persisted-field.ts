@@ -7,7 +7,10 @@ type PersistedField =
   | 'Classroom.status'
   | 'ClassroomTask.status'
   | 'ClassroomTask.taskSnapshot'
-  | 'Submission.contentRevision';
+  | 'Submission.contentRevision'
+  | 'Submission.submittedAt'
+  | 'Submission.isLate'
+  | 'Submission.lateBySeconds';
 
 const logger = new Logger('PersistedData');
 

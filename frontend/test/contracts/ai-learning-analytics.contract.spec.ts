@@ -314,7 +314,11 @@ test("uncompared revision messaging distinguishes absence of a reference from un
     {
       point: {
         hasNewerUncomparedRevision: null,
-        baselineReview: { submissionId: "baseline", contentRevision: 0 },
+        baselineReview: {
+          submissionId: "baseline",
+          contentRevision: 0,
+          submittedAt: "2026-10-01T00:00:00.000Z",
+        },
       },
       expected: "时间信息不足，无法确认是否存在较新未纳入版本。",
     },
@@ -490,7 +494,14 @@ test("task comparison projects safe endpoint metadata and distinguishes unknown 
   expect(uncertain.latestRevision).toBeNull();
   for (const attemptNo of [undefined, null, 0, -1, 1.5, "2"]) {
     const legacy = toAiLearningAnalyticsStudentDetailResponse({
-      taskPoints: [{ baselineReview: { submissionId: "legacy", attemptNo, contentRevision: 0 } }],
+      taskPoints: [{
+        baselineReview: {
+          submissionId: "legacy",
+          attemptNo,
+          contentRevision: 0,
+          submittedAt: "2026-10-01T00:00:00.000Z",
+        },
+      }],
     }).taskPoints[0];
     expect(legacy.baselineReview?.attemptNo).toBeNull();
   }
@@ -509,6 +520,24 @@ test("a review endpoint must have a valid revision while an absent endpoint stay
     expect(() => toAiLearningAnalyticsStudentDetailResponse({
       taskPoints: [{ baselineReview: { submissionId: "recorded", contentRevision } }],
     })).toThrow("Invalid AI learning analytics response");
+  }
+});
+
+test("a recorded review preserves its submission date even when comparison times remain unknown", () => {
+  const review = {
+    submissionId: "recorded",
+    contentRevision: 1,
+    submittedAt: "1970-01-01T00:00:00.000Z",
+    lastEditedAt: null,
+    contentVersionAt: null,
+    feedbackCompletedAt: null,
+  };
+  const read = (latestRevision: unknown) =>
+    toAiLearningAnalyticsStudentDetailResponse({ taskPoints: [{ latestRevision }] })
+      .taskPoints[0].latestRevision;
+  expect(read(review)).toMatchObject(review);
+  for (const submittedAt of [undefined, null, "0", [review.submittedAt]]) {
+    expect(() => read({ ...review, submittedAt })).toThrow("Invalid submission timestamp");
   }
 });
 

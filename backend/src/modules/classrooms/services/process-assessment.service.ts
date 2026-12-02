@@ -27,6 +27,11 @@ import {
   QueryProcessAssessmentDto,
 } from '../dto/query-process-assessment.dto';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
+import {
+  assertSubmissionLatenessAggregate,
+  hasInvalidSubmissionLateness,
+  isLateSubmission,
+} from '../../learning-tasks/submission-lateness-aggregation';
 import { EnrollmentService } from '../enrollments/services/enrollment.service';
 import {
   AiFeedbackJob,
@@ -45,6 +50,7 @@ type SubmissionByStudentAgg = {
   submissionsCount: number;
   submittedTasksCount: number;
   iteratedTasksCount: number;
+  hasInvalidIsLate: boolean;
   lateSubmissionsCount: number;
   lateTasksCount: number;
   submissionIds: Types.ObjectId[];
@@ -419,14 +425,15 @@ export class ProcessAssessmentService {
                     classroomTaskId: '$classroomTaskId',
                   },
                   submissionsCount: { $sum: 1 },
+                  hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
                   lateSubmissionsCount: {
                     $sum: {
-                      $cond: [{ $ifNull: ['$isLate', false] }, 1, 0],
+                      $cond: [isLateSubmission, 1, 0],
                     },
                   },
                   hasLateTask: {
                     $max: {
-                      $cond: [{ $ifNull: ['$isLate', false] }, 1, 0],
+                      $cond: [isLateSubmission, 1, 0],
                     },
                   },
                   submissionIds: { $addToSet: '$_id' },
@@ -442,6 +449,7 @@ export class ProcessAssessmentService {
                       $cond: [{ $gte: ['$submissionsCount', 2] }, 1, 0],
                     },
                   },
+                  hasInvalidIsLate: { $max: '$hasInvalidIsLate' },
                   lateSubmissionsCount: { $sum: '$lateSubmissionsCount' },
                   lateTasksCount: { $sum: '$hasLateTask' },
                   submissionIdBuckets: { $push: '$submissionIds' },
@@ -453,6 +461,7 @@ export class ProcessAssessmentService {
                   submissionsCount: 1,
                   submittedTasksCount: 1,
                   iteratedTasksCount: 1,
+                  hasInvalidIsLate: 1,
                   lateSubmissionsCount: 1,
                   lateTasksCount: 1,
                   submissionIds: {
@@ -470,6 +479,9 @@ export class ProcessAssessmentService {
             .option({ session: snapshot.session, ...snapshot.readOptions() })
             .exec();
 
+    for (const row of submissionAgg) {
+      assertSubmissionLatenessAggregate(row.hasInvalidIsLate);
+    }
     const submissionIds = Array.from(
       new Set(
         submissionAgg.flatMap((item) =>

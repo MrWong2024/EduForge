@@ -152,6 +152,24 @@ function matchesId(reported: unknown, expected: string) {
     : reported === expected;
 }
 
+function freezeSubmissionClock(now: number): void {
+  jest.useFakeTimers({
+    now,
+    doNotFake: [
+      'hrtime',
+      'nextTick',
+      'performance',
+      'queueMicrotask',
+      'setImmediate',
+      'clearImmediate',
+      'setInterval',
+      'clearInterval',
+      'setTimeout',
+      'clearTimeout',
+    ],
+  });
+}
+
 async function waitForRequestCheckpoint(
   reached: Promise<void>,
   request: Promise<request.Response> | undefined,
@@ -343,6 +361,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     );
   const readStoredSubmission = (id: string) =>
     storedSubmissions().findOne({ _id: new Types.ObjectId(id) }, readOptions());
+  const writeFirstFactsFixture = (
+    id: string,
+    update: mongo.UpdateFilter<mongo.Document>,
+  ) =>
+    independentDatabase()
+      .collection(submissions.collection.name)
+      .updateOne(
+        { _id: new Types.ObjectId(id), studentId: userIds[1] },
+        update,
+        { timeoutMS: 5000 },
+      );
   const removeStoredRevision = async (id: string) => {
     const result = await storedSubmissions().updateOne(
       {
@@ -836,21 +865,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           matchesId(query.getFilter()._id, target.id),
         pause,
       );
-      jest.useFakeTimers({
-        now: beforeCutoff,
-        doNotFake: [
-          'hrtime',
-          'nextTick',
-          'performance',
-          'queueMicrotask',
-          'setImmediate',
-          'clearImmediate',
-          'setInterval',
-          'clearInterval',
-          'setTimeout',
-          'clearTimeout',
-        ],
-      });
+      freezeSubmissionClock(beforeCutoff);
       const pending = edit(created.id, 0, changed).then((response) => response);
       let response: request.Response;
       try {
@@ -2734,6 +2749,183 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       }),
     ).toBe(1);
   });
+
+  it.each([
+    { latenessMs: 0, isLate: false, lateBySeconds: 0 },
+    { latenessMs: 750, isLate: true, lateBySeconds: 0 },
+    { latenessMs: 2500, isLate: true, lateBySeconds: 2 },
+  ])(
+    'persists first lateness for a controlled $latenessMs ms difference and preserves it on edit',
+    async ({ latenessMs, isLate, lateBySeconds }) => {
+      const instance = await publish();
+      const now = Date.now();
+      await teacher
+        .patch(instanceUrl(instance.id))
+        .send({ dueAt: new Date(now - latenessMs), allowLate: true })
+        .expect(200);
+      const firstFacts = { submittedAt: new Date(now), isLate, lateBySeconds };
+      const responseFacts = {
+        ...firstFacts,
+        submittedAt: firstFacts.submittedAt.toISOString(),
+      };
+      freezeSubmissionClock(now);
+      try {
+        const created = await submit(instance);
+        expect(created).toMatchObject(responseFacts);
+        expect(await readStoredSubmission(created.id)).toMatchObject(
+          firstFacts,
+        );
+        expect(await detail(student, created.id)).toMatchObject(responseFacts);
+        expect(await detail(teacher, created.id)).toMatchObject(responseFacts);
+        jest.setSystemTime(now + 6000);
+        const edited = await edit(created.id).expect(200);
+        expect(edited.body).toMatchObject({
+          ...responseFacts,
+          contentRevision: 1,
+          lastEditIsLate: true,
+          lastEditedAt: new Date(now + 6000).toISOString(),
+        });
+        expect(await readStoredSubmission(created.id)).toMatchObject({
+          ...firstFacts,
+          contentRevision: 1,
+          lastEditIsLate: true,
+          lastEditedAt: new Date(now + 6000),
+        });
+        await noReviewRecords(created.id);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
+  it('reads a stored epoch submittedAt even when createdAt is later', async () => {
+    const created = await submit(await publish());
+    const before = await readStoredSubmission(created.id);
+    if (!before?.createdAt)
+      throw new Error('Submission fixture missing createdAt');
+    const epoch = new Date(0);
+    expect(before.createdAt.getTime()).toBeGreaterThan(epoch.getTime());
+    expect(
+      await writeFirstFactsFixture(created.id, {
+        $set: { submittedAt: epoch },
+      }),
+    ).toMatchObject({ modifiedCount: 1 });
+    const expected = {
+      submittedAt: epoch.toISOString(),
+      isLate: false,
+      lateBySeconds: 0,
+    };
+    expect(await detail(student, created.id)).toMatchObject(expected);
+    expect(await detail(teacher, created.id)).toMatchObject(expected);
+    expect((await edit(created.id).expect(200)).body).toMatchObject(expected);
+    expect(await readStoredSubmission(created.id)).toMatchObject({
+      createdAt: before.createdAt,
+      submittedAt: epoch,
+      isLate: false,
+      lateBySeconds: 0,
+    });
+  });
+
+  it.each([
+    { label: 'missing submittedAt', update: { $unset: { submittedAt: '' } } },
+    { label: 'null submittedAt', update: { $set: { submittedAt: null } } },
+    { label: 'string isLate', update: { $set: { isLate: 'false' } } },
+    { label: 'fractional seconds', update: { $set: { lateBySeconds: 0.5 } } },
+    {
+      label: 'on-time with positive seconds',
+      update: { $set: { lateBySeconds: 1 } },
+    },
+  ])(
+    'rejects detail and editing with $label without write',
+    async ({ update }) => {
+      const created = await submit(await publish());
+      expect(await writeFirstFactsFixture(created.id, update)).toMatchObject({
+        matchedCount: 1,
+        modifiedCount: 1,
+      });
+      const bad = await readStoredSubmission(created.id);
+      expect(bad).toMatchObject({ content: original, contentRevision: 0 });
+      for (const response of [
+        await student.get(submissionUrl(created.id)),
+        await teacher.get(submissionUrl(created.id)),
+        await edit(created.id),
+      ])
+        expectPersistedDataError(response);
+      await otherStudent.get(submissionUrl(created.id)).expect(403);
+      await edit(created.id, 0, changed, otherStudent).expect(403);
+      expect(await readStoredSubmission(created.id)).toEqual(bad);
+      await noReviewRecords(created.id);
+    },
+  );
+
+  it('continues independent feedback and AI admission without reading first-submission facts', async () => {
+    const created = await submit(await publish());
+    expect(
+      await writeFirstFactsFixture(created.id, { $unset: { submittedAt: '' } }),
+    ).toMatchObject({ modifiedCount: 1 });
+    await giveFeedback(created.id).expect(201);
+    await askAi(created.id).expect(200);
+    const stored = await readStoredSubmission(created.id);
+    expect(stored).not.toHaveProperty('submittedAt');
+    expect(stored).toMatchObject({ contentRevision: 0, content: original });
+  });
+
+  it.each(['submittedAt', 'isLate', 'lateBySeconds'] as const)(
+    'rejects a scalar-to-array %s race before content, revision or edit time can change',
+    async (field) => {
+      const created = await submit(await publish());
+      const before = await readStoredSubmission(created.id);
+      if (!before) throw new Error('Submission fixture missing');
+      const collection = submissions.collection;
+      const write = collection.findOneAndUpdate.bind(
+        collection,
+      ) as typeof collection.findOneAndUpdate;
+      const attempts: ReturnType<typeof write>[] = [];
+      let changedFacts:
+        Awaited<ReturnType<typeof readStoredSubmission>> | undefined;
+      const spy = jest
+        .spyOn(collection, 'findOneAndUpdate')
+        .mockImplementation((...args) => {
+          if (!matchesId(args[0]._id, created.id)) return write(...args);
+          const attempt =
+            attempts.length === 0
+              ? (async () => {
+                  expect(
+                    await writeFirstFactsFixture(created.id, {
+                      $set: { [field]: [before[field]] },
+                    }),
+                  ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+                  changedFacts = await readStoredSubmission(created.id);
+                  expect(changedFacts).toMatchObject({
+                    [field]: [before[field]],
+                  });
+                  return write(...args);
+                })()
+              : write(...args);
+          attempts.push(attempt);
+          return attempt;
+        });
+      try {
+        expectPersistedDataError(await edit(created.id));
+        expect(await Promise.all(attempts)).toEqual([null]);
+        expect(await readStoredSubmission(created.id)).toEqual(changedFacts);
+        expect(changedFacts).toMatchObject({
+          content: before.content,
+          contentRevision: before.contentRevision,
+          updatedAt: before.updatedAt,
+        });
+        expect(changedFacts).not.toHaveProperty('lastEditedAt');
+        expect(changedFacts).not.toHaveProperty('lastEditIsLate');
+        await noReviewRecords(created.id);
+      } finally {
+        try {
+          await Promise.allSettled(attempts);
+        } finally {
+          spy.mockRestore();
+        }
+      }
+    },
+  );
 
   it('rejects a missing revision in authorized detail, editing, feedback, and AI without backfill', async () => {
     const created = await submit(await publish());

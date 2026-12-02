@@ -25,6 +25,11 @@ import {
 } from '../classroom-tasks/classroom-task-status.constants';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
+  assertSubmissionLatenessAggregate,
+  hasInvalidSubmissionLateness,
+  isLateSubmission,
+} from '../../learning-tasks/submission-lateness-aggregation';
+import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
 } from '../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
@@ -70,6 +75,7 @@ type SubmissionStats = {
   _id: Types.ObjectId;
   countedSubmissionIds: Types.ObjectId[];
   distinctStudentsSubmitted: number;
+  hasInvalidIsLate: boolean;
   lateSubmissionsCount: number;
   lateStudentIds: Types.ObjectId[];
   latestSubmissionAt: Date | null;
@@ -216,6 +222,9 @@ export class TeacherClassroomDashboardService {
             snapshot,
           )
         : [];
+    for (const row of submissionStats) {
+      assertSubmissionLatenessAggregate(row.hasInvalidIsLate);
+    }
     const lastSubmissionAt = submissionStats.reduce<Date | null>(
       (latest, stat) => {
         const candidate = this.toValidDate(stat.latestSubmissionAt);
@@ -456,9 +465,7 @@ export class TeacherClassroomDashboardService {
     snapshot: ClassroomReadSnapshot,
   ) {
     // The maximum spans the entire class. Only eligible rows contribute to task counters.
-    const countedLate = {
-      $and: ['$countsTowardTask', { $ifNull: ['$isLate', false] }],
-    };
+    const countedLate = { $and: ['$countsTowardTask', isLateSubmission] };
     const pipeline: PipelineStage[] = [
       { $match: { classroomTaskId: { $in: allClassroomTaskIds } } },
       {
@@ -485,6 +492,11 @@ export class TeacherClassroomDashboardService {
           studentIds: {
             $addToSet: { $cond: ['$countsTowardTask', '$studentId', null] },
           },
+          hasInvalidIsLate: {
+            $max: {
+              $and: ['$countsTowardTask', hasInvalidSubmissionLateness],
+            },
+          },
           lateSubmissionsCount: { $sum: { $cond: [countedLate, 1, 0] } },
           lateStudentIdsRaw: {
             $addToSet: { $cond: [countedLate, '$studentId', null] },
@@ -500,6 +512,7 @@ export class TeacherClassroomDashboardService {
           distinctStudentsSubmitted: {
             $size: { $setDifference: ['$studentIds', [null]] },
           },
+          hasInvalidIsLate: 1,
           lateSubmissionsCount: 1,
           lateStudentIds: { $setDifference: ['$lateStudentIdsRaw', [null]] },
         },

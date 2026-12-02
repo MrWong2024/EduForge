@@ -60,6 +60,10 @@ import {
   FeedbackSource,
 } from '../../../learning-tasks/schemas/feedback.schema';
 import { Submission } from '../../../learning-tasks/schemas/submission.schema';
+import {
+  requireSubmissionFirstFacts,
+  requireSubmissionFirstLateness,
+} from '../../../learning-tasks/submission-first-facts';
 import { User } from '../../../users/schemas/user.schema';
 import {
   ClassroomStatus,
@@ -1192,7 +1196,7 @@ export class ClassroomTasksService {
       .skip((page - 1) * limit)
       .limit(limit)
       .select(
-        'taskId classroomTaskId studentId attemptNo submittedAt isLate lateBySeconds status createdAt',
+        'taskId classroomTaskId studentId attemptNo submittedAt isLate lateBySeconds status',
       )
       .lean<ClassroomTaskSubmissionLean[]>()
       .exec();
@@ -1487,8 +1491,7 @@ export class ClassroomTasksService {
               submissionId: submission._id.toString(),
               attemptNo: submission.attemptNo,
               createdAt: createdAt.toISOString(),
-              isLate: submission.isLate ?? false,
-              lateBySeconds: submission.lateBySeconds ?? 0,
+              ...requireSubmissionFirstLateness(submission),
               aiFeedbackStatus:
                 statusMap.get(submission._id.toString()) ??
                 AiFeedbackStatus.NotRequested,
@@ -2185,10 +2188,7 @@ export class ClassroomTasksService {
         employeeNo: student?.employeeNo ?? null,
       },
       attemptNo: submission.attemptNo,
-      submittedAt:
-        submission.submittedAt ?? submission.createdAt ?? new Date(0),
-      isLate: submission.isLate ?? false,
-      lateBySeconds: submission.lateBySeconds ?? 0,
+      ...requireSubmissionFirstFacts(submission),
       status: submission.status,
       aiFeedbackStatus,
       feedbackCount,

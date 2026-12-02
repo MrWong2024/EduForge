@@ -72,7 +72,7 @@ export type AiLearningAnalyticsReview = {
   submissionId: string;
   attemptNo: number | null;
   contentRevision: number;
-  submittedAt: string | null;
+  submittedAt: string;
   lastEditedAt: string | null;
   contentVersionAt: string | null;
   feedbackCompletedAt: string | null;

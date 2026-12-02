@@ -41,6 +41,10 @@ import {
   Submission,
   SubmissionStatus,
 } from '../schemas/submission.schema';
+import {
+  requireSubmissionFirstFacts,
+  requireSubmissionSubmittedAt,
+} from '../submission-first-facts';
 import { Feedback, FeedbackSource } from '../schemas/feedback.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
@@ -134,9 +138,7 @@ type SubmissionSnapshotFacts = SubmissionAuthContext & {
 };
 type PublisherSummary = { id: string; name?: string };
 type PublisherUserLean = Pick<User, 'name'> & WithId;
-type SubmissionCooldownSource = Pick<Submission, 'submittedAt'> &
-  WithId &
-  WithTimestamps;
+type SubmissionCooldownSource = { submittedAt?: unknown } & WithId;
 type SubmissionAttemptScope = {
   classroomTaskId: Types.ObjectId;
   studentId: Types.ObjectId;
@@ -624,7 +626,7 @@ export class LearningTasksService {
     dto: UpdateSubmissionDto,
     user: { id: string; roles?: string[] },
   ): Promise<SubmissionDetailResponseDto> {
-    const { submission, taskTitle, lastEditedAt, lastEditIsLate } =
+    const { submission, firstFacts, taskTitle, lastEditedAt, lastEditIsLate } =
       await runClassroomReadSnapshot(
         this.classroomTaskTransactionConnection,
         (snapshot) =>
@@ -644,6 +646,14 @@ export class LearningTasksService {
             this.submissionRevisionFilter(dto.expectedRevision),
             { reviewStartedAt: { $exists: false } },
           ],
+          $expr: {
+            $and: [
+              { $eq: ['$submittedAt', firstFacts.submittedAt] },
+              { $eq: ['$isLate', firstFacts.isLate] },
+              { $eq: ['$lateBySeconds', firstFacts.lateBySeconds] },
+              { $in: [{ $type: '$lateBySeconds' }, ['int', 'long', 'double']] },
+            ],
+          },
           status: SubmissionStatus.Submitted,
         },
         {
@@ -741,12 +751,13 @@ export class LearningTasksService {
         message: editing.message,
       });
     }
+    const firstFacts = requireSubmissionFirstFacts(submission);
     if (this.requireSubmissionRevision(submission) !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
     const { title: taskTitle } = requireClassroomTaskSnapshot(
       context.classroomTask.taskSnapshot,
     );
-    return { submission, taskTitle, lastEditedAt, lastEditIsLate };
+    return { submission, firstFacts, taskTitle, lastEditedAt, lastEditIsLate };
   }
 
   async listMySubmissions(taskId: string, userId: string) {
@@ -1506,10 +1517,7 @@ export class LearningTasksService {
         : undefined,
       status: submission.status,
       aiFeedbackStatus,
-      submittedAt:
-        submission.submittedAt ?? submission.createdAt ?? new Date(0),
-      isLate: submission.isLate ?? false,
-      lateBySeconds: submission.lateBySeconds ?? 0,
+      ...requireSubmissionFirstFacts(submission),
       createdAt: submission.createdAt ?? new Date(0),
       updatedAt: submission.updatedAt ?? new Date(0),
     };
@@ -1541,12 +1549,10 @@ export class LearningTasksService {
         codeText: submission.content?.codeText ?? null,
         submissionNote: submission.content?.submissionNote ?? '',
       },
-      submittedAt: submission.submittedAt ?? submission.createdAt ?? null,
+      ...requireSubmissionFirstFacts(submission),
       attemptNo: submission.attemptNo ?? null,
       ...this.submissionVersionFields(submission),
       editing,
-      isLate: submission.isLate ?? false,
-      lateBySeconds: submission.lateBySeconds ?? 0,
       aiFeedbackStatus,
       aiReview,
     };
@@ -1837,9 +1843,13 @@ export class LearningTasksService {
   ): Promise<never> {
     const current = await this.submissionModel
       .findById(submissionId)
+      .read('primary')
       .lean<SubmissionWithMeta>()
       .exec();
-    if (current) this.requireSubmissionRevision(current);
+    if (current) {
+      this.requireSubmissionRevision(current);
+      requireSubmissionFirstFacts(current);
+    }
     if (current && !this.hasValidSubmissionState(current))
       this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
     if (
@@ -2082,7 +2092,7 @@ export class LearningTasksService {
             .session(transaction?.session ?? null)
             .read('primary')
             .sort({ submittedAt: -1, _id: -1 })
-            .select('_id submittedAt createdAt')
+            .select('_id submittedAt')
             .lean<SubmissionCooldownSource>()
         : null;
     if (transaction) latestQuery?.setOptions(transaction.readOptions());
@@ -2090,8 +2100,19 @@ export class LearningTasksService {
     const submittedAt = new Date();
     const dueAt = classroomTask.dueAt;
     const isLate = Boolean(dueAt && submittedAt > dueAt);
-    const latestSubmittedAt =
-      latestSubmission?.submittedAt ?? latestSubmission?.createdAt;
+    if (beforeSnapshot && Boolean(dueAt && beforeSnapshot > dueAt) !== isLate) {
+      throw new SubmissionAdmissionTimeBoundary();
+    }
+    if (isLate && classroomTask.settings?.allowLate === false) {
+      throw new ForbiddenException({
+        statusCode: 403,
+        code: LearningTasksService.LATE_SUBMISSION_NOT_ALLOWED_CODE,
+        message: 'Late submission is not allowed for this classroom task',
+      });
+    }
+    const latestSubmittedAt = latestSubmission
+      ? requireSubmissionSubmittedAt(latestSubmission.submittedAt)
+      : null;
     const elapsedMs = latestSubmittedAt
       ? submittedAt.getTime() - latestSubmittedAt.getTime()
       : null;
@@ -2102,19 +2123,9 @@ export class LearningTasksService {
         beforeSnapshot.getTime() - latestSubmittedAt.getTime() < cooldownMs;
       // An elapsed cooldown from after the snapshot cannot authorize a write
       // using membership and classroom status from before it elapsed.
-      if (
-        Boolean(dueAt && beforeSnapshot > dueAt) !== isLate ||
-        previouslyCoolingDown !== coolingDown
-      ) {
+      if (previouslyCoolingDown !== coolingDown) {
         throw new SubmissionAdmissionTimeBoundary();
       }
-    }
-    if (isLate && classroomTask.settings?.allowLate === false) {
-      throw new ForbiddenException({
-        statusCode: 403,
-        code: LearningTasksService.LATE_SUBMISSION_NOT_ALLOWED_CODE,
-        message: 'Late submission is not allowed for this classroom task',
-      });
     }
     if (coolingDown) {
       this.rejectSubmissionCooldown(cooldownMs, elapsedMs);

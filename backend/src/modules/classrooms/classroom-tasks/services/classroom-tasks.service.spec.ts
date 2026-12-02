@@ -30,7 +30,13 @@ import type { UpdateClassroomTaskDto } from '../dto/update-classroom-task.dto';
 
 type SubmissionFixture = Pick<
   Submission,
-  'classroomTaskId' | 'taskId' | 'studentId' | 'attemptNo'
+  | 'classroomTaskId'
+  | 'taskId'
+  | 'studentId'
+  | 'attemptNo'
+  | 'submittedAt'
+  | 'isLate'
+  | 'lateBySeconds'
 > & {
   _id: Types.ObjectId;
   createdAt: Date;
@@ -373,16 +379,22 @@ const submissionFixture = (params: {
   studentId: Types.ObjectId;
   attemptNo: number;
   createdAt?: Date;
-}): SubmissionFixture => ({
-  _id: objectId(),
-  classroomTaskId: params.classroomTaskId,
-  taskId: params.taskId,
-  studentId: params.studentId,
-  attemptNo: params.attemptNo,
-  createdAt:
+}): SubmissionFixture => {
+  const createdAt =
     params.createdAt ??
-    new Date(`2026-01-0${Math.min(params.attemptNo, 9)}T00:00:00.000Z`),
-});
+    new Date(`2026-01-0${Math.min(params.attemptNo, 9)}T00:00:00.000Z`);
+  return {
+    _id: objectId(),
+    classroomTaskId: params.classroomTaskId,
+    taskId: params.taskId,
+    studentId: params.studentId,
+    attemptNo: params.attemptNo,
+    createdAt,
+    submittedAt: createdAt,
+    isLate: false,
+    lateBySeconds: 0,
+  };
+};
 
 const getMyTaskDetailCompletionStatus = async (
   service: ClassroomTasksService,

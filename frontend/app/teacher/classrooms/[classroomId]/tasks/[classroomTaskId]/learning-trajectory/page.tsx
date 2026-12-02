@@ -450,7 +450,7 @@ export default async function LearningTrajectoryPage({
                 const studentKey = item.studentId ?? item.student?.id ?? `student-${index}`;
                 const showExpandedDetail =
                   viewModel.query.includeAttempts || viewModel.query.includeTagDetails;
-                const attempts = Array.isArray(item.attempts) ? item.attempts : [];
+                const attempts = item.attempts;
                 const firstTagsSummary = toTagSummary(safeGet(item.trend, "topTagsFirst", undefined));
                 const latestTagsSummary = toTagSummary(safeGet(item.trend, "topTagsLatest", undefined));
 
@@ -475,27 +475,14 @@ export default async function LearningTrajectoryPage({
                                 ) : (
                                   <ul className="space-y-1">
                                     {attempts.map((attempt, attemptIndex) => {
-                                      const attemptRecord =
-                                        attempt && typeof attempt === "object"
-                                          ? (attempt as Record<string, unknown>)
-                                          : {};
-                                      const attemptStatusRaw = safeGet(
-                                        attemptRecord,
-                                        "aiFeedbackStatus",
-                                        undefined
-                                      );
-                                      const attemptStatus = getAiStatusLabel(attemptStatusRaw);
-                                      const isLate = safeGet(attemptRecord, "isLate", undefined) === true;
-                                      const attemptTime =
-                                        safeGet(attemptRecord, "createdAt", undefined) ??
-                                        safeGet(attemptRecord, "submittedAt", null);
+                                      const attemptStatus = getAiStatusLabel(attempt.aiFeedbackStatus);
 
                                       return (
                                         <li key={`${String(studentKey)}-attempt-${attemptIndex}`}>
-                                          {toAttemptLabel(attemptRecord, attemptIndex)} · 提交时间{" "}
-                                          {toDisplayDate(attemptTime)} · AI{" "}
-                                          {attemptStatus} · {isLate ? "迟交" : "按时"} ·{" "}
-                                          {toAttemptFeedbackSummary(attemptRecord)}
+                                          {toAttemptLabel(attempt, attemptIndex)} · 提交时间{" "}
+                                          {toDisplayDate(attempt.createdAt)} · AI{" "}
+                                          {attemptStatus} · {attempt.isLate ? "迟交" : "按时"} ·{" "}
+                                          {toAttemptFeedbackSummary(attempt)}
                                         </li>
                                       );
                                     })}

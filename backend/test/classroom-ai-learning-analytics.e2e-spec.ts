@@ -2452,65 +2452,77 @@ describe('Classroom AI learning analytics (e2e)', () => {
     );
   });
 
-  it('rejects analysis of an authorized submission with a missing revision', async () => {
-    const instance = await publishOwnedTask('Invalid content revision');
-    const submission = await createSubmission({
-      classroomTaskId: new Types.ObjectId(instance.id),
-      taskId: new Types.ObjectId(instance.taskId),
-      studentId: activeStudentId,
-      attemptNo: 1,
-      submittedAt: new Date('2026-01-01T01:00:00.000Z'),
-      codeText: 'Invalid revision fixture',
-    });
-    const db = independentConnection.db;
-    if (!db) throw new Error('Missing independent analytics read connection');
-    const collection = db.collection(submissionModel.collection.name);
-    const scope = { _id: submission._id, studentId: activeStudentId };
-    const removed = await collection.updateOne(
-      { ...scope, contentRevision: 0 },
-      { $unset: { contentRevision: '' } },
-      { timeoutMS: 5000 },
-    );
-    expect(removed).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-    const before = await collection.findOne(scope, { timeoutMS: 5000 });
-    expect(before).toMatchObject({ _id: submission._id });
-    expect(before).not.toHaveProperty('contentRevision');
-    const query = {
-      excludedTaskIds: createdClassroomTaskIds
-        .filter((id) => id.toString() !== instance.id)
-        .map((id) => id.toString())
-        .join(','),
-    };
-    const base =
-      '/api/classrooms/' + classroomId.toString() + '/ai-learning-analytics';
-    try {
-      for (const path of [
-        base,
-        base + '/students/' + activeStudentId.toString(),
-      ]) {
-        const response = await teacherAgent.get(path).query(query).expect(500);
-        expect(response.body).toMatchObject({
-          statusCode: 500,
-          message: 'Internal server error',
-        });
-        expect(Object.keys(response.body as object).sort()).toEqual([
-          'message',
-          'path',
-          'statusCode',
-          'timestamp',
-        ]);
+  it.each([
+    { field: 'contentRevision', mutation: { $unset: { contentRevision: '' } } },
+    { field: 'submittedAt', mutation: { $unset: { submittedAt: '' } } },
+    {
+      field: 'submittedAt',
+      mutation: {
+        $set: { submittedAt: [new Date('2026-01-01T01:00:00.000Z')] },
+      },
+    },
+  ])(
+    'rejects analysis when $field is malformed on an authorized submission',
+    async ({ field, mutation }) => {
+      const instance = await publishOwnedTask(
+        'Invalid analysis field ' + field,
+      );
+      const submission = await createSubmission({
+        classroomTaskId: new Types.ObjectId(instance.id),
+        taskId: new Types.ObjectId(instance.taskId),
+        studentId: activeStudentId,
+        attemptNo: 1,
+        submittedAt: new Date('2026-01-01T01:00:00.000Z'),
+        codeText: 'Invalid revision fixture',
+      });
+      const db = independentConnection.db;
+      if (!db) throw new Error('Missing independent analytics read connection');
+      const collection = db.collection(submissionModel.collection.name);
+      const scope = { _id: submission._id, studentId: activeStudentId };
+      const original = await collection.findOne(scope, { timeoutMS: 5000 });
+      if (!original) throw new Error('Missing owned analytics submission');
+      const corrupted = await collection.updateOne(scope, mutation, {
+        timeoutMS: 5000,
+      });
+      expect(corrupted).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+      const before = await collection.findOne(scope, { timeoutMS: 5000 });
+      expect(before).toMatchObject({ _id: submission._id });
+      const query = {
+        excludedTaskIds: createdClassroomTaskIds
+          .filter((id) => id.toString() !== instance.id)
+          .map((id) => id.toString())
+          .join(','),
+      };
+      const base =
+        '/api/classrooms/' + classroomId.toString() + '/ai-learning-analytics';
+      try {
+        for (const path of [
+          base,
+          base + '/students/' + activeStudentId.toString(),
+        ]) {
+          const response = await teacherAgent
+            .get(path)
+            .query(query)
+            .expect(500);
+          expect(response.body).toMatchObject({
+            statusCode: 500,
+            message: 'Internal server error',
+          });
+          expect(Object.keys(response.body as object).sort()).toEqual([
+            'message',
+            'path',
+            'statusCode',
+            'timestamp',
+          ]);
+        }
+        expect(await collection.findOne(scope, { timeoutMS: 5000 })).toEqual(
+          before,
+        );
+      } finally {
+        await collection.replaceOne(scope, original, { timeoutMS: 5000 });
       }
-      expect(await collection.findOne(scope, { timeoutMS: 5000 })).toEqual(
-        before,
-      );
-    } finally {
-      await collection.updateOne(
-        scope,
-        { $set: { contentRevision: 0 } },
-        { timeoutMS: 5000 },
-      );
-    }
-  });
+    },
+  );
 
   it('keeps the latest reviewed content endpoint through out-of-order completion and exposes newer unusable versions', async () => {
     const instance = await publishOwnedTask(

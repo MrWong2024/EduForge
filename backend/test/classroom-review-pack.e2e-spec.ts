@@ -976,6 +976,8 @@ describe('Classroom Review Pack (e2e)', () => {
       attemptNo: 1,
       contentRevision: 0,
       submittedAt: new Date(),
+      isLate: false,
+      lateBySeconds: 0,
       content: { codeText: 'return 1;', language: 'typescript' },
       status: SubmissionStatus.Submitted,
     });

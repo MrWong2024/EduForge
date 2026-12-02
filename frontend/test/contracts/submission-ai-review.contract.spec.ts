@@ -11,6 +11,12 @@ import {
   toAiReview,
 } from "../../lib/learning-tasks/ai-review";
 import { getAiStatusHint, getAiStatusLabel } from "../../lib/ui/status";
+const firstSubmissionFacts = {
+  submittedAt: "2026-10-28T00:00:00.000Z",
+  isLate: false,
+  lateBySeconds: 0,
+};
+
 const known = {
   provider: "bailian",
   canRequest: false,
@@ -55,6 +61,7 @@ const unknownUsageDetails = {
 test("adapts all public AI fields and retains reported usage", () => {
   expect(
     toSubmissionDetailResponse({
+      ...firstSubmissionFacts,
       taskTitle: "已发布任务",
       contentRevision: 0,
       aiFeedbackStatus: "SUCCEEDED",
@@ -180,7 +187,7 @@ test("accepts only strict boolean eligibility and closes missing summary", () =>
     expect(toAiReview({ ...known, canRequest })?.canRequest).toBeNull();
   expect(toAiReview({ ...known, canRequest: true })?.canRequest).toBe(true);
   expect(toAiReview({ ...known, canRequest: false })?.canRequest).toBe(false);
-  expect(toSubmissionDetailResponse({ taskTitle: "已发布任务", contentRevision: 0 }).aiReview).toBeUndefined();
+  expect(toSubmissionDetailResponse({ ...firstSubmissionFacts, taskTitle: "已发布任务", contentRevision: 0 }).aiReview).toBeUndefined();
 });
 test("invalid provider, coverage, date and usage stay unknown", () => {
   expect(
@@ -284,6 +291,7 @@ const requestable = {
 const makeDetail = (status = "NOT_REQUESTED", canRequest: unknown = true) =>
   toSubmissionDetailResponse({
     id: "s",
+    ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
     aiFeedbackStatus: status,
@@ -413,6 +421,7 @@ test("legacy complete details without new usage fields can confirm an uncertain 
     expect(legacyUsage).not.toHaveProperty(field);
   const detail = toSubmissionDetailResponse({
     id: "s",
+    ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
     aiFeedbackStatus: "NOT_REQUESTED",
@@ -439,9 +448,10 @@ test("legacy complete details without new usage fields can confirm an uncertain 
 test("failed, incomplete or non-true confirmation cannot unlock an uncertain request", () => {
   for (const detail of [
     undefined,
-    toSubmissionDetailResponse({ id: "s", taskTitle: "已发布任务", contentRevision: 0 }),
+    toSubmissionDetailResponse({ ...firstSubmissionFacts, id: "s", taskTitle: "已发布任务", contentRevision: 0 }),
     toSubmissionDetailResponse({
       id: "s",
+      ...firstSubmissionFacts,
       taskTitle: "已发布任务",
       contentRevision: 0,
       aiFeedbackStatus: "NOT_REQUESTED",
@@ -449,6 +459,7 @@ test("failed, incomplete or non-true confirmation cannot unlock an uncertain req
     }),
     toSubmissionDetailResponse({
       id: "other",
+      ...firstSubmissionFacts,
       taskTitle: "已发布任务",
       contentRevision: 0,
       aiFeedbackStatus: "NOT_REQUESTED",
@@ -457,6 +468,7 @@ test("failed, incomplete or non-true confirmation cannot unlock an uncertain req
     ...[false, "true", 1, null, undefined].map((value) =>
       toSubmissionDetailResponse({
         id: "s",
+        ...firstSubmissionFacts,
         taskTitle: "已发布任务",
         contentRevision: 0,
         aiFeedbackStatus: "NOT_REQUESTED",
@@ -477,6 +489,7 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
   operations.finishRequest(operations.beginRequest()!, postResult("PENDING"));
   const detail = toSubmissionDetailResponse({
     id: "s",
+    ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
     aiFeedbackStatus: "FAILED",
@@ -508,6 +521,7 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
 });
 const incompleteRecovery = toSubmissionDetailResponse({
   id: "s",
+  ...firstSubmissionFacts,
   taskTitle: "已发布任务",
   contentRevision: 0,
   aiFeedbackStatus: "NOT_REQUESTED",
@@ -530,6 +544,7 @@ test("page Retry accepts the completed AI summary after an older local read sett
   expect(checkpoint).not.toBeNull();
   const completed = toSubmissionDetailResponse({
     id: "s",
+    ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
     aiFeedbackStatus: "SUCCEEDED",
@@ -773,6 +788,7 @@ test("AI requests require the displayed work revision and polling cannot silentl
   const operations = makeOperations();
   const newer = toSubmissionDetailResponse({
     id: "s",
+    ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 1,
     aiFeedbackStatus: "NOT_REQUESTED",
@@ -797,6 +813,7 @@ test("uncertain AI writes require an explicit read and still require viewing a c
   expect(operations.beginRequest()).toBeNull();
   const newer = toSubmissionDetailResponse({
     id: "s",
+    ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 2,
     aiFeedbackStatus: "NOT_REQUESTED",

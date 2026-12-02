@@ -1,6 +1,10 @@
 import { safeGet } from "@/lib/ui/format";
 import { requireClassroomTaskContent } from "@/lib/api/classroom-task-content";
 import {
+  requireSubmissionFirstLateness,
+  requireSubmissionTimestamp,
+} from "@/lib/api/submission-facts";
+import {
   requireClassroomStatus,
   requireClassroomTaskStatus,
   type ClassroomStatus,
@@ -428,7 +432,9 @@ export type ClassroomTaskSubmissionItem = {
   classroomTaskId?: string;
   studentId?: string;
   studentName?: string;
-  submittedAt?: string;
+  submittedAt: string;
+  isLate: boolean;
+  lateBySeconds: number;
   aiFeedbackStatus?: string;
   attemptNo?: number;
   feedbackCount?: number;
@@ -514,6 +520,12 @@ export type LearningTrajectoryStudentPublic = {
   raw: UnknownRecord;
 };
 
+type LearningTrajectoryAttempt = UnknownRecord & {
+  createdAt: string;
+  isLate: boolean;
+  lateBySeconds: number;
+};
+
 export type LearningTrajectoryItem = {
   studentId?: string;
   studentName?: string | null;
@@ -522,7 +534,7 @@ export type LearningTrajectoryItem = {
   latestAttemptAt?: string | null;
   latestAiFeedbackStatus?: string | null;
   trend: UnknownRecord;
-  attempts: UnknownRecord[];
+  attempts: LearningTrajectoryAttempt[];
   raw: UnknownRecord;
 };
 
@@ -643,7 +655,7 @@ export type AiLearningAnalyticsReviewEndpoint = {
   submissionId: string;
   attemptNo: number | null;
   contentRevision: number;
-  submittedAt: string | null;
+  submittedAt: string;
   lastEditedAt: string | null;
   contentVersionAt: string | null;
   feedbackCompletedAt: string | null;
@@ -1475,7 +1487,11 @@ const toLearningTrajectoryItem = (value: unknown): LearningTrajectoryItem => {
     latestAttemptAt: asNullableString(record.latestAttemptAt),
     latestAiFeedbackStatus: asNullableString(record.latestAiFeedbackStatus),
     trend: asRecord(safeGet(record, "trend", undefined)),
-    attempts: asRecordArray(safeGet(record, "attempts", undefined)),
+    attempts: asRecordArray(record.attempts).map((attempt) => ({
+      ...attempt,
+      createdAt: requireSubmissionTimestamp(attempt.createdAt),
+      ...requireSubmissionFirstLateness(attempt),
+    })),
     raw: record,
   };
 };
@@ -1738,7 +1754,7 @@ const toAiLearningAnalyticsReviewEndpoint = (
         ? record.attemptNo
         : null,
     contentRevision: revision,
-    submittedAt: timestamp(record.submittedAt),
+    submittedAt: requireSubmissionTimestamp(record.submittedAt),
     lastEditedAt: timestamp(record.lastEditedAt),
     contentVersionAt: timestamp(record.contentVersionAt),
     feedbackCompletedAt: timestamp(record.feedbackCompletedAt),
@@ -2420,7 +2436,8 @@ const toClassroomTaskSubmissionItem = (
       asString(record.studentName) ??
       asString(studentRecord.name) ??
       asString(studentRecord.displayName),
-    submittedAt: asString(record.submittedAt) ?? asString(record.createdAt),
+    submittedAt: requireSubmissionTimestamp(record.submittedAt),
+    ...requireSubmissionFirstLateness(record),
     aiFeedbackStatus:
       asString(record.aiFeedbackStatus) ??
       asString(safeGet(record, "ai.feedbackStatus", undefined)),

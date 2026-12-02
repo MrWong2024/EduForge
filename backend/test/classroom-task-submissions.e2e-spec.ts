@@ -6,13 +6,13 @@ import {
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { type Connection, Model, Types } from 'mongoose';
 import { runClassroomTaskTransaction } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
+import { configureApp } from '../src/app.setup';
 import request from 'supertest';
 import { App } from 'supertest/types';
 process.env.LEARNING_TASK_SUBMISSION_COOLDOWN_MS = '0';
@@ -89,7 +89,7 @@ type SubmissionDetailResponse = {
     language: string | null;
     codeText: string | null;
   };
-  submittedAt: string | null;
+  submittedAt: string;
   attemptNo: number | null;
   isLate: boolean;
   lateBySeconds: number;
@@ -189,15 +189,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.use(cookieParser());
+    configureApp(app);
     await assertReportSnapshotE2eConnections(app, independentConnection);
     databaseVerified = true;
     await app.init();
@@ -520,6 +512,87 @@ describe('Classroom Task Submissions List (e2e)', () => {
     const itemsById = new Map(body.items.map((item) => [item.id, item]));
     expect(itemsById.get(submissionAInClassBId)?.attemptNo).toBe(1);
     expect(itemsById.get(submissionBId)?.attemptNo).toBe(1);
+  });
+
+  it('uses persisted first-submission facts for the list and validates only projected facts for the trajectory', async () => {
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent submission database');
+    const collection = db.collection(submissionModel.collection.name);
+    const scope = {
+      _id: new Types.ObjectId(submissionAId),
+      classroomTaskId: new Types.ObjectId(classroomTaskAId),
+    };
+    const stored = await collection.findOne(scope, { maxTimeMS: 5000 });
+    if (!stored) throw new Error('Missing owned submission fixture');
+    const instanceUrl = `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}`;
+    const listUrl = instanceUrl + '/submissions';
+    const trajectoryUrl = instanceUrl + '/learning-trajectory';
+    const epoch = new Date(0);
+    try {
+      expect(
+        await collection.updateOne(
+          scope,
+          { $set: { submittedAt: epoch } },
+          { timeoutMS: 5000 },
+        ),
+      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+      const list = await ownerTeacherAgent.get(listUrl).expect(200);
+      expect(
+        (list.body as ClassroomTaskSubmissionListResponse).items,
+      ).toContainEqual(
+        expect.objectContaining({
+          id: submissionAId,
+          submittedAt: '1970-01-01T00:00:00.000Z',
+          isLate: false,
+          lateBySeconds: 0,
+        }),
+      );
+
+      await collection.updateOne(
+        scope,
+        { $unset: { submittedAt: '' } },
+        { timeoutMS: 5000 },
+      );
+      const invalidDate = await ownerTeacherAgent.get(listUrl).expect(500);
+      expect(invalidDate.body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      await ownerTeacherAgent
+        .get(trajectoryUrl)
+        .query({ window: 'all', includeAttempts: true })
+        .expect(200);
+
+      await collection.updateOne(
+        scope,
+        { $set: { submittedAt: epoch, isLate: false, lateBySeconds: 1 } },
+        { timeoutMS: 5000 },
+      );
+      const badPair = await collection.findOne(scope, { maxTimeMS: 5000 });
+      for (const response of [
+        await ownerTeacherAgent.get(listUrl).expect(500),
+        await ownerTeacherAgent
+          .get(trajectoryUrl)
+          .query({ window: 'all', includeAttempts: true })
+          .expect(500),
+      ]) {
+        expect(response.body).toMatchObject({
+          statusCode: 500,
+          message: 'Internal server error',
+        });
+        expect(response.body).not.toHaveProperty('code');
+      }
+      await ownerTeacherAgent
+        .get(trajectoryUrl)
+        .query({ window: 'all', includeAttempts: false })
+        .expect(200);
+      await otherTeacherAgent.get(listUrl).expect(404);
+      expect(await collection.findOne(scope, { maxTimeMS: 5000 })).toEqual(
+        badPair,
+      );
+    } finally {
+      await collection.replaceOne(scope, stored, { timeoutMS: 5000 });
+    }
   });
 
   it('returns feedbackCount for submissions with and without feedback', async () => {

@@ -24,7 +24,7 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 `src/modules/auth/services/auth-index-initialization.spec.ts` 的数据库用途为 `none`，通过实际 Nest `TestingModule.init()` 验证 `SessionService` 和 `PasswordResetService` 初始化期间不会主动调用索引写入入口。
 
-`test/submission-edit.e2e-spec.ts` 负责同次作品修改与正式评阅受理的真实 HTTP、版本竞争、首次提交事实、历史兼容及部分失败续行；复用正式鉴权/发布/提交与 spec-owned cleanup，不添加生产测试开关。expectedRevision 变更涉及的既有反馈/AI 请求继续保留各自原业务断言。学生作品回执用相邻版本的两次真实 PATCH 交错验证，逐项对照各自回执、最终 GET 与独立 Mongo。教师反馈 PATCH 回归比较两次 HTTP 回执、独立 Mongo 回读和反馈列表。提交争用在 HTTP 层断言状态、公开消息及内部业务码未暴露，过滤器另有白名单单测。合同明细引用 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，实际 discovery/执行及退出码归当次报告。
+`test/submission-edit.e2e-spec.ts` 负责同次作品修改与正式评阅受理的真实 HTTP、版本竞争、首次提交事实和部分失败续行。受控时钟覆盖准时、亚秒迟交和正常迟交。原生 Mongo 写入坏字段，验证完整读取及条件写竞争的通用 500，并独立回读正文、版本和编辑时间；复用正式鉴权/发布/提交与 spec-owned cleanup，不添加生产测试开关。expectedRevision 变更涉及的既有反馈/AI 请求继续保留各自原业务断言。学生作品回执用相邻版本的两次真实 PATCH 交错验证，逐项对照各自回执、最终 GET 与独立 Mongo。教师反馈 PATCH 回归比较两次 HTTP 回执、独立 Mongo 回读和反馈列表。提交争用在 HTTP 层断言状态、公开消息及内部业务码未暴露，过滤器另有白名单单测。合同明细引用 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，实际 discovery/执行及退出码归当次报告。
 
 `src/modules/learning-tasks/task-difficulty-validation.spec.ts` 不连接数据库，通过实际 CreateTaskDto / UpdateTaskDto 和内存 Mongoose Task 模型验证四状态、仅 undefined 跳过及 null/异常输入拒绝，不以常量数组断言替代真实校验。
 
@@ -286,7 +286,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-lifecycle.
 
 既有 `test/classroom-task-submission-cooldown.e2e-spec.ts` 使用正式 configureApp、HTTP 路由及 Mongo 回读，负责同一作用域正冷却并发的单条受理与等待字段、零冷却的独立尝试编号、不同作用域隔离、顺序提交及窗口过去后的后续提交，并复用同批 fixture 验证禁止迟交和课程/班级非空删除的公开错误投影。提交后响应读取失败使用受控故障，真实数据库回读验证只保留一份作品及一次父实例版本更新。作用域与重试边界见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，公开字段与单位见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)，状态/业务码见 [API Map](./handoff-backend-api-map.md)。受控时钟、确定性的目标编号竞争、三轮耗尽及无关 E11000 由 LearningTasksService unit 承担。状态/code 配对与内部字段脱敏由 AllExceptionsFilter unit 承担。
 
-该套件使用受控时钟验证归档先于冷却到期时只保留第 1 次，及合法受理后归档时仍完成第 2 次。`submission-edit.e2e-spec.ts` 在读取原截止后通过正式 HTTP 延期，跨过原截止再放行，在两种 `allowLate` 下分别核对保存回执、原文、版本与修改迟交事实。
+该套件对照不同的 submittedAt 与 createdAt、坏 submittedAt 拒绝后无新增，以及零冷却时跳过历史日期查询。使用受控时钟验证归档先于冷却到期时只保留第 1 次，及合法受理后归档时仍完成第 2 次。`submission-edit.e2e-spec.ts` 在读取原截止后通过正式 HTTP 延期，跨过原截止再放行，在两种 `allowLate` 下分别核对保存回执、原文、版本与修改迟交事实。
 
 环境与身份复用[认证与凭据生命周期定向验收](#认证与凭据生命周期定向验收)，业务测试关闭自动建索引；写 fixture 前读回现行 Submission 作用域唯一索引，仅缺少该索引且对应 Submission 测试集合为空时按正式 Schema 精确补齐并复核，定义冲突不删除/替换或全库同步。该准备不代表生产索引已核查；按本轮合成学生、实例及归属回查实际提交并精确清理，覆盖未取得响应 ID 的写入。
 

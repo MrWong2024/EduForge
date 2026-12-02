@@ -16,6 +16,11 @@ import { requirePersistedField } from '../../../common/persistence/require-persi
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
+  assertSubmissionLatenessAggregate,
+  hasInvalidSubmissionLateness,
+  isLateSubmission,
+} from '../../learning-tasks/submission-lateness-aggregation';
+import {
   CLASSROOM_EXPORT_SNAPSHOT_WINDOWS,
   ClassroomExportSnapshotWindow,
   QueryClassroomExportSnapshotDto,
@@ -42,6 +47,7 @@ type ClassroomTaskSnapshotLean = Pick<
 type SubmissionStatsByTaskAgg = {
   _id: Types.ObjectId;
   total: number;
+  hasInvalidIsLate: boolean;
   lateTotal: number;
   studentIds: Types.ObjectId[];
   submissionIds: Types.ObjectId[];
@@ -211,7 +217,6 @@ export class ClassroomExportSnapshotService {
         activeStudentObjectIds,
         snapshot,
       );
-
     const submissionIds = Array.from(
       new Set(
         submissionStatsByTask.flatMap((row) =>
@@ -245,6 +250,8 @@ export class ClassroomExportSnapshotService {
       ? classroomTasks.map((task) => {
           const taskId = task._id.toString();
           const submissions = submissionStatsMap.get(taskId);
+          if (submissions)
+            assertSubmissionLatenessAggregate(submissions.hasInvalidIsLate);
           const ai = aiByTask.get(taskId) ?? {
             jobs: {
               total: 0,
@@ -403,9 +410,10 @@ export class ClassroomExportSnapshotService {
           $group: {
             _id: '$classroomTaskId',
             total: { $sum: 1 },
+            hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
             lateTotal: {
               $sum: {
-                $cond: [{ $ifNull: ['$isLate', false] }, 1, 0],
+                $cond: [isLateSubmission, 1, 0],
               },
             },
             studentIds: { $addToSet: '$studentId' },

@@ -448,6 +448,7 @@ describe('Classroom Weekly Report (e2e)', () => {
       taskId: new Types.ObjectId(taskId),
       studentId: removedStudentObjectId,
       attemptNo: 1,
+      submittedAt: new Date(),
       isLate: true,
       lateBySeconds: 600,
       content: {

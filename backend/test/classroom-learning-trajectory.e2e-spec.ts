@@ -460,7 +460,6 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       {
         $set: {
           createdAt: oldSubmissionDate,
-          submittedAt: oldSubmissionDate,
         },
       },
     );
@@ -480,6 +479,9 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     );
     const sevenDaysLowerBound = Date.now() - 7 * 24 * 60 * 60 * 1000;
     expect(patchedSubmission?.createdAt?.getTime() ?? 0).toBeLessThan(
+      sevenDaysLowerBound,
+    );
+    expect(patchedSubmission?.submittedAt?.getTime() ?? 0).toBeGreaterThan(
       sevenDaysLowerBound,
     );
 
@@ -583,6 +585,9 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       email: studentBEmail.toLowerCase(),
     });
     expect(studentAItem?.attemptsCount).toBe(3);
+    expect(studentAItem?.attempts[0]?.createdAt).toBe(
+      oldSubmissionDate.toISOString(),
+    );
     expect(studentBItem?.attemptsCount).toBe(0);
     expect(errorTrend(studentAItem)).toEqual([2, null, null]);
     expect(errorTrend(studentBItem)).toEqual([null, null, null]);

@@ -101,6 +101,7 @@ type SubmissionRow = Row & {
   attemptNo: number;
   contentRevision: number;
   content: { codeText: string; language: string };
+  createdAt: Date;
   submittedAt: Date;
   isLate: boolean;
   lateBySeconds: number;
@@ -1089,6 +1090,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       classroomTaskId: new Types.ObjectId(instance.classroomTaskId),
       studentId,
     };
+    const agedSubmittedAt = new Date(Date.now() - positiveCooldownMs - 1000);
     const aged = await runAuthTestWrite(
       database(),
       {
@@ -1098,7 +1100,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
             q: ownedSubmission,
             u: {
               $set: {
-                submittedAt: new Date(Date.now() - positiveCooldownMs - 1000),
+                submittedAt: agedSubmittedAt,
               },
             },
             multi: false,
@@ -1113,7 +1115,81 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     const stored = await storedSubmissions(instance);
     logReadings('after-window', [next], stored);
     expect(stored.map(({ attemptNo }) => attemptNo)).toEqual([1, 2]);
+    expect(stored[0]).toMatchObject({
+      submittedAt: agedSubmittedAt,
+      createdAt: firstRows[0].createdAt,
+    });
+    expect(
+      stored[0].createdAt.getTime() - agedSubmittedAt.getTime(),
+    ).toBeGreaterThan(positiveCooldownMs);
     assertSuccess(next, 'const sequentialAfterWindow = 3;', stored);
+    await noJobs();
+  });
+
+  it('rejects corrupt submittedAt when cooldown consumes it, and skips it for deadline rejection and zero cooldown', async () => {
+    config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', positiveCooldownMs);
+    const instance = await freshInstance('corrupt-submitted-at');
+    const firstCode = 'const cooldownInvalidFixture = 1;';
+    const first = await submit(instance, firstCode);
+    const initial = await storedSubmissions(instance);
+    assertSuccess(first, firstCode, initial);
+    const owned = {
+      _id: initial[0]._id,
+      classroomTaskId: new Types.ObjectId(instance.classroomTaskId),
+      studentId,
+    };
+    const altered = await runAuthTestWrite(
+      database(),
+      {
+        update: 'submissions',
+        updates: [
+          { q: owned, u: { $set: { submittedAt: null } }, multi: false },
+        ],
+      },
+      { collection: 'submissions', filter: owned },
+      5000,
+    );
+    expect(altered).toMatchObject({ n: 1 });
+    const corrupted = await storedSubmissions(instance);
+    expect(corrupted).toEqual([{ ...initial[0], submittedAt: null }]);
+    const denied = await submit(instance, 'const cooldownMustReject = 2;');
+    expect(denied.status).toBe(500);
+    expect(denied.body).toMatchObject({
+      statusCode: 500,
+      message: 'Internal server error',
+    });
+    expect(denied.body).not.toHaveProperty('code');
+    expect(await storedSubmissions(instance)).toEqual(corrupted);
+
+    await teacher
+      .patch(instancePath(instance))
+      .send({
+        dueAt: new Date(Date.now() - 10000),
+        allowLate: false,
+      })
+      .expect(200);
+    assertError(
+      await submit(instance, 'const deadlineMustReject = 3;'),
+      403,
+      'LATE_SUBMISSION_NOT_ALLOWED',
+      submissionPath(instance),
+    );
+    expect(await storedSubmissions(instance)).toEqual(corrupted);
+
+    await teacher
+      .patch(instancePath(instance))
+      .send({ dueAt: null })
+      .expect(200);
+    config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
+    try {
+      const accepted = await submit(instance, 'const skipsCooldown = 4;');
+      const stored = await storedSubmissions(instance);
+      expect(stored).toHaveLength(2);
+      expect(stored[0]).toEqual(corrupted[0]);
+      assertSuccess(accepted, 'const skipsCooldown = 4;', stored);
+    } finally {
+      config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', positiveCooldownMs);
+    }
     await noJobs();
   });
 

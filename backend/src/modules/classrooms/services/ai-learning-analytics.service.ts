@@ -23,6 +23,7 @@ import {
   FeedbackSource,
 } from '../../learning-tasks/schemas/feedback.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
+import { requireSubmissionSubmittedAt } from '../../learning-tasks/submission-first-facts';
 import {
   isSubmissionContentRevision,
   Submission,
@@ -95,13 +96,17 @@ type ClassroomTaskAnalyticsLean = Pick<
 type StudentPublicLean = Pick<User, 'name' | 'studentNo'> & WithId;
 type RawAnalyticsSubmissionLean = Pick<
   Submission,
-  'classroomTaskId' | 'studentId' | 'attemptNo' | 'submittedAt' | 'lastEditedAt'
-> & { content: { codeText: string }; contentRevision?: unknown } & WithId;
+  'classroomTaskId' | 'studentId' | 'attemptNo' | 'lastEditedAt'
+> & {
+  content: { codeText: string };
+  contentRevision?: unknown;
+  submittedAt?: unknown;
+} & WithId;
 type AnalyticsSubmissionLean = Omit<
   RawAnalyticsSubmissionLean,
-  'contentRevision'
+  'contentRevision' | 'submittedAt'
 > &
-  Pick<Submission, 'contentRevision'>;
+  Pick<Submission, 'contentRevision' | 'submittedAt'>;
 type AnalyticsJobLean = Pick<
   AiFeedbackJob,
   'submissionId' | 'status' | 'provider'
@@ -215,8 +220,8 @@ const compareAnalyticsSubmissions = (
   if (left.attemptNo !== right.attemptNo) {
     return left.attemptNo - right.attemptNo;
   }
-  const leftSubmittedAt = toValidTimestamp(left.submittedAt) ?? 0;
-  const rightSubmittedAt = toValidTimestamp(right.submittedAt) ?? 0;
+  const leftSubmittedAt = left.submittedAt.getTime();
+  const rightSubmittedAt = right.submittedAt.getTime();
   if (leftSubmittedAt !== rightSubmittedAt) {
     return leftSubmittedAt - rightSubmittedAt;
   }
@@ -316,12 +321,10 @@ const contentVersionTimestamp = (
   submission: AnalyticsSubmissionLean,
 ): number | null => {
   const revision = submission.contentRevision;
-  const submittedAt = toValidTimestamp(submission.submittedAt);
+  const submittedAt = submission.submittedAt.getTime();
   if (revision > 0) {
     const editedAt = toValidTimestamp(submission.lastEditedAt);
-    return submittedAt !== null && editedAt !== null && editedAt >= submittedAt
-      ? editedAt
-      : null;
+    return editedAt !== null && editedAt >= submittedAt ? editedAt : null;
   }
   return submission.lastEditedAt === undefined ? submittedAt : null;
 };
@@ -364,7 +367,7 @@ const reviewProjection = (
       ? submission.attemptNo
       : null,
   contentRevision: submission.contentRevision,
-  submittedAt: timestampIso(toValidTimestamp(submission.submittedAt)),
+  submittedAt: submission.submittedAt.toISOString(),
   lastEditedAt: timestampIso(toValidTimestamp(submission.lastEditedAt)),
   contentVersionAt: timestampIso(contentVersionTimestamp(submission)),
   feedbackCompletedAt:
@@ -418,7 +421,8 @@ export const buildAiLearningAnalyticsStandardSamples = (
       submission.contentRevision,
       isSubmissionContentRevision,
     );
-    bucket.push({ ...submission, contentRevision });
+    const submittedAt = requireSubmissionSubmittedAt(submission.submittedAt);
+    bucket.push({ ...submission, contentRevision, submittedAt });
     grouped.set(key, bucket);
   }
   const samples: AiLearningAnalyticsStandardSample[] = [];
@@ -481,8 +485,7 @@ export const buildAiLearningAnalyticsStandardSamples = (
     const postFeedbackResubmitted =
       completedAt !== null &&
       otherSubmissions.some(
-        (submission) =>
-          (toValidTimestamp(submission.submittedAt) ?? -Infinity) > completedAt,
+        (submission) => submission.submittedAt.getTime() > completedAt,
       );
     const postFeedbackRevised =
       postFeedbackResubmitted || laterVersions.length > 0;

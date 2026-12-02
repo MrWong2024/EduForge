@@ -24,6 +24,7 @@ import {
   FeedbackType,
 } from '../../../learning-tasks/schemas/feedback.schema';
 import { Submission } from '../../../learning-tasks/schemas/submission.schema';
+import { requireSubmissionIsLate } from '../../../learning-tasks/submission-first-facts';
 import { User } from '../../../users/schemas/user.schema';
 import { EnrollmentService } from '../../enrollments/services/enrollment.service';
 import { AiFeedbackJobService } from '../../../learning-tasks/ai-feedback/services/ai-feedback-job.service';
@@ -282,7 +283,7 @@ export class ClassReviewPackService {
     for (const submission of submissions) {
       const submissionId = submission._id.toString();
       const studentId = submission.studentId.toString();
-      if (submission.isLate ?? false) {
+      if (requireSubmissionIsLate(submission.isLate)) {
         lateSubmissionsCount += 1;
         lateStudentIdSet.add(studentId);
       }

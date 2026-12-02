@@ -15,6 +15,11 @@ import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
+import {
+  assertSubmissionLatenessAggregate,
+  hasInvalidSubmissionLateness,
+  isLateSubmission,
+} from '../../learning-tasks/submission-lateness-aggregation';
 import { User } from '../../users/schemas/user.schema';
 import {
   TEACHER_ROLES,
@@ -36,6 +41,7 @@ type WeeklyTaskLean = Pick<ClassroomTask, 'dueAt' | 'publishedAt'> &
 type SubmittedStudentsAgg = {
   _id: null;
   studentIds: Types.ObjectId[];
+  hasInvalidIsLate: boolean;
   lateSubmissionsCount: number;
   lateStudentIds: (Types.ObjectId | null)[];
 };
@@ -326,14 +332,15 @@ export class TeacherClassroomWeeklyReportService {
         $group: {
           _id: null,
           studentIds: { $addToSet: '$studentId' },
+          hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
           lateSubmissionsCount: {
             $sum: {
-              $cond: [{ $ifNull: ['$isLate', false] }, 1, 0],
+              $cond: [isLateSubmission, 1, 0],
             },
           },
           lateStudentIds: {
             $addToSet: {
-              $cond: [{ $ifNull: ['$isLate', false] }, '$studentId', null],
+              $cond: [isLateSubmission, '$studentId', null],
             },
           },
         },
@@ -346,15 +353,15 @@ export class TeacherClassroomWeeklyReportService {
     if (snapshot) {
       aggregation.session(snapshot.session).option(snapshot.readOptions());
     }
-    const aggregated = await aggregation.exec();
-    const studentIds = aggregated[0]?.studentIds ?? [];
-    for (const studentId of studentIds) {
+    const [stats] = await aggregation.exec();
+    if (!stats) return result;
+    assertSubmissionLatenessAggregate(stats.hasInvalidIsLate);
+    for (const studentId of stats.studentIds) {
       result.submittedStudentIdSet.add(studentId.toString());
     }
-    result.lateSubmissionsCount = aggregated[0]?.lateSubmissionsCount ?? 0;
-    const lateStudentIds = aggregated[0]?.lateStudentIds ?? [];
+    result.lateSubmissionsCount = stats.lateSubmissionsCount;
     result.lateStudentsCount = new Set(
-      lateStudentIds
+      stats.lateStudentIds
         .filter((studentId): studentId is Types.ObjectId => !!studentId)
         .map((studentId) => studentId.toString()),
     ).size;

@@ -5,6 +5,10 @@ import {
 } from "@/lib/api/classroom-task-content";
 import { safeGet } from "@/lib/ui/format";
 import {
+  requireSubmissionFirstLateness,
+  requireSubmissionTimestamp,
+} from "@/lib/api/submission-facts";
+import {
   requireClassroomStatus,
   requireClassroomTaskStatus,
   type ClassroomStatus,
@@ -208,10 +212,10 @@ export type SubmissionDetailResponse = {
     codeText?: string | null;
     submissionNote?: string | null;
   };
-  submittedAt?: string | null;
+  submittedAt: string;
   attemptNo?: number | null;
-  isLate?: boolean;
-  lateBySeconds?: number;
+  isLate: boolean;
+  lateBySeconds: number;
   aiFeedbackStatus?: string;
   raw: UnknownRecord;
 };
@@ -629,12 +633,9 @@ export const toSubmissionDetailResponse = (
       codeText: originalText(contentRecord.codeText),
       submissionNote: originalText(contentRecord.submissionNote),
     },
-    submittedAt:
-      asNullableString(source.submittedAt) ??
-      asNullableString(source.createdAt),
+    submittedAt: requireSubmissionTimestamp(source.submittedAt),
     attemptNo: asNullableNumber(source.attemptNo),
-    isLate: asNullableBoolean(source.isLate) ?? false,
-    lateBySeconds: asNumber(source.lateBySeconds) ?? 0,
+    ...requireSubmissionFirstLateness(source),
     aiFeedbackStatus: asString(source.aiFeedbackStatus),
     raw: source,
   };

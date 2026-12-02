@@ -191,7 +191,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       rows('submissions', { studentId }),
     ]);
   }
-  async function publish(key: string): Promise<string> {
+  async function publish(key: string, targetClassroomId = classroomId) {
     const created = await post(teacher, '/api/learning-tasks/tasks', {
       title: `${namespace}-${key}`,
       description: 'Report status fixture.',
@@ -205,9 +205,13 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       `/api/learning-tasks/tasks/${taskId}/publish`,
       {},
     ).expect(201);
-    const published = await post(teacher, `${classroomPath()}/tasks`, {
-      taskId,
-    }).expect(201);
+    const published = await post(
+      teacher,
+      `/api/classrooms/${targetClassroomId}/tasks`,
+      {
+        taskId,
+      },
+    ).expect(201);
     const id = (published.body as { id: string }).id;
     expect(Types.ObjectId.isValid(id)).toBe(true);
     const persisted = await rows('classroomtasks', {
@@ -1295,4 +1299,154 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       expect(await weeklyActivity()).toEqual(beforeWeekly);
     },
   );
+
+  it('uses stored lateness only for submissions eligible for each report', async () => {
+    const classroom = await post(teacher, '/api/classrooms', {
+      courseId,
+      name: `${namespace}-lateness`,
+    }).expect(201);
+    const room = classroom.body as { id: string; joinCode: string };
+    await post(student, '/api/classrooms/join', {
+      joinCode: room.joinCode,
+    }).expect(201);
+    const taskId = await publish('stored-lateness', room.id);
+    const courseOverview = `/api/courses/${courseId}/overview`;
+    const roomPath = `/api/classrooms/${room.id}`;
+    const dashboardPath = `${roomPath}/dashboard`;
+    const weeklyPath = `${roomPath}/weekly-report`;
+    const assessmentPath = `${roomPath}/process-assessment`;
+    const snapshotPath = `${roomPath}/export/snapshot`;
+    const reviewPath = `${roomPath}/tasks/${taskId}/review-pack`;
+
+    const posted = await post(
+      student,
+      `${roomPath}/tasks/${taskId}/submissions`,
+      {
+        content: { codeText: 'const report = true;', language: 'javascript' },
+      },
+    ).expect(201);
+    const submissionId = new Types.ObjectId((posted.body as { id: string }).id);
+    const filter = {
+      _id: submissionId,
+      classroomTaskId: new Types.ObjectId(taskId),
+      studentId,
+    };
+    const submissions = database().collection('submissions');
+    const original = await submissions.findOne(filter, {
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!original) throw new Error('REPORT_STATUS_SUBMISSION_REQUIRED');
+    const originalSubmittedAt: unknown = original.submittedAt;
+    if (!(originalSubmittedAt instanceof Date))
+      throw new Error('REPORT_STATUS_SUBMITTED_AT_REQUIRED');
+    const change = async (update: mongo.UpdateFilter<mongo.Document>) => {
+      const result = await submissions.updateOne(filter, update, {
+        maxTimeMS: 5000,
+      });
+      expect(result).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+    };
+    const readWindowedReports = async (expectedLate: number) => {
+      const query = { window: '7d' };
+      const [overviewResponse, weekly, assessment, snapshot, review] = [
+        await get(courseOverview).query(query).expect(200),
+        await get(weeklyPath).query(query).expect(200),
+        await get(assessmentPath).query(query).expect(200),
+        await get(snapshotPath).query(query).expect(200),
+        await get(reviewPath).query(query).expect(200),
+      ];
+      const overview = overviewResponse.body as {
+        items: { classroomId: string; lateSubmissionsCount: number }[];
+      };
+      expect(
+        overview.items.find((item) => item.classroomId === room.id),
+      ).toMatchObject({ lateSubmissionsCount: expectedLate });
+      expect(weekly.body).toMatchObject({
+        progress: { lateSubmissionsCount: expectedLate },
+      });
+      expect(assessment.body).toMatchObject({
+        items: [{ lateSubmissionsCount: expectedLate }],
+      });
+      expect(snapshot.body).toMatchObject({
+        summary: { late: { lateSubmissionsCount: expectedLate } },
+        statsByClassroomTask: [{ submissions: { lateTotal: expectedLate } }],
+      });
+      expect(review.body).toMatchObject({
+        overview: { lateSubmissionsCount: expectedLate },
+      });
+    };
+    const expectGenericFailure = async (path: string) => {
+      const failed = await get(path).query({ window: '7d' }).expect(500);
+      const body = failed.body as { statusCode?: number; message?: string };
+      expect(body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(body).not.toHaveProperty('code');
+    };
+
+    try {
+      await change({
+        $set: { submittedAt: new Date(0), isLate: true, lateBySeconds: 0 },
+      });
+      await readWindowedReports(1);
+      const dashboard = await get(dashboardPath).expect(200);
+      expect(dashboard.body).toMatchObject({
+        summary: { lateSubmissionsTotal: 1 },
+      });
+
+      // These reports consume only the flag. Full submissions validate both fields.
+      await change({ $set: { lateBySeconds: -1 } });
+      await readWindowedReports(1);
+      await change({ $set: { lateBySeconds: 0 } });
+
+      for (const corruption of [
+        { $unset: { isLate: '' } },
+        { $set: { isLate: null } },
+        { $set: { isLate: 'true' } },
+        { $set: { isLate: [true] } },
+      ]) {
+        await change(corruption);
+        const corrupted = await submissions.findOne(filter, {
+          signal: AbortSignal.timeout(5000),
+        });
+        const invalidDashboard = await get(dashboardPath).expect(500);
+        expect(invalidDashboard.body).toMatchObject({
+          statusCode: 500,
+          message: 'Internal server error',
+        });
+        for (const path of [
+          courseOverview,
+          weeklyPath,
+          assessmentPath,
+          `${assessmentPath}.csv`,
+          snapshotPath,
+          reviewPath,
+        ]) {
+          await expectGenericFailure(path);
+        }
+        await otherTeacher.get(dashboardPath).timeout(timeout).expect(404);
+        expect(
+          await submissions.findOne(filter, {
+            signal: AbortSignal.timeout(5000),
+          }),
+        ).toEqual(corrupted);
+      }
+
+      await patchStatus(taskId, 'CLOSED', room.id).expect(200);
+      const hidden = await get(dashboardPath).expect(200);
+      expect(hidden.body).toMatchObject({
+        summary: { publishedTasksCount: 0, lateSubmissionsTotal: 0 },
+      });
+      await get(dashboardPath).query({ includeClosedTasks: true }).expect(500);
+
+      await change({
+        $set: { createdAt: new Date(0), submittedAt: originalSubmittedAt },
+      });
+      await readWindowedReports(0);
+    } finally {
+      await submissions.replaceOne(filter, original, {
+        maxTimeMS: 5000,
+      });
+    }
+  });
 });

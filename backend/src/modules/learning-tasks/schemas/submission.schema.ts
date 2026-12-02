@@ -3,6 +3,10 @@ import { HydratedDocument, Types } from 'mongoose';
 import { Task } from './task.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { User } from '../../users/schemas/user.schema';
+import {
+  isSubmissionDate,
+  isSubmissionLateBySeconds,
+} from '../submission-first-facts';
 
 export type SubmissionDocument = HydratedDocument<Submission>;
 
@@ -52,13 +56,23 @@ export class Submission {
   @Prop({ required: true, min: 1 })
   attemptNo!: number;
 
-  @Prop({ required: true, type: Date, default: () => new Date() })
+  @Prop({ required: true, type: Date, cast: false, validate: isSubmissionDate })
   submittedAt!: Date;
 
-  @Prop({ required: true, type: Boolean, default: false })
+  @Prop({ required: true, type: Boolean, cast: false })
   isLate!: boolean;
 
-  @Prop({ required: true, type: Number, default: 0, min: 0 })
+  @Prop({
+    required: true,
+    type: Number,
+    cast: false,
+    validate(this: Submission, value: unknown) {
+      return (
+        isSubmissionLateBySeconds(value) &&
+        (this.isLate !== false || value === 0)
+      );
+    },
+  })
   lateBySeconds!: number;
 
   @Prop({ required: true, type: SubmissionContentSchema })

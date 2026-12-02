@@ -15,6 +15,11 @@ import { requirePersistedField } from '../../../common/persistence/require-persi
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
+import {
+  assertSubmissionLatenessAggregate,
+  hasInvalidSubmissionLateness,
+  isLateSubmission,
+} from '../../learning-tasks/submission-lateness-aggregation';
 import { EnrollmentService } from '../../classrooms/enrollments/services/enrollment.service';
 import {
   CourseOverviewSortField,
@@ -43,6 +48,7 @@ type ClassroomTasksAgg = {
 
 type SubmissionDistinctPairAgg = {
   _id: { classroomTaskId: Types.ObjectId; studentId: Types.ObjectId };
+  hasInvalidIsLate: boolean;
   hasLate: number;
   lateSubmissionsCount: number;
 };
@@ -269,14 +275,15 @@ export class CourseOverviewService {
                     classroomTaskId: '$classroomTaskId',
                     studentId: '$studentId',
                   },
+                  hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
                   hasLate: {
                     $max: {
-                      $cond: [{ $ifNull: ['$isLate', false] }, 1, 0],
+                      $cond: [isLateSubmission, 1, 0],
                     },
                   },
                   lateSubmissionsCount: {
                     $sum: {
-                      $cond: [{ $ifNull: ['$isLate', false] }, 1, 0],
+                      $cond: [isLateSubmission, 1, 0],
                     },
                   },
                 },
@@ -301,6 +308,7 @@ export class CourseOverviewService {
       ) {
         continue;
       }
+      assertSubmissionLatenessAggregate(pair.hasInvalidIsLate);
       const current = distinctStudentsMap.get(classroomId) ?? new Set<string>();
       current.add(studentId);
       distinctStudentsMap.set(classroomId, current);
