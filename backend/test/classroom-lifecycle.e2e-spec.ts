@@ -1002,7 +1002,9 @@ describe('Classroom Lifecycle (e2e)', () => {
         options?: mongo.FindOneAndUpdateOptions,
       ): Promise<mongo.Document | null>;
     } = classroomModel.collection;
-    const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
+    const findOneAndUpdate = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
     const decision = observeResourceDecisionReads(
       classroomModel.collection,
       classroom._id,
@@ -1071,7 +1073,10 @@ describe('Classroom Lifecycle (e2e)', () => {
       );
       await Promise.all(attempts);
       expect(receipt.status).toBe(409);
-      expect(receipt.body).toMatchObject({ statusCode: 409, message: 'Conflict' });
+      expect(receipt.body).toMatchObject({
+        statusCode: 409,
+        message: 'Conflict',
+      });
       expect(receipt.body).not.toHaveProperty('code');
       expect(attempts).toHaveLength(1);
       expect(conditionalResult).toBeNull();

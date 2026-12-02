@@ -794,10 +794,7 @@ export class ClassroomTasksService {
       baseFilter.createdBy = teacherObjectId;
     } else {
       andFilters.push({
-        $or: [
-          { createdBy: teacherObjectId },
-          SHARED_TASK_VISIBILITY_FILTER,
-        ],
+        $or: [{ createdBy: teacherObjectId }, SHARED_TASK_VISIBILITY_FILTER],
       });
     }
     if (query.courseLabel) {

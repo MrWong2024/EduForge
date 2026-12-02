@@ -792,7 +792,9 @@ describe('Course Lifecycle (e2e)', () => {
         options?: mongo.FindOneAndUpdateOptions,
       ): Promise<mongo.Document | null>;
     } = courseModel.collection;
-    const findOneAndUpdate = collection.findOneAndUpdate.bind(collection);
+    const findOneAndUpdate = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
     const changeFixtureName = async (from: string, to: string) => {
       const filter = {
         _id: target,

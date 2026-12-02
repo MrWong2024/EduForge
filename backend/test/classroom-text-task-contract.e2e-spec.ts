@@ -857,7 +857,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       .send({ title: editedTitle })
       .expect(200)
       .expect(({ body }) =>
-        expect(body).toMatchObject({ title: editedTitle, visibility: 'SHARED' }),
+        expect(body).toMatchObject({
+          title: editedTitle,
+          visibility: 'SHARED',
+        }),
       );
     expect(await savedTask(ownShared)).toMatchObject({
       title: editedTitle,
@@ -893,24 +896,36 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     };
     await assertVisibilityList(templatesUrl, { scope: 'mine' }, mine);
     await assertVisibilityList(templatesUrl, { scope: 'shared' }, shared);
-    await assertVisibilityList(templatesUrl, { scope: 'all' }, {
-      ...mine,
-      ...shared,
-    });
-    await assertVisibilityList(candidatesUrl, {}, {
-      ...mine,
-      [foreignShared]: 'SHARED',
-    });
+    await assertVisibilityList(
+      templatesUrl,
+      { scope: 'all' },
+      {
+        ...mine,
+        ...shared,
+      },
+    );
+    await assertVisibilityList(
+      candidatesUrl,
+      {},
+      {
+        ...mine,
+        [foreignShared]: 'SHARED',
+      },
+    );
 
     await teacherA
       .get(templatesUrl + '/' + ownPrivate)
       .expect(200)
-      .expect(({ body }) => expect(body).toMatchObject({ visibility: 'PRIVATE' }));
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ visibility: 'PRIVATE' }),
+      );
     await teacherA.get(templatesUrl + '/' + foreignPrivate).expect(404);
     await teacherA
       .get(templatesUrl + '/' + foreignShared)
       .expect(200)
-      .expect(({ body }) => expect(body).toMatchObject({ visibility: 'SHARED' }));
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ visibility: 'SHARED' }),
+      );
     const beforeForeignEdit = await savedTask(foreignShared);
     await teacherA
       .patch(templatesUrl + '/' + foreignShared)
@@ -922,7 +937,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       .post(classroomTasksUrl)
       .send({ taskId: foreignPrivate })
       .expect(404)
-      .expect(({ body }) => expect(body).toMatchObject({ message: 'Task not found' }));
+      .expect(({ body }) =>
+        expect(body).toMatchObject({ message: 'Task not found' }),
+      );
     await teacherA
       .post(classroomTasksUrl)
       .send({ taskId: foreignDraft })

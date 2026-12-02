@@ -500,10 +500,7 @@ export class LearningTasksService {
       Object.assign(baseFilter, SHARED_TASK_VISIBILITY_FILTER);
     } else if (scope === TASK_TEMPLATE_SCOPE_ALL) {
       andFilters.push({
-        $or: [
-          { createdBy: userObjectId },
-          SHARED_TASK_VISIBILITY_FILTER,
-        ],
+        $or: [{ createdBy: userObjectId }, SHARED_TASK_VISIBILITY_FILTER],
       });
     }
 
