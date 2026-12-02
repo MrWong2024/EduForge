@@ -132,11 +132,11 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 
 | `reason` | `readOnly` | `canSubmit / canRequestAiFeedback` | `message` |
 | --- | --- | --- | --- |
-| `ACTIVE` | 有快照时 false，否则 true | 有快照时均 true，否则均 false | null |
+| `ACTIVE` | false | 均 true | null |
 | `CLASSROOM_NOT_ACTIVE` | true | false / false | 班级已归档或不可参与，仅可查看历史提交与反馈。 |
 | `CLASSROOM_TASK_NOT_ACTIVE` | true | false / false | 课堂任务已关闭或不可参与，仅可查看历史提交与反馈。 |
 
-班级/实例 ACTIVE 且有快照时，canSubmit/canRequestAiFeedback 均为 true；缺快照时均为 false。旧策略字段缺失或残留均不影响投影。这些值是展示信号；动作授权边界、原因优先级和模板兼容行为见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
+班级与实例均为 ACTIVE 时，canSubmit/canRequestAiFeedback 均为 true。旧策略字段缺失或残留均不影响投影。这些值是展示信号；动作授权边界、原因优先级和模板兼容行为见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
 
 ## Classroom Tasks（Classrooms 子资源）
 
@@ -157,11 +157,11 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 {"dueAt": null}
 ```
 
-`ClassroomTaskResponseDto`：`{id,classroomId,taskId,taskSnapshotAvailable,status,publishedAt,dueAt?,settings?,createdBy,createdAt,updatedAt,taskPublisher,task}`。
+`ClassroomTaskResponseDto`：`{id,classroomId,taskId,status,publishedAt,dueAt?,settings?,createdBy,createdAt,updatedAt,taskPublisher,task}`。
 
 - 普通列表、详情和 my-task-detail 的实例状态来自持久化的 `ACTIVE | CLOSED | RECALLED`。新发布写入 `ACTIVE`。
 - `taskPublisher: {id,name?} | null` 来自模板发布者，安全字段仅 id/name。
-- `task={title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`；教学字段取实际快照，缺快照旧实例只作当前模板投影，不能称为发布原文。`status` 仍为当前模板资产状态。`taskSnapshotAvailable:boolean` 仅有实际快照时为 true。
+- `task={title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`。教学字段来自发布快照，`status` 仍为当前模板资产状态。公开投影省略内部资料引用。
 - 公开 `settings` 仅白名单投影 `allowLate`，保留原有缺省/可选语义；Mongo Mixed 中残留的 maxAttempts、旧策略或其它内部字段均不展开透出。发布、更新返回、教师列表/详情及学生详情使用同一公开边界；GET 不回填、不清理、不更新时间戳。
 - 发布候选的 Query / response 与 Task 模板 family 共用，见[发布候选模板](#发布候选模板)。
 
@@ -171,12 +171,12 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 
 - 课堂任务提交使用 `CreateSubmissionDto`（旧通用入口仍复用输入 DTO，但拒绝写入）：`content={codeText:string,language:string,submissionNote?:string}`，nested validation；可选 `meta={aiUsageDeclaration?:string}`。创建与修改共用的 codeText/language 使用 `IsString + IsNotEmpty`，必须为非空字符串，空字符串 "" 在 DTO 阶段返回 400；保留原文、不 trim，不改变纯空白字符串的既有口径，language 无枚举白名单。submissionNote 可省略/空字符串，null、非字符串或超过 20,000 Unicode 码点返回 400；通过 ValidateIf 跳过 undefined、IsString 与 Unicode Matches 校验，保留原文/换行/缩进，省略时完整 content 响应统一为 ""。限制是产品字段长度，不是模型 Token 预算。多源码保持 `===== FILE: 相对路径 =====` 文本约定，仍要求源码，不提供纯文字提交类型。请求不接受客户端指定 submission 归属或 attemptNo。
 - `SubmissionResponseDto`：`{id,taskId,classroomTaskId,studentId,attemptNo,content,meta?,status,aiFeedbackStatus,submittedAt,isLate,lateBySeconds,createdAt,updatedAt}`；`content={codeText,language,submissionNote}`，submissionNote 始终为字符串；meta 只白名单投影 aiUsageDeclaration。`submittedAt` 表示提交时刻，`isLate` 是迟交标志，`lateBySeconds` 是迟交秒数。
-- `SubmissionDetailResponseDto`：`{id,taskId,classroomTaskId,taskSnapshotAvailable,studentId,studentName,taskTitle,language,content,meta?,submittedAt,attemptNo,isLate,lateBySeconds,aiFeedbackStatus,aiReview}`；`studentName/taskTitle/language/submittedAt/attemptNo` 可为 null，`content={language:string|null,codeText:string|null,submissionNote:string}`；taskTitle 有快照时取实例标题。meta 仅返回已有 aiUsageDeclaration，不暴露任意内部字段、不从说明派生声明。taskSnapshotAvailable 为实际实例快照可用性，有效关联但缺快照的旧实例仍为 false，并保留当前模板内容的历史读取投影。
+- `SubmissionDetailResponseDto`：`{id,taskId,classroomTaskId,studentId,studentName,taskTitle,language,content,meta?,submittedAt,attemptNo,isLate,lateBySeconds,aiFeedbackStatus,aiReview}`；`studentName/language/submittedAt/attemptNo` 可为 null，`content={language:string|null,codeText:string|null,submissionNote:string}`；`taskTitle` 为实例发布时保存的标题。meta 仅返回已有 aiUsageDeclaration，不暴露任意内部字段、不从说明派生声明。
 - [SubmissionWithFeedbackResponseDto](../../backend/src/modules/learning-tasks/dto/submission-with-feedback-response.dto.ts) 的 `detail` 为 `SubmissionDetailResponseDto`，`feedback` 为按 `createdAt` 升序的 [FeedbackResponseDto](#feedback-dto--response-family) 数组，保留独立反馈 GET 的字段省略规则与空数组。
 - 上述两个 DTO 的 `classroomTaskId` 均为必需 string，来自已验证的保存值，不输出 undefined/null 或从请求参数补造；关联异常不再作为正常详情返回，列表排除无关联及非法类型记录。权限与关联错误语义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
 - `UpdateSubmissionDto`：必填 `expectedRevision` 为非负安全整数（无字符串转换；缺失/null/负数/小数拒绝）；必填非 null object `content`，完整替换 `language/codeText/submissionNote` 并复用创建文本规则，说明省略为 ""，原文不 trim。拒绝所有归属、时间、attempt、revision、评阅状态和 meta 系统字段。PATCH 成功返回权威 `SubmissionDetailResponseDto`。
 - 上述创建/提交响应与详情共同提供 `contentRevision:number`、`lastEditedAt:Date|null`、`lastEditIsLate:boolean|null`、`reviewStartedAt:Date|null` 和 `editing={canEdit:boolean,reason:string|null,message:string|null}`。新建显式保存 `contentRevision=0`，修改时间对为 null。成功响应中的版本为非负安全整数。已授权读取遇到缺失或非法版本时按 [API Map](./handoff-backend-api-map.md#全局认证与授权口径) 返回通用 500。非法评阅时间或状态仍会关闭编辑资格。
-- `editing.reason`：可编辑时 null；稳定阻断值为 `INVALID_STATE | REVIEW_STARTED | NOT_OWNER | CLASSROOM_TASK_REQUIRED | CLASSROOM_TASK_UNAVAILABLE | TASK_MISMATCH | SNAPSHOT_MISSING | ENROLLMENT_INACTIVE | CLASSROOM_UNAVAILABLE | CLASSROOM_ARCHIVED | CLASSROOM_TASK_CLOSED | DEADLINE_PASSED | UNAVAILABLE`。客户端仅在有效 revision 且明确 canEdit=true 时开入口，资格不等同于 AI 申请资格。
+- `editing.reason`：可编辑时 null；稳定阻断值为 `INVALID_STATE | REVIEW_STARTED | NOT_OWNER | CLASSROOM_TASK_REQUIRED | CLASSROOM_TASK_UNAVAILABLE | TASK_MISMATCH | ENROLLMENT_INACTIVE | CLASSROOM_UNAVAILABLE | CLASSROOM_ARCHIVED | CLASSROOM_TASK_CLOSED | DEADLINE_PASSED | UNAVAILABLE`。客户端仅在有效 revision 且明确 canEdit=true 时开入口，资格不等同于 AI 申请资格。
 - `submittedAt/createdAt/isLate/lateBySeconds` 始终保留首次提交事实；`lastEditedAt/lastEditIsLate` 仅由实际内容保存成对更新，按保存时当前 dueAt/allowLate 判定。`updatedAt` 不是内容修改时间；`reviewStartedAt` 表示正式受理评阅，之后不自动清除，不表示 Feedback/Job 已创建。
 - 版本/评阅状态冲突及反馈幂等 payload 不一致返回 409。正式 HTTP 沿用全局错误响应 `{statusCode,timestamp,path,message}`，不透传 Service 异常中的内部 code/reason；客户端按已知 message 并读取权威详情核对原因。拒绝和恢复流程见 Service Owner。
 - `aiFeedbackStatus` 值域 `NOT_REQUESTED | PENDING | RUNNING | SUCCEEDED | FAILED | DEAD`，无 job 显式返回 `NOT_REQUESTED`。首提与后续 attempt 在尚无手工 request 或其它既有评阅事实时均为 NOT_REQUESTED，不因提交自动进入评阅。
@@ -204,7 +204,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 
 顶层返回 `{classroom,classroomTask,task,me,submissions,latest,completionStatus,participationStatus}`：
 
-- `classroom={id,name,courseId,status}`；`classroomTask={id,classroomId,taskId,taskSnapshotAvailable,status,publishedAt,dueAt?,settings?}`（settings 使用上述 allowLate 白名单）；`task={id,title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`；`me={studentId}`。
+- `classroom={id,name,courseId,status}`；`classroomTask={id,classroomId,taskId,status,publishedAt,dueAt?,settings?}`（settings 使用上述 allowLate 白名单）；`task={id,title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`；`me={studentId}`。
 - `submissions[]`：`{id,attemptNo,createdAt,aiFeedbackStatus,feedbackSummary,feedbackItems?}`。
 - `latest`：`{submissionId,attemptNo,aiFeedbackStatus,feedbackSummary,feedbackItems?} | null`；未提交时为 null。
 - `feedbackSummary={totalItems,topTags,severityBreakdown}`，只统计 AI 反馈；`topTags` 为 `{tag,count}[]`；`severityBreakdown={INFO,WARN,ERROR}`。空摘要为总量 0、tags 空数组、三类严重程度计数 0。
@@ -428,7 +428,7 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 
 路径以 `/` 分隔且精确匹配，不 trim、改大小写或补前缀；archivePath 相对于 `.local` 且包含教材目录，entryPaths 为 ZIP 内完整文件路径。拒绝绝对路径、盘符/UNC、反斜杠、NUL、`.`/`..` 与空路径段。读取的文本扩展名为 `.md/.markdown/.txt/.json/.diff/.patch/.c/.h/.cc/.hh/.cpp/.hpp/.cxx/.hxx/.java/.py/.js/.jsx/.mjs/.cjs/.ts/.tsx/.mts/.cts`，必须为严格 UTF-8，可带 BOM；不接受 NUL、无效 UTF-8 或二进制。未选中的 DOCX 不影响其它合法文本读取。
 
-内部 TaskSnapshot 深复制引用和 entryPaths；课堂列表、详情及 my-task-detail 的 task 使用明确公开教学字段投影，不返回 aiContextRefs、资料正文或教师包路径。已有完整快照缺少此可选字段按无依赖；整个快照缺失时的只读/409 合同不变。Submission/Job 不保存参考资料正文。
+内部 TaskSnapshot 深复制引用和 entryPaths；课堂列表、详情及 my-task-detail 的 task 使用明确公开教学字段投影，不返回 aiContextRefs、资料正文或教师包路径。已有完整快照缺少此可选字段按无依赖；实际依赖的快照违反存储契约时走通用持久化异常。Submission/Job 不保存参考资料正文。
 
 以下成员已通过真实第14章 ZIP 只读核实。这是读取与配置示例，不表示已完整审查正式代码评阅所需依赖：
 

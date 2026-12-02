@@ -5,7 +5,7 @@ type BuildUserPromptParams = {
   context: AiSubmissionAnalysisContext;
 };
 
-const toRubricText = (rubric?: Record<string, unknown>) => {
+const toRubricText = (rubric?: Record<string, unknown> | null) => {
   if (!rubric) {
     return 'n/a';
   }

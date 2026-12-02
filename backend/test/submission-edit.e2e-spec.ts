@@ -1223,9 +1223,13 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .patch('/api/classrooms/' + classroom.id)
       .send({ status: 'ACTIVE' })
       .expect(200);
-    // Historical missing/mismatched links are corruption-only compatibility fixtures.
+    // Corrupt the snapshot or links after a valid publication and submission.
     for (const scenario of [
-      { mutation: { $unset: { taskSnapshot: '' } }, status: 403 },
+      {
+        mutation: { $unset: { taskSnapshot: '' } },
+        status: 500,
+        message: 'Internal server error',
+      },
       {
         mutation: { $set: { taskId: new Types.ObjectId() } },
         status: 409,

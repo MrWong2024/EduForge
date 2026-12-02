@@ -387,11 +387,6 @@ test("public revision, submission and cooldown messages survive the final presen
     ],
     [409, "课堂任务已关闭，不能继续提交。", "课堂任务已关闭，不能继续提交。"],
     [
-      409,
-      "该课堂任务未保存发布内容，请教师重新布置后继续。",
-      "该课堂任务未保存发布内容，请教师重新布置后继续。",
-    ],
-    [
       403,
       "Late submission is not allowed for this classroom task",
       "已截止，禁止迟交，请联系老师。",

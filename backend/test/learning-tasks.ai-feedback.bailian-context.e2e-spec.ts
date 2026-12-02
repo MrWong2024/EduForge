@@ -2185,6 +2185,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     await teacherAgent
       .patch('/api/learning-tasks/tasks/' + id)
       .send({
+        description: 'CHANGED_TEMPLATE_REQUIREMENTS',
         aiContextRefs: [
           {
             archivePath: 'book/teacher.zip',
@@ -2219,7 +2220,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         expect(json).not.toContain(hidden);
       expect(json).toContain('ZIP_REQUIREMENTS');
       expect(json).toContain('ZIP_RUBRIC');
-      expect(json).toContain('taskSnapshotAvailable');
+      expect(json).not.toContain('CHANGED_TEMPLATE_REQUIREMENTS');
+      expect(json).not.toContain('taskSnapshotAvailable');
       expect(json).not.toContain('aiFeedbackMode');
     }
     const my = await studentAgent
@@ -2257,6 +2259,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       input.indexOf('# REF_B'),
     );
     expect(input).not.toContain('ALTERNATE_REFERENCE');
+    expect(input).not.toContain('CHANGED_TEMPLATE_REQUIREMENTS');
     expect(input).not.toContain('book/teacher.zip');
     const job = await aiFeedbackJobModel
       .findOne({ submissionId: new Types.ObjectId(submission) })

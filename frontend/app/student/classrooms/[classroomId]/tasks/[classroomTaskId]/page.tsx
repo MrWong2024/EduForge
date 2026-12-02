@@ -6,10 +6,6 @@ import { PageHeader } from "@/components/blocks/PageHeader";
 import { AiProcessingHint } from "@/components/student/AiProcessingHint";
 import { TaskRubric } from "@/components/learning-tasks/TaskRubric";
 import {
-  canSubmitTextTask,
-  getTaskSnapshotMessage,
-} from "@/lib/learning-tasks/ai-review";
-import {
   SubmissionForm,
   SubmissionHistoryRefreshButton,
 } from "@/components/student/SubmissionForm";
@@ -460,30 +456,20 @@ export default async function StudentTaskDetailPage({
     viewModel.data.classroomTask.status !== "ACTIVE" ||
     participationStatus?.readOnly === true;
   const canSubmitByStatus =
-    !readOnly &&
-    canSubmitTextTask(
-      viewModel.data.classroomTask.taskSnapshotAvailable,
-      participationStatus?.canSubmit,
-    );
+    !readOnly && participationStatus?.canSubmit === true;
   const nowMs = getServerRenderNowMs();
   const isPastDueWithoutLate = isPastDue(dueAt, nowMs) && allowLate !== true;
   const canSubmit = canSubmitByStatus && !isPastDueWithoutLate;
   const canRequestAiByStatus =
-    !readOnly &&
-    viewModel.data.classroomTask.taskSnapshotAvailable === true &&
-    participationStatus?.canRequestAiFeedback === true;
+    !readOnly && participationStatus?.canRequestAiFeedback === true;
   const readOnlyMessage =
     participationStatus?.message ?? READ_ONLY_FALLBACK_MESSAGE;
   const submitDisabledMessage =
     readOnly || participationStatus?.canSubmit === false
       ? readOnlyMessage
-      : viewModel.data.classroomTask.taskSnapshotAvailable !== true
-        ? getTaskSnapshotMessage(
-            viewModel.data.classroomTask.taskSnapshotAvailable,
-          )
-        : isPastDueWithoutLate
-          ? PAST_DUE_WITHOUT_LATE_MESSAGE
-          : "参与资格信息暂不可用，请刷新核对。";
+      : isPastDueWithoutLate
+        ? PAST_DUE_WITHOUT_LATE_MESSAGE
+        : "参与资格信息暂不可用，请刷新核对。";
   const latestStatusDescription = toAiStatusDescription(
     latestRawStatus,
     canRequestAiByStatus,
@@ -547,11 +533,6 @@ export default async function StudentTaskDetailPage({
         <h2 className="text-base font-semibold text-zinc-900">任务基础信息</h2>
         <div className="mt-3 grid gap-2 md:grid-cols-2">
           <p>学生或教师可在提交详情主动申请 AI 反馈。</p>
-          <p className="break-words">
-            {getTaskSnapshotMessage(
-              viewModel.data.classroomTask.taskSnapshotAvailable,
-            )}
-          </p>
           <p>发布时间：{toDisplayDateOrFallback(publishedAt)}</p>
           <p>截止时间：{toDisplayDateOrFallback(dueAt)}</p>
           <p>是否允许迟交：{toAllowLateText(allowLate)}</p>

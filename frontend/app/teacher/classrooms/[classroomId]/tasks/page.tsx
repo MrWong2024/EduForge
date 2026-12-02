@@ -24,7 +24,6 @@ import { getMe } from "@/lib/auth/session";
 import { getClassroomTaskSubmissionWindowStatus } from "@/lib/classroom-task-settings";
 import { normalizeTaskCourseLabel } from "@/lib/learning-tasks/course-labels";
 import { parseDifficultyFilter } from "@/lib/learning-tasks/difficulty";
-import { getTaskSnapshotMessage } from "@/lib/learning-tasks/ai-review";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
 import {
@@ -417,7 +416,6 @@ export default async function ClassroomTasksPage({
             <thead className="bg-zinc-50 text-left text-zinc-600">
               <tr>
                 <th className="px-4 py-3">任务标题</th>
-                <th className="px-4 py-3">发布内容</th>
                 <th className="px-4 py-3">截止时间</th>
                 <th className="px-4 py-3">允许迟交</th>
                 <th className="px-4 py-3">模板模块</th>
@@ -476,11 +474,6 @@ export default async function ClassroomTasksPage({
                           </div>
                         ) : null}
                       </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <p className="mt-1 max-w-xs whitespace-normal break-words text-xs text-zinc-500">
-                        {getTaskSnapshotMessage(task.taskSnapshotAvailable)}
-                      </p>
                     </td>
                     <td className="px-4 py-3">
                       <span

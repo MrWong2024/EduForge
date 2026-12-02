@@ -204,7 +204,6 @@ export type CourseOverviewResponse = {
 };
 
 export type ClassroomTaskSummary = {
-  taskSnapshotAvailable?: boolean;
   rubric?: Record<string, unknown>;
   classroomTaskId?: string;
   taskId?: string;
@@ -287,7 +286,6 @@ export type DashboardResponse = UnknownRecord & {
 
 export type ClassroomTask = {
   difficulty?: string;
-  taskSnapshotAvailable?: boolean;
   rubric?: Record<string, unknown>;
   id?: string;
   classroomId?: string;
@@ -1181,7 +1179,6 @@ export const toClassroomTaskSummary = (
   const settingsRecord = asRecord(safeGet(record, "settings", undefined));
 
   return {
-    taskSnapshotAvailable: asBoolean(record.taskSnapshotAvailable),
     rubric:
       taskRecord.rubric &&
       typeof taskRecord.rubric === "object" &&
@@ -1226,7 +1223,6 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
       typeof taskRecord.difficulty === "string"
         ? taskRecord.difficulty
         : undefined,
-    taskSnapshotAvailable: asBoolean(record.taskSnapshotAvailable),
     rubric:
       taskRecord.rubric &&
       typeof taskRecord.rubric === "object" &&

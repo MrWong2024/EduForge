@@ -547,6 +547,11 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       taskId: new Types.ObjectId(),
       createdBy: new Types.ObjectId(teacherId),
       publishedAt: new Date(),
+      taskSnapshot: {
+        title: 'Classroom deletion guard fixture',
+        description: 'A classroom with a published task cannot be deleted.',
+        knowledgeModule: 'Lifecycle',
+      },
     });
 
     const response = await teacherAgent

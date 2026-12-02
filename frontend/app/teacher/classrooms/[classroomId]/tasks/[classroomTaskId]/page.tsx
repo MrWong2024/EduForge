@@ -8,7 +8,6 @@ import {
 } from "@/lib/api/error-presenter";
 import { toClassroomSummary, toClassroomTask } from "@/lib/api/types-teacher";
 import { TaskRubric } from "@/components/learning-tasks/TaskRubric";
-import { getTaskSnapshotMessage } from "@/lib/learning-tasks/ai-review";
 import { getDifficultyLabel } from "@/lib/learning-tasks/difficulty";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
@@ -116,7 +115,6 @@ export default async function ClassroomTaskDetailPage({
       <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm">
         <div className="grid gap-2 md:grid-cols-2">
           <p>学生或教师可在提交详情主动申请 AI 反馈。</p>
-          <p>发布内容：{getTaskSnapshotMessage(task.taskSnapshotAvailable)}</p>
           <p>任务名称：{toDisplayText(task.title, "未命名任务")}</p>
           <p className="min-w-0 whitespace-pre-wrap break-words">
             任务难度：{getDifficultyLabel(task.difficulty)}

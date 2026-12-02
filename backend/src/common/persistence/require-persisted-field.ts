@@ -6,6 +6,7 @@ type PersistedField =
   | 'Course.status'
   | 'Classroom.status'
   | 'ClassroomTask.status'
+  | 'ClassroomTask.taskSnapshot'
   | 'Submission.contentRevision';
 
 const logger = new Logger('PersistedData');

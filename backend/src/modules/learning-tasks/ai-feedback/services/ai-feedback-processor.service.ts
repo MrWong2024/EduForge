@@ -3,11 +3,14 @@ import { AiContextError } from '../../ai-context/ai-context.types';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { type Connection, Model } from 'mongoose';
+import { type Connection, Model, Types } from 'mongoose';
 import { Feedback, FeedbackSource } from '../../schemas/feedback.schema';
 import { Submission } from '../../schemas/submission.schema';
 import { ClassroomTask } from '../../../classrooms/classroom-tasks/schemas/classroom-task.schema';
-import { TaskSnapshot } from '../../../classrooms/classroom-tasks/classroom-task-content';
+import {
+  requireClassroomTaskSnapshot,
+  type TaskSnapshot,
+} from '../../../classrooms/classroom-tasks/classroom-task-content';
 import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
@@ -138,10 +141,9 @@ export class AiFeedbackProcessor {
           throw new Error('Submission not found');
         }
         if (
-          !submission.classroomTaskId ||
-          !job.classroomTaskId ||
-          submission.classroomTaskId.toString() !==
-            job.classroomTaskId.toString()
+          !(submission.classroomTaskId instanceof Types.ObjectId) ||
+          !(job.classroomTaskId instanceof Types.ObjectId) ||
+          !submission.classroomTaskId.equals(job.classroomTaskId)
         ) {
           throw new AiFeedbackEligibilityError(
             'AI_ELIGIBILITY: CLASSROOM_TASK_ASSOCIATION_INVALID',
@@ -149,27 +151,27 @@ export class AiFeedbackProcessor {
         }
         const classroomTask = await this.classroomTaskModel
           .findById(submission.classroomTaskId)
+          .select('taskId taskSnapshot')
           .lean<ClassroomTaskAnalysisSource>()
           .exec();
         if (
           !classroomTask ||
-          classroomTask.taskId.toString() !== submission.taskId.toString()
+          !(classroomTask.taskId instanceof Types.ObjectId) ||
+          !classroomTask.taskId.equals(submission.taskId)
         ) {
           throw new AiFeedbackEligibilityError(
             'AI_ELIGIBILITY: CLASSROOM_TASK_ASSOCIATION_INVALID',
           );
         }
-        if (!classroomTask.taskSnapshot) {
-          throw new AiFeedbackEligibilityError(
-            'AI_ELIGIBILITY: TASK_SNAPSHOT_MISSING',
-          );
-        }
-        const analysisContext = this.buildAnalysisContext(
-          submission,
+        const taskSnapshot = requireClassroomTaskSnapshot(
           classroomTask.taskSnapshot,
         );
+        const analysisContext = this.buildAnalysisContext(
+          submission,
+          taskSnapshot,
+        );
         analysisContext.referenceFiles = await this.aiContextReader.read(
-          classroomTask.taskSnapshot.aiContextRefs,
+          taskSnapshot.aiContextRefs,
         );
         const provider =
           this.configService.get<string>('AI_FEEDBACK_PROVIDER') === 'bailian'

@@ -7,7 +7,6 @@ export class ClassroomTaskResponseDto {
   id!: string;
   classroomId!: string;
   taskId!: string;
-  taskSnapshotAvailable!: boolean;
   status!: ClassroomTaskStatus;
   publishedAt!: Date;
   dueAt?: Date;

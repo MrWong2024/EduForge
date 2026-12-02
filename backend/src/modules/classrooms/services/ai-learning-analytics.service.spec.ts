@@ -121,10 +121,6 @@ const createServiceHarness = (options: ServiceHarnessOptions = {}) => {
   const courseId = objectId();
   const classroomTasks = options.classroomTasks ?? [];
   const activeStudentIds = options.activeStudentIds ?? [];
-  const taskTitleRows = classroomTasks.map((classroomTask, index) => ({
-    _id: classroomTask.taskId,
-    title: `Task ${index + 1}`,
-  }));
 
   const classroomQuery = makeQuery({
     _id: classroomId,
@@ -137,8 +133,12 @@ const createServiceHarness = (options: ServiceHarnessOptions = {}) => {
     name: 'AI Course',
     term: '2026-Spring',
   });
-  const classroomTaskQuery = makeQuery(classroomTasks);
-  const taskQuery = makeQuery(taskTitleRows);
+  const classroomTaskQuery = makeQuery(
+    classroomTasks.map((classroomTask, index) => ({
+      ...classroomTask,
+      taskSnapshot: { title: `Task ${index + 1}` },
+    })),
+  );
   const jobQuery = makeQuery(options.jobs ?? []);
   const feedbackQuery = makeQuery(options.feedbackItems ?? []);
   const userQuery = makeQuery(options.students ?? []);
@@ -161,9 +161,6 @@ const createServiceHarness = (options: ServiceHarnessOptions = {}) => {
       capturedClassroomTaskFilter = filter;
       return classroomTaskQuery;
     }),
-  };
-  const taskModel = {
-    find: jest.fn().mockReturnValue(taskQuery),
   };
   const submissionModel = {
     find: jest.fn(
@@ -209,7 +206,6 @@ const createServiceHarness = (options: ServiceHarnessOptions = {}) => {
     Classroom: classroomModel,
     Course: courseModel,
     ClassroomTask: classroomTaskModel,
-    Task: taskModel,
     Submission: submissionModel,
     AiFeedbackJob: aiFeedbackJobModel,
     Feedback: feedbackModel,
@@ -225,7 +221,6 @@ const createServiceHarness = (options: ServiceHarnessOptions = {}) => {
     source('Classroom'),
     source('Course'),
     source('ClassroomTask'),
-    source('Task'),
     source('Submission'),
     source('AiFeedbackJob'),
     source('Feedback'),

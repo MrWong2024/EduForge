@@ -1573,6 +1573,7 @@ describe('Student submission save receipt (no database)', () => {
     );
     expect(receipt).toMatchObject({
       id: h.ids.submissionId.toHexString(),
+      taskTitle: h.classroomTask.taskSnapshot.title,
       attemptNo: 1,
       language: content.language,
       content,

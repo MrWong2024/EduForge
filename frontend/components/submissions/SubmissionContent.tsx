@@ -1,5 +1,4 @@
 import type { SubmissionDetailResponse } from "@/lib/api/types-student";
-import { getTaskSnapshotMessage } from "@/lib/learning-tasks/ai-review";
 export function SubmissionContent({
   detail,
 }: {
@@ -11,9 +10,6 @@ export function SubmissionContent({
   return (
     <section className="min-w-0 space-y-4 rounded-lg border border-zinc-200 bg-white p-4 text-zinc-900">
       <h2 className="text-base font-semibold text-zinc-900">本次提交内容</h2>
-      <p className="break-words text-xs text-zinc-600">
-        {getTaskSnapshotMessage(detail.taskSnapshotAvailable)}
-      </p>
       <div className="min-w-0">
         <h3 className="text-sm font-medium">源码</h3>
         {typeof code === "string" && code.length > 0 ? (

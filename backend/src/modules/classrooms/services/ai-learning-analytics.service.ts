@@ -27,13 +27,13 @@ import {
   isSubmissionContentRevision,
   Submission,
 } from '../../learning-tasks/schemas/submission.schema';
-import { Task } from '../../learning-tasks/schemas/task.schema';
 import { User } from '../../users/schemas/user.schema';
 import {
   hasAnyRole,
   TEACHER_ROLES,
 } from '../../users/schemas/user-roles.constants';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
+import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
@@ -89,10 +89,9 @@ type ClassroomContextLean = Pick<Classroom, 'courseId' | 'name'> & WithId;
 type CourseContextLean = Pick<Course, 'code' | 'name' | 'term'> & WithId;
 type ClassroomTaskAnalyticsLean = Pick<
   ClassroomTask,
-  'taskId' | 'publishedAt' | 'taskSnapshot'
+  'taskId' | 'publishedAt'
 > &
-  WithId;
-type TaskTitleLean = Pick<Task, 'title'> & WithId;
+  WithId & { taskSnapshot?: unknown };
 type StudentPublicLean = Pick<User, 'name' | 'studentNo'> & WithId;
 type RawAnalyticsSubmissionLean = Pick<
   Submission,
@@ -121,7 +120,7 @@ type AnalyticsFeedbackLean = Pick<
 type AnalyticsTask = {
   classroomTaskId: string;
   taskId: string;
-  taskTitle: string;
+  taskSnapshot?: unknown;
   publishedAt: Date;
 };
 type AnalyticsStudent = {
@@ -623,8 +622,6 @@ export class AiLearningAnalyticsService {
     private readonly courseModel: Model<Course>,
     @InjectModel(ClassroomTask.name)
     private readonly classroomTaskModel: Model<ClassroomTask>,
-    @InjectModel(Task.name)
-    private readonly taskModel: Model<Task>,
     @InjectModel(Submission.name)
     private readonly submissionModel: Model<Submission>,
     @InjectModel(AiFeedbackJob.name)
@@ -1016,7 +1013,7 @@ export class AiLearningAnalyticsService {
     const classroomTasks = await snapshot
       .model(this.classroomTaskModel)
       .find(taskFilter)
-      .select('_id taskId publishedAt taskSnapshot')
+      .select('_id taskId publishedAt taskSnapshot.title')
       .sort({ publishedAt: 1, _id: 1 })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
@@ -1035,35 +1032,10 @@ export class AiLearningAnalyticsService {
       .lean<CourseContextLean>()
       .exec();
 
-    const taskIds = Array.from(
-      new Map(
-        classroomTasks.map((classroomTask) => [
-          classroomTask.taskId.toString(),
-          classroomTask.taskId,
-        ]),
-      ).values(),
-    );
-    const taskTitles =
-      taskIds.length === 0
-        ? []
-        : await snapshot
-            .model(this.taskModel)
-            .find({ _id: { $in: taskIds } })
-            .select('_id title')
-            .session(snapshot.session)
-            .setOptions(snapshot.readOptions())
-            .lean<TaskTitleLean[]>()
-            .exec();
-    const taskTitleMap = new Map(
-      taskTitles.map((task) => [task._id.toString(), task.title]),
-    );
     const tasks = classroomTasks.map((classroomTask) => ({
       classroomTaskId: classroomTask._id.toString(),
       taskId: classroomTask.taskId.toString(),
-      taskTitle:
-        classroomTask.taskSnapshot?.title ??
-        taskTitleMap.get(classroomTask.taskId.toString()) ??
-        '未知任务',
+      taskSnapshot: classroomTask.taskSnapshot,
       publishedAt: classroomTask.publishedAt,
     }));
     const canonicalActiveStudentIds = Array.from(
@@ -1291,7 +1263,7 @@ export class AiLearningAnalyticsService {
     return {
       classroomTaskId: task.classroomTaskId,
       taskId: task.taskId,
-      taskTitle: task.taskTitle,
+      taskTitle: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
       publishedAt: task.publishedAt,
       submittedStudentCount: aggregate.submittedCount,
       aiRequestedStudentCount: aggregate.aiRequestedCount,
@@ -1394,7 +1366,7 @@ export class AiLearningAnalyticsService {
     return {
       classroomTaskId: task.classroomTaskId,
       taskId: task.taskId,
-      taskTitle: task.taskTitle,
+      taskTitle: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
       publishedAt: task.publishedAt,
       attemptsCount: sample?.attemptsCount ?? 0,
       aiRequested: sample?.aiRequested ?? false,

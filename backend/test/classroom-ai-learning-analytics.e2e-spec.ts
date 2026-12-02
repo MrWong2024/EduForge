@@ -30,6 +30,7 @@ import {
   ClassroomStatus,
 } from '../src/modules/classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
+import { snapshotTask } from '../src/modules/classrooms/classroom-tasks/classroom-task-content';
 import {
   Enrollment,
   EnrollmentRole,
@@ -995,7 +996,11 @@ describe('Classroom AI learning analytics (e2e)', () => {
         publishedAt: new Date(now - 2 * dayMs),
         createdBy: otherTeacherId,
       },
-    ].map((row) => ({ ...row, _id: new Types.ObjectId() }));
+    ].map((row, index) => ({
+      ...row,
+      _id: new Types.ObjectId(),
+      taskSnapshot: snapshotTask(tasks[index % tasks.length]),
+    }));
     createdClassroomTaskIds.push(...classroomTaskRows.map(({ _id }) => _id));
     await classroomTaskModel.create(classroomTaskRows, { ordered: true });
     [

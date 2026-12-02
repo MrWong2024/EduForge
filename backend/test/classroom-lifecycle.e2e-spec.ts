@@ -1343,7 +1343,6 @@ describe('Classroom Lifecycle (e2e)', () => {
         });
         expect(instance.taskSnapshot).toEqual(taskContent);
         expect(receipt).toMatchObject({
-          taskSnapshotAvailable: true,
           task: taskContent,
           dueAt,
           settings: { allowLate: false },

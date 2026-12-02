@@ -12,6 +12,10 @@ import {
   isClassroomStatus,
 } from '../schemas/classroom.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
+import {
+  requireClassroomTaskSnapshotKnowledgeModule,
+  requireClassroomTaskSnapshotTitle,
+} from '../classroom-tasks/classroom-task-content';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
@@ -42,8 +46,7 @@ type ClassroomTaskDashboardRow = {
   hasTaskTemplate: boolean;
   taskPublisherId?: Types.ObjectId | null;
   taskTemplateStatus?: TaskStatus | null;
-  title: string;
-  knowledgeModule: string;
+  taskSnapshot?: unknown;
   publishedAt: Date;
   dueAt?: Date;
   classroomTaskStatus: ClassroomTaskStatus;
@@ -165,20 +168,8 @@ export class TeacherClassroomDashboardService {
           publishedAt: 1,
           dueAt: 1,
           taskTemplateStatus: '$task.status',
-          title: {
-            $cond: [
-              { $ifNull: ['$taskSnapshot', false] },
-              '$taskSnapshot.title',
-              '$task.title',
-            ],
-          },
-          knowledgeModule: {
-            $cond: [
-              { $ifNull: ['$taskSnapshot', false] },
-              '$taskSnapshot.knowledgeModule',
-              '$task.knowledgeModule',
-            ],
-          },
+          'taskSnapshot.title': 1,
+          'taskSnapshot.knowledgeModule': 1,
         },
       },
       { $sort: { publishedAt: -1 } },
@@ -437,8 +428,10 @@ export class TeacherClassroomDashboardService {
             publisherMap,
           ),
           taskTemplateStatus: task.taskTemplateStatus ?? null,
-          title: task.title,
-          knowledgeModule: task.knowledgeModule,
+          title: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
+          knowledgeModule: requireClassroomTaskSnapshotKnowledgeModule(
+            task.taskSnapshot,
+          ),
           publishedAt: task.publishedAt.toISOString(),
           dueAt: task.dueAt ? task.dueAt.toISOString() : null,
           submissionsCount,

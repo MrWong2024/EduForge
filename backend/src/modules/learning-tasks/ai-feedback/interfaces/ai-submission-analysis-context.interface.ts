@@ -11,6 +11,6 @@ export type AiSubmissionAnalysisContext = {
   taskId: string;
   taskTitle: string;
   taskDescription: string;
-  taskRubric?: Record<string, unknown>;
+  taskRubric?: Record<string, unknown> | null;
   referenceFiles?: AiContextFile[];
 };

@@ -163,7 +163,6 @@ export function getCheckedFeedbackRevision(
     detail.content.codeText !== current.content.codeText ||
     detail.content.submissionNote !== current.content.submissionNote ||
     detail.meta?.aiUsageDeclaration !== current.meta?.aiUsageDeclaration ||
-    detail.taskSnapshotAvailable !== current.taskSnapshotAvailable ||
     feedback.items.length !== page.feedback.items.length
   ) {
     return null;

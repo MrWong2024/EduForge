@@ -19,9 +19,9 @@ import {
 import { Classroom } from '../../schemas/classroom.schema';
 import { Course } from '../../../courses/schemas/course.schema';
 import {
-  MISSING_TASK_SNAPSHOT_MESSAGE,
-  snapshotTask,
   publicTaskContent,
+  requireClassroomTaskSnapshot,
+  snapshotTask,
 } from '../classroom-task-content';
 import { ClassroomTask } from '../schemas/classroom-task.schema';
 import { CreateClassroomTaskDto } from '../dto/create-classroom-task.dto';
@@ -92,7 +92,10 @@ import {
 } from '../../services/student-task-completion-status';
 
 type ClassroomTaskWithMeta = ClassroomTask & WithId & WithTimestamps;
-type ClassroomTaskWithTask = ClassroomTaskWithMeta & { task: Task };
+type ClassroomTaskTemplateMetadata = Pick<Task, 'createdBy' | 'status'>;
+type ClassroomTaskWithTask = ClassroomTaskWithMeta & {
+  task: ClassroomTaskTemplateMetadata;
+};
 type ClassroomWithMeta = Classroom & WithId & WithTimestamps;
 type ClassroomWithCourseLean = Pick<Classroom, 'courseId'> & WithId;
 type CourseWithLabelLean = Pick<Course, 'courseLabel'> & WithId;
@@ -562,6 +565,9 @@ export class ClassroomTasksService {
     if (!hasDueAt && !hasAllowLate) {
       throw new BadRequestException('At least one updatable field is required');
     }
+    const taskSnapshot = requireClassroomTaskSnapshot(
+      classroomTask.taskSnapshot,
+    );
 
     const setPatch: Record<string, unknown> = {};
     const unsetPatch: Record<string, 1> = {};
@@ -593,9 +599,14 @@ export class ClassroomTasksService {
         {
           ...scope,
           $expr: {
-            $in: [
-              '$status',
-              [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
+            $and: [
+              {
+                $in: [
+                  '$status',
+                  [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
+                ],
+              },
+              { $eq: ['$taskSnapshot', { $literal: taskSnapshot }] },
             ],
           },
         },
@@ -611,7 +622,8 @@ export class ClassroomTasksService {
 
     const task = await this.taskModel
       .findById(updatedClassroomTask.taskId)
-      .lean<TaskWithMeta>()
+      .select('createdBy status')
+      .lean<ClassroomTaskTemplateMetadata>()
       .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
@@ -662,10 +674,21 @@ export class ClassroomTasksService {
     const currentStatus = this.readTaskStatus(classroomTask.status);
     const targetStatus = dto.status;
     this.assertStatusTransition(currentStatus, targetStatus);
+    const taskSnapshot = requireClassroomTaskSnapshot(
+      classroomTask.taskSnapshot,
+    );
 
     const updatedClassroomTask = await this.classroomTaskModel
       .findOneAndUpdate(
-        { ...scope, $expr: { $eq: ['$status', currentStatus] } },
+        {
+          ...scope,
+          $expr: {
+            $and: [
+              { $eq: ['$status', currentStatus] },
+              { $eq: ['$taskSnapshot', { $literal: taskSnapshot }] },
+            ],
+          },
+        },
         { $set: { status: targetStatus } },
         { returnDocument: 'after' },
       )
@@ -681,7 +704,8 @@ export class ClassroomTasksService {
 
     const task = await this.taskModel
       .findById(updatedClassroomTask.taskId)
-      .lean<TaskWithMeta>()
+      .select('createdBy status')
+      .lean<ClassroomTaskTemplateMetadata>()
       .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
@@ -697,11 +721,13 @@ export class ClassroomTasksService {
     const task = await this.classroomTaskModel
       .findOne(scope)
       .read('primary')
-      .select('status')
-      .lean<Pick<ClassroomTask, 'status'> & WithId>()
+      .select('status taskSnapshot')
+      .lean<Pick<ClassroomTask, 'status' | 'taskSnapshot'>>()
       .exec();
     if (!task) throw new NotFoundException('Classroom task not found');
-    return this.readTaskStatus(task.status);
+    const status = this.readTaskStatus(task.status);
+    requireClassroomTaskSnapshot(task.taskSnapshot);
+    return status;
   }
 
   private readTaskStatus(status: unknown): ClassroomTaskStatus {
@@ -900,6 +926,7 @@ export class ClassroomTasksService {
           localField: 'taskId',
           foreignField: '_id',
           as: 'task',
+          pipeline: [{ $project: { createdBy: 1, status: 1 } }],
         },
       },
       { $unwind: '$task' },
@@ -1002,7 +1029,8 @@ export class ClassroomTasksService {
       .findById(classroomTask.taskId)
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .lean()
+      .select('createdBy status')
+      .lean<ClassroomTaskTemplateMetadata>()
       .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
@@ -1061,9 +1089,6 @@ export class ClassroomTasksService {
       throw new ConflictException('课堂任务已关闭，不能继续提交。');
     }
 
-    if (!classroomTask.taskSnapshot) {
-      throw new ConflictException(MISSING_TASK_SNAPSHOT_MESSAGE);
-    }
     const task = await this.taskModel
       .findById(classroomTask.taskId)
       .select('_id')
@@ -1588,14 +1613,15 @@ export class ClassroomTasksService {
       .findById(classroomTask.taskId)
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .select(
-        'title description knowledgeModule courseLabel difficulty rubric status createdAt updatedAt',
-      )
-      .lean<TaskWithMeta>()
+      .select('status')
+      .lean<Pick<Task, 'status'> & WithId>()
       .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
     }
+    const teachingContent = requireClassroomTaskSnapshot(
+      classroomTask.taskSnapshot,
+    );
 
     const submissions = await snapshot
       .model(this.submissionModel)
@@ -1682,9 +1708,7 @@ export class ClassroomTasksService {
     const participationStatus = this.buildStudentTaskParticipationStatus(
       classroomStatus,
       classroomTaskStatus,
-      classroomTask,
     );
-    const teachingContent = classroomTask.taskSnapshot ?? snapshotTask(task);
 
     return {
       classroom: {
@@ -1703,7 +1727,6 @@ export class ClassroomTasksService {
         settings: {
           allowLate: classroomTask.settings?.allowLate,
         },
-        taskSnapshotAvailable: Boolean(classroomTask.taskSnapshot),
       },
       task: {
         id: task._id.toString(),
@@ -1793,7 +1816,6 @@ export class ClassroomTasksService {
   private buildStudentTaskParticipationStatus(
     classroomStatus: ClassroomStatus,
     classroomTaskStatus: ClassroomTaskStatus,
-    classroomTask: ClassroomTask,
   ): StudentTaskParticipationStatus {
     if (classroomStatus !== ClassroomStatus.Active) {
       return {
@@ -1814,9 +1836,9 @@ export class ClassroomTasksService {
       };
     }
     return {
-      readOnly: !classroomTask.taskSnapshot,
-      canSubmit: Boolean(classroomTask.taskSnapshot),
-      canRequestAiFeedback: Boolean(classroomTask.taskSnapshot),
+      readOnly: false,
+      canSubmit: true,
+      canRequestAiFeedback: true,
       reason: 'ACTIVE',
       message: null,
     };
@@ -2301,10 +2323,12 @@ export class ClassroomTasksService {
 
   private toClassroomTaskResponse(
     classroomTask: ClassroomTaskWithMeta,
-    task: Task,
+    task: ClassroomTaskTemplateMetadata,
     taskPublisher?: PublisherSummary | null,
   ) {
-    const teachingContent = classroomTask.taskSnapshot ?? snapshotTask(task);
+    const teachingContent = requireClassroomTaskSnapshot(
+      classroomTask.taskSnapshot,
+    );
     return {
       id: classroomTask._id.toString(),
       classroomId: classroomTask.classroomId.toString(),
@@ -2315,7 +2339,6 @@ export class ClassroomTasksService {
       settings: {
         allowLate: classroomTask.settings?.allowLate,
       },
-      taskSnapshotAvailable: Boolean(classroomTask.taskSnapshot),
       createdBy: classroomTask.createdBy.toString(),
       createdAt: classroomTask.createdAt ?? new Date(0),
       updatedAt: classroomTask.updatedAt ?? new Date(0),

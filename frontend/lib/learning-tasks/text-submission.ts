@@ -229,7 +229,6 @@ export const getSavedSubmissionHref = (
 const submissionConflictMessages = new Set([
   "班级已归档，不能继续提交该任务。",
   "课堂任务已关闭，不能继续提交。",
-  "该课堂任务未保存发布内容，请教师重新布置后继续。",
 ]);
 export function getTextSubmissionError(status: number, data: unknown): string {
   const message =

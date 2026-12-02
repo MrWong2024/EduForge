@@ -77,6 +77,44 @@ function contained(root: string, target: string): boolean {
   );
 }
 
+export function validateAiContextReferences(references: AiContextRef[]): void {
+  const unavailable = (reason: string, ref?: number, entry?: number): never => {
+    throw new AiContextError('AI_CONTEXT_UNAVAILABLE', reason, ref, entry);
+  };
+  const exceeded = (reason: string): never => {
+    throw new AiContextError('AI_CONTEXT_LIMIT_EXCEEDED', reason);
+  };
+  if (!Array.isArray(references)) unavailable('必须为引用数组');
+  if (references.length > limits.archives) exceeded('ZIP 数量超限');
+  const archives = new Set<string>();
+  let count = 0;
+  for (const [index, ref] of references.entries()) {
+    const number = index + 1;
+    if (
+      !ref ||
+      !canonicalPath(ref.archivePath) ||
+      !ref.archivePath.includes('/') ||
+      extname(ref.archivePath).toLowerCase() !== '.zip'
+    )
+      unavailable('ZIP 路径不规范', number);
+    if (archives.has(ref.archivePath)) unavailable('重复 ZIP 引用', number);
+    archives.add(ref.archivePath);
+    if (!Array.isArray(ref.entryPaths) || ref.entryPaths.length === 0)
+      unavailable('必须选择文件', number);
+    count += ref.entryPaths.length;
+    if (count > limits.files) exceeded('选中文件总数超限');
+    const entries = new Set<string>();
+    for (const [entryIndex, entry] of ref.entryPaths.entries()) {
+      if (!canonicalPath(entry))
+        unavailable('条目路径不规范', number, entryIndex + 1);
+      if (entries.has(entry)) unavailable('重复条目', number, entryIndex + 1);
+      entries.add(entry);
+      if (!TEXT_EXTENSIONS.has(extname(entry).toLowerCase()))
+        unavailable('不支持的文本格式', number, entryIndex + 1);
+    }
+  }
+}
+
 @Injectable()
 export class AiContextReaderService {
   // A narrow instance seam for synthetic test directories; no runtime config.
@@ -94,7 +132,7 @@ export class AiContextReaderService {
 
   async read(references?: AiContextRef[]): Promise<AiContextFile[]> {
     if (references === undefined) return [];
-    this.validateReferences(references);
+    validateAiContextReferences(references);
     if (references.length === 0) return [];
     const files: AiContextFile[] = [];
     const budget = { bytes: 0 };
@@ -112,48 +150,6 @@ export class AiContextReaderService {
       }
     }
     return files;
-  }
-
-  private validateReferences(references: AiContextRef[]): void {
-    const unavailable = (
-      reason: string,
-      ref?: number,
-      entry?: number,
-    ): never => {
-      throw new AiContextError('AI_CONTEXT_UNAVAILABLE', reason, ref, entry);
-    };
-    const exceeded = (reason: string): never => {
-      throw new AiContextError('AI_CONTEXT_LIMIT_EXCEEDED', reason);
-    };
-    if (!Array.isArray(references)) unavailable('必须为引用数组');
-    if (references.length > limits.archives) exceeded('ZIP 数量超限');
-    const archives = new Set<string>();
-    let count = 0;
-    for (const [index, ref] of references.entries()) {
-      const number = index + 1;
-      if (
-        !ref ||
-        !canonicalPath(ref.archivePath) ||
-        !ref.archivePath.includes('/') ||
-        extname(ref.archivePath).toLowerCase() !== '.zip'
-      )
-        unavailable('ZIP 路径不规范', number);
-      if (archives.has(ref.archivePath)) unavailable('重复 ZIP 引用', number);
-      archives.add(ref.archivePath);
-      if (!Array.isArray(ref.entryPaths) || ref.entryPaths.length === 0)
-        unavailable('必须选择文件', number);
-      count += ref.entryPaths.length;
-      if (count > limits.files) exceeded('选中文件总数超限');
-      const entries = new Set<string>();
-      for (const [entryIndex, entry] of ref.entryPaths.entries()) {
-        if (!canonicalPath(entry))
-          unavailable('条目路径不规范', number, entryIndex + 1);
-        if (entries.has(entry)) unavailable('重复条目', number, entryIndex + 1);
-        entries.add(entry);
-        if (!TEXT_EXTENSIONS.has(extname(entry).toLowerCase()))
-          unavailable('不支持的文本格式', number, entryIndex + 1);
-      }
-    }
   }
 
   private async readArchive(

@@ -610,6 +610,11 @@ describe('Classroom Dashboards (e2e)', () => {
       status: 'ACTIVE',
       publishedAt: recentSubmissionAt,
       createdBy: teacherId,
+      taskSnapshot: {
+        title: 'Orphaned published task',
+        description: 'Published instructions for the historical submission.',
+        knowledgeModule: 'History',
+      },
     });
     await submissionModel.collection.insertOne({
       _id: recentSubmissionId,

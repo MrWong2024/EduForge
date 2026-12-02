@@ -84,7 +84,7 @@ AI Feedback：
 
 教学主链路：
 
-- 新发布课堂实例保存固定教学文字/量规及既有提交设置；源码和提交说明逐次保存，读取与 Worker 使用所属实例内容。旧记录保持只读且不回填，缺快照实例禁止新提交/新 AI 请求；公开边界见 API/DTO Owner。
+- 新发布课堂实例保存固定教学文字/量规及既有提交设置；源码和提交说明逐次保存，读取与 Worker 使用所属实例内容。已授权操作确认实际依赖的发布快照损坏时走通用持久化异常。公开边界见 API/DTO Owner。
 - 学生通过加入码入班，查看学习任务、提交作业并读取反馈；教师可读取正式成员和实例提交，进入稳定提交详情并批阅。
 - 课堂任务实例支持独立的运行状态管理、截止与提交规则配置；不把实例管理重新混回模板生命周期。具体动作和字段见 [API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) / [DTO](./handoff-backend-dto-cheatsheet.md#classroomtask-dto--response-family)。
 

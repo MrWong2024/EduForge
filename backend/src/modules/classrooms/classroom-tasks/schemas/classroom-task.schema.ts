@@ -12,7 +12,8 @@ import {
 
 export type ClassroomTaskDocument = HydratedDocument<ClassroomTask>;
 
-@Schema({ timestamps: true })
+// Preserve empty rubric objects in the immutable snapshot.
+@Schema({ timestamps: true, minimize: false })
 export class ClassroomTask {
   @Prop({ type: Types.ObjectId, ref: Classroom.name, required: true })
   classroomId!: Types.ObjectId;
@@ -20,8 +21,8 @@ export class ClassroomTask {
   @Prop({ type: Types.ObjectId, ref: Task.name, required: true })
   taskId!: Types.ObjectId;
 
-  @Prop({ type: Object, immutable: true })
-  taskSnapshot?: TaskSnapshot;
+  @Prop({ type: Object, required: true, immutable: true })
+  taskSnapshot!: TaskSnapshot;
 
   @Prop({
     type: String,

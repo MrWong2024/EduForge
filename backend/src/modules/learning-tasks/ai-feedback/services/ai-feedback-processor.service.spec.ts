@@ -176,6 +176,7 @@ async function harness() {
               taskSnapshot: {
                 title: 'unit',
                 description: 'fixture',
+                knowledgeModule: 'unit module',
                 rubric: { requirement: 'unit' },
               },
             }),
@@ -256,6 +257,68 @@ async function removeOwnedDiagnosticDirectory(
 }
 describe('claim and paid request persistence gates (no database)', () => {
   afterEach(() => jest.restoreAllMocks());
+  it.each([
+    ['description', { description: ' ' }],
+    [
+      'reference paths',
+      {
+        aiContextRefs: [
+          {
+            archivePath: 'fixture/teacher.zip',
+            entryPaths: ['rules.md', 'rules.md'],
+          },
+        ],
+      },
+    ],
+  ])(
+    'ends a claimed Job with invalid %s before reading references or assigning a provider',
+    async (_field, malformedSnapshot) => {
+      const h = await harness();
+      const classroomTasks = h.module.get<{ findById: jest.Mock }>(
+        getModelToken(ClassroomTask.name),
+      );
+      classroomTasks.findById.mockReturnValueOnce(
+        query({
+          taskId: h.job.taskId,
+          taskSnapshot: {
+            title: 'unit',
+            description: 'published description',
+            knowledgeModule: 'unit',
+            ...malformedSnapshot,
+          },
+        }),
+      );
+      const readContext = jest
+        .spyOn(h.module.get(AiContextReaderService), 'read')
+        .mockResolvedValue([]);
+      const fetch = jest
+        .spyOn(globalThis, 'fetch')
+        .mockRejectedValue(new Error('Unexpected fetch'));
+      try {
+        await expect(h.processor.processOnce(1)).resolves.toEqual({
+          processed: 1,
+          succeeded: 0,
+          failed: 0,
+          dead: 1,
+        });
+        expect(readContext).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+        expect(h.jobModel.updateOne).not.toHaveBeenCalled();
+        expect(h.feedback.insertMany).not.toHaveBeenCalled();
+        expect(h.jobModel.findOneAndUpdate.mock.calls[2][1]).toMatchObject({
+          $set: {
+            status: 'DEAD',
+            failureCode: 'INTERNAL_ERROR',
+            lockedAt: null,
+            lockOwner: null,
+          },
+        });
+      } finally {
+        await h.module.close();
+      }
+    },
+  );
+
   it('does not hydrate historical jobs with budgetVersion=1', () => {
     const model = new Mongoose().model(AiFeedbackJob.name, AiFeedbackJobSchema);
     const historical = new model({ status: 'SUCCEEDED' });
@@ -376,7 +439,11 @@ describe('claim and paid request persistence gates (no database)', () => {
     classroomModel.findById.mockReturnValue(
       query({
         taskId: h.job.taskId,
-        taskSnapshot: { title: 'unit', description: '中'.repeat(20000) },
+        taskSnapshot: {
+          title: 'unit',
+          description: '中'.repeat(20000),
+          knowledgeModule: 'unit module',
+        },
       }),
     );
     const fetchMock = jest

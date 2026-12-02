@@ -1,16 +1,3 @@
-export const getTaskSnapshotMessage = (
-  available: boolean | undefined,
-): string =>
-  available === true
-    ? "发布时的任务内容"
-    : available === false
-      ? "未保存发布时任务内容，当前说明为模板现状；请教师重新布置后继续。"
-      : "发布内容信息暂不可用，请刷新核对后继续。";
-export const canSubmitTextTask = (
-  snapshot: boolean | undefined,
-  canSubmit: boolean | undefined,
-): boolean => snapshot === true && canSubmit === true;
-
 export const AI_STATUSES = [
   "NOT_REQUESTED",
   "PENDING",

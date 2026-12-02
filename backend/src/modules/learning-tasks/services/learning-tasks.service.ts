@@ -22,7 +22,10 @@ import {
   type ClassroomReadSnapshot,
   type ClassroomTaskTransaction,
 } from '../../../lib/classroom-task-transaction';
-import { MISSING_TASK_SNAPSHOT_MESSAGE } from '../../classrooms/classroom-tasks/classroom-task-content';
+import {
+  requireClassroomTaskSnapshot,
+  requireClassroomTaskSnapshotTitle,
+} from '../../classrooms/classroom-tasks/classroom-task-content';
 import {
   Enrollment,
   EnrollmentRole,
@@ -116,13 +119,11 @@ type ClassroomTaskDeadlineConfig = Pick<
   'classroomId' | 'taskId' | 'status' | 'dueAt' | 'settings' | 'taskSnapshot'
 > &
   WithId;
-type SubmissionDetailTaskLean = Pick<Task, 'title'> & WithId;
 type SubmissionDetailStudentLean = Pick<User, 'name'> & WithId;
 type SubmissionDetailClassroomLean = Pick<Classroom, 'teacherId' | 'status'> &
   WithId;
 type ParticipationClassroomLean = Pick<Classroom, 'status'> & WithId;
 type SubmissionAuthContext = {
-  task: SubmissionDetailTaskLean;
   classroomTask: ClassroomTaskDeadlineConfig;
   classroom: SubmissionDetailClassroomLean;
 };
@@ -587,12 +588,13 @@ export class LearningTasksService {
           .lean<SubmissionWithMeta>()
           .exec();
         if (!candidate) throw new NotFoundException('Submission not found');
-        await this.ensureCanRequestAiFeedback(
+        const classroomTask = await this.ensureCanRequestAiFeedback(
           candidate,
           user,
           undefined,
           snapshot,
         );
+        requireClassroomTaskSnapshot(classroomTask.taskSnapshot);
         return candidate;
       },
     );
@@ -622,7 +624,7 @@ export class LearningTasksService {
     dto: UpdateSubmissionDto,
     user: { id: string; roles?: string[] },
   ): Promise<SubmissionDetailResponseDto> {
-    const { submission, lastEditedAt, lastEditIsLate } =
+    const { submission, taskTitle, lastEditedAt, lastEditIsLate } =
       await runClassroomReadSnapshot(
         this.classroomTaskTransactionConnection,
         (snapshot) =>
@@ -661,7 +663,12 @@ export class LearningTasksService {
       .lean<SubmissionWithMeta>()
       .exec();
     if (!updated) return this.throwCurrentSubmissionConflict(submission._id);
-    return this.readSubmissionSaveReceipt(submissionId, user, updated);
+    return this.readSubmissionSaveReceipt(
+      submissionId,
+      user,
+      updated,
+      taskTitle,
+    );
   }
 
   private async admitSubmissionEdit(
@@ -736,7 +743,10 @@ export class LearningTasksService {
     }
     if (this.requireSubmissionRevision(submission) !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
-    return { submission, lastEditedAt, lastEditIsLate };
+    const { title: taskTitle } = requireClassroomTaskSnapshot(
+      context.classroomTask.taskSnapshot,
+    );
+    return { submission, taskTitle, lastEditedAt, lastEditIsLate };
   }
 
   async listMySubmissions(taskId: string, userId: string) {
@@ -1139,6 +1149,9 @@ export class LearningTasksService {
             user,
             snapshot,
           );
+        const taskTitle = requireClassroomTaskSnapshotTitle(
+          context.classroomTask.taskSnapshot,
+        );
         const job = await this.aiFeedbackJobService.getReviewJob(
           submission._id,
           snapshot,
@@ -1171,7 +1184,7 @@ export class LearningTasksService {
         return {
           detail: this.buildSubmissionDetail(
             submission,
-            context,
+            taskTitle,
             student,
             job,
             reason,
@@ -1233,6 +1246,7 @@ export class LearningTasksService {
     submissionId: string,
     user: { id: string; roles?: string[] },
     savedSubmission: SubmissionWithMeta,
+    taskTitle: string,
   ): Promise<SubmissionDetailResponseDto> {
     const { submission, context, student } =
       await this.readAuthorizedSubmissionDetail(submissionId, user);
@@ -1244,11 +1258,11 @@ export class LearningTasksService {
       context.classroomTask,
       Boolean(job),
     );
-    // A save receipt describes its own write. A review admitted after that
-    // write can still stop editing before a feedback record or Job is visible.
+    // The title was validated before writing and is frozen at publication.
+    // A review admitted after this save can still change editing eligibility.
     return this.buildSubmissionDetail(
       { ...savedSubmission, reviewStartedAt: submission.reviewStartedAt },
-      context,
+      taskTitle,
       student,
       job,
       reason,
@@ -1258,7 +1272,7 @@ export class LearningTasksService {
 
   private buildSubmissionDetail(
     submission: SubmissionWithMeta,
-    context: SubmissionAuthContext,
+    taskTitle: string,
     student: SubmissionDetailStudentLean | null,
     job: AiReviewJob | null,
     reason: string | null,
@@ -1274,8 +1288,7 @@ export class LearningTasksService {
     );
     return this.toSubmissionDetailResponse(
       submission,
-      context.task,
-      context.classroomTask,
+      taskTitle,
       student,
       job ? this.toAiFeedbackStatus(job.status) : AiFeedbackStatus.NotRequested,
       review,
@@ -1504,8 +1517,7 @@ export class LearningTasksService {
 
   private toSubmissionDetailResponse(
     submission: SubmissionWithMeta,
-    task: SubmissionDetailTaskLean,
-    classroomTask: ClassroomTaskDeadlineConfig,
+    taskTitle: string,
     student: SubmissionDetailStudentLean | null,
     aiFeedbackStatus: AiFeedbackStatus,
     aiReview: AiReviewSummary,
@@ -1519,8 +1531,7 @@ export class LearningTasksService {
         this.requireSubmissionClassroomTaskId(submission).toString(),
       studentId: submission.studentId.toString(),
       studentName: student?.name ?? null,
-      taskTitle: classroomTask.taskSnapshot?.title ?? task.title ?? null,
-      taskSnapshotAvailable: Boolean(classroomTask.taskSnapshot),
+      taskTitle,
       meta: submission.meta
         ? { aiUsageDeclaration: submission.meta.aiUsageDeclaration }
         : undefined,
@@ -1549,7 +1560,8 @@ export class LearningTasksService {
   ) {
     const task = await this.taskModel
       .findById(taskId)
-      .lean<TaskWithMeta>()
+      .select('_id')
+      .lean<WithId>()
       .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
@@ -1586,19 +1598,9 @@ export class LearningTasksService {
             const classroomTask = await this.loadClassroomTaskForSubmission(
               classroomTaskObjectId,
               taskObjectId,
+              studentObjectId,
               transaction,
             );
-            if (
-              !(await this.hasActiveSubmissionEnrollment(
-                classroomTask,
-                studentObjectId,
-                transaction,
-              ))
-            ) {
-              throw new ForbiddenException(
-                'Not allowed to submit classroom tasks',
-              );
-            }
             const highestAttempt = await submissionModel
               .findOne(attemptScope)
               .session(session)
@@ -1663,6 +1665,7 @@ export class LearningTasksService {
     const classroomTask = await this.loadClassroomTaskForSubmission(
       classroomTaskObjectId,
       taskObjectId,
+      studentObjectId,
     );
     await this.getSubmissionTiming(attemptScope, classroomTask, cooldownMs);
     throw new ConflictException('提交编号分配冲突，请刷新提交记录后重试。');
@@ -1671,6 +1674,7 @@ export class LearningTasksService {
   private async loadClassroomTaskForSubmission(
     classroomTaskId: Types.ObjectId,
     taskId: Types.ObjectId,
+    studentId: Types.ObjectId,
     transaction?: ClassroomTaskTransaction,
   ): Promise<ClassroomTaskDeadlineConfig> {
     // Hold a write on the same document that the teacher deletes until the
@@ -1697,14 +1701,20 @@ export class LearningTasksService {
     if (classroomTask.taskId.toString() !== taskId.toString()) {
       throw new ConflictException('Classroom task does not match task');
     }
-    if (!classroomTask.taskSnapshot) {
-      throw new ConflictException(MISSING_TASK_SNAPSHOT_MESSAGE);
-    }
+    if (
+      !(await this.hasActiveSubmissionEnrollment(
+        classroomTask,
+        studentId,
+        transaction,
+      ))
+    )
+      throw new ForbiddenException('Not allowed to submit classroom tasks');
     await this.ensureStudentParticipationContextIsActive(
       classroomTask,
       'submit',
       transaction,
     );
+    requireClassroomTaskSnapshot(classroomTask.taskSnapshot);
     return classroomTask;
   }
 
@@ -1963,8 +1973,6 @@ export class LearningTasksService {
       );
     if (classroomTask.taskId.toString() !== submission.taskId.toString())
       return blocked('TASK_MISMATCH', '提交与课堂任务不匹配，不能修改。');
-    if (!classroomTask.taskSnapshot)
-      return blocked('SNAPSHOT_MISSING', MISSING_TASK_SNAPSHOT_MESSAGE);
     const member =
       facts?.hasActiveEnrollment ??
       (await this.hasActiveSubmissionEnrollment(
@@ -2153,8 +2161,6 @@ export class LearningTasksService {
       if (error instanceof ForbiddenException)
         return '当前用户无权申请该提交的 AI 反馈。';
       if (error instanceof ConflictException) {
-        if (error.message === MISSING_TASK_SNAPSHOT_MESSAGE)
-          return MISSING_TASK_SNAPSHOT_MESSAGE;
         if (
           error.message === '班级已归档，不能请求 AI 反馈。' ||
           error.message === '课堂任务已关闭，不能请求 AI 反馈。'
@@ -2207,8 +2213,7 @@ export class LearningTasksService {
         );
       }
     }
-    if (!classroomTask.taskSnapshot)
-      throw new ConflictException(MISSING_TASK_SNAPSHOT_MESSAGE);
+    return classroomTask;
   }
 
   private async hasActiveSubmissionEnrollment(
@@ -2320,8 +2325,8 @@ export class LearningTasksService {
     const classroomTaskId = this.requireSubmissionClassroomTaskId(submission);
     const taskQuery = (snapshot?.model(this.taskModel) ?? this.taskModel)
       .findById(submission.taskId)
-      .select('_id title')
-      .lean<SubmissionDetailTaskLean>();
+      .select('_id')
+      .lean<WithId>();
     const classroomTaskQuery = (
       snapshot?.model(this.classroomTaskModel) ?? this.classroomTaskModel
     )
@@ -2367,7 +2372,7 @@ export class LearningTasksService {
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
-    return { task, classroomTask, classroom };
+    return { classroomTask, classroom };
   }
 
   private hasFeedbackUpdateFields(dto: UpdateFeedbackDto) {

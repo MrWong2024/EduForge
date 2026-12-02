@@ -129,7 +129,6 @@ function createReadBarrier(phase: string) {
   };
 }
 
-const missingSnapshot = '该课堂任务未保存发布内容，请教师重新布置后继续。';
 const oldContent = {
   title: 'Frozen A requirements',
   description:
@@ -490,7 +489,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         description: updatedDescription,
       });
       expect(detailBody.task).not.toHaveProperty('stage');
-      expect(detailBody.taskSnapshotAvailable).toBe(true);
       const list = await teacherA.get(classroomUrl + '/tasks').expect(200);
       const item = (
         list.body as { items: ClassroomTaskResponseDto[] }
@@ -1052,7 +1050,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     ).toBe(0);
   });
 
-  it('rejects invalid template difficulty for new publication while historical snapshots stay readable and unchanged', async () => {
+  it('validates template difficulty for publication and preserves the snapshot string independently', async () => {
     const id = await makeTask(teacherA);
     const instance = await publish(teacherA, classA, id);
     const templateId = new Types.ObjectId(id);
@@ -1112,10 +1110,44 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     }
   });
 
+  it('preserves rubric null, an empty rubric, empty difficulty and empty references at publication', async () => {
+    for (const rubric of [null, {}]) {
+      const response = await teacherA
+        .post('/api/learning-tasks/tasks')
+        .send({
+          ...oldContent,
+          difficulty: '',
+          rubric: null,
+          aiContextRefs: [],
+          visibility: 'PRIVATE',
+          status: 'PUBLISHED',
+        })
+        .expect(201);
+      const { id } = response.body as Resource;
+      if (rubric !== null) {
+        await teacherA
+          .patch('/api/learning-tasks/tasks/' + id)
+          .send({ rubric })
+          .expect(200);
+      }
+      const instance = await publish(teacherA, classA, id);
+      const stored = await database()
+        .collection(instances.collection.name)
+        .findOne({ _id: new Types.ObjectId(instance.id) }, dbOptions);
+      expect(stored?.taskSnapshot).toMatchObject({
+        description: oldContent.description,
+        difficulty: '',
+        rubric,
+        aiContextRefs: [],
+      });
+      expect(instance.task).toHaveProperty('rubric', rubric);
+      expect(instance.task).not.toHaveProperty('aiContextRefs');
+    }
+  });
+
   it('publishes, preserves each source/note, freezes A and B independently across read chains', async () => {
     taskId = await makeTask(teacherA);
     instanceA = await publish(teacherA, classA, taskId);
-    expect(instanceA.taskSnapshotAvailable).toBe(true);
     expect(instanceA.task).toMatchObject(oldContent);
     expect(instanceA.settings).toEqual({ allowLate: true });
     expect(
@@ -1152,6 +1184,16 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       .patch('/api/learning-tasks/tasks/' + taskId)
       .send(newContent)
       .expect(200);
+    const storedInstance = await database()
+      .collection(instances.collection.name)
+      .findOne(
+        {
+          _id: new Types.ObjectId(instanceA.id),
+          classroomId: new Types.ObjectId(classA.id),
+        },
+        dbOptions,
+      );
+    expect(storedInstance?.taskSnapshot).toEqual(oldContent);
     instanceB = await publish(teacherB, classB, taskId);
     foreign = await submit(studentB, classB, instanceB);
     expect(instanceB.task).toMatchObject(newContent);
@@ -1169,6 +1211,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           .expect(200)
       ).body as ClassroomTaskResponseDto;
       expect(detail.task).toMatchObject(expected);
+      expect(detail.task).not.toHaveProperty('aiContextRefs');
       expect(detail.task.status).toBe('ARCHIVED');
       const list = (
         await teacher
@@ -1190,11 +1233,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           .expect(200)
       ).body as {
         task: unknown;
-        classroomTask: { taskSnapshotAvailable: boolean };
         participationStatus: { canRequestAiFeedback: boolean };
       };
       expect(mine.task).toMatchObject(expected);
-      expect(mine.classroomTask.taskSnapshotAvailable).toBe(true);
+      expect(mine.task).not.toHaveProperty('aiContextRefs');
       expect(mine.participationStatus.canRequestAiFeedback).toBe(true);
       const dashboard = (
         await teacher
@@ -1229,7 +1271,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       expect(a.classroomTaskId).toBe(instanceA.id);
       expect(b.classroomTaskId).toBe(instanceA.id);
       expect(a.taskTitle).toBe(oldContent.title);
-      expect(a.taskSnapshotAvailable).toBe(true);
       expect(a.meta).toEqual({ aiUsageDeclaration: 'Brainstorming only' });
     }
     expect(
@@ -2321,169 +2362,244 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     });
   });
 
-  it('keeps historical reads without backfill, rejects new legacy actions, and kills ineligible jobs without Provider', async () => {
-    // Minimal historical shapes are intentional compatibility fixtures, not a new publish path.
-    const legacyTask = await makeTask(teacherA);
-    const legacyTaskId = new Types.ObjectId(legacyTask);
-    await tasks.collection.updateOne(
-      { _id: legacyTaskId, createdBy: userIds[0] },
-      { $set: { difficulty: '综合' } },
-    );
-    const legacyTemplateBefore = await tasks.collection.findOne({
-      _id: legacyTaskId,
-    });
-    const old = await instances.create({
+  it('rejects corrupt snapshots without changing classroom or submission records and terminalizes claimed jobs', async () => {
+    const templateId = await makeTask(teacherA);
+    const instance = await publish(teacherA, classA, templateId);
+    const foreignInstance = await publish(teacherB, classB, templateId);
+    const saved = await submit(studentA, classA, instance);
+    const other = await submit(studentA, classA, instance);
+    const scope = {
+      _id: new Types.ObjectId(instance.id),
       classroomId: new Types.ObjectId(classA.id),
-      taskId: new Types.ObjectId(legacyTask),
+      taskId: new Types.ObjectId(templateId),
       createdBy: userIds[0],
-      publishedAt: new Date(),
-      status: 'ACTIVE',
-    });
-    const legacyInstanceBefore = await instances.collection.findOne({
-      _id: old._id,
-    });
-    const saved = await submissions.create({
-      taskId: new Types.ObjectId(legacyTask),
-      classroomTaskId: old._id,
-      studentId: userIds[2],
-      attemptNo: 1,
-      contentRevision: 0,
-      content: { codeText: 'old source', language: 'typescript' },
-      status: SubmissionStatus.Submitted,
-    });
-    const unbound = {
-      _id: new Types.ObjectId(),
-      taskId: new Types.ObjectId(legacyTask),
-      studentId: userIds[2],
-      attemptNo: 1,
-      content: { codeText: 'unbound source', language: 'typescript' },
-      status: SubmissionStatus.Submitted,
     };
-    const database = submissions.db.db;
-    if (!database) throw new Error('Missing connected test database');
-    await database.collection(submissions.collection.name).insertOne(unbound);
-    await teacherA
-      .post(
-        '/api/learning-tasks/submissions/' + saved._id.toString() + '/feedback',
-      )
-      .send({
-        expectedRevision: 0,
-        source: 'TEACHER',
-        type: 'OTHER',
-        severity: 'INFO',
-        message: 'old feedback',
-      })
-      .expect(201);
-    const initial = await submissions.collection.findOne({ _id: saved._id });
-    const detail = await getDetail(studentA, saved._id.toString());
-    expect(detail.taskSnapshotAvailable).toBe(false);
-    expect(detail.content.submissionNote).toBe('');
-    const oldView = (
-      await teacherA
-        .get('/api/classrooms/' + classA.id + '/tasks/' + old._id.toString())
-        .expect(200)
-    ).body as ClassroomTaskResponseDto;
-    expect(oldView.taskSnapshotAvailable).toBe(false);
-    expect(oldView.task.difficulty).toBe('综合');
-    const legacyStudentView = await studentA
-      .get(
-        '/api/classrooms/' +
-          classA.id +
-          '/tasks/' +
-          old._id.toString() +
-          '/my-task-detail',
-      )
-      .expect(200);
-    expect(
-      (legacyStudentView.body as { task: { difficulty: string } }).task
-        .difficulty,
-    ).toBe('综合');
-    expect(await tasks.collection.findOne({ _id: legacyTaskId })).toEqual(
-      legacyTemplateBefore,
+    const nativeInstances = database().collection(instances.collection.name);
+    const nativeSubmissions = database().collection(
+      submissions.collection.name,
     );
-    expect(await instances.collection.findOne({ _id: old._id })).toEqual(
-      legacyInstanceBefore,
-    );
-    const denied = await studentA
-      .post(
-        '/api/classrooms/' +
-          classA.id +
-          '/tasks/' +
-          old._id.toString() +
-          '/submissions',
-      )
-      .send({ content: { codeText: code, language: 'typescript' } })
-      .expect(409);
-    expect((denied.body as { message: string }).message).toBe(missingSnapshot);
-    for (const id of [saved._id.toString(), unbound._id.toString()])
-      for (const agent of [teacherA, studentA])
-        await ask(agent, id).expect(409);
-    await studentA
-      .post('/api/learning-tasks/tasks/' + legacyTask + '/submissions')
-      .send({ content: { codeText: code, language: 'typescript' } })
-      .expect(409);
-    expect(await submissions.collection.findOne({ _id: saved._id })).toEqual(
-      initial,
-    );
-    expect(
-      (await instances.collection.findOne({ _id: old._id }))?.taskSnapshot,
-    ).toBeUndefined();
-    const legacyList = (
-      await teacherA
-        .get('/api/learning-tasks/tasks/' + legacyTask + '/submissions')
-        .expect(200)
-    ).body as List;
-    expect(legacyList.total).toBe(1);
-    expect(legacyList.items.map((item) => item.id)).toEqual([
-      saved._id.toString(),
-    ]);
+    const nativeFeedback = database().collection(feedback.collection.name);
+    const nativeJobs = database().collection(jobs.collection.name);
+    const submissionFilter = { classroomTaskId: scope._id };
+    const reviewsFilter = {
+      submissionId: {
+        $in: [saved.id, other.id].map((id) => new Types.ObjectId(id)),
+      },
+    };
+    const readSubmissions = () =>
+      nativeSubmissions
+        .find(submissionFilter, dbOptions)
+        .sort({ _id: 1 })
+        .toArray();
+    const initial = await readSubmissions();
+    expect(initial).toHaveLength(2);
+    const instanceUrl =
+      '/api/classrooms/' + classA.id + '/tasks/' + instance.id;
+    const submissionUrl = '/api/learning-tasks/submissions/' + saved.id;
+    const original = await nativeInstances.findOne(scope, dbOptions);
+    if (!original?.taskSnapshot) throw new Error('Published snapshot missing');
+
+    for (const mutation of [
+      { $unset: { taskSnapshot: '' } },
+      { $set: { 'taskSnapshot.title': 42 } },
+    ]) {
+      try {
+        expect(
+          (await nativeInstances.updateOne(scope, mutation, dbOptions))
+            .modifiedCount,
+        ).toBe(1);
+        const corrupt = await nativeInstances.findOne(scope, dbOptions);
+        const errors = [
+          await teacherA.get(instanceUrl).expect(500),
+          await studentA.get(instanceUrl + '/my-task-detail').expect(500),
+          await studentA.get(submissionUrl).expect(500),
+          await teacherA
+            .get('/api/classrooms/' + classA.id + '/dashboard')
+            .expect(500),
+          await studentA.get('/api/classrooms/mine/dashboard').expect(500),
+          await teacherA
+            .get('/api/classrooms/' + classA.id + '/ai-learning-analytics')
+            .expect(500),
+          await teacherA
+            .patch(instanceUrl)
+            .send({ allowLate: false })
+            .expect(500),
+          await teacherA
+            .patch(instanceUrl + '/status')
+            .send({ status: 'CLOSED' })
+            .expect(500),
+          await studentA
+            .post(instanceUrl + '/submissions')
+            .send({ content: { codeText: code, language: 'typescript' } })
+            .expect(500),
+          await studentA
+            .patch(submissionUrl)
+            .send({
+              expectedRevision: 0,
+              content: { codeText: 'edit rejected', language: 'typescript' },
+            })
+            .expect(500),
+          await ask(studentA, saved.id).expect(500),
+          await ask(teacherA, saved.id).expect(500),
+        ];
+        for (const response of errors)
+          expectGenericPersistedDataError(response);
+        await teacherB.get(instanceUrl).expect(403);
+        await teacherB
+          .patch(instanceUrl)
+          .send({ allowLate: false })
+          .expect(404);
+        expect(await nativeInstances.findOne(scope, dbOptions)).toEqual(
+          corrupt,
+        );
+        expect(await readSubmissions()).toEqual(initial);
+        expect(
+          await nativeFeedback.countDocuments(reviewsFilter, dbOptions),
+        ).toBe(0);
+        expect(await nativeJobs.countDocuments(reviewsFilter, dbOptions)).toBe(
+          0,
+        );
+      } finally {
+        await nativeInstances.updateOne(
+          scope,
+          { $set: { taskSnapshot: original.taskSnapshot } },
+          dbOptions,
+        );
+      }
+    }
+
+    // Removing the snapshot after the service read must veto the real write.
+    const realUpdate = instances.collection.findOneAndUpdate.bind(
+      instances.collection,
+    ) as typeof instances.collection.findOneAndUpdate;
+    let attempts = 0;
+    const update = jest
+      .spyOn(instances.collection, 'findOneAndUpdate')
+      .mockImplementation(async (...args) => {
+        const id: unknown = args[0]._id;
+        if (!(id instanceof Types.ObjectId && id.equals(scope._id))) {
+          return realUpdate(...args);
+        }
+        attempts += 1;
+        expect(
+          (
+            await nativeInstances.updateOne(
+              scope,
+              { $unset: { taskSnapshot: '' } },
+              dbOptions,
+            )
+          ).modifiedCount,
+        ).toBe(1);
+        const result = await realUpdate(...args);
+        expect(result).toBeNull();
+        return result;
+      });
+    try {
+      expectGenericPersistedDataError(
+        await teacherA
+          .patch(instanceUrl)
+          .send({ allowLate: false })
+          .expect(500),
+      );
+      expect(attempts).toBe(1);
+      const { taskSnapshot: frozen, ...before } = original;
+      expect(frozen).toBeDefined();
+      expect(await nativeInstances.findOne(scope, dbOptions)).toEqual(before);
+    } finally {
+      update.mockRestore();
+      await nativeInstances.updateOne(
+        scope,
+        { $set: { taskSnapshot: original.taskSnapshot } },
+        dbOptions,
+      );
+    }
+
+    // Finish legitimate jobs before comparing the two claimed jobs in isolation.
+    await processOwned(20);
     const provider = jest.spyOn(
       app.get(DefaultStubAiFeedbackProvider),
       'analyzeSubmission',
     );
-    // Finish this spec's legitimate pending jobs before constructing old-job qualification cases.
-    await processOwned(20);
-    provider.mockClear();
-    const ownCases = [
-      { submissionId: saved._id, classroomTaskId: old._id },
-      { submissionId: unbound._id },
-    ];
-    for (const item of ownCases)
-      await jobs.create({
-        ...item,
-        budgetVersion: 1,
-        requests: [],
-        taskId: (await submissions.findById(item.submissionId).lean().exec())
-          ?.taskId,
-        studentId: userIds[2],
-        status: AiFeedbackJobStatus.Pending,
-        attempts: 0,
-        maxAttempts: 3,
+    try {
+      await nativeInstances.updateOne(
+        scope,
+        { $unset: { taskSnapshot: '' } },
+        dbOptions,
+      );
+      await teacherA
+        .post(submissionUrl + '/feedback')
+        .send({
+          expectedRevision: 0,
+          source: 'TEACHER',
+          type: 'OTHER',
+          severity: 'INFO',
+          message: 'Teacher feedback remains available',
+        })
+        .expect(201);
+      const reviewed = await readSubmissions();
+      const existingFeedback = await nativeFeedback
+        .find(reviewsFilter, dbOptions)
+        .toArray();
+      expect(existingFeedback).toHaveLength(1);
+
+      const cases = [
+        {
+          id: saved.id,
+          classroomTaskId: scope._id,
+          failureCode: 'INTERNAL_ERROR',
+        },
+        {
+          id: other.id,
+          classroomTaskId: new Types.ObjectId(foreignInstance.id),
+          failureCode: 'TASK_INELIGIBLE',
+        },
+      ];
+      for (const item of cases) {
+        await jobs.create({
+          submissionId: new Types.ObjectId(item.id),
+          classroomTaskId: item.classroomTaskId,
+          taskId: scope.taskId,
+          studentId: userIds[2],
+          budgetVersion: 1,
+          requests: [],
+          status: AiFeedbackJobStatus.Pending,
+          attempts: 0,
+          maxAttempts: 3,
+        });
+      }
+      expect(await processOwned(2)).toEqual({
+        processed: 2,
+        succeeded: 0,
+        failed: 0,
+        dead: 2,
       });
-    expect(await processOwned(2)).toEqual({
-      processed: 2,
-      succeeded: 0,
-      failed: 0,
-      dead: 2,
-    });
-    expect(provider).not.toHaveBeenCalled();
-    for (const item of ownCases) {
-      const job = await jobs
-        .findOne({ submissionId: item.submissionId })
-        .lean()
-        .exec();
-      expect(job).toMatchObject({
-        status: 'DEAD',
-        lockedAt: null,
-        lockOwner: null,
-        notBefore: null,
-      });
-      expect(job?.failureCode).toBe('TASK_INELIGIBLE');
+      expect(provider).not.toHaveBeenCalled();
+      for (const { id, failureCode } of cases) {
+        expect(
+          await nativeJobs.findOne(
+            { submissionId: new Types.ObjectId(id) },
+            dbOptions,
+          ),
+        ).toMatchObject({
+          status: 'DEAD',
+          failureCode,
+          lockedAt: null,
+          lockOwner: null,
+          notBefore: null,
+          requests: [],
+        });
+      }
+      expect(
+        await nativeFeedback.find(reviewsFilter, dbOptions).toArray(),
+      ).toEqual(existingFeedback);
+      expect(await readSubmissions()).toEqual(reviewed);
+    } finally {
+      provider.mockRestore();
+      await nativeInstances.updateOne(
+        scope,
+        { $set: { taskSnapshot: original.taskSnapshot } },
+        dbOptions,
+      );
     }
-    expect(await feedback.countDocuments({ submissionId: saved._id })).toBe(1);
-    expect(await submissions.collection.findOne({ _id: saved._id })).toEqual(
-      initial,
-    );
-    provider.mockRestore();
   });
 });

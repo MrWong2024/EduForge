@@ -8,8 +8,7 @@ export class SubmissionDetailResponseDto {
   classroomTaskId!: string;
   studentId!: string;
   studentName!: string | null;
-  taskTitle!: string | null;
-  taskSnapshotAvailable!: boolean;
+  taskTitle!: string;
   language!: string | null;
   content!: {
     language: string | null;

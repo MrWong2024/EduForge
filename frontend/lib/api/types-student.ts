@@ -170,7 +170,6 @@ export type MyTaskDetailResponse = {
   classroom: UnknownRecord & { status: ClassroomStatus };
   classroomTask: UnknownRecord & {
     status: ClassroomTaskStatus;
-    taskSnapshotAvailable?: boolean;
     settings: {
       allowLate?: boolean;
     };
@@ -191,7 +190,6 @@ export type SubmissionDetailResponse = {
   lastEditIsLate?: boolean | null;
   reviewStartedAt?: string | null;
   editing: { canEdit: boolean; reason: string | null; message: string | null };
-  taskSnapshotAvailable?: boolean;
   aiReview?: AiReview;
   meta?: { aiUsageDeclaration?: string };
   id?: string;
@@ -535,8 +533,6 @@ export const toMyTaskDetailResponse = (
     classroomTask: {
       ...classroomTask,
       status: requireClassroomTaskStatus(classroomTask.status),
-      taskSnapshotAvailable:
-        asNullableBoolean(classroomTask.taskSnapshotAvailable) ?? undefined,
       settings: {
         allowLate: asNullableBoolean(settings.allowLate) ?? undefined,
       },
@@ -598,8 +594,6 @@ export const toSubmissionDetailResponse = (
       reason: asString(editing.reason) ?? null,
       message: asString(editing.message) ?? null,
     },
-    taskSnapshotAvailable:
-      asNullableBoolean(source.taskSnapshotAvailable) ?? undefined,
     aiReview: toAiReview(source.aiReview),
     meta:
       typeof meta.aiUsageDeclaration === "string"

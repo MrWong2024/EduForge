@@ -17,10 +17,6 @@ import {
   toTeacherFeedbackListResponse,
 } from "../../lib/api/types-teacher";
 import {
-  canSubmitTextTask,
-  getTaskSnapshotMessage,
-} from "../../lib/learning-tasks/ai-review";
-import {
   acceptSubmissionEditingRead,
   acceptSubmissionEditingSnapshot,
   buildTextSubmissionRequest,
@@ -158,7 +154,7 @@ test("student difficulty preserves the formal task and server state without live
     difficulty: "hard",
     template: Object.freeze({ difficulty: "easy" }),
     classroom: activeStudentTask.classroom,
-    classroomTask: Object.freeze({ status: "ACTIVE", taskSnapshotAvailable: true }),
+    classroomTask: Object.freeze({ status: "ACTIVE" }),
     submissions: Object.freeze([
       Object.freeze({ id: "older", createdAt: "2026-11-01T00:00:00Z" }),
       Object.freeze({ id: "newer", createdAt: "2026-11-01T01:00:00Z" }),
@@ -938,7 +934,6 @@ test("preserves source, independent note and declaration without trimming", () =
   const payload = {
     id: "submission-1",
     taskTitle: "发布标题",
-    taskSnapshotAvailable: true,
     contentRevision: 0,
     content: { codeText, language: "typescript", submissionNote },
     meta: { aiUsageDeclaration: declaration },
@@ -976,11 +971,10 @@ test("allows an empty note and rejects whitespace-only source", () => {
   ).toBe("  code\n ");
 });
 
-test("keeps snapshot and allowLate without projecting retired classroom settings", () => {
+test("keeps published teaching content and allowLate without projecting retired classroom settings", () => {
   const payload = {
     id: "instance",
     status: "ACTIVE",
-    taskSnapshotAvailable: true,
     publishedAt: "2026-10-01T00:00:00.000Z",
     dueAt: "2026-10-20T00:00:00.000Z",
     settings: { allowLate: false },
@@ -994,7 +988,6 @@ test("keeps snapshot and allowLate without projecting retired classroom settings
   const detail = toClassroomTask(payload),
     list = toClassroomTaskSummary(payload);
   expect(detail).toMatchObject({
-    taskSnapshotAvailable: true,
     allowLate: false,
     dueAt: "2026-10-20T00:00:00.000Z",
     title: "发布标题",
@@ -1002,8 +995,8 @@ test("keeps snapshot and allowLate without projecting retired classroom settings
     rubric: { dimensions: { design: 20 }, notes: "教师参考" },
   });
   expect(list).toMatchObject({
-    taskSnapshotAvailable: true,
     allowLate: false,
+    title: "发布标题",
   });
   expect(detail.raw).toBe(payload);
   // Residual classroom settings remain raw facts, not formal adapter output.
@@ -1067,12 +1060,11 @@ test("the instance state is independent from the template state in lists and tas
     expect(() => toMyTaskDetailResponse({ classroom: activeStudentTask.classroom, classroomTask: instance })).toThrow("Invalid classroom task response");
   }
 });
-test("requires explicit snapshot and backend submit permission, independent of AI request permission", () => {
+test("keeps submit permission independent of AI request permission and template status", () => {
   const detail = toMyTaskDetailResponse({
     classroom: activeStudentTask.classroom,
     classroomTask: {
       status: "ACTIVE",
-      taskSnapshotAvailable: true,
       settings: { allowLate: true },
     },
     task: { status: "ARCHIVED" },
@@ -1088,29 +1080,30 @@ test("requires explicit snapshot and backend submit permission, independent of A
     allowLate: true,
   });
   expect(detail.participationStatus?.canRequestAiFeedback).toBe(false);
-  expect(
-    canSubmitTextTask(
-      detail.classroomTask.taskSnapshotAvailable,
-      detail.participationStatus?.canSubmit,
-    ),
-  ).toBe(true);
-  expect(canSubmitTextTask(false, true)).toBe(false);
-  expect(canSubmitTextTask(undefined, true)).toBe(false);
-  expect(canSubmitTextTask(true, undefined)).toBe(false);
-  expect(canSubmitTextTask(true, false)).toBe(false);
+  expect(detail.participationStatus?.canSubmit).toBe(true);
+  expect(detail.participationStatus?.readOnly).toBe(false);
 });
-test("keeps missing and false snapshot distinct and closes incomplete participation", () => {
-  expect(
-    toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: { status: "ACTIVE", taskSnapshotAvailable: false } })
-      .classroomTask.taskSnapshotAvailable,
-  ).toBe(false);
-  expect(
-    toMyTaskDetailResponse(activeStudentTask).classroomTask
-      .taskSnapshotAvailable,
-  ).toBeUndefined();
-  expect(getTaskSnapshotMessage(false)).toBe(
-    "未保存发布时任务内容，当前说明为模板现状；请教师重新布置后继续。",
-  );
+test("keeps lifecycle read-only participation and closes incomplete participation", () => {
+  for (const [classroomStatus, taskStatus, reason] of [
+    ["ARCHIVED", "ACTIVE", "CLASSROOM_NOT_ACTIVE"],
+    ["ACTIVE", "CLOSED", "CLASSROOM_TASK_NOT_ACTIVE"],
+    ["ACTIVE", "RECALLED", "CLASSROOM_TASK_NOT_ACTIVE"],
+  ] as const) {
+    const participationStatus = {
+      reason,
+      readOnly: true,
+      canSubmit: false,
+      canRequestAiFeedback: false,
+      message: "该任务当前仅可查看历史提交与反馈。",
+    };
+    const detail = toMyTaskDetailResponse({
+      classroom: { status: classroomStatus },
+      classroomTask: { status: taskStatus },
+      participationStatus,
+    });
+    expect(detail.participationStatus).toEqual(participationStatus);
+  }
+  expect(toMyTaskDetailResponse(activeStudentTask).participationStatus).toBeUndefined();
   const detail = toMyTaskDetailResponse({
     ...activeStudentTask,
     participationStatus: {
@@ -1296,7 +1289,6 @@ test("maps only actual public messages for cooldown, conflicts and late submissi
   for (const message of [
     "班级已归档，不能继续提交该任务。",
     "课堂任务已关闭，不能继续提交。",
-    "该课堂任务未保存发布内容，请教师重新布置后继续。",
   ])
     expect(getTextSubmissionError(409, body(409, message))).toBe(message);
   expect(

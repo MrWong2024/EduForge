@@ -9,6 +9,7 @@ import {
 } from '../../../lib/classroom-task-transaction';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { QueryClassroomDto } from '../dto/query-classroom.dto';
+import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { CLASSROOM_TASK_STATUS_ACTIVE } from '../classroom-tasks/classroom-task-status.constants';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
@@ -53,7 +54,7 @@ type ClassroomTaskStudentAggregateItem = {
   _id: Types.ObjectId;
   classroomId: Types.ObjectId;
   taskId: Types.ObjectId;
-  title: string;
+  taskSnapshot?: unknown;
   publishedAt?: Date | string | null;
   dueAt?: Date | string | null;
 };
@@ -189,13 +190,7 @@ export class StudentLearningDashboardService {
           taskId: 1,
           publishedAt: 1,
           dueAt: 1,
-          title: {
-            $cond: [
-              { $ifNull: ['$taskSnapshot', false] },
-              '$taskSnapshot.title',
-              '$task.title',
-            ],
-          },
+          'taskSnapshot.title': 1,
         },
       },
       { $sort: { publishedAt: -1 } },
@@ -408,7 +403,7 @@ export class StudentLearningDashboardService {
             return {
               classroomTaskId: task._id.toString(),
               taskId: taskKey,
-              title: task.title,
+              title: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
               publishedAt:
                 this.toValidDate(task.publishedAt)?.toISOString() ?? null,
               dueAt: this.toValidDate(task.dueAt)?.toISOString() ?? null,
