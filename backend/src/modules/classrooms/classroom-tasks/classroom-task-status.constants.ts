@@ -9,3 +9,9 @@ export const CLASSROOM_TASK_STATUSES = [
 ] as const;
 
 export type ClassroomTaskStatus = (typeof CLASSROOM_TASK_STATUSES)[number];
+
+export function isClassroomTaskStatus(
+  value: unknown,
+): value is ClassroomTaskStatus {
+  return CLASSROOM_TASK_STATUSES.some((status) => status === value);
+}

@@ -36,6 +36,7 @@ import {
   TASK_TEMPLATE_SCOPE_ALL,
   TASK_VISIBILITY_PRIVATE,
   TASK_VISIBILITY_SHARED,
+  VALID_TASK_VISIBILITY_FILTER,
 } from '../task-template-visibility.constants';
 import { LearningTasksService } from './learning-tasks.service';
 
@@ -721,6 +722,21 @@ describe('LearningTasksService task template conditional writes (no database)', 
       aiContextRefs: references(),
     });
 
+  it.each(['patch', 'publish', 'archive'] as const)(
+    '%s refuses an owned template with malformed visibility before writing',
+    async (operation) => {
+      const h = setup(operation);
+      h.taskModel.findOne.mockReturnValueOnce(
+        makeTaskQuery({ ...h.task, visibility: [TASK_VISIBILITY_SHARED] }),
+      );
+      await expect(invoke(h, operation)).rejects.toMatchObject({
+        status: 500,
+      });
+      expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(h.validateForSave).not.toHaveBeenCalled();
+    },
+  );
+
   it.each(['patch', 'publish'] as const)(
     '%s preserves author-scoped not-found without attempting a write',
     async (operation) => {
@@ -795,6 +811,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       expect(h.taskModel.findOneAndUpdate.mock.calls[0]?.[0]).toMatchObject({
         _id: h.ids.taskId.toString(),
         createdBy: h.ids.teacherId,
+        ...VALID_TASK_VISIBILITY_FILTER,
         status:
           operation === 'patch'
             ? { $in: [TaskStatus.Draft, TaskStatus.Published] }
@@ -857,6 +874,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       {
         _id: h.ids.taskId.toString(),
         createdBy: h.ids.teacherId,
+        ...VALID_TASK_VISIBILITY_FILTER,
         status: { $in: [TaskStatus.Draft, TaskStatus.Published] },
         $expr: {
           $eq: [
@@ -1066,8 +1084,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       const h = setup(operation);
       const initialQuery = makeTaskQuery(h.task);
       const rereadQuery = makeTaskQuery({ ...h.task, status });
-      if (operation !== 'archive')
-        h.taskModel.findOne.mockReturnValueOnce(initialQuery);
+      h.taskModel.findOne.mockReturnValueOnce(initialQuery);
       h.taskModel.findOne.mockReturnValueOnce(rereadQuery);
       h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
       await expect(invoke(h, operation)).rejects.toMatchObject({
@@ -1075,9 +1092,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
         message,
       });
       expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-      expect(h.taskModel.findOne).toHaveBeenCalledTimes(
-        operation === 'archive' ? 1 : 2,
-      );
+      expect(h.taskModel.findOne).toHaveBeenCalledTimes(2);
       expect(rereadQuery.read).toHaveBeenCalledWith('primary');
       expect(h.task.save).not.toHaveBeenCalled();
     },
@@ -1087,8 +1102,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
     '%s preserves missing-resource 404 after one write miss reread',
     async (operation) => {
       const h = setup(operation);
-      if (operation !== 'archive')
-        h.taskModel.findOne.mockReturnValueOnce(makeTaskQuery(h.task));
+      h.taskModel.findOne.mockReturnValueOnce(makeTaskQuery(h.task));
       h.taskModel.findOne.mockReturnValueOnce(makeTaskQuery(null));
       h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
       await expect(invoke(h, operation)).rejects.toMatchObject({
@@ -1110,8 +1124,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
     async (operation) => {
       const h = setup(operation);
       const current = { ...h.task, aiContextRefs: references('unit-b.zip') };
-      if (operation !== 'archive')
-        h.taskModel.findOne.mockReturnValueOnce(makeTaskQuery(h.task));
+      h.taskModel.findOne.mockReturnValueOnce(makeTaskQuery(h.task));
       h.taskModel.findOne.mockReturnValueOnce(makeTaskQuery(current));
       h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
       await expect(invoke(h, operation)).rejects.toMatchObject({
@@ -1179,9 +1192,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       h.taskModel.findOneAndUpdate.mockReturnValueOnce(write);
       await expect(invoke(h, operation)).rejects.toBe(error);
       expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-      expect(h.taskModel.findOne).toHaveBeenCalledTimes(
-        operation === 'archive' ? 0 : 1,
-      );
+      expect(h.taskModel.findOne).toHaveBeenCalledTimes(1);
       expect(h.task.save).not.toHaveBeenCalled();
     },
   );
@@ -1200,9 +1211,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(written));
       await expect(invoke(h, operation)).rejects.toBe(error);
       expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-      expect(h.taskModel.findOne).toHaveBeenCalledTimes(
-        operation === 'archive' ? 0 : 1,
-      );
+      expect(h.taskModel.findOne).toHaveBeenCalledTimes(1);
       expect(h.task.save).not.toHaveBeenCalled();
     },
   );
@@ -2076,7 +2085,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
         _id: h.feedback._id,
         submissionId: h.ids.submissionId,
         source: FeedbackSource.Teacher,
-        createdBy: h.ids.teacherId,
+        createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
       },
       {
         $set: {
@@ -2108,8 +2117,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
       await expect(
         h.update({ message: h.feedback.message }),
       ).rejects.toMatchObject({
-        status: 403,
-        message: 'Not allowed to update feedback',
+        status: 500,
       });
       expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
     },
@@ -2128,7 +2136,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
         _id: h.feedback._id,
         submissionId: h.ids.submissionId,
         source: FeedbackSource.Teacher,
-        createdBy: h.ids.teacherId,
+        createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
         message,
       },
       { $set: { message: 'New text' } },
@@ -2178,12 +2186,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
       status: 403,
       message: 'Not allowed to update feedback',
     },
-    {
-      reason: 'the stored author disappeared',
-      latest: { createdBy: undefined },
-      status: 403,
-      message: 'Not allowed to update feedback',
-    },
   ])(
     'classifies a missed write when $reason',
     async ({ latest, status, message }) => {
@@ -2207,6 +2209,20 @@ describe('Teacher feedback atomic edit (no database)', () => {
       expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
     },
   );
+
+  it('reports a persisted data exception when a missed write rereads a malformed author', async () => {
+    const h = setup();
+    h.feedbackModel.findById
+      .mockReturnValueOnce(makeQuery(h.feedback))
+      .mockReturnValueOnce(makeQuery({ ...h.feedback, createdBy: undefined }));
+    h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
+
+    await expect(h.update({ message: 'Updated' })).rejects.toMatchObject({
+      status: 500,
+    });
+    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
+  });
 
   it.each([
     ['another unique index', { code: 11000, keyPattern: { _id: 1 } }],

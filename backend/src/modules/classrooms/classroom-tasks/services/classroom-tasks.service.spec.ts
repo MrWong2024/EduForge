@@ -159,6 +159,7 @@ const createHarness = (options: HarnessOptions = {}) => {
     title: 'Task A',
     description: 'Task Description',
     knowledgeModule: 'module',
+    visibility: 'PRIVATE',
     status: options.taskStatus ?? TaskStatus.Published,
     createdBy: studentId,
   };
@@ -590,16 +591,26 @@ describe('ClassroomTasksService createClassroomTask transaction', () => {
     );
   });
 
-  it('revokes publication if the classroom is no longer ACTIVE inside the write transaction', async () => {
-    const harness = setup();
-    harness.classroomModel.findOneAndUpdate.mockReturnValueOnce(makeQuery({}));
+  it.each([
+    ['ARCHIVED', 400],
+    [undefined, 500],
+  ] as const)(
+    'revokes publication if the write transaction observes status %s',
+    async (status, responseStatus) => {
+      const harness = setup();
+      harness.classroomModel.findOneAndUpdate.mockReturnValueOnce(
+        makeQuery({ status }),
+      );
 
-    await expect(harness.publish()).rejects.toMatchObject({ status: 400 });
-    expect(harness.classroomTaskModel.create).not.toHaveBeenCalled();
-    expect(harness.transactionSession.abortTransaction).toHaveBeenCalledTimes(
-      1,
-    );
-  });
+      await expect(harness.publish()).rejects.toMatchObject({
+        status: responseStatus,
+      });
+      expect(harness.classroomTaskModel.create).not.toHaveBeenCalled();
+      expect(harness.transactionSession.abortTransaction).toHaveBeenCalledTimes(
+        1,
+      );
+    },
+  );
 
   it('maps an insert collision on the classroom and task unique key to 400', async () => {
     const harness = setup();
@@ -1061,6 +1072,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
         title: 'Shared Template A',
         description: 'Description A',
         knowledgeModule: 'module-a',
+        visibility: 'SHARED',
         status: TaskStatus.Published,
         createdBy: publisherIdA,
         createdAt: new Date('2026-01-01T00:00:00.000Z'),
@@ -1072,6 +1084,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
         title: 'Shared Template B',
         description: 'Description B',
         knowledgeModule: 'module-b',
+        visibility: 'SHARED',
         status: TaskStatus.Published,
         createdBy: publisherIdB,
         createdAt: new Date('2026-01-04T00:00:00.000Z'),
@@ -1083,6 +1096,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
         title: 'Shared Template Missing Publisher',
         description: 'Description C',
         knowledgeModule: 'module-c',
+        visibility: 'SHARED',
         status: TaskStatus.Published,
         createdBy: missingPublisherId,
         createdAt: new Date('2026-01-07T00:00:00.000Z'),
@@ -2027,14 +2041,14 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     );
 
     await expect(harness.setStatus('CLOSED')).rejects.toMatchObject({
-      status: 400,
+      status: 500,
     });
     await expect(harness.setStatus('RECALLED')).rejects.toMatchObject({
-      status: 400,
+      status: 500,
     });
     await expect(
       harness.setSettings({ allowLate: false }),
-    ).rejects.toMatchObject({ status: 400 });
+    ).rejects.toMatchObject({ status: 500 });
     expect(harness.classroomTaskModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
@@ -2295,7 +2309,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
   );
 
   it.each(['status', 'settings'] as const)(
-    'returns 400 without replay when the status is missing after the %s write miss',
+    'returns 500 without replay when the status is missing after the %s write miss',
     async (operation) => {
       const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
       const reread = loseWrite(harness, {});
@@ -2304,7 +2318,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
           ? harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED)
           : harness.setSettings({ allowLate: false });
 
-      await expect(action).rejects.toMatchObject({ status: 400 });
+      await expect(action).rejects.toMatchObject({ status: 500 });
       expectScopedRereadWithoutReplay(harness, reread);
     },
   );

@@ -5,7 +5,7 @@ import {
 } from './helpers/auth-test-environment';
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, type TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
@@ -18,10 +18,10 @@ import {
   type mongo,
 } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
@@ -68,6 +68,23 @@ type TemplateIssues = {
   examples: unknown[];
 };
 const dbOptions = { timeoutMS: 5000, readPreference: 'primary' } as const;
+
+function expectGenericPersistedDataError(response: request.Response) {
+  expect(response.status).toBe(500);
+  const body = response.body as Record<string, unknown>;
+  expect(Object.keys(body).sort()).toEqual([
+    'message',
+    'path',
+    'statusCode',
+    'timestamp',
+  ]);
+  expect(body).toMatchObject({
+    statusCode: 500,
+    message: 'Internal server error',
+  });
+  expect(typeof body.path).toBe('string');
+  expect(typeof body.timestamp).toBe('string');
+}
 
 function withinReadBarrier<T>(
   promise: Promise<T>,
@@ -240,15 +257,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       imports: [AppModule],
     }).compile();
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
-    app.use(cookieParser());
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
+    configureApp(app);
     const appConnection = app.get<Connection>(getConnectionToken());
     const transactionConnection = app.get<Connection>(
       getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
@@ -950,6 +959,80 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         createdBy: userIds[0],
       });
     }
+  });
+
+  it('keeps malformed template visibility private and refuses authorized reads and writes without changing the records', async () => {
+    const knowledgeModule = namespace + '-malformed-visibility';
+    const content = { ...oldContent, knowledgeModule };
+    const owned = await makeTask(teacherA, content);
+    const foreign = await makeTask(teacherB, content);
+    const ownedFilter = {
+      _id: new Types.ObjectId(owned),
+      createdBy: userIds[0],
+    };
+    const foreignFilter = {
+      _id: new Types.ObjectId(foreign),
+      createdBy: userIds[1],
+    };
+    const native = database().collection(tasks.collection.name);
+    expect(
+      await native.updateOne(
+        ownedFilter,
+        { $unset: { visibility: '' } },
+        dbOptions,
+      ),
+    ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+    expect(
+      await native.updateOne(
+        foreignFilter,
+        { $set: { visibility: ['SHARED'] } },
+        dbOptions,
+      ),
+    ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+
+    const collection = '/api/learning-tasks/tasks';
+    const classroom = `/api/classrooms/${classA.id}`;
+    const ownedUrl = `${collection}/${owned}`;
+    const beforeOwned = await native.findOne(ownedFilter, dbOptions);
+    const beforeForeign = await native.findOne(foreignFilter, dbOptions);
+    expect(beforeOwned).not.toHaveProperty('visibility');
+    expect(beforeForeign).toMatchObject({ visibility: ['SHARED'] });
+    const responses = [
+      await teacherA.get(ownedUrl),
+      await teacherA.get(collection).query({ scope: 'mine', knowledgeModule }),
+      await teacherA
+        .get(`${classroom}/publishable-task-templates`)
+        .query({ knowledgeModule }),
+      await teacherA
+        .patch(ownedUrl)
+        .send({ title: 'Must remain unchanged', visibility: 'PRIVATE' }),
+      await teacherA.post(`${ownedUrl}/archive`).send({}),
+      await teacherA.post(`${ownedUrl}/publish`).send({}),
+      await teacherA.post(`${classroom}/tasks`).send({ taskId: owned }),
+    ];
+    for (const response of responses) expectGenericPersistedDataError(response);
+    await teacherA.get(`${collection}/${foreign}`).expect(404);
+    await teacherA
+      .post(`${classroom}/tasks`)
+      .send({ taskId: foreign })
+      .expect(404);
+    const shared = await teacherA
+      .get(collection)
+      .query({ scope: 'shared', knowledgeModule })
+      .expect(200);
+    expect(shared.body).toMatchObject({ total: 0, items: [] });
+    expect(await native.findOne(ownedFilter, dbOptions)).toEqual(beforeOwned);
+    expect(await native.findOne(foreignFilter, dbOptions)).toEqual(
+      beforeForeign,
+    );
+    expect(
+      await database()
+        .collection(instances.collection.name)
+        .countDocuments(
+          { taskId: { $in: [ownedFilter._id, foreignFilter._id] } },
+          dbOptions,
+        ),
+    ).toBe(0);
   });
 
   it('rejects invalid template difficulty for new publication while historical snapshots stay readable and unchanged', async () => {
@@ -1841,7 +1924,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     expect(await jobs.countDocuments(related)).toBe(0);
   });
 
-  it('cannot edit, close, recall, or submit to an instance with no recorded status', async () => {
+  it('rejects reading or changing an instance with an array containing a legal status', async () => {
     const taskId = await makeTask(teacherA);
     const instance = await publish(teacherA, classA, taskId);
     const scope = {
@@ -1854,57 +1937,66 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       status: 'ACTIVE',
     });
 
-    const removed = await collection.updateOne(
+    const corrupted = await collection.updateOne(
       scope,
-      { $unset: { status: '' } },
+      { $set: { status: ['ACTIVE'] } },
       dbOptions,
     );
-    expect(removed.modifiedCount).toBe(1);
+    expect(corrupted.modifiedCount).toBe(1);
     const before = await collection.findOne(scope, dbOptions);
-    expect(before).not.toBeNull();
-    expect(before).not.toHaveProperty('status');
+    expect(before).toMatchObject({ status: ['ACTIVE'] });
 
     const url = '/api/classrooms/' + classA.id + '/tasks/' + instance.id;
     const deadline = { deadline: 7000 };
-    const teacherDetail = await teacherA.get(url).timeout(deadline).expect(200);
-    expect(teacherDetail.body).not.toHaveProperty('status');
-    const studentDetail = await studentA
-      .get(url + '/my-task-detail')
-      .timeout(deadline)
-      .expect(200);
-    expect(studentDetail.body).not.toHaveProperty('classroomTask.status');
-    expect(studentDetail.body).toMatchObject({
-      participationStatus: {
-        readOnly: true,
-        canSubmit: false,
-        canRequestAiFeedback: false,
-        reason: 'CLASSROOM_TASK_NOT_ACTIVE',
-      },
-    });
-
-    await teacherA
-      .patch(url)
-      .send({ allowLate: false })
-      .timeout(deadline)
-      .expect(400);
-    for (const state of ['CLOSED', 'RECALLED']) {
-      await teacherA
-        .patch(url + '/status')
-        .send({ status: state })
+    try {
+      const errors = [
+        await teacherA.get(url).timeout(deadline).expect(500),
+        await studentA
+          .get(url + '/my-task-detail')
+          .timeout(deadline)
+          .expect(500),
+        await teacherA
+          .patch(url)
+          .send({ allowLate: false })
+          .timeout(deadline)
+          .expect(500),
+        await teacherA
+          .patch(url + '/status')
+          .send({ status: 'CLOSED' })
+          .timeout(deadline)
+          .expect(500),
+        await studentA
+          .post(url + '/submissions')
+          .send({ content: { codeText: code, language: 'typescript' } })
+          .timeout(deadline)
+          .expect(500),
+      ];
+      for (const { body } of errors) {
+        expect(body).toMatchObject({
+          statusCode: 500,
+          message: 'Internal server error',
+        });
+        expect(body).not.toHaveProperty('code');
+      }
+      await teacherB
+        .patch(url)
+        .send({ allowLate: false })
         .timeout(deadline)
-        .expect(400);
+        .expect(404);
+      expect(await collection.findOne(scope, dbOptions)).toEqual(before);
+      expect(
+        await database()
+          .collection(submissions.collection.name)
+          .countDocuments({ classroomTaskId: scope._id }, dbOptions),
+      ).toBe(0);
+    } finally {
+      const restored = await collection.updateOne(
+        { ...scope, status: ['ACTIVE'] },
+        { $set: { status: 'ACTIVE' } },
+        dbOptions,
+      );
+      expect(restored.modifiedCount).toBe(1);
     }
-    await studentA
-      .post(url + '/submissions')
-      .send({ content: { codeText: code, language: 'typescript' } })
-      .timeout(deadline)
-      .expect(409);
-    expect(await collection.findOne(scope, dbOptions)).toEqual(before);
-    expect(
-      await database()
-        .collection(submissions.collection.name)
-        .countDocuments({ classroomTaskId: scope._id }, dbOptions),
-    ).toBe(0);
   });
 
   it('keeps allowLate defaults and false, clears dueAt, and rejects empty PATCH or null allowLate', async () => {

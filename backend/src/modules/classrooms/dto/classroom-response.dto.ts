@@ -1,4 +1,5 @@
 import { ClassroomStatus } from '../schemas/classroom.schema';
+import { CourseStatus } from '../../courses/schemas/course.schema';
 
 export class ClassroomCourseSummaryDto {
   id!: string;
@@ -6,7 +7,7 @@ export class ClassroomCourseSummaryDto {
   name?: string;
   term?: string;
   courseLabel?: string;
-  status?: string;
+  status!: CourseStatus;
 }
 
 export class ClassroomResponseDto {

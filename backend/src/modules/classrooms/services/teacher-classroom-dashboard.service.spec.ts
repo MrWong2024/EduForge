@@ -423,9 +423,7 @@ describe('TeacherClassroomDashboardService', () => {
   it('returns only ACTIVE classroomTasks by default', async () => {
     const activeTaskId = objectId();
     const closedTaskId = objectId();
-    const closeTaskId = objectId();
     const recalledTaskId = objectId();
-    const unknownTaskId = objectId();
     const classroomId = objectId();
     const studentId = objectId();
     const activeSubmissionId = objectId();
@@ -452,15 +450,6 @@ describe('TeacherClassroomDashboardService', () => {
           publishedAt: new Date('2026-01-02T00:00:00.000Z'),
         },
         {
-          _id: closeTaskId,
-          taskId: objectId(),
-          classroomId,
-          status: 'CLOSE',
-          title: 'Invalid Close Task',
-          knowledgeModule: 'module',
-          publishedAt: new Date('2026-01-03T00:00:00.000Z'),
-        },
-        {
           _id: recalledTaskId,
           taskId: objectId(),
           classroomId,
@@ -468,15 +457,6 @@ describe('TeacherClassroomDashboardService', () => {
           title: 'Recalled Task',
           knowledgeModule: 'module',
           publishedAt: new Date('2026-01-04T00:00:00.000Z'),
-        },
-        {
-          _id: unknownTaskId,
-          taskId: objectId(),
-          classroomId,
-          status: 'UNKNOWN',
-          title: 'Unknown Task',
-          knowledgeModule: 'module',
-          publishedAt: new Date('2026-01-05T00:00:00.000Z'),
         },
       ],
       submissions: [
@@ -577,13 +557,11 @@ describe('TeacherClassroomDashboardService', () => {
     const classroomId = objectId();
     const activeTaskId = objectId();
     const closedTaskId = objectId();
-    const closeTaskId = objectId();
     const recalledTaskId = objectId();
-    const unknownTaskId = objectId();
     const studentId = objectId();
     const activeSubmissionId = objectId();
     const closedSubmissionId = objectId();
-    const closeSubmissionId = objectId();
+    const recalledSubmissionId = objectId();
     const harness = createHarness({
       classroomTasks: [
         {
@@ -606,15 +584,6 @@ describe('TeacherClassroomDashboardService', () => {
           publishedAt: new Date('2026-01-02T00:00:00.000Z'),
         },
         {
-          _id: closeTaskId,
-          taskId: objectId(),
-          classroomId,
-          status: 'CLOSE',
-          title: 'Invalid Close Task',
-          knowledgeModule: 'module',
-          publishedAt: new Date('2026-01-03T00:00:00.000Z'),
-        },
-        {
           _id: recalledTaskId,
           taskId: objectId(),
           classroomId,
@@ -622,15 +591,6 @@ describe('TeacherClassroomDashboardService', () => {
           title: 'Recalled Task',
           knowledgeModule: 'module',
           publishedAt: new Date('2026-01-04T00:00:00.000Z'),
-        },
-        {
-          _id: unknownTaskId,
-          taskId: objectId(),
-          classroomId,
-          status: 'UNKNOWN',
-          title: 'Unknown Task',
-          knowledgeModule: 'module',
-          publishedAt: new Date('2026-01-05T00:00:00.000Z'),
         },
       ],
       submissions: [
@@ -645,8 +605,8 @@ describe('TeacherClassroomDashboardService', () => {
           studentId,
         },
         {
-          _id: closeSubmissionId,
-          classroomTaskId: closeTaskId,
+          _id: recalledSubmissionId,
+          classroomTaskId: recalledTaskId,
           studentId,
         },
       ],
@@ -662,8 +622,8 @@ describe('TeacherClassroomDashboardService', () => {
           status: AiFeedbackJobStatus.Failed,
         },
         {
-          classroomTaskId: closeTaskId,
-          submissionId: closeSubmissionId,
+          classroomTaskId: recalledTaskId,
+          submissionId: recalledSubmissionId,
           status: AiFeedbackJobStatus.Dead,
         },
       ],
@@ -690,6 +650,30 @@ describe('TeacherClassroomDashboardService', () => {
       submissionsCount: 1,
       aiFeedback: { failed: 1, notRequested: 0 },
     });
+  });
+
+  it('fails when archive advice consumes an invalid stored task status', async () => {
+    const classroomId = objectId();
+    const harness = createHarness({
+      classroomTasks: [
+        {
+          _id: objectId(),
+          taskId: objectId(),
+          classroomId,
+          status: 'CLOSE',
+          title: 'Task',
+          knowledgeModule: 'module',
+          publishedAt: new Date('2026-01-03T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    await expect(
+      harness.service.getDashboard(
+        classroomId.toString(),
+        harness.ids.teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({ status: 500 });
   });
 
   it('uses removed student submissions for archive advice but excludes them from task row stats', async () => {

@@ -21,6 +21,8 @@
 - 课堂分析、报表、复盘、导出以及课堂提交读取均按 `classroomId + classroomTaskId + studentId` 的资源边界隔离；禁止使用模板 `taskId` 兜底跨班聚合。通用模板入口的独立语义见 Learning Tasks。
 - 登录与会话均要求用户 active；会话须未过期且凭据版本有效，非字符串或不符合格式的 Cookie 不进入查询。认证失败、停用或凭据失效统一返回 `401 Unauthorized`，不区分账号不存在、停用和密码错误；debug/ops 门禁关闭时优先返回 `404`，不暴露入口存在性。
 
+- 已授权操作读取并依赖违反持久化契约的字段时，返回通用 `500 Internal server error`。响应不包含字段名或原值。既有资源不可见、无权限和正常竞争继续按各入口合同处理。
+
 ## App
 
 | Method | Path   | 用途                            |
@@ -109,7 +111,7 @@ Notes:
 - 教师管理与报表入口要求 teacher owner；班级详情允许 owner teacher 或当前正式学生成员。成员权威来源为 Enrollment，不回退 legacy studentIds。
 - 编辑与归档交错时，归档先写入则含名称的 PATCH 整笔返回 `400 Archived classrooms cannot be updated`。编辑先写入时两项均可成功，归档回执包含已保存名称。DELETE 先删除空班级时，在途的资料更新或归档返回 `404 Classroom not found`。PATCH 条件写未命中后，若复读确认班级仍允许本次修改且目标值已满足，返回 200 并沿用当前 `updatedAt`。若仍允许修改但目标值未满足，返回通用 `409 Conflict`，保留其他写入方已保存的值。PATCH 成功返回 200，兼容 POST archive 成功返回 201。
 - 正式成员列表仅 owner teacher 可读，非 owner 返回 `404`；默认 ACTIVE，显式包含移除成员时返回 ACTIVE + REMOVED 历史。数据及选项解析见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)，默认成员排序和读取策略见 [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
-- 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED、缺失或未知实例状态不返回。既有实例不因关联模板非 PUBLISHED 而消失。统计范围与返回任务集合一致，默认排除 REMOVED 学生历史提交贡献；归档建议只作提示，不自动改变班级状态。
+- 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED 实例不返回。已读取且用于看板决策的非法实例状态触发通用 500。既有实例不因关联模板非 PUBLISHED 而消失。统计范围与返回任务集合一致，默认排除 REMOVED 学生历史提交贡献；归档建议只作提示，不自动改变班级状态。
 - 学生看板要求当前 Enrollment ACTIVE，默认只展示 ACTIVE 班级内 ACTIVE 课堂任务。模板变为 ARCHIVED/DRAFT 不影响既有实例可见性。有截止时间的任务在截止后 30 天内仍显示为近期过期，更早的归为历史；无截止时间的任务在发布后 90 天内显示，更早的归为历史。includeHistorical 仅放开时间窗口，不放开班级或课堂任务状态边界。
 - 学生看板的 `myLatestSubmission.aiFeedbackStatus` 和 `completionStatus` 使用同一读取时点的最新作品 Job 与反馈。完成态优先采用教师反馈，见 [Service Card 06](./handoff-backend-service-map.md#service-card-06)。
 - 看板的状态字段、公开摘要及缺失关联兼容见 [DTO Dashboard / Student state](./handoff-backend-dto-cheatsheet.md#teacher--student-dashboard-response-family)；归档建议与任务筛选计算分别见 [Service Card 05](./handoff-backend-service-map.md#service-card-05) / [06](./handoff-backend-service-map.md#service-card-06)。
@@ -218,7 +220,7 @@ Notes:
 - 教师反馈 PATCH 可携带 `expected.message`、`expected.suggestion` 表示编辑起始的服务端原文，只校验同次实际提交更新的长字段。`expected.suggestion: null` 匹配缺省或 null，空字符串按原值比较。任一预期不符时整笔不写，返回 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`。省略整个 `expected` 的旧调用兼容，单独提供 `expected` 仍是空 PATCH。
 - Submission PATCH 只允许具备学生角色的提交本人；校验有效课堂关联、发布快照、ACTIVE Enrollment 与班级/课堂任务运行态及保存时截止规则，不以是否最新 attempt 代替资格。已进入评阅或已有任何 Feedback/Job 均禁止修改；请求及详情字段见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
 - 新增教师反馈与产品 AI request 均要求必填 `expectedRevision`，先完成权限、关联、快照和输入校验，再正式受理评阅；已有 Job 也不能跳过本次版本和权限校验。竞争失败明确返回 409；查看详情、反馈列表及轮询不固定作品，不回填、清理历史字段或改写时间戳。既有冻结及 Job/反馈/用量事实保留；符合既有执行条件的 Job 继续处理，不补建或重置。版本竞争、固定成功后关联写失败的续行与幂等由 [Service Card 08](./handoff-backend-service-map.md#service-card-08) 维护；教师反馈 PATCH 保留原合同。
-- 教师反馈更新要求有效课堂关联、所属班级 owner 管理权及已记录作者为当前教师。反馈不存在或不属于该作品时返回 `404`。非 TEACHER 来源返回 `403 Only teacher feedback can be updated`。作者缺失或不匹配返回 `403 Not allowed to update feedback`。
+- 教师反馈更新要求有效课堂关联、所属班级 owner 管理权及已记录作者为当前教师。反馈不存在或不属于该作品时返回 `404`。非 TEACHER 来源返回 `403 Only teacher feedback can be updated`。合法作者不匹配返回 `403 Not allowed to update feedback`。已授权读取到缺失或非法的教师作者时，沿用通用 500。
 - 新建 TEACHER 反馈由后端记录当前教师为作者。PATCH 保留原作者与创建时间。字段合同见 [DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)，内部协作见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
 
 ## AI Feedback Debug / Ops（门禁接口）

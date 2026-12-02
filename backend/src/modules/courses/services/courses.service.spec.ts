@@ -35,9 +35,11 @@ describe('CoursesService updateCourse', () => {
         .fn()
         .mockReturnValueOnce(firstQuery)
         .mockReturnValueOnce(secondQuery),
-      findOneAndUpdate: jest
-        .fn()
-        .mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
+      findOneAndUpdate: jest.fn().mockReturnValue({
+        lean: jest
+          .fn()
+          .mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
+      }),
     };
     const userQuery = {
       select: jest.fn(),

@@ -1,0 +1,23 @@
+import { InternalServerErrorException, Logger } from '@nestjs/common';
+
+type PersistedField =
+  | 'Task.visibility'
+  | 'Feedback.createdBy'
+  | 'Course.status'
+  | 'Classroom.status'
+  | 'ClassroomTask.status'
+  | 'Submission.contentRevision';
+
+const logger = new Logger('PersistedData');
+
+export function requirePersistedField<T>(
+  field: PersistedField,
+  value: unknown,
+  isValid: (value: unknown) => value is T,
+): T {
+  if (!isValid(value)) {
+    logger.error(field);
+    throw new InternalServerErrorException();
+  }
+  return value;
+}

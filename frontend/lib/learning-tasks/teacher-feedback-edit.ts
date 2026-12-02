@@ -13,7 +13,6 @@ import {
   type ReadSubmissionJson,
   type SubmissionWithFeedback,
 } from "./read-submission-with-feedback";
-import { isValidContentRevision } from "./text-submission";
 import {
   normalizeFeedbackSeverity,
   normalizeFeedbackType,
@@ -158,7 +157,6 @@ export function getCheckedFeedbackRevision(
   const { detail, feedback } = check.result;
   const current = page.detail;
   if (
-    !isValidContentRevision(detail.contentRevision) ||
     detail.id !== current.id ||
     detail.contentRevision !== current.contentRevision ||
     detail.content.language !== current.content.language ||

@@ -8,13 +8,19 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, Types, mongo, type Connection } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   type ClassroomReadSnapshot,
+  type ClassroomTaskTransaction,
   runClassroomReadSnapshot,
   runClassroomTaskTransaction,
 } from '../../../lib/classroom-task-transaction';
-import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
+import {
+  Classroom,
+  ClassroomStatus,
+  isClassroomStatus,
+} from '../schemas/classroom.schema';
 import { CreateClassroomDto } from '../dto/create-classroom.dto';
 import { UpdateClassroomDto } from '../dto/update-classroom.dto';
 import { QueryClassroomDto } from '../dto/query-classroom.dto';
@@ -34,7 +40,11 @@ import {
   ClassroomCourseSummaryDto,
   ClassroomResponseDto,
 } from '../dto/classroom-response.dto';
-import { Course, CourseStatus } from '../../courses/schemas/course.schema';
+import {
+  Course,
+  CourseStatus,
+  isCourseStatus,
+} from '../../courses/schemas/course.schema';
 import { User } from '../../users/schemas/user.schema';
 import { TeacherClassroomDashboardService } from './teacher-classroom-dashboard.service';
 import { TeacherClassroomWeeklyReportService } from './teacher-classroom-weekly-report.service';
@@ -133,7 +143,7 @@ export class ClassroomsService {
     ) {
       const joinCode = this.generateJoinCode();
       try {
-        const { classroom, course } = await runClassroomTaskTransaction(
+        const { classroom, courseSummary } = await runClassroomTaskTransaction(
           this.classroomTaskTransactionConnection,
           async (transaction) => {
             const { session } = transaction;
@@ -163,6 +173,7 @@ export class ClassroomsService {
             if (!course) {
               throw new NotFoundException('Course not found');
             }
+            const courseSummary = this.toCourseSummary(course);
 
             const classroomModel = transaction.model(this.classroomModel);
             transaction.remainingMs();
@@ -179,7 +190,7 @@ export class ClassroomsService {
                 ],
                 { session },
               );
-              return { classroom, course };
+              return { classroom, courseSummary };
             } catch (error) {
               if (this.isJoinCodeCollision(error)) {
                 throw new ClassroomJoinCodeCollision(error);
@@ -188,10 +199,7 @@ export class ClassroomsService {
             }
           },
         );
-        return this.toClassroomResponse(
-          classroom,
-          this.toCourseSummary(course),
-        );
+        return this.toClassroomResponse(classroom, courseSummary ?? null);
       } catch (error) {
         if (!(error instanceof ClassroomJoinCodeCollision)) throw error;
         if (attempt === ClassroomsService.JOIN_CODE_ATTEMPTS - 1) {
@@ -222,13 +230,14 @@ export class ClassroomsService {
         .read('primary')
         .lean<ClassroomWithMeta>()
         .exec();
-      if (
-        !classroom ||
-        (classroom.status !== ClassroomStatus.Active &&
-          classroom.status !== ClassroomStatus.Archived)
-      ) {
+      if (!classroom) {
         throw new NotFoundException('Classroom not found');
       }
+      requirePersistedField(
+        'Classroom.status',
+        classroom.status,
+        isClassroomStatus,
+      );
       if (classroom.status === ClassroomStatus.Archived && hasName) {
         throw new BadRequestException('Archived classrooms cannot be updated');
       }
@@ -239,7 +248,10 @@ export class ClassroomsService {
       (status === undefined || classroom.status === status);
 
     const classroom = await readClassroom();
-    if (isSatisfied(classroom)) return this.toClassroomResponse(classroom);
+    const course =
+      (await this.findCourseSummaryById(classroom.courseId)) ?? null;
+    if (isSatisfied(classroom))
+      return this.toClassroomResponse(classroom, course);
 
     const updated = await this.classroomModel
       .findOneAndUpdate(
@@ -256,11 +268,12 @@ export class ClassroomsService {
         { $set },
         { returnDocument: 'after', runValidators: true },
       )
+      .lean<ClassroomWithMeta>()
       .exec();
-    if (updated) return this.toClassroomResponse(updated);
+    if (updated) return this.toClassroomResponse(updated, course);
 
     const current = await readClassroom();
-    if (isSatisfied(current)) return this.toClassroomResponse(current);
+    if (isSatisfied(current)) return this.toClassroomResponse(current, course);
     throw new ConflictException();
   }
 
@@ -581,16 +594,17 @@ export class ClassroomsService {
     await this.ensureStudent(userId);
     const target = await this.classroomModel
       .findOne({ joinCode: dto.joinCode })
-      .select('_id')
-      .lean<WithId>()
+      .select('_id status')
+      .lean<Pick<Classroom, 'status'> & WithId>()
       .exec();
     if (!target) {
       throw new NotFoundException('Classroom not found');
     }
+    requirePersistedField('Classroom.status', target.status, isClassroomStatus);
 
     // Keep retries bound to this classroom even if its join code is reused.
     const scope = { _id: target._id, joinCode: dto.joinCode };
-    const classroom = await runClassroomTaskTransaction(
+    const { classroom, course } = await runClassroomTaskTransaction(
       this.classroomTaskTransactionConnection,
       async (transaction) => {
         const { session } = transaction;
@@ -612,32 +626,39 @@ export class ClassroomsService {
           .lean<ClassroomWithMeta>()
           .exec();
         if (!joinedClassroom) {
-          const archivedClassroom = await classroomModel
-            .exists({
-              ...scope,
-              status: {
-                $eq: ClassroomStatus.Archived,
-                $not: { $type: 'array' },
-              },
-            })
+          const current = await classroomModel
+            .findOne(scope)
+            .select('status')
             .session(session)
             .setOptions(transaction.readOptions())
+            .lean<Pick<Classroom, 'status'>>()
             .exec();
-          if (archivedClassroom) {
+          if (
+            current &&
+            requirePersistedField(
+              'Classroom.status',
+              current.status,
+              isClassroomStatus,
+            ) === ClassroomStatus.Archived
+          ) {
             throw new BadRequestException('Classroom is archived');
           }
           throw new NotFoundException('Classroom not found');
         }
 
+        const course = await this.findCourseSummaryById(
+          joinedClassroom.courseId,
+          transaction,
+        );
         await this.enrollmentService.enrollStudent(
           joinedClassroom._id,
           userId,
           transaction,
         );
-        return joinedClassroom;
+        return { classroom: joinedClassroom, course };
       },
     );
-    return this.toClassroomResponse(classroom);
+    return this.toClassroomResponse(classroom, course ?? null);
   }
 
   async removeStudent(id: string, studentId: string, userId: string) {
@@ -718,6 +739,11 @@ export class ClassroomsService {
     course: ClassroomCourseSummaryDto | null | undefined = undefined,
     snapshot?: ClassroomReadSnapshot,
   ) {
+    const status = requirePersistedField(
+      'Classroom.status',
+      classroom.status,
+      isClassroomStatus,
+    );
     const courseSummary =
       course === undefined
         ? await this.findCourseSummaryById(classroom.courseId, snapshot)
@@ -729,7 +755,7 @@ export class ClassroomsService {
       name: classroom.name,
       teacherId: classroom.teacherId.toString(),
       joinCode: classroom.joinCode,
-      status: classroom.status,
+      status,
       createdAt: classroom.createdAt ?? new Date(0),
       updatedAt: classroom.updatedAt ?? new Date(0),
     } as ClassroomResponseDto;
@@ -737,7 +763,7 @@ export class ClassroomsService {
 
   private async findCourseSummaryById(
     courseId: Types.ObjectId,
-    snapshot?: ClassroomReadSnapshot,
+    snapshot?: ClassroomTaskTransaction,
   ): Promise<ClassroomCourseSummaryDto | undefined> {
     const model = snapshot
       ? snapshot.model(this.courseModel)
@@ -791,7 +817,11 @@ export class ClassroomsService {
       name: course.name,
       term: course.term,
       courseLabel: course.courseLabel,
-      status: course.status,
+      status: requirePersistedField(
+        'Course.status',
+        course.status,
+        isCourseStatus,
+      ),
     };
   }
 

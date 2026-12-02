@@ -182,7 +182,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 复用课堂事务执行器的写入路径共用本节规则。每次事务调用从单调时钟计算 10 秒截止，事务体、明确可重试的尝试、提交和确认共用剩余量。到期不发起业务写入、新尝试或提交确认。在途提交明确成功时按成功处理。事务专池关闭驱动自适应重试，首次提交可能只带 `RetryableWriteError` 标签。应用按公开错误类型、标签和明确排除项判断，结果未知时只允许在预算内确认一次同一 session 的同一事务，不重跑事务体。
   - 事务使用同一数据库内的专用连接池。驱动公开会话 API 的收尾使用该池的有限连接、排队及 socket 阶段，并等待已发操作、必要的 abort 和 session 释放。10 秒约束应用发起操作的时间，完成收尾和 HTTP 返回可能晚于该截止。
   - 发布返回、列表/详情、my-task-detail、教师/学生看板、提交详情标题及 AI 分析标题统一优先读实例快照；旧实例仅当前模板只读 fallback，不回填；课堂成员响应由 publicTaskContent 明确投影，避免展开内部引用。模板库/候选仍读当前 Task，资产状态保持当前值。
-  - 发布候选查询取本人模板与明确共享模板的并集，再应用发布状态及已发布 taskId 排除。直接发布在既有事务中核对同一可见性边界。难度按保存值精确匹配，与既有课程分类、知识模块和 onlyMine 条件取交集，同一最终 filter 用于分页前查询与 countDocuments。未显式指定课程分类时仍按班级课程分类优先排序，不对已发布课堂任务列表增加难度过滤。参数校验见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#发布候选模板)。
+  - 发布候选查询取本人模板与明确共享模板的并集，再应用发布状态及已发布 taskId 排除。共享分支只匹配持久化标量 `SHARED`。直接发布在既有事务中核对同一可见性边界。难度按保存值精确匹配，与既有课程分类、知识模块和 onlyMine 条件取交集，同一最终 filter 用于分页前查询与 countDocuments。未显式指定课程分类时仍按班级课程分类优先排序，不对已发布课堂任务列表增加难度过滤。参数校验见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#发布候选模板)。
   - 提交入口检查学生身份、Enrollment ACTIVE、课堂归属及班级/实例 ACTIVE，再通过 `createSubmissionForClassroomTask` 绑定实例主键；真正写 Submission 前，由 [Card 08](#service-card-08) 再次 enforce 运行态及截止/迟交边界。
   - 课堂任务列表、单项课堂任务详情与学生任务详情在各自的只读快照内核对有效成员、课堂和任务范围，读取返回的实例、题目快照或历史模板投影。单项详情的角色与成员查询使用同一命名连接 session，沿用教师 owner 和既有 403/404。学生任务详情、学生看板和教师学习轨迹在各自的外层快照内串行读取相关尝试、Job 和反馈。
   - 教师课堂作品列表在命名连接的同一只读快照内串行读取班级和实例归属、ACTIVE Enrollment、作品分页与 total、学生公开资料、Job 和全来源反馈数。关联读取限定当前页作品 ID，空页直接返回。并发更新后，在途响应可以交付自洽的旧视图，后续请求重新读取。
@@ -210,7 +210,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 首提与后续提交保存作品，不创建 AI Job、不写 reviewStartedAt；无 Job 时返回 NOT_REQUESTED。手工申请在同一只读快照核对提交、实例与班级关联和发布快照。学生同时核对本人归属、有效成员和班级/实例运行态，教师沿用班级 ownership。合法受理后继续按作品版本固定评阅，并由 `ensureJobForSubmission` 幂等创建或返回已有 Job。
   - 教师反馈 PATCH 复用 submission 管理上下文。按反馈 ID、submissionId、TEACHER 来源及 `createdBy` 等于当前教师执行单文档 `findOneAndUpdate`，用 `$set` 更新显式提供的白名单字段。条件未命中时从主节点复读，并在判断冲突前重新核对来源和作者。响应取该写操作直接返回的写后文档。仅命中既有反馈复合唯一键的 E11000 映射为重复反馈冲突，其余错误继续传播。
   - 本次要改的正文或建议若携带原文预期，则加入同一 `findOneAndUpdate` 谓词。授权核对成立后，原文条件未命中返回专用 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`，整笔无写入。其他字段的并行更新保留，写后回执继续使用本次文档。
-  - 同次作品修改用命名连接的只读快照核对本人、课堂关联和发布快照、有效成员、班级与任务运行态及历史 Feedback/Job。首读前和受理前跨过所读截止规则的边界时，在原预算内重新读取受理条件。受理时间同时用于判断和写入修改时间及迟交事实。合法受理后按 `_id + 持久化标量版本等于 expectedRevision + 已提交且未进入评阅` 单文档条件更新内容并递增 revision。PATCH 成功回执来自本次原子写，编辑资格继续按当前状态校验。版本缺失、版本非法或评阅状态异常均拒绝写入。历史 Feedback 或任意状态 Job 禁止编辑，创建冷却只用于新尝试。首次提交事实沿用原值。
+  - 同次作品修改用命名连接的只读快照核对本人、课堂关联和发布快照、有效成员、班级与任务运行态及历史 Feedback/Job。首读前和受理前跨过所读截止规则的边界时，在原预算内重新读取受理条件。受理时间同时用于判断和写入修改时间及迟交事实。合法受理后按 `_id + 持久化标量版本等于 expectedRevision + 已提交且未进入评阅` 单文档条件更新内容并递增 revision。PATCH 成功回执来自本次原子写，编辑资格继续按当前状态校验。读取到缺失或非法的版本时复用通用持久化异常。评阅状态异常继续拒绝写入。历史 Feedback 或任意状态 Job 禁止编辑，创建冷却只用于新尝试。首次提交事实沿用原值。
   - 评阅固定：新增教师反馈与师生手动 AI request 先完成全部权限、关联、快照及业务输入校验，再以同一持久化标量版本条件原子写入 reviewStartedAt，成功即正式受理；已有有效固定时间且 revision 相同允许继续合法评阅。学生先保存则旧评阅 409；评阅先受理则旧编辑 409，绝不读取新版替换 expectedRevision 重放。GET/轮询/资格读取无固定写入。
   - Submission 与 Feedback/Job 不组成跨集合事务。固定后关联写失败、超时或返回不确定均不解锁；详情仍显示不能修改，客户端保留草稿，先读权威详情/反馈列表再由用户明确续行。Job 始终沿 submissionId 唯一键幂等，不重置 FAILED/DEAD/SUCCEEDED、不重新排队。
   - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按原键回查并核对作者及完整 payload，完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。
@@ -349,7 +349,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 每次分析请求通过命名事务连接进入 `runClassroomReadSnapshot`，授权、课程、课堂、任务、ACTIVE 成员、公开资料、Submission、Job 和 AI Feedback 均使用该快照的模型和 session，数据库操作串行。窗口下界与 `generatedAt` 来自同一 `referenceTime`，事务重试沿用该时间。
   - 各读取入口按 classroomId、ClassroomTask.publishedAt 窗口及排除项筛选明确为 ACTIVE 或 CLOSED 的课堂任务。按 `publishedAt asc, classroomTaskId asc` 稳定排序。入选任务保留完整提交链。
   - 每个 studentId + classroomTaskId 最多一个标准样本；稳定提交顺序为 `attemptNo asc, submittedAt asc, submissionId asc`。requested 表示存在任意 Job；delivered 要求 SUCCEEDED Job 加该提交至少一条实际 AI Feedback，排除已知 stub。成功空反馈没有可用评价；实际 INFO 条目可以有零 ERROR/WARN 负荷。历史来源缺失的实际反馈可作记录对照，但不能被推定为真实 Provider 或相同模型。
-  - V1.2 取代旧“首个后续版本”口径：基线从有效反馈中按可确认的 Job.updatedAt 完成时间取最早项，同刻以稳定提交顺序打破平局。较早 attempt 后补评不能把基线移向更晚。实际保存的 `contentRevision=0` 且没有编辑时间时，使用有效的 `submittedAt` 作为内容形成时间。正版本须有有效且不早于首次提交的 `lastEditedAt`。版本缺失、非法或无法确认内容形成时间时，`contentVersionAt` 为 null 并保留 `TIME_UNKNOWN`。可独立确认的提交、再次提交及反馈交付仍计入。
+  - V1.2 取代旧“首个后续版本”口径：基线从有效反馈中按可确认的 Job.updatedAt 完成时间取最早项，同刻以稳定提交顺序打破平局。较早 attempt 后补评不能把基线移向更晚。实际保存的 `contentRevision=0` 且没有编辑时间时，使用有效的 `submittedAt` 作为内容形成时间。正版本须有有效且不早于首次提交的 `lastEditedAt`。已选作品的版本必须通过通用持久化校验。合法版本的时间证据不足时，`contentVersionAt` 为 null 并保留 `TIME_UNKNOWN`。可独立确认的提交、再次提交及反馈交付仍计入。
   - 后续版本必须是基线以外的提交，且内容形成时间严格晚于基线反馈完成时间，不要求 attemptNo 更大；反馈前创建、反馈后修改的旧 attempt 可以入选。从有有效反馈的后续版本中，按内容形成时间取最新比较终点，同刻稳定打破平局，不按 Job 完成先后选择。基线已冻结，不虚构同一提交的历史 revision；每次只读重算，不持久化结果。
   - 新增提交与作品更新分开：resubmitted 只计基线反馈完成后新建的其它 Submission；revised 计可确认的后续作品更新，包括编辑已有提交。代码变化检查所有现存可确认后续版本是否至少一份不同于基线，仅归一 CRLF/LF，不 trim、不删注释或改变大小写；说明/语言更新可算 revised，但不冒充代码变化。未保存完整编辑历史，不能还原全部“改后又改回”过程。
   - 反馈条目负荷按 ERROR + WARN×0.5，以半单位整数累计后计算；可比样本分别按 before>after、before=after=0、before=after>0、before<after 判负荷下降、前后均无 ERROR/WARN、非零负荷持平、负荷上升；不可比时负荷为空，不伪造零。两类持平只向 legacy STABLE 投影，stableCount 等于两类持平计数之和，四类结果之和等于可比样本数。它不是缺陷数、正确率、成绩或能力分数。

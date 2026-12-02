@@ -12,7 +12,8 @@ import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomTaskTransaction,
 } from '../../../lib/classroom-task-transaction';
-import { Course, CourseStatus } from '../schemas/course.schema';
+import { Course, CourseStatus, isCourseStatus } from '../schemas/course.schema';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { CreateCourseDto } from '../dto/create-course.dto';
 import { UpdateCourseDto } from '../dto/update-course.dto';
@@ -96,13 +97,10 @@ export class CoursesService {
         .read('primary')
         .lean<CourseWithMeta>()
         .exec();
-      if (
-        !course ||
-        (course.status !== CourseStatus.Active &&
-          course.status !== CourseStatus.Archived)
-      ) {
+      if (!course) {
         throw new NotFoundException('Course not found');
       }
+      requirePersistedField('Course.status', course.status, isCourseStatus);
       if (course.status === CourseStatus.Archived && hasBaseFieldUpdate) {
         throw new BadRequestException('Archived courses cannot be updated');
       }
@@ -135,6 +133,7 @@ export class CoursesService {
           { $set, ...(clearCourseLabel && { $unset: { courseLabel: 1 } }) },
           { returnDocument: 'after', runValidators: true },
         )
+        .lean<CourseWithMeta>()
         .exec();
       if (updated) return this.toCourseResponse(updated);
 
@@ -253,7 +252,11 @@ export class CoursesService {
       name: course.name,
       term: course.term,
       courseLabel: this.toSanitizedCourseLabel(course.courseLabel),
-      status: course.status,
+      status: requirePersistedField(
+        'Course.status',
+        course.status,
+        isCourseStatus,
+      ),
       createdBy: course.createdBy.toString(),
       createdAt: course.createdAt ?? new Date(0),
       updatedAt: course.updatedAt ?? new Date(0),

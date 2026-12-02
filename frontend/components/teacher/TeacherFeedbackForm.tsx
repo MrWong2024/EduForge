@@ -241,9 +241,6 @@ export function TeacherFeedbackForm({
         fetchJson,
       );
       if (!isCurrent()) return;
-      if (!isValidContentRevision(result.detail.contentRevision)) {
-        throw new Error("Incomplete detail");
-      }
       setChecked({ result, page: current, historyReads });
       setErrorState(null);
       startTransition(onRefresh);

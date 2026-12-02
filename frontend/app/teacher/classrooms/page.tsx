@@ -15,7 +15,7 @@ import { type ClassroomStatus } from "@/lib/api/types-teacher";
 import { classroomCourseName, readClassroomCreationLists } from "@/lib/classroom-creation-courses";
 import { paths } from "@/lib/routes/paths";
 import { findLastPageForOutOfRangeRequest } from "@/lib/routes/teacher-list-pagination";
-import { getClassroomStatusLabel, getCommonErrorSummary } from "@/lib/ui/status";
+import { getCommonErrorSummary } from "@/lib/ui/status";
 import { toDisplayText } from "@/lib/ui/format";
 
 export const metadata: Metadata = {
@@ -269,27 +269,20 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
                 const classroomId = item.id;
                 const displayName = toDisplayText(item.name, "未命名班级");
                 const courseName = classroomCourseName(item, courseNameMap);
-                const statusMeta =
-                  item.status && (item.status === "ACTIVE" || item.status === "ARCHIVED")
-                    ? CLASSROOM_STATUS_META[item.status]
-                    : undefined;
+                const statusMeta = CLASSROOM_STATUS_META[item.status];
 
                 return (
                   <tr key={classroomId ?? `classroom-${index}`} className="border-t border-zinc-100">
                     <td className="px-4 py-3">{displayName}</td>
                     <td className="px-4 py-3">
-                      {statusMeta ? (
-                        <div className="space-y-1">
-                          <span
-                            className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${statusMeta.badgeClassName}`}
-                          >
-                            {statusMeta.label}
-                          </span>
-                          <p className="text-xs text-zinc-500">{statusMeta.hint}</p>
-                        </div>
-                      ) : (
-                        <span className="text-zinc-500">{getClassroomStatusLabel(item.status)}</span>
-                      )}
+                      <div className="space-y-1">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${statusMeta.badgeClassName}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+                        <p className="text-xs text-zinc-500">{statusMeta.hint}</p>
+                      </div>
                     </td>
                     <td className="px-4 py-3">{courseName}</td>
                     <td className="px-4 py-3">{toDisplayText(item.joinCode)}</td>

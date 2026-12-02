@@ -11,6 +11,9 @@ export enum SubmissionStatus {
   Evaluated = 'EVALUATED',
 }
 
+export const isSubmissionContentRevision = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+
 @Schema({ _id: false })
 export class SubmissionContent {
   @Prop({ required: true })
@@ -66,8 +69,7 @@ export class Submission {
   @Prop({
     type: Number,
     required: true,
-    min: 0,
-    validate: Number.isSafeInteger,
+    validate: isSubmissionContentRevision,
   })
   contentRevision!: number;
 

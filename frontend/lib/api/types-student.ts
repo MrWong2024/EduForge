@@ -1,7 +1,8 @@
+import { readPageAccountId } from "@/lib/api/page-account";
 import { safeGet } from "@/lib/ui/format";
 import {
-  readClassroomStatus,
-  readClassroomTaskStatus,
+  requireClassroomStatus,
+  requireClassroomTaskStatus,
   type ClassroomStatus,
   type ClassroomTaskStatus,
 } from "@/lib/classroom-status";
@@ -10,6 +11,7 @@ import {
   toAiReview,
   type AiReview,
 } from "@/lib/learning-tasks/ai-review";
+import { isValidContentRevision } from "@/lib/learning-tasks/text-submission";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -149,7 +151,7 @@ export type StudentDashboardClassroomItem = {
   classroomId?: string;
   classroomName?: string;
   courseId?: string;
-  status?: ClassroomStatus;
+  status: ClassroomStatus;
   teacher: StudentDashboardClassroomTeacher;
   course: StudentDashboardClassroomCourse;
   tasks: StudentDashboardTaskItem[];
@@ -165,9 +167,9 @@ export type StudentDashboardResponse = {
 };
 
 export type MyTaskDetailResponse = {
-  classroom: UnknownRecord & { status?: ClassroomStatus };
+  classroom: UnknownRecord & { status: ClassroomStatus };
   classroomTask: UnknownRecord & {
-    status?: ClassroomTaskStatus;
+    status: ClassroomTaskStatus;
     taskSnapshotAvailable?: boolean;
     settings: {
       allowLate?: boolean;
@@ -184,7 +186,7 @@ export type MyTaskDetailResponse = {
 };
 
 export type SubmissionDetailResponse = {
-  contentRevision?: number | null;
+  contentRevision: number;
   lastEditedAt?: string | null;
   lastEditIsLate?: boolean | null;
   reviewStartedAt?: string | null;
@@ -406,7 +408,7 @@ const toStudentDashboardClassroomItem = (
     classroomName:
       asString(classroomRecord.name) ?? asString(record.classroomName),
     courseId: asString(classroomRecord.courseId) ?? asString(record.courseId),
-    status: readClassroomStatus(
+    status: requireClassroomStatus(
       Object.keys(classroomRecord).length === 0 ? record.status : classroomRecord.status,
     ),
     teacher: {
@@ -434,12 +436,19 @@ const toStringArray = (value: unknown): string[] =>
 
 export const toFeedbackItem = (value: unknown): FeedbackItem => {
   const record = asRecord(value);
+  const source = asString(record.source);
+  const createdBy =
+    source === "TEACHER"
+      ? readPageAccountId(record.createdBy) ?? undefined
+      : asString(record.createdBy);
+  if (source === "TEACHER" && !createdBy)
+    throw new Error("Invalid teacher feedback response");
 
   return {
     id: asString(record.id),
     submissionId: asString(record.submissionId),
-    createdBy: asString(record.createdBy),
-    source: asString(record.source),
+    createdBy,
+    source,
     type: asString(record.type),
     severity: asString(record.severity),
     message: typeof record.message === "string" ? record.message : undefined,
@@ -522,10 +531,10 @@ export const toMyTaskDetailResponse = (
     .map(({ submission }) => submission);
 
   return {
-    classroom: { ...classroom, status: readClassroomStatus(classroom.status) },
+    classroom: { ...classroom, status: requireClassroomStatus(classroom.status) },
     classroomTask: {
       ...classroomTask,
-      status: readClassroomTaskStatus(classroomTask.status),
+      status: requireClassroomTaskStatus(classroomTask.status),
       taskSnapshotAvailable:
         asNullableBoolean(classroomTask.taskSnapshotAvailable) ?? undefined,
       settings: {
@@ -560,10 +569,8 @@ export const toSubmissionDetailResponse = (
   const meta = asRecord(source.meta);
   const editing = asRecord(source.editing);
   const revision = source.contentRevision;
-  const validRevision =
-    typeof revision === "number" &&
-    Number.isSafeInteger(revision) &&
-    revision >= 0;
+  if (!isValidContentRevision(revision))
+    throw new Error("Invalid submission response");
   const nullableDate = (value: unknown): string | null | undefined =>
     value === null
       ? null
@@ -579,14 +586,12 @@ export const toSubmissionDetailResponse = (
     originalLanguage(contentRecord.language);
 
   return {
-    contentRevision:
-      revision === null ? null : validRevision ? revision : undefined,
+    contentRevision: revision,
     lastEditedAt: nullableDate(source.lastEditedAt),
     lastEditIsLate: asNullableBoolean(source.lastEditIsLate),
     reviewStartedAt: nullableDate(source.reviewStartedAt),
     editing: {
       canEdit:
-        validRevision &&
         editing.canEdit === true &&
         editing.reason === null &&
         editing.message === null,

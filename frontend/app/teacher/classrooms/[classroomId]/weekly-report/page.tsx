@@ -4,7 +4,7 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
-import { toClassroomSummary, toWeeklyReportResponse } from "@/lib/api/types-teacher";
+import { toWeeklyReportResponse } from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
 import { getAiFailureReasonLabel, getCommonErrorSummary } from "@/lib/ui/status";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
@@ -398,7 +398,7 @@ export default async function WeeklyReportPage({ params, searchParams }: WeeklyR
   }
 
   const rawRecord = asRecord(viewModel.data.raw);
-  const classroomName = toClassroomSummary(rawRecord.classroom).name;
+  const classroomName = toDisplayText(safeGet(rawRecord, "classroom.name", undefined), "班级名称暂不可用");
   const sources: UnknownRecord[] = [
     asRecord(viewModel.data.summary),
     asRecord(viewModel.data.overview),
@@ -417,7 +417,7 @@ export default async function WeeklyReportPage({ params, searchParams }: WeeklyR
     <section className="space-y-4">
       <PageHeader
         title="班级周报"
-        description={`班级：${classroomName ?? "班级名称暂不可用"} · 统计窗口：${REPORT_WINDOW_LABELS[viewModel.window]}`}
+        description={`班级：${classroomName} · 统计窗口：${REPORT_WINDOW_LABELS[viewModel.window]}`}
         actions={
           <div className="flex items-center gap-3 text-sm">
             <Link href={paths.teacher.classroomDashboard(classroomId)} className="text-blue-700 hover:underline">

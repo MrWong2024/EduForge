@@ -71,7 +71,7 @@ export type AiLearningAnalyticsComparisonWarning =
 export type AiLearningAnalyticsReview = {
   submissionId: string;
   attemptNo: number | null;
-  contentRevision: number | null;
+  contentRevision: number;
   submittedAt: string | null;
   lastEditedAt: string | null;
   contentVersionAt: string | null;

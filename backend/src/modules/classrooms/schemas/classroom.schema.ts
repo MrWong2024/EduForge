@@ -10,6 +10,10 @@ export enum ClassroomStatus {
   Archived = 'ARCHIVED',
 }
 
+export function isClassroomStatus(value: unknown): value is ClassroomStatus {
+  return value === ClassroomStatus.Active || value === ClassroomStatus.Archived;
+}
+
 @Schema({ timestamps: true })
 export class Classroom {
   @Prop({ type: Types.ObjectId, ref: Course.name, required: true })

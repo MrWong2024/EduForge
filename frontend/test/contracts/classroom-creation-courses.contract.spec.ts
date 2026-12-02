@@ -123,8 +123,8 @@ test("the matching supplemental course is selected and remains unique after the 
 
 test("a continuation applies options and paging only when every course belongs to the page account", () => {
   const own = { id: "course-101", code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA };
-  const foreign = { id: "course-201", code: "B201", name: "乙的课程", createdBy: teacherB };
-  const ownerless = { id: "course-301", code: "C301", name: "归属未知" };
+  const foreign = { id: "course-201", code: "B201", name: "乙的课程", status: "ACTIVE", createdBy: teacherB };
+  const ownerless = { id: "course-301", code: "C301", name: "归属未知", status: "ACTIVE" };
   const readPage = (items: unknown[]) => checkClassroomCreationCoursePage(
     toCourseListResponse({ items, page: 2, limit: 100, total: 300 }),
     2,
@@ -150,6 +150,7 @@ test("the fixed-course entry discards an exact ID belonging to another account",
     id: "course-101",
     code: "B101",
     name: "乙的课程",
+    status: "ACTIVE",
     createdBy: teacherB,
   }));
 
@@ -214,25 +215,28 @@ test("a missing or mismatched exact read cannot restore the absent selection", a
   await expect(readClassroomCreationCourse("course-101", teacherA, async () => ({
     id: "course-201",
     name: "另一门课程",
+    status: "ACTIVE",
     createdBy: teacherA,
   }))).resolves.toEqual({ status: "unverified" });
   await expect(readClassroomCreationCourse("course-101", teacherA, async () => ({
     id: "course-101",
     name: "乙的课程",
+    status: "ACTIVE",
     createdBy: teacherB,
   }))).resolves.toEqual({ status: "mismatch" });
   await expect(readClassroomCreationCourse("course-101", teacherA, async () => ({
     id: "course-101",
     name: "归属未知",
+    status: "ACTIVE",
   }))).resolves.toEqual({ status: "unverified" });
 });
 
 test("classroom row names take precedence, then use the known-course mapping", () => {
   const rows = toClassroomListResponse({ items: [
-    { courseId: "course-101", course: { name: "后页课程" } },
-    { courseId: "course-001", course: { name: "行内名称" } },
-    { courseId: "course-001", course: { name: " " } },
-    { courseId: "course-002" },
+    { status: "ACTIVE", courseId: "course-101", course: { name: "后页课程" } },
+    { status: "ACTIVE", courseId: "course-001", course: { name: "行内名称" } },
+    { status: "ACTIVE", courseId: "course-001", course: { name: " " } },
+    { status: "ACTIVE", courseId: "course-002" },
   ] }).items;
   const names = new Map([["course-001", "课程一"], ["course-002", " "]]);
 
@@ -254,7 +258,7 @@ test("the classroom create receipt may omit its ID for the existing list fallbac
 test("course statuses must be recognized before presenting classroom creation options", () => {
   const course = { id: "course-1", name: "课程一", createdBy: teacherA };
   for (const status of [undefined, null, " active ", "CLOSED"]) {
-    const response = toCourseListResponse({ items: [{ ...course, status }] });
-    expect(checkClassroomCreationCoursePage(response, 1, teacherA)).toEqual({ status: "unverified" });
+    expect(() => toCourseListResponse({ items: [{ ...course, status }] }))
+      .toThrow("Invalid course response");
   }
 });

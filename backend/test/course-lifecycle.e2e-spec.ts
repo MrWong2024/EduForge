@@ -1317,7 +1317,7 @@ describe('Course Lifecycle (e2e)', () => {
     });
   });
 
-  it('does not grant edit or lifecycle operations to a course with no stored status', async () => {
+  it('reports missing course status only in the authorized scope and preserves storage', async () => {
     const courseId = await createCourse('legacy-status');
     const db = fixtureDb;
     if (!db) throw new Error('COURSE_LIFECYCLE_DATABASE_REQUIRED');
@@ -1335,10 +1335,20 @@ describe('Course Lifecycle (e2e)', () => {
     expect(legacy).not.toBeNull();
     expect(legacy).not.toHaveProperty('status');
 
-    expect((await get(courseId).expect(200)).body).not.toHaveProperty('status');
-    await patch(courseId, { name: 'Must not be saved' }).expect(404);
-    await patch(courseId, { status: CourseStatus.Active }).expect(404);
-    await archive(courseId).expect(404);
+    const errors = [
+      await get(courseId).expect(500),
+      await patch(courseId, { name: 'Must not be saved' }).expect(500),
+      await patch(courseId, { status: CourseStatus.Active }).expect(500),
+      await archive(courseId).expect(500),
+    ];
+    for (const { body } of errors) {
+      expect(body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(body).not.toHaveProperty('code');
+    }
+    await patch(courseId, { name: 'Hidden' }, otherTeacherAgent).expect(404);
     await buildClassroom(courseId, 'without-course-status').expect(404);
     expect(await storedCourse(courseId)).toEqual(legacy);
     expect(await storedClassrooms(courseId)).toEqual([]);

@@ -3,14 +3,14 @@ import {
   type ClassroomTask,
   type UpdateClassroomTaskRequest,
 } from "./api/types-teacher";
-import { readClassroomTaskStatus } from "./classroom-status";
+import type { ClassroomTaskStatus } from "./classroom-status";
 
 export const canEditClassroomTaskSettings = (status: unknown): boolean =>
   status === "ACTIVE" || status === "CLOSED";
 
 export const getClassroomTaskSubmissionWindowStatus = (
   classroomArchived: boolean,
-  status: string | undefined,
+  status: ClassroomTaskStatus,
   dueAt: string | null | undefined,
   allowLate: boolean | undefined,
 ): {
@@ -22,14 +22,6 @@ export const getClassroomTaskSubmissionWindowStatus = (
     return {
       label: "不可提交",
       title: "班级已归档，学生不能新提交。",
-      badgeClassName: "border-slate-200 bg-slate-50 text-slate-600",
-    };
-  }
-
-  if (!readClassroomTaskStatus(status)) {
-    return {
-      label: "状态未知",
-      title: "无法判断课堂任务的提交窗口状态。",
       badgeClassName: "border-slate-200 bg-slate-50 text-slate-600",
     };
   }

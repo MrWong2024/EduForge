@@ -22,7 +22,11 @@ import {
   FeedbackSeverity,
   FeedbackSource,
 } from '../../learning-tasks/schemas/feedback.schema';
-import { Submission } from '../../learning-tasks/schemas/submission.schema';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
+import {
+  isSubmissionContentRevision,
+  Submission,
+} from '../../learning-tasks/schemas/submission.schema';
 import { Task } from '../../learning-tasks/schemas/task.schema';
 import { User } from '../../users/schemas/user.schema';
 import {
@@ -90,10 +94,15 @@ type ClassroomTaskAnalyticsLean = Pick<
   WithId;
 type TaskTitleLean = Pick<Task, 'title'> & WithId;
 type StudentPublicLean = Pick<User, 'name' | 'studentNo'> & WithId;
-type AnalyticsSubmissionLean = Pick<
+type RawAnalyticsSubmissionLean = Pick<
   Submission,
   'classroomTaskId' | 'studentId' | 'attemptNo' | 'submittedAt' | 'lastEditedAt'
 > & { content: { codeText: string }; contentRevision?: unknown } & WithId;
+type AnalyticsSubmissionLean = Omit<
+  RawAnalyticsSubmissionLean,
+  'contentRevision'
+> &
+  Pick<Submission, 'contentRevision'>;
 type AnalyticsJobLean = Pick<
   AiFeedbackJob,
   'submissionId' | 'status' | 'provider'
@@ -304,16 +313,10 @@ export const deriveAiLearningAnalyticsEngagementStatus = (metrics: {
     : 'QUALITY_COMPARABLE';
 };
 
-const readContentRevision = (value: unknown): number | null =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
-    ? value
-    : null;
-
 const contentVersionTimestamp = (
   submission: AnalyticsSubmissionLean,
 ): number | null => {
-  const revision = readContentRevision(submission.contentRevision);
-  if (revision === null) return null;
+  const revision = submission.contentRevision;
   const submittedAt = toValidTimestamp(submission.submittedAt);
   if (revision > 0) {
     const editedAt = toValidTimestamp(submission.lastEditedAt);
@@ -361,7 +364,7 @@ const reviewProjection = (
     Number.isSafeInteger(submission.attemptNo) && submission.attemptNo > 0
       ? submission.attemptNo
       : null,
-  contentRevision: readContentRevision(submission.contentRevision),
+  contentRevision: submission.contentRevision,
   submittedAt: timestampIso(toValidTimestamp(submission.submittedAt)),
   lastEditedAt: timestampIso(toValidTimestamp(submission.lastEditedAt)),
   contentVersionAt: timestampIso(contentVersionTimestamp(submission)),
@@ -377,7 +380,7 @@ const reviewProjection = (
 });
 
 export const buildAiLearningAnalyticsStandardSamples = (
-  submissions: AnalyticsSubmissionLean[],
+  submissions: RawAnalyticsSubmissionLean[],
   jobs: AnalyticsJobLean[],
   feedbackItems: AnalyticsFeedbackLean[],
 ): AiLearningAnalyticsStandardSample[] => {
@@ -411,7 +414,12 @@ export const buildAiLearningAnalyticsStandardSamples = (
       ':' +
       submission.classroomTaskId.toString();
     const bucket = grouped.get(key) ?? [];
-    bucket.push(submission);
+    const contentRevision = requirePersistedField(
+      'Submission.contentRevision',
+      submission.contentRevision,
+      isSubmissionContentRevision,
+    );
+    bucket.push({ ...submission, contentRevision });
     grouped.set(key, bucket);
   }
   const samples: AiLearningAnalyticsStandardSample[] = [];
@@ -1148,7 +1156,7 @@ export class AiLearningAnalyticsService {
       })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .lean<AnalyticsSubmissionLean[]>()
+      .lean<RawAnalyticsSubmissionLean[]>()
       .exec();
     if (submissions.length === 0) {
       return [];

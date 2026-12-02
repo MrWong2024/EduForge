@@ -97,7 +97,7 @@
   - 描述须含非空白内容。创建、编辑及教师模板响应适配均保留合法描述原文，包括首尾空白、换行和缩进。
 - 任务模板编辑/生命周期：`EditLearningTaskForm` -> `/api/proxy/learning-tasks/tasks/:id*`。
   - 对应后端：`GET/PATCH /api/learning-tasks/tasks/:id`、`POST /publish`、`POST /archive`。
-  - 教师模板列表、详情、写入回执与发布候选使用正式响应的可见性。只有明确的 `SHARED` 才作为共享展示或编辑初值。可见性值域见 [Backend DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
+  - 教师模板列表、详情、写入回执与发布候选使用正式响应的可见性。可见性标签和编辑初值直接使用合法的 `PRIVATE | SHARED`。可见性值域见 [Backend DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
   - 内容 PATCH 为本次净修改的受保护字段附带正式详情或已确认回执的原始比较值。展示层转换不参与条件值构造。字段冲突走专用 `409` 分流，使用详情 GET 供教师核对后再主动保存。条件字段和公开错误由 [Backend API Learning Tasks](./handoff-backend-api-map.md#learning-tasks) 维护。
   - 内容 PATCH 逐字段提交净变化。仅在比较时，标题和知识模块移除 CR/LF 后 trim；描述将 CRLF 和单独 CR 视为 LF，除此之外逐字比较；可编辑的 notes 同样统一换行后按既有 trim 语义比较。比较转换不改写详情或提交值：描述真实改动仍发送输入原文，评阅文字仍按既有 trim 口径序列化，以 `{notes: …}` 或清空用的 `{}` 替换。未改 notes 时省略整个 `rubric`；未改的课程分类或可见性省略，从具体分类改为未分类发空串。保存与发布成功后的草稿合并共用净变化判断：等价格式变化采用回执值，真实未保存改动保留输入原文。生命周期走独立入口，普通 `409` 提示刷新后再操作。权限与状态合同见 [Backend API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
   - 教师模板类型及 create/detail/update/list 适配保留 `aiContextRefs`。创建页面省略引用，编辑仅在引用语义改变时发送完整数组，显式 `[]` 清空。确认保存时验证目标 ID、正式表单字段及引用。省略 `rubric` 的保存或无 body 的生命周期操作不因其 `notes` 类型否定成功；显式提交文字或清空则按原始回执的键和值精确核对，不靠展示 mapper 确认空对象。显式提交引用须与回包相符，省略引用时采用回包中的最新合法引用。完整字段、验证与快照合同见 [Backend DTO ZIP 资料引用配置](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。课堂公开接口及学生消费不补取教师模板资料。
@@ -142,7 +142,7 @@
   - 对应后端：`POST /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
   - 注意：提交入口要求明确快照可用且后端 canSubmit=true，不以模板状态或 AI 发起权限代替提交资格。content 中的源码和可选说明原样发送；说明按 Unicode 码点校验。取得有效提交 ID 后锁住当前表单并走既有路径进入本次详情，导航恢复只打开该已保存提交，query 只用于返回导航；提交成功不表示 AI 已申请。成功缺 ID 或网络结果未确认时先核对历史，不自动重放。按 AllExceptionsFilter 实际公开 message 局部适配已知冷却等待、关闭/缺快照和迟交原因，其他异常沿用安全通用提示；迟交、冷却和授权仍由后端最终校验。
 - `student/submissions/:id/page.tsx` 走 [师生共用的作品与反馈组合读取](#33-teacher-任务--提交--反馈)。学生提交详情仅在处理中或已安排重试时发起状态驱动的组合刷新。
-  - `EditSubmissionForm` 经同源 BFF PATCH 同一 submission，无净变化时按钮禁用且提交入口不发请求。多行文本仅在比较时将 CRLF/CR 视为 LF，不据此改写发送值；language 保留非空字符串原文，包括纯空白，不 trim 或替换为默认值。真实保存按 [Backend DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 发送与已明确接纳的原文基准绑定的 `expectedRevision` 及完整 `content`：未改字段取该基准原文，改动字段取当前输入，说明仍显式发送。取消不写，成功采用权威详情；mapper 严格消费 revision/editing，缺失或未知关闭入口。
+  - `EditSubmissionForm` 经同源 BFF PATCH 同一 submission，无净变化时按钮禁用且提交入口不发请求。多行文本仅在比较时将 CRLF/CR 视为 LF，不据此改写发送值；language 保留非空字符串原文，包括纯空白，不 trim 或替换为默认值。真实保存按 [Backend DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 发送与已明确接纳的原文基准绑定的 `expectedRevision` 及完整 `content`：未改字段取该基准原文，改动字段取当前输入，说明仍显式发送。取消不写，成功采用权威详情；完整详情要求合法 revision 和编辑资格。读取失败或详情不完整时沿用页面加载错误流程，写回执不完整时保留草稿并进入核对。
   - 冲突或结果未知时保留草稿，不自动换新 attempt、合并或重放。显式读取最新作品并由用户确认继续后，将原文内容基准与 revision 一起推进到同一已核对版本，保留当前输入；普通 props 刷新或仅取得新 revision 不自动推进编辑基准。
 
 ### 3.5 AI Feedback / 报表 / 导出

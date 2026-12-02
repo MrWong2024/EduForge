@@ -9,3 +9,15 @@ export const readClassroomStatus = (value: unknown): ClassroomStatus | undefined
 
 export const readClassroomTaskStatus = (value: unknown): ClassroomTaskStatus | undefined =>
   CLASSROOM_TASK_STATUSES.find((status) => status === value);
+
+export const requireClassroomStatus = (value: unknown): ClassroomStatus => {
+  const status = readClassroomStatus(value);
+  if (status === undefined) throw new Error("Invalid classroom response");
+  return status;
+};
+
+export const requireClassroomTaskStatus = (value: unknown): ClassroomTaskStatus => {
+  const status = readClassroomTaskStatus(value);
+  if (status === undefined) throw new Error("Invalid classroom task response");
+  return status;
+};

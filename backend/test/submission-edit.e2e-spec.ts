@@ -54,7 +54,7 @@ type Detail = Resource & {
   isLate: boolean;
   lateBySeconds: number;
   language: string;
-  contentRevision: number | null;
+  contentRevision: number;
   lastEditedAt: string | null;
   lastEditIsLate: boolean | null;
   reviewStartedAt: string | null;
@@ -371,6 +371,19 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       message: '提交的版本或评阅状态无效，当前操作已停止，请联系教师核对。',
     });
     expect(response.body).not.toHaveProperty('code');
+  };
+  const expectPersistedDataError = (response: request.Response) => {
+    expect(response.status).toBe(500);
+    expect(Object.keys(response.body as object).sort()).toEqual([
+      'message',
+      'path',
+      'statusCode',
+      'timestamp',
+    ]);
+    expect(response.body).toMatchObject({
+      statusCode: 500,
+      message: 'Internal server error',
+    });
   };
   const removeOwnerStudent = () =>
     teacher
@@ -1497,7 +1510,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .patch(instanceUrl(published.id))
         .send({ dueAt: '2000-01-01T00:00:00.000Z', allowLate: true })
         .expect(200);
-      responseB = await edit(created.id, afterA.contentRevision!, payloadB);
+      responseB = await edit(created.id, afterA.contentRevision, payloadB);
       expect(responseB.status).toBe(200);
       released.resolve();
       responseA = await pending;
@@ -2045,11 +2058,27 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       { $unset: { createdBy: '' } },
     );
     expect(removedAuthor.modifiedCount).toBe(1);
-    const missingAuthor = await feedback.collection.findOne(scope);
+    const persistedFeedback = independentDatabase().collection<StoredFeedback>(
+      feedback.collection.name,
+    );
+    const missingAuthor = await persistedFeedback.findOne(scope, readOptions());
     expect(missingAuthor).toMatchObject({ _id: id });
     expect(missingAuthor).not.toHaveProperty('createdBy');
-    await teacher.patch(target).send({ suggestion: 'denied' }).expect(403);
-    expect(await feedback.collection.findOne(scope)).toEqual(missingAuthor);
+    const invalidResponses = [
+      await teacher.get(url),
+      await teacher.patch(target).send({ suggestion: 'denied' }),
+      await giveFeedback(created.id),
+    ];
+    for (const response of invalidResponses) expectPersistedDataError(response);
+    expect(await persistedFeedback.findOne(scope, readOptions())).toEqual(
+      missingAuthor,
+    );
+    expect(
+      await persistedFeedback.countDocuments(
+        { submissionId: scope.submissionId },
+        readOptions(),
+      ),
+    ).toBe(1);
     const restoredAuthor = await feedback.collection.updateOne(
       { ...scope, createdBy: { $exists: false } },
       { $set: { createdBy: userIds[0] } },
@@ -2640,35 +2669,31 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     ).toBe(1);
   });
 
-  it('projects a missing revision as invalid and rejects editing, teacher feedback, and AI without backfill', async () => {
+  it('rejects a missing revision in authorized detail, editing, feedback, and AI without backfill', async () => {
     const created = await submit(await publish());
     await removeStoredRevision(created.id);
     const before = await readStoredSubmission(created.id);
     expect(before).toMatchObject({ content: original });
     expect(before).not.toHaveProperty('contentRevision');
     expect(before).not.toHaveProperty('reviewStartedAt');
-    const view = await detail(student, created.id);
-    expect(view).toMatchObject({
-      contentRevision: null,
-      editing: { canEdit: false, reason: 'INVALID_STATE' },
-      reviewStartedAt: null,
-    });
+    const view = await student.get(submissionUrl(created.id));
+    expectPersistedDataError(view);
+    await otherStudent.get(submissionUrl(created.id)).expect(403);
+    await edit(created.id, 0, changed, otherStudent).expect(403);
     expect(await readStoredSubmission(created.id)).toEqual(before);
 
     const edited = await edit(created.id);
     const reviewed = await giveFeedback(created.id);
     const requested = await askAi(created.id);
     for (const response of [edited, reviewed, requested])
-      expectInvalidSubmissionState(response);
+      expectPersistedDataError(response);
     expect(await readStoredSubmission(created.id)).toEqual(before);
     await noReviewRecords(created.id);
     console.info(
       JSON.stringify({
         stage: 'submission-revision-missing',
-        getRevision: view.contentRevision,
-        canEdit: view.editing.canEdit,
-        editingReason: view.editing.reason,
         http: {
+          detail: view.status,
           edit: edited.status,
           feedback: reviewed.status,
           ai: requested.status,
@@ -2721,7 +2746,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         const results = await Promise.all(attempts);
         expect(attempts).toHaveLength(1);
         expect(results).toEqual([null]);
-        expectInvalidSubmissionState(response);
+        expectPersistedDataError(response);
         expect(await readStoredSubmission(created.id)).toEqual(removed);
         await noReviewRecords(created.id);
         console.info(
@@ -2769,15 +2794,18 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .collection(submissions.collection.name)
         .updateOne({ _id: new Types.ObjectId(created.id) }, { $set: fields });
       const before = await raw(created.id);
-      const view = await detail(student, created.id);
-      expect(view.editing.canEdit).toBe(false);
-      if ('contentRevision' in fields) expect(view.contentRevision).toBeNull();
+      const invalidRevision = 'contentRevision' in fields;
+      if (invalidRevision)
+        expectPersistedDataError(await student.get(submissionUrl(created.id)));
+      else
+        expect((await detail(student, created.id)).editing.canEdit).toBe(false);
       for (const response of [
         await edit(created.id),
         await giveFeedback(created.id),
         await askAi(created.id),
       ]) {
-        expectInvalidSubmissionState(response);
+        if (invalidRevision) expectPersistedDataError(response);
+        else expectInvalidSubmissionState(response);
       }
       expect(await raw(created.id)).toEqual(before);
       await noReviewRecords(created.id);

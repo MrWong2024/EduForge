@@ -13,7 +13,6 @@ import {
   toDashboardResponse,
 } from "@/lib/api/types-teacher";
 import { getMe } from "@/lib/auth/session";
-import { readClassroomTaskStatus } from "@/lib/classroom-status";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
@@ -242,7 +241,6 @@ export default async function ClassroomDashboardPage({
     ]);
 
     const classroom = toClassroomSummary(classroomPayload);
-    if (!classroom.status) throw new Error("Invalid classroom response");
     const dashboard = toDashboardResponse(dashboardPayload);
     const dashboardItems = getDashboardItems(dashboard);
     const studentsCount = pickCount(
@@ -485,10 +483,7 @@ export default async function ClassroomDashboardPage({
                   );
                   const aiBreakdown = toTaskAiBreakdown(item);
                   const topTags = toTopTags(item);
-                  const classroomTaskStatus = readClassroomTaskStatus(
-                    item.classroomTaskStatus,
-                  );
-                  const isClosedTask = classroomTaskStatus === "CLOSED";
+                  const isClosedTask = item.classroomTaskStatus === "CLOSED";
                   const taskTemplateStatusBadge = getTaskTemplateStatusBadge(
                     toOptionalText(item.taskTemplateStatus),
                   );

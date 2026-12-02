@@ -55,6 +55,7 @@ const unknownUsageDetails = {
 test("adapts all public AI fields and retains reported usage", () => {
   expect(
     toSubmissionDetailResponse({
+      contentRevision: 0,
       aiFeedbackStatus: "SUCCEEDED",
       aiReview: known,
     }).aiReview,
@@ -178,7 +179,7 @@ test("accepts only strict boolean eligibility and closes missing summary", () =>
     expect(toAiReview({ ...known, canRequest })?.canRequest).toBeNull();
   expect(toAiReview({ ...known, canRequest: true })?.canRequest).toBe(true);
   expect(toAiReview({ ...known, canRequest: false })?.canRequest).toBe(false);
-  expect(toSubmissionDetailResponse({}).aiReview).toBeUndefined();
+  expect(toSubmissionDetailResponse({ contentRevision: 0 }).aiReview).toBeUndefined();
 });
 test("invalid provider, coverage, date and usage stay unknown", () => {
   expect(
@@ -435,7 +436,7 @@ test("legacy complete details without new usage fields can confirm an uncertain 
 test("failed, incomplete or non-true confirmation cannot unlock an uncertain request", () => {
   for (const detail of [
     undefined,
-    toSubmissionDetailResponse({ id: "s" }),
+    toSubmissionDetailResponse({ id: "s", contentRevision: 0 }),
     toSubmissionDetailResponse({
       id: "s",
       contentRevision: 0,
@@ -754,15 +755,12 @@ test("incomplete successful POST response stays locked pending explicit confirma
 });
 
 test("AI requests require the displayed work revision and polling cannot silently upgrade it", () => {
-  for (const revision of [undefined, null, -1, 1.5]) {
-    const operations = new SubmissionAiOperations(
-      "s",
-      "NOT_REQUESTED",
-      makeDetail().aiReview,
-      revision,
-    );
-    expect(operations.beginRequest()).toBeNull();
-  }
+  const suspended = new SubmissionAiOperations(
+    "s",
+    "NOT_REQUESTED",
+    makeDetail().aiReview,
+  );
+  expect(suspended.beginRequest()).toBeNull();
   const operations = makeOperations();
   const newer = toSubmissionDetailResponse({
     id: "s",

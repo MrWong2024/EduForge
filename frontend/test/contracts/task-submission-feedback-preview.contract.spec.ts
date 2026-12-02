@@ -29,8 +29,12 @@ const newSubmission = {
   ],
 };
 
-function renderHistoryEntries(payload: unknown, includeFeedbackItems: boolean) {
-  const detail = toMyTaskDetailResponse(payload);
+function renderHistoryEntries(payload: Record<string, unknown>, includeFeedbackItems: boolean) {
+  const detail = toMyTaskDetailResponse({
+    classroom: { status: "ACTIVE" },
+    classroomTask: { status: "ACTIVE" },
+    ...payload,
+  });
   const html = renderToStaticMarkup(createElement("table", null, detail.submissions.map(
     (submission) => createElement(TaskSubmissionHistoryEntry, {
       key: String(submission.id),

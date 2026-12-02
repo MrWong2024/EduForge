@@ -1249,20 +1249,28 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(await storedClassroom(alreadyArchived._id)).toEqual(alreadyArchived);
   });
 
-  it('does not grant editing, lifecycle, joining or publishing to a classroom without stored status', async () => {
+  it('rejects reading and writing a classroom without stored status after authorization', async () => {
     const classroom = await createClassroom('legacy-update-status', {}, true);
     const stored = await storedClassroom(classroom._id);
     expect(stored).not.toBeNull();
     expect(stored).not.toHaveProperty('status');
 
-    expect((await fetch(classroom).expect(200)).body).not.toHaveProperty(
-      'status',
-    );
-    await patch(classroom, { name: assignEditedName(classroom) }).expect(404);
-    await patch(classroom, { status: ClassroomStatus.Active }).expect(404);
-    await archive(classroom).expect(404);
-    await join(classroom).expect(404);
-    await publish(classroom).expect(400);
+    const errors = [
+      await fetch(classroom).expect(500),
+      await patch(classroom, { name: assignEditedName(classroom) }).expect(500),
+      await patch(classroom, { status: ClassroomStatus.Active }).expect(500),
+      await archive(classroom).expect(500),
+      await join(classroom).expect(500),
+      await publish(classroom).expect(500),
+    ];
+    for (const { body } of errors) {
+      expect(body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(body).not.toHaveProperty('code');
+    }
+    await publish(classroom, otherTeacherAgent).expect(404);
     expect(await storedClassroom(classroom._id)).toEqual(stored);
     expect(await storedEnrollments(classroom._id)).toEqual([]);
     expect(await storedTasks(classroom._id)).toEqual([]);

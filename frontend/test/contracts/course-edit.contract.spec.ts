@@ -268,6 +268,7 @@ for (const { label, courseLabel } of unclassifiedResponses) {
   test(`${label} uses the empty form option without sending an incidental clear`, () => {
     const detail = toCourseDetailResponse({
       id: "course-unclassified-contract",
+      status: "ACTIVE",
       code: "CS101",
       name: " 程序设计基础 ",
       term: " 2026 秋 ",

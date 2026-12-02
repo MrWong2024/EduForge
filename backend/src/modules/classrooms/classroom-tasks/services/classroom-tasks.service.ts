@@ -50,6 +50,7 @@ import { Task, TaskStatus } from '../../../learning-tasks/schemas/task.schema';
 import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../../../learning-tasks/task-course-labels.constants';
 import { TASK_DIFFICULTY_WRITE_VALUES } from '../../../learning-tasks/task-difficulty-filter.constants';
 import {
+  readTaskVisibility,
   SHARED_TASK_VISIBILITY_FILTER,
   TASK_VISIBILITY_SHARED,
 } from '../../../learning-tasks/task-template-visibility.constants';
@@ -60,7 +61,11 @@ import {
 } from '../../../learning-tasks/schemas/feedback.schema';
 import { Submission } from '../../../learning-tasks/schemas/submission.schema';
 import { User } from '../../../users/schemas/user.schema';
-import { ClassroomStatus } from '../../schemas/classroom.schema';
+import {
+  ClassroomStatus,
+  isClassroomStatus,
+} from '../../schemas/classroom.schema';
+import { requirePersistedField } from '../../../../common/persistence/require-persisted-field';
 import { LearningTasksService } from '../../../learning-tasks/services/learning-tasks.service';
 import { AiFeedbackJob } from '../../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../../../learning-tasks/ai-feedback/services/ai-feedback-job.service';
@@ -77,6 +82,7 @@ import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
   CLASSROOM_TASK_STATUS_RECALLED,
+  isClassroomTaskStatus,
   type ClassroomTaskStatus,
 } from '../classroom-task-status.constants';
 import {
@@ -311,7 +317,13 @@ export class ClassroomTasksService {
           .lean<Pick<Classroom, 'status'>>()
           .exec();
         if (!classroom) throw new NotFoundException('Classroom not found');
-        if (classroom.status !== ClassroomStatus.Active) {
+        if (
+          requirePersistedField(
+            'Classroom.status',
+            classroom.status,
+            isClassroomStatus,
+          ) !== ClassroomStatus.Active
+        ) {
           throw new BadRequestException(
             'Archived classrooms cannot publish tasks',
           );
@@ -331,6 +343,7 @@ export class ClassroomTasksService {
         ) {
           throw new NotFoundException('Task not found');
         }
+        readTaskVisibility(task.visibility);
         if (task.status !== TaskStatus.Published) {
           throw new BadRequestException('Task must be published');
         }
@@ -377,7 +390,13 @@ export class ClassroomTasksService {
         if (!currentClassroom) {
           throw new NotFoundException('Classroom not found');
         }
-        if (currentClassroom.status !== ClassroomStatus.Active) {
+        if (
+          requirePersistedField(
+            'Classroom.status',
+            currentClassroom.status,
+            isClassroomStatus,
+          ) !== ClassroomStatus.Active
+        ) {
           throw new BadRequestException(
             'Archived classrooms cannot publish tasks',
           );
@@ -536,7 +555,7 @@ export class ClassroomTasksService {
       throw new NotFoundException('Classroom task not found');
     }
 
-    this.assertSettingsEditable(classroomTask.status);
+    this.assertSettingsEditable(this.readTaskStatus(classroomTask.status));
 
     const hasDueAt = dto.dueAt !== undefined;
     const hasAllowLate = dto.allowLate !== undefined;
@@ -640,7 +659,7 @@ export class ClassroomTasksService {
       throw new NotFoundException('Classroom task not found');
     }
 
-    const currentStatus = classroomTask.status;
+    const currentStatus = this.readTaskStatus(classroomTask.status);
     const targetStatus = dto.status;
     this.assertStatusTransition(currentStatus, targetStatus);
 
@@ -674,7 +693,7 @@ export class ClassroomTasksService {
   private async readStatusAfterWriteMiss(scope: {
     _id: Types.ObjectId;
     classroomId: Types.ObjectId;
-  }): Promise<unknown> {
+  }): Promise<ClassroomTaskStatus> {
     const task = await this.classroomTaskModel
       .findOne(scope)
       .read('primary')
@@ -682,25 +701,27 @@ export class ClassroomTasksService {
       .lean<Pick<ClassroomTask, 'status'> & WithId>()
       .exec();
     if (!task) throw new NotFoundException('Classroom task not found');
-    return task.status;
+    return this.readTaskStatus(task.status);
   }
 
-  private assertSettingsEditable(status: unknown): void {
+  private readTaskStatus(status: unknown): ClassroomTaskStatus {
+    return requirePersistedField(
+      'ClassroomTask.status',
+      status,
+      isClassroomTaskStatus,
+    );
+  }
+
+  private assertSettingsEditable(status: ClassroomTaskStatus): void {
     if (status === CLASSROOM_TASK_STATUS_RECALLED) {
       throw new BadRequestException(
         'Recalled classroom tasks cannot be updated',
       );
     }
-    if (
-      status !== CLASSROOM_TASK_STATUS_ACTIVE &&
-      status !== CLASSROOM_TASK_STATUS_CLOSED
-    ) {
-      throw new BadRequestException();
-    }
   }
 
   private assertStatusTransition(
-    currentStatus: unknown,
+    currentStatus: ClassroomTaskStatus,
     targetStatus: ClassroomTaskStatus,
   ): void {
     if (targetStatus === currentStatus) {
@@ -712,12 +733,6 @@ export class ClassroomTasksService {
       throw new BadRequestException(
         'Recalled classroom tasks cannot be reopened or closed',
       );
-    }
-    if (
-      currentStatus !== CLASSROOM_TASK_STATUS_ACTIVE &&
-      currentStatus !== CLASSROOM_TASK_STATUS_CLOSED
-    ) {
-      throw new BadRequestException();
     }
     const allowed =
       targetStatus === CLASSROOM_TASK_STATUS_RECALLED ||
@@ -1017,9 +1032,6 @@ export class ClassroomTasksService {
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
-    if (classroom.status !== ClassroomStatus.Active) {
-      throw new ConflictException('班级已归档，不能继续提交该任务。');
-    }
     const isMember = await this.enrollmentService.isStudentActiveInClassroom(
       classroom._id,
       userId,
@@ -1038,7 +1050,17 @@ export class ClassroomTasksService {
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
     }
-    if (classroomTask.status !== CLASSROOM_TASK_STATUS_ACTIVE) {
+    if (
+      requirePersistedField(
+        'Classroom.status',
+        classroom.status,
+        isClassroomStatus,
+      ) !== ClassroomStatus.Active
+    ) {
+      throw new ConflictException('班级已归档，不能继续提交该任务。');
+    }
+    const taskStatus = this.readTaskStatus(classroomTask.status);
+    if (taskStatus !== CLASSROOM_TASK_STATUS_ACTIVE) {
       throw new ConflictException('课堂任务已关闭，不能继续提交。');
     }
 
@@ -1654,9 +1676,15 @@ export class ClassroomTasksService {
     const completionStatus = latestSubmission
       ? buildCompletionStatus(latestSubmission.id, latestFeedbacks)
       : buildNotSubmittedCompletionStatus();
-    const participationStatus = this.buildStudentTaskParticipationStatus(
+    const classroomStatus = requirePersistedField(
+      'Classroom.status',
       classroom.status,
-      classroomTask.status,
+      isClassroomStatus,
+    );
+    const classroomTaskStatus = this.readTaskStatus(classroomTask.status);
+    const participationStatus = this.buildStudentTaskParticipationStatus(
+      classroomStatus,
+      classroomTaskStatus,
       classroomTask,
     );
     const teachingContent = classroomTask.taskSnapshot ?? snapshotTask(task);
@@ -1666,13 +1694,13 @@ export class ClassroomTasksService {
         id: classroom._id.toString(),
         name: classroom.name,
         courseId: classroom.courseId.toString(),
-        status: classroom.status,
+        status: classroomStatus,
       },
       classroomTask: {
         id: classroomTask._id.toString(),
         classroomId: classroomTask.classroomId.toString(),
         taskId: classroomTask.taskId.toString(),
-        status: classroomTask.status,
+        status: classroomTaskStatus,
         publishedAt: classroomTask.publishedAt,
         dueAt: classroomTask.dueAt,
         settings: {
@@ -2262,7 +2290,7 @@ export class ClassroomTasksService {
       description: task.description,
       knowledgeModule: task.knowledgeModule,
       courseLabel: this.toSanitizedCourseLabel(task.courseLabel),
-      visibility: task.visibility,
+      visibility: readTaskVisibility(task.visibility),
       difficulty: task.difficulty,
       status: task.status,
       createdBy: createdById,
@@ -2284,7 +2312,7 @@ export class ClassroomTasksService {
       id: classroomTask._id.toString(),
       classroomId: classroomTask.classroomId.toString(),
       taskId: classroomTask.taskId.toString(),
-      status: classroomTask.status,
+      status: this.readTaskStatus(classroomTask.status),
       publishedAt: classroomTask.publishedAt,
       dueAt: classroomTask.dueAt,
       settings: {

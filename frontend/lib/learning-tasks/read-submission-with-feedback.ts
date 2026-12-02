@@ -9,7 +9,6 @@ import { readPageAccountId } from "../api/page-account";
 import { hasRole, type RoleAwareMe } from "../auth/role-home";
 import type { UserRole } from "../routes/paths";
 import { hasCompleteAiReview } from "./submission-ai-operations";
-import { isValidContentRevision } from "./text-submission";
 
 export type ReadSubmissionJson = (
   path: string,
@@ -52,7 +51,6 @@ export async function readSubmissionWithFeedback(
   const { content, editing } = detail.raw;
   if (
     detail.id !== expectedId ||
-    detail.contentRevision === undefined ||
     !content || typeof content !== "object" || Array.isArray(content) ||
     !editing ||
     typeof editing !== "object" ||
@@ -87,7 +85,7 @@ export async function readSubmissionDetailForViewer(
 ): Promise<SubmissionDetailResponse> {
   const path = `learning-tasks/submissions/${encodeURIComponent(submissionId)}`;
   const result = toSubmissionDetailResponse(await readJson(path, { cache: "no-store", signal }));
-  if (result.id !== submissionId.toLowerCase() || !isValidContentRevision(result.contentRevision)) {
+  if (result.id !== submissionId.toLowerCase()) {
     throw new Error("Incomplete detail");
   }
   await confirmSubmissionReviewViewer(viewer, readJson, signal);

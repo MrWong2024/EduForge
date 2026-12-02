@@ -1,5 +1,5 @@
 import { fetchJson } from "@/lib/api/client";
-import { toClassroomTasksResponse } from "@/lib/api/types-teacher";
+import { toClassroomTasksResponse, type ClassroomTaskStatus } from "@/lib/api/types-teacher";
 import { buildQueryString } from "@/lib/ui/format";
 
 const TASK_OPTION_PAGE_SIZE = 100;
@@ -10,7 +10,7 @@ export type ClassroomTaskOption = {
   title: string;
   publishedAt?: string;
   dueAt?: string;
-  status?: string;
+  status: ClassroomTaskStatus;
 };
 
 type LoadAllClassroomTaskOptionsParams = {
@@ -50,7 +50,7 @@ export async function loadAllClassroomTaskOptions({
         title: task.title?.trim() || "未命名任务",
         ...(task.publishedAt ? { publishedAt: task.publishedAt } : {}),
         ...(task.dueAt ? { dueAt: task.dueAt } : {}),
-        ...(task.status ? { status: task.status } : {}),
+        status: task.status,
       });
     }
 

@@ -11,7 +11,6 @@ import {
   type ClassroomTaskStatus,
   type UpdateClassroomTaskStatusRequest,
 } from "@/lib/api/types-teacher";
-import { readClassroomTaskStatus } from "@/lib/classroom-status";
 import { getClassroomTaskStatusLabel } from "@/lib/ui/status";
 import { useClassroomTaskListInteractions } from "./ClassroomTaskListInteractions";
 
@@ -20,7 +19,7 @@ type ClassroomTaskLifecycleActionsProps = {
   classroomArchived: boolean;
   classroomTaskId?: string;
   taskTitle: string;
-  status?: string;
+  status: ClassroomTaskStatus;
   submissionWindowBadge?: ReactNode;
   listHeadingId: string;
 };
@@ -43,8 +42,6 @@ const STATUS_BADGE: Record<ClassroomTaskStatus, string> = {
   CLOSED: "border-zinc-300 bg-zinc-100 text-zinc-700",
   RECALLED: "border-amber-300 bg-amber-50 text-amber-700",
 };
-
-const UNKNOWN_STATUS_BADGE = "border-zinc-300 bg-zinc-50 text-zinc-600";
 
 const ACTION_DETAILS = {
   CLOSED: {
@@ -118,7 +115,7 @@ export function ClassroomTaskLifecycleActions({
   classroomArchived,
   classroomTaskId,
   taskTitle,
-  status,
+  status: statusValue,
   submissionWindowBadge,
   listHeadingId,
 }: ClassroomTaskLifecycleActionsProps) {
@@ -136,14 +133,13 @@ export function ClassroomTaskLifecycleActions({
   const restoreListFocusOnRemoval = useRef(false);
 
   const actionDetails = classroomArchived ? ARCHIVED_CLASSROOM_ACTION_DETAILS : ACTION_DETAILS;
-  const statusValue = readClassroomTaskStatus(status);
-  const statusBadge = statusValue ? STATUS_BADGE[statusValue] : UNKNOWN_STATUS_BADGE;
+  const statusBadge = STATUS_BADGE[statusValue];
   const canRecall = statusValue === "ACTIVE" || statusValue === "CLOSED";
   const deletionPending = classroomTaskId !== undefined
     && deletions.get(classroomTaskId)?.kind === "pending";
   const isBusy = runningAction !== null || isRefreshing || deletionPending;
   const primaryAction = statusValue === "ACTIVE" ? "CLOSED" : "ACTIVE";
-  const currentAction = pendingAction && statusValue &&
+  const currentAction = pendingAction &&
     pendingAction.classroomTaskId === classroomTaskId && (
       pendingAction.action === "DELETE" ||
       (canRecall && (pendingAction.action === "RECALLED" || pendingAction.action === primaryAction))
@@ -263,19 +259,19 @@ export function ClassroomTaskLifecycleActions({
   return (
     <div ref={actionsRef} className="space-y-2">
       <span className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${statusBadge}`}>
-        {getClassroomTaskStatusLabel(status)}
+        {getClassroomTaskStatusLabel(statusValue)}
       </span>
       {submissionWindowBadge ? <div>{submissionWindowBadge}</div> : null}
 
       {!classroomTaskId ? (
         <p className="text-xs text-zinc-500">缺少课堂任务标识，无法管理任务。</p>
-      ) : statusValue ? (
+      ) : (
         <div className="flex flex-wrap gap-2">
           {canRecall ? renderAction(primaryAction) : null}
           {canRecall ? renderAction("RECALLED") : null}
           {renderAction("DELETE", deleteButtonRef)}
         </div>
-      ) : null}
+      )}
 
       {currentAction ? (
         <ConfirmDialog

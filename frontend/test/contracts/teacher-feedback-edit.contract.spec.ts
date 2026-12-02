@@ -30,6 +30,7 @@ import { SubmissionAiOperations } from "../../lib/learning-tasks/submission-ai-o
 const feedbackId = "teacher-feedback-contract";
 const submissionId = "submission-feedback-contract";
 const viewerId = "000000000000000000000001";
+const otherTeacherId = "000000000000000000000002";
 const feedback = {
   id: feedbackId,
   submissionId,
@@ -56,15 +57,19 @@ test("only the page teacher's own feedback can open an editor or confirm a write
     .toMatchObject({ id: feedbackId, createdBy: viewerId });
 
   for (const value of [
-    { ...feedback, createdBy: undefined },
-    { ...feedback, createdBy: "another-teacher" },
-    { ...feedback, createdBy: ` ${viewerId} ` },
+    { ...feedback, createdBy: otherTeacherId },
     { ...feedback, source: "AI", createdBy: undefined },
   ]) {
     const [item] = toTeacherFeedbackListResponse([value]).items;
     expect(isTeacherFeedbackByViewer(item, submissionId, viewerId)).toBe(false);
     expect(toTeacherFeedbackWriteReceipt(value, submissionId, viewerId, feedbackId)).toBeNull();
     expect(toTeacherFeedbackWriteReceipt(value, submissionId, viewerId)).toBeNull();
+  }
+
+  for (const createdBy of [undefined, null, "another-teacher", ` ${viewerId} `, [viewerId]]) {
+    const value = { ...feedback, createdBy };
+    expect(() => toTeacherFeedbackListResponse([value])).toThrow("Invalid teacher feedback response");
+    expect(toTeacherFeedbackWriteReceipt(value, submissionId, viewerId, feedbackId)).toBeNull();
   }
 });
 
@@ -84,15 +89,19 @@ test("conflict review keeps the saved baseline and draft until a matching author
       conflict: { state: "required" },
     },
   };
-  for (const createdBy of [undefined, "another-teacher"]) {
-    const result = applyTeacherFeedbackConflictRead(
-      history, openingItem, items, [{ ...feedback, createdBy }], viewerId,
-    );
-    expect(result.editing?.conflict).toEqual({ state: "failed" });
-    expect(result.editing?.original).toBe(openingItem);
-    expect(result.editing?.draft).toBe(draft);
-    expect(result.confirmed).toBe(history.confirmed);
-  }
+  expect(() => applyTeacherFeedbackConflictRead(
+    history, openingItem, items, [{ ...feedback, createdBy: undefined }], viewerId,
+  )).toThrow("Invalid teacher feedback response");
+  expect(history.editing?.conflict).toEqual({ state: "required" });
+  expect(history.editing?.draft).toBe(draft);
+
+  const result = applyTeacherFeedbackConflictRead(
+    history, openingItem, items, [{ ...feedback, createdBy: otherTeacherId }], viewerId,
+  );
+  expect(result.editing?.conflict).toEqual({ state: "failed" });
+  expect(result.editing?.original).toBe(openingItem);
+  expect(result.editing?.draft).toBe(draft);
+  expect(result.confirmed).toBe(history.confirmed);
 });
 
 const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) => ({
@@ -174,7 +183,7 @@ test("recovering a history save verifies its exact row and keeps a previous new-
     [{ ...saved, id: "unrelated-row" }],
     [{ ...saved, submissionId: "another-submission" }],
     [{ ...saved, source: "AI" }],
-    [{ ...saved, createdBy: "another-teacher" }],
+    [{ ...saved, createdBy: otherTeacherId }],
     [{ ...saved, suggestion: "另一个持久化建议" }],
     [{ ...saved, tags: ["style"] }],
     [saved, saved],
@@ -628,8 +637,7 @@ test("explicit conflict review takes the matching formal read independently of a
   expect(findTeacherFeedbackForReview([
     { ...latestFeedback, source: "AI" },
     { ...latestFeedback, message: null },
-    { ...latestFeedback, createdBy: undefined },
-    { ...latestFeedback, createdBy: "another-teacher" },
+    { ...latestFeedback, createdBy: otherTeacherId },
   ], submissionId, feedbackId, viewerId)).toBeUndefined();
 });
 

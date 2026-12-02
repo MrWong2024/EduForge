@@ -10,8 +10,9 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import { Classroom } from '../schemas/classroom.schema';
-import { Course } from '../../courses/schemas/course.schema';
+import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
+import { Course, isCourseStatus } from '../../courses/schemas/course.schema';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
@@ -333,13 +334,21 @@ export class ClassroomExportSnapshotService {
         code: course.code,
         name: course.name,
         term: course.term,
-        status: course.status,
+        status: requirePersistedField(
+          'Course.status',
+          course.status,
+          isCourseStatus,
+        ),
       },
       classroom: {
         id: classroom._id.toString(),
         name: classroom.name,
         courseId: classroom.courseId.toString(),
-        status: classroom.status,
+        status: requirePersistedField(
+          'Classroom.status',
+          classroom.status,
+          isClassroomStatus,
+        ),
       },
       students: {
         total: studentsTotal,

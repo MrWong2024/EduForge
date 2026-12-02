@@ -13,7 +13,7 @@ export class SubmissionResponseDto {
   classroomTaskId!: string;
   studentId!: string;
   attemptNo!: number;
-  contentRevision!: number | null;
+  contentRevision!: number;
   lastEditedAt!: Date | null;
   lastEditIsLate!: boolean | null;
   reviewStartedAt!: Date | null;

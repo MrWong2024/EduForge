@@ -4,15 +4,15 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Connection, Model, Types, type mongo } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
+import { configureApp } from '../src/app.setup';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
 import {
@@ -82,7 +82,7 @@ type EvidenceSummary = {
 type ReviewEndpoint = {
   submissionId: string;
   attemptNo: number | null;
-  contentRevision: number | null;
+  contentRevision: number;
   submittedAt: string | null;
   lastEditedAt: string | null;
   contentVersionAt: string | null;
@@ -661,15 +661,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
       imports: [appModuleImport.AppModule],
     }).compile();
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.use(cookieParser());
+    configureApp(app);
 
     userModel = app.get(getModelToken(User.name));
     sessionModel = app.get(getModelToken(Session.name));
@@ -944,6 +936,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
       title,
       description: `${title} for controlled analytics`,
       knowledgeModule: 'ai-learning-analytics',
+      visibility: 'PRIVATE' as const,
       status: TaskStatus.Published,
       createdBy: teacherId,
       publishedAt: new Date(),
@@ -2454,88 +2447,64 @@ describe('Classroom AI learning analytics (e2e)', () => {
     );
   });
 
-  it('keeps resubmission and AI delivery facts without treating a missing revision as a comparable version', async () => {
-    const instance = await publishOwnedTask('Unknown content revision timing');
-    const taskId = new Types.ObjectId(instance.taskId);
-    const classroomTaskId = new Types.ObjectId(instance.id);
-    const at = (hour: number) => new Date(Date.UTC(2026, 0, 1, hour));
-    const submissionIds: Types.ObjectId[] = [];
-    for (const attemptNo of [1, 2]) {
-      const submission = await createSubmission({
-        classroomTaskId,
-        taskId,
-        studentId: activeStudentId,
-        attemptNo,
-        submittedAt: at(2 * attemptNo - 1),
-        codeText: `Attempt ${attemptNo}`,
-      });
-      submissionIds.push(submission._id);
-      await insertJob({
-        submissionId: submission._id,
-        taskId,
-        classroomTaskId,
-        studentId: activeStudentId,
-        status: AiFeedbackJobStatus.Succeeded,
-        updatedAt: at(2 * attemptNo),
-      });
-      await insertFeedback({
-        submissionId: submission._id,
-        severity: FeedbackSeverity.Warn,
-      });
-    }
-    const removed = await submissionModel.collection.updateMany(
-      { _id: { $in: submissionIds }, contentRevision: 0 },
+  it('rejects analysis of an authorized submission with a missing revision', async () => {
+    const instance = await publishOwnedTask('Invalid content revision');
+    const submission = await createSubmission({
+      classroomTaskId: new Types.ObjectId(instance.id),
+      taskId: new Types.ObjectId(instance.taskId),
+      studentId: activeStudentId,
+      attemptNo: 1,
+      submittedAt: new Date('2026-01-01T01:00:00.000Z'),
+      codeText: 'Invalid revision fixture',
+    });
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent analytics read connection');
+    const collection = db.collection(submissionModel.collection.name);
+    const scope = { _id: submission._id, studentId: activeStudentId };
+    const removed = await collection.updateOne(
+      { ...scope, contentRevision: 0 },
       { $unset: { contentRevision: '' } },
       { timeoutMS: 5000 },
     );
-    expect(removed).toMatchObject({ matchedCount: 2, modifiedCount: 2 });
-    const before = await rawTaskFacts(instance.id);
-    expect(before.submissions).toHaveLength(2);
-    for (const submission of before.submissions) {
-      expect(submission).not.toHaveProperty('contentRevision');
+    expect(removed).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+    const before = await collection.findOne(scope, { timeoutMS: 5000 });
+    expect(before).toMatchObject({ _id: submission._id });
+    expect(before).not.toHaveProperty('contentRevision');
+    const query = {
+      excludedTaskIds: createdClassroomTaskIds
+        .filter((id) => id.toString() !== instance.id)
+        .map((id) => id.toString())
+        .join(','),
+    };
+    const base =
+      '/api/classrooms/' + classroomId.toString() + '/ai-learning-analytics';
+    try {
+      for (const path of [
+        base,
+        base + '/students/' + activeStudentId.toString(),
+      ]) {
+        const response = await teacherAgent.get(path).query(query).expect(500);
+        expect(response.body).toMatchObject({
+          statusCode: 500,
+          message: 'Internal server error',
+        });
+        expect(Object.keys(response.body as object).sort()).toEqual([
+          'message',
+          'path',
+          'statusCode',
+          'timestamp',
+        ]);
+      }
+      expect(await collection.findOne(scope, { timeoutMS: 5000 })).toEqual(
+        before,
+      );
+    } finally {
+      await collection.updateOne(
+        scope,
+        { $set: { contentRevision: 0 } },
+        { timeoutMS: 5000 },
+      );
     }
-
-    const { overview, detail } = await analysisForTask(instance.id);
-    const point = detail.taskPoints[0];
-    expect(point).toMatchObject({
-      classroomTaskId: instance.id,
-      attemptsCount: 2,
-      aiDelivered: true,
-      baselineReview: {
-        submissionId: submissionIds[0].toString(),
-        submittedAt: at(1).toISOString(),
-        feedbackCompletedAt: at(2).toISOString(),
-        contentRevision: null,
-        contentVersionAt: null,
-      },
-      comparisonReview: null,
-      latestRevision: null,
-      hasNewerUncomparedRevision: null,
-      postFeedbackResubmitted: true,
-      postFeedbackCodeChanged: false,
-      qualityComparable: false,
-    });
-    expect(point.comparisonWarnings).toContain('TIME_UNKNOWN');
-    expect(overview.summary).toMatchObject({
-      submittedStudentTaskCount: 1,
-      aiDeliveredStudentTaskCount: 1,
-      postFeedbackResubmittedStudentTaskCount: 1,
-      postFeedbackCodeChangedStudentTaskCount: 0,
-      qualityComparableStudentTaskCount: 0,
-    });
-    expect(await rawTaskFacts(instance.id)).toEqual(before);
-    console.info(
-      JSON.stringify({
-        stage: 'analytics-missing-content-revision-times',
-        attemptsCount: point.attemptsCount,
-        baselineReview: point.baselineReview,
-        comparisonReview: point.comparisonReview,
-        comparisonWarnings: point.comparisonWarnings,
-        aiDelivered: point.aiDelivered,
-        postFeedbackResubmitted: point.postFeedbackResubmitted,
-        qualityComparable: point.qualityComparable,
-      }),
-    );
   });
 
   it('keeps the latest reviewed content endpoint through out-of-order completion and exposes newer unusable versions', async () => {

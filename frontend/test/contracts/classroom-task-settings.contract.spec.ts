@@ -206,11 +206,9 @@ test("only exact active and closed instances can edit settings and accept settin
     expect(canEditClassroomTaskSettings(status)).toBe(false);
     expect(() => readSavedClassroomTaskSettings(
       { id: "task-1", classroomId: "class-1", status }, "class-1", "task-1",
-    )).toThrow("Unexpected classroom task settings response");
-  }
-  for (const status of [undefined, "active", " ACTIVE ", "PUBLISHED"]) {
-    expect(getClassroomTaskSubmissionWindowStatus(false, status, null, true).label)
-      .toBe("状态未知");
+    )).toThrow(status === "RECALLED"
+      ? "Unexpected classroom task settings response"
+      : "Invalid classroom task response");
   }
 });
 

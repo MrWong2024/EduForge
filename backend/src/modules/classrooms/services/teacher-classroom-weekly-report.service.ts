@@ -11,7 +11,8 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import { Classroom } from '../schemas/classroom.schema';
+import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import { User } from '../../users/schemas/user.schema';
@@ -253,7 +254,11 @@ export class TeacherClassroomWeeklyReportService {
         id: classroom._id.toString(),
         name: classroom.name,
         courseId: classroom.courseId.toString(),
-        status: classroom.status,
+        status: requirePersistedField(
+          'Classroom.status',
+          classroom.status,
+          isClassroomStatus,
+        ),
       },
       window: windowLabel,
       generatedAt: now.toISOString(),

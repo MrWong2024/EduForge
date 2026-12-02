@@ -5,7 +5,6 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
-  InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
@@ -15,6 +14,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
 import type { Connection, QueryFilter, UpdateQuery } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
@@ -33,12 +33,17 @@ import {
   teacherSubmissionScope,
 } from './teacher-submission-scope';
 import { Task, TaskStatus } from '../schemas/task.schema';
-import { Submission, SubmissionStatus } from '../schemas/submission.schema';
+import {
+  isSubmissionContentRevision,
+  Submission,
+  SubmissionStatus,
+} from '../schemas/submission.schema';
 import { Feedback, FeedbackSource } from '../schemas/feedback.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
   Classroom,
   ClassroomStatus,
+  isClassroomStatus,
 } from '../../classrooms/schemas/classroom.schema';
 import { User } from '../../users/schemas/user.schema';
 import { CreateTaskDto } from '../dto/create-task.dto';
@@ -59,6 +64,7 @@ import { SubmissionDetailResponseDto } from '../dto/submission-detail-response.d
 import { SubmissionWithFeedbackResponseDto } from '../dto/submission-with-feedback-response.dto';
 import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../task-course-labels.constants';
 import {
+  readTaskVisibility,
   SHARED_TASK_VISIBILITY_FILTER,
   TASK_TEMPLATE_SCOPE_ALL,
   TASK_TEMPLATE_SCOPE_DEFAULT,
@@ -66,6 +72,7 @@ import {
   TASK_TEMPLATE_SCOPE_SHARED,
   TASK_VISIBILITY_PRIVATE,
   TASK_VISIBILITY_SHARED,
+  VALID_TASK_VISIBILITY_FILTER,
 } from '../task-template-visibility.constants';
 import type {
   TaskTemplateScope,
@@ -90,7 +97,10 @@ import {
 } from '../../users/schemas/user-roles.constants';
 import { WithId } from '../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../common/types/with-timestamps.type';
-import { CLASSROOM_TASK_STATUS_ACTIVE } from '../../classrooms/classroom-tasks/classroom-task-status.constants';
+import {
+  CLASSROOM_TASK_STATUS_ACTIVE,
+  isClassroomTaskStatus,
+} from '../../classrooms/classroom-tasks/classroom-task-status.constants';
 
 type TagStat = {
   _id: string;
@@ -220,7 +230,7 @@ export class LearningTasksService {
       createdBy: new Types.ObjectId(userId),
     };
     const task = await this.readTaskTemplateForWrite(scope);
-    this.assertTaskTemplateEditable(task.status, dto.status);
+    this.assertTaskTemplateEditable(task, dto.status);
     const protectedFields = TASK_CONTENT_FIELDS.filter(
       (field) =>
         dto[field] !== undefined && dto.expected?.[field] !== undefined,
@@ -275,7 +285,7 @@ export class LearningTasksService {
     }
 
     const current = await this.readTaskTemplateForWrite(scope);
-    this.assertTaskTemplateEditable(current.status, dto.status);
+    this.assertTaskTemplateEditable(current, dto.status);
     this.assertTaskTemplateExpectedContent(current, dto, protectedFields);
     if (!hasWrite && isDeepStrictEqual(current.aiContextRefs, references)) {
       return this.toTaskResponse(current);
@@ -288,7 +298,7 @@ export class LearningTasksService {
   async publishTask(id: string, userId: string) {
     const scope = { _id: id, createdBy: new Types.ObjectId(userId) };
     const task = await this.readTaskTemplateForWrite(scope);
-    this.assertTaskTemplatePublishable(task.status);
+    this.assertTaskTemplatePublishable(task);
     if (task.status === TaskStatus.Published) return this.toTaskResponse(task);
 
     await this.aiContextReader.validateForSave(task.aiContextRefs);
@@ -306,7 +316,7 @@ export class LearningTasksService {
     if (published) return this.toTaskResponse(published);
 
     const current = await this.readTaskTemplateForWrite(scope);
-    this.assertTaskTemplatePublishable(current.status);
+    this.assertTaskTemplatePublishable(current);
     if (current.status === TaskStatus.Published)
       return this.toTaskResponse(current);
     throw new ConflictException(
@@ -315,6 +325,7 @@ export class LearningTasksService {
   }
 
   async archiveTask(id: string, teacherId: string) {
+    await this.assertTaskTemplateArchivable(id, teacherId);
     const archived = await this.writeTaskTemplate(
       {
         _id: id,
@@ -325,18 +336,23 @@ export class LearningTasksService {
     );
     if (archived) return this.toTaskResponse(archived);
 
+    await this.assertTaskTemplateArchivable(id, teacherId);
+    throw new ConflictException(
+      LearningTasksService.TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE,
+    );
+  }
+
+  private async assertTaskTemplateArchivable(id: string, teacherId: string) {
     const current = await this.readTaskTemplateForWrite({ _id: id });
     if (current.createdBy.toString() !== teacherId) {
       throw new ForbiddenException('Not allowed to archive task');
     }
+    readTaskVisibility(current.visibility);
     if (current.status !== TaskStatus.Published) {
       throw new BadRequestException(
         LearningTasksService.ONLY_PUBLISHED_TASK_TEMPLATE_ARCHIVE_MESSAGE,
       );
     }
-    throw new ConflictException(
-      LearningTasksService.TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE,
-    );
   }
 
   private async readTaskTemplateForWrite(filter: {
@@ -357,10 +373,11 @@ export class LearningTasksService {
     update: UpdateQuery<Task>,
   ) {
     return this.taskModel
-      .findOneAndUpdate(filter, update, {
-        returnDocument: 'after',
-        runValidators: true,
-      })
+      .findOneAndUpdate(
+        { ...filter, ...VALID_TASK_VISIBILITY_FILTER },
+        update,
+        { returnDocument: 'after', runValidators: true },
+      )
       .lean<TaskWithMeta>()
       .exec();
   }
@@ -399,9 +416,10 @@ export class LearningTasksService {
   }
 
   private assertTaskTemplateEditable(
-    status: TaskStatus,
+    { status, visibility }: Task,
     requested?: TaskStatus,
   ): void {
+    readTaskVisibility(visibility);
     if (status === TaskStatus.Archived) {
       throw new BadRequestException('Archived tasks cannot be updated');
     }
@@ -412,7 +430,8 @@ export class LearningTasksService {
     }
   }
 
-  private assertTaskTemplatePublishable(status: TaskStatus): void {
+  private assertTaskTemplatePublishable({ status, visibility }: Task): void {
+    readTaskVisibility(visibility);
     if (status === TaskStatus.Archived) {
       throw new BadRequestException(
         LearningTasksService.ARCHIVED_TASK_TEMPLATE_PUBLISH_MESSAGE,
@@ -718,7 +737,7 @@ export class LearningTasksService {
         message: editing.message,
       });
     }
-    if (submission.contentRevision !== expectedRevision)
+    if (this.requireSubmissionRevision(submission) !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
     return { submission, lastEditedAt, lastEditIsLate };
   }
@@ -896,7 +915,7 @@ export class LearningTasksService {
         .exec();
       if (
         !existing ||
-        existing.createdBy?.toString() !== userId ||
+        !this.readTeacherFeedbackAuthor(existing).equals(userId) ||
         (existing.suggestion ?? null) !== (payload.suggestion ?? null) ||
         (existing.scoreHint ?? null) !== (payload.scoreHint ?? null) ||
         JSON.stringify([...(existing.tags ?? [])].sort()) !==
@@ -954,8 +973,8 @@ export class LearningTasksService {
     if (feedback.source !== FeedbackSource.Teacher) {
       throw new ForbiddenException('Only teacher feedback can be updated');
     }
-    const authorId = feedback.createdBy;
-    if (!(authorId instanceof Types.ObjectId) || !authorId.equals(userId)) {
+    const authorId = this.readTeacherFeedbackAuthor(feedback);
+    if (!authorId.equals(userId)) {
       throw new ForbiddenException('Not allowed to update feedback');
     }
 
@@ -993,12 +1012,13 @@ export class LearningTasksService {
             _id: feedback._id,
             submissionId: feedback.submissionId,
             source: FeedbackSource.Teacher,
-            createdBy: authorId,
+            createdBy: { $eq: authorId, $not: { $type: 'array' } },
             ...expectedText,
           },
           { $set: fields },
           { returnDocument: 'after', runValidators: true },
         )
+        .lean<FeedbackWithMeta>()
         .exec();
     } catch (error) {
       if (this.isFeedbackUniqueKeyViolation(error)) {
@@ -1020,10 +1040,7 @@ export class LearningTasksService {
       if (current.source !== FeedbackSource.Teacher) {
         throw new ForbiddenException('Only teacher feedback can be updated');
       }
-      if (
-        !(current.createdBy instanceof Types.ObjectId) ||
-        !current.createdBy.equals(userId)
-      ) {
+      if (!this.readTeacherFeedbackAuthor(current).equals(userId)) {
         throw new ForbiddenException('Not allowed to update feedback');
       }
       if (
@@ -1202,6 +1219,7 @@ export class LearningTasksService {
         'Not allowed to view submission detail',
       );
     }
+    this.requireSubmissionRevision(submission);
     const studentQuery = (snapshot?.model(this.userModel) ?? this.userModel)
       .findById(submission.studentId)
       .select('_id name')
@@ -1345,7 +1363,7 @@ export class LearningTasksService {
       description: task.description,
       knowledgeModule: task.knowledgeModule,
       courseLabel: this.toSanitizedCourseLabel(task.courseLabel),
-      visibility: task.visibility,
+      visibility: readTaskVisibility(task.visibility),
       difficulty: task.difficulty,
       rubric: task.rubric,
       aiContextRefs:
@@ -1719,19 +1737,15 @@ export class LearningTasksService {
     return value instanceof Date && Number.isFinite(value.getTime());
   }
 
-  private readSubmissionRevision(
-    submission: SubmissionWithMeta,
-  ): number | null {
-    const revision: unknown = submission.contentRevision;
-    return typeof revision === 'number' &&
-      Number.isSafeInteger(revision) &&
-      revision >= 0
-      ? revision
-      : null;
+  private requireSubmissionRevision(submission: SubmissionWithMeta): number {
+    return requirePersistedField(
+      'Submission.contentRevision',
+      submission.contentRevision,
+      isSubmissionContentRevision,
+    );
   }
 
   private hasValidSubmissionState(submission: SubmissionWithMeta): boolean {
-    if (this.readSubmissionRevision(submission) === null) return false;
     if (
       submission.reviewStartedAt !== undefined &&
       !this.isValidDate(submission.reviewStartedAt)
@@ -1752,7 +1766,7 @@ export class LearningTasksService {
 
   private submissionVersionFields(submission: SubmissionWithMeta) {
     return {
-      contentRevision: this.readSubmissionRevision(submission),
+      contentRevision: this.requireSubmissionRevision(submission),
       lastEditedAt: this.isValidDate(submission.lastEditedAt)
         ? submission.lastEditedAt
         : null,
@@ -1817,6 +1831,7 @@ export class LearningTasksService {
       .findById(submissionId)
       .lean<SubmissionWithMeta>()
       .exec();
+    if (current) this.requireSubmissionRevision(current);
     if (current && !this.hasValidSubmissionState(current))
       this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
     if (
@@ -1833,9 +1848,10 @@ export class LearningTasksService {
     expectedRevision: number,
   ): Promise<SubmissionWithMeta> {
     this.assertExpectedRevision(expectedRevision);
+    const revision = this.requireSubmissionRevision(submission);
     if (!this.hasValidSubmissionState(submission))
       this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
-    if (submission.contentRevision !== expectedRevision)
+    if (revision !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
     // This single-document update competes with content PATCH. Existing valid
     // review dates are preserved so retrying the same revision cannot unlock or
@@ -1880,6 +1896,7 @@ export class LearningTasksService {
         .findById(submission._id)
         .lean<SubmissionWithMeta>()
         .exec();
+      if (current) this.requireSubmissionRevision(current);
       if (current && !this.hasValidSubmissionState(current))
         this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
@@ -1901,7 +1918,7 @@ export class LearningTasksService {
     });
     if (
       !this.hasValidSubmissionState(submission) ||
-      this.readSubmissionRevision(submission) === Number.MAX_SAFE_INTEGER
+      submission.contentRevision === Number.MAX_SAFE_INTEGER
     )
       return blocked(
         'INVALID_STATE',
@@ -1970,9 +1987,19 @@ export class LearningTasksService {
         .exec());
     if (!classroom)
       return blocked('CLASSROOM_UNAVAILABLE', '关联班级不存在，不能修改。');
-    if (classroom.status !== ClassroomStatus.Active)
+    const classroomStatus = requirePersistedField(
+      'Classroom.status',
+      classroom.status,
+      isClassroomStatus,
+    );
+    if (classroomStatus !== ClassroomStatus.Active)
       return blocked('CLASSROOM_ARCHIVED', '班级已归档，不能修改本次提交。');
-    if (classroomTask.status !== CLASSROOM_TASK_STATUS_ACTIVE)
+    const taskStatus = requirePersistedField(
+      'ClassroomTask.status',
+      classroomTask.status,
+      isClassroomTaskStatus,
+    );
+    if (taskStatus !== CLASSROOM_TASK_STATUS_ACTIVE)
       return blocked(
         'CLASSROOM_TASK_CLOSED',
         '课堂任务已关闭，不能修改本次提交。',
@@ -2243,14 +2270,24 @@ export class LearningTasksService {
     classroomTask: ClassroomTaskDeadlineConfig,
     operation: 'submit' | 'requestAi',
   ) {
-    if (classroom.status !== ClassroomStatus.Active) {
+    const classroomStatus = requirePersistedField(
+      'Classroom.status',
+      classroom.status,
+      isClassroomStatus,
+    );
+    if (classroomStatus !== ClassroomStatus.Active) {
       throw new ConflictException(
         operation === 'submit'
           ? '班级已归档，不能继续提交该任务。'
           : '班级已归档，不能请求 AI 反馈。',
       );
     }
-    if (classroomTask.status !== CLASSROOM_TASK_STATUS_ACTIVE) {
+    const taskStatus = requirePersistedField(
+      'ClassroomTask.status',
+      classroomTask.status,
+      isClassroomTaskStatus,
+    );
+    if (taskStatus !== CLASSROOM_TASK_STATUS_ACTIVE) {
       throw new ConflictException(
         operation === 'submit'
           ? '课堂任务已关闭，不能继续提交。'
@@ -2379,6 +2416,16 @@ export class LearningTasksService {
     return mapped ?? AiFeedbackStatus.NotRequested;
   }
 
+  private readTeacherFeedbackAuthor(
+    feedback: FeedbackWithMeta,
+  ): Types.ObjectId {
+    return requirePersistedField(
+      'Feedback.createdBy',
+      feedback.createdBy,
+      (value): value is Types.ObjectId => value instanceof Types.ObjectId,
+    );
+  }
+
   private toFeedbackResponse(feedback: FeedbackWithMeta): FeedbackResponseDto {
     const fields = {
       id: feedback._id.toString(),
@@ -2392,17 +2439,21 @@ export class LearningTasksService {
       createdAt: feedback.createdAt ?? new Date(0),
       updatedAt: feedback.updatedAt ?? new Date(0),
     };
-    const createdBy =
-      feedback.createdBy instanceof Types.ObjectId
-        ? feedback.createdBy.toHexString()
-        : undefined;
     if (feedback.source === FeedbackSource.Teacher) {
-      if (createdBy === undefined) {
-        throw new InternalServerErrorException();
-      }
-      return { ...fields, source: feedback.source, createdBy };
+      return {
+        ...fields,
+        source: feedback.source,
+        createdBy: this.readTeacherFeedbackAuthor(feedback).toHexString(),
+      };
     }
-    return { ...fields, source: feedback.source, createdBy };
+    return {
+      ...fields,
+      source: feedback.source,
+      createdBy:
+        feedback.createdBy instanceof Types.ObjectId
+          ? feedback.createdBy.toHexString()
+          : undefined,
+    };
   }
 
   private toSanitizedCourseLabel(value: unknown): string | undefined {

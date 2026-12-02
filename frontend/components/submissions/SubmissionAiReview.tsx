@@ -35,7 +35,6 @@ import {
 import { toDisplayDate } from "@/lib/ui/format";
 import {
   getSubmissionRevisionError,
-  isValidContentRevision,
 } from "@/lib/learning-tasks/text-submission";
 
 export type SubmissionAiReviewHandle = {
@@ -52,7 +51,7 @@ type Props = {
   status?: string;
   review?: AiReview;
   autoRefresh: boolean;
-  contentRevision?: number | null;
+  contentRevision?: number;
   hasUnsavedChanges?: boolean;
   suspended?: boolean;
   viewer: SubmissionViewer;
@@ -332,9 +331,7 @@ function SubmissionAiReviewPanel({
       </div>
       <p>处理状态：{getAiStatusLabel(currentStatus)}</p>
       <p>{statusHint}</p>
-      {!isValidContentRevision(contentRevision) ? (
-        <p>作品版本信息暂不可用，请刷新详情核对后再申请。</p>
-      ) : view.displayedRevision !== contentRevision ||
+      {view.displayedRevision !== contentRevision ||
         view.contentRevision !== contentRevision ? (
         <div
           className="space-y-2 rounded-md bg-amber-50 p-3 text-amber-900"

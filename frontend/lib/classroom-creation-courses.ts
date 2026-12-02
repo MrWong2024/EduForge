@@ -60,7 +60,7 @@ function courseOwnership(
   for (const course of courses) {
     const owner = readPageAccountId(course.createdBy);
     if (owner && owner !== expectedUserId) return "mismatch";
-    if (!owner || !course.id || !course.status) status = "unverified";
+    if (!owner || !course.id) status = "unverified";
   }
   return status;
 }

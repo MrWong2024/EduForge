@@ -192,6 +192,7 @@ Schema 与查询类型安全原则：
 - 嵌套资源不要过深
 - Controller 不拼装复杂业务
 - 异常与响应口径应统一
+- 实际依赖的持久化字段在授权后的读取边界通过 `common/persistence/require-persisted-field` 校验。失败仅记录静态模型字段名，由全局异常过滤器返回通用 HTTP 500。数据契约与存量对齐见 [数据库规范 §6](./database-conventions.md#当前数据契约与存量对齐)。
 
 通用示例：
 

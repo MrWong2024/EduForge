@@ -33,11 +33,9 @@ export class SubmissionAiOperations {
     readonly submissionId: string,
     status?: string,
     review?: AiReview,
-    contentRevision?: number | null,
+    contentRevision?: number,
   ) {
-    this.displayedRevision = isValidContentRevision(contentRevision)
-      ? contentRevision
-      : undefined;
+    this.displayedRevision = contentRevision;
     this.accepted = {
       status: normalizeAiStatus(status),
       review,
@@ -170,7 +168,7 @@ export class SubmissionAiOperations {
       this.needsConfirmation = true;
       return false;
     }
-    if (operation.explicit && isValidContentRevision(detail.contentRevision)) {
+    if (operation.explicit) {
       this.needsConfirmation = false;
     }
     return true;
@@ -178,11 +176,9 @@ export class SubmissionAiOperations {
   private acceptDetail(detail: SubmissionDetailResponse): boolean {
     if (
       detail.id !== this.submissionId ||
-      detail.contentRevision === undefined ||
       !hasCompleteAiReview(detail) ||
-      (isValidContentRevision(this.accepted.contentRevision) &&
-        (!isValidContentRevision(detail.contentRevision) ||
-          detail.contentRevision < this.accepted.contentRevision)) ||
+      (this.accepted.contentRevision !== undefined &&
+        detail.contentRevision < this.accepted.contentRevision) ||
       (this.confirmedJob &&
         (detail.aiFeedbackStatus === "NOT_REQUESTED" ||
           detail.aiReview?.canRequest === true))
@@ -192,9 +188,7 @@ export class SubmissionAiOperations {
     this.accepted = {
       status: normalizeAiStatus(detail.aiFeedbackStatus),
       review: detail.aiReview,
-      contentRevision: isValidContentRevision(detail.contentRevision)
-        ? detail.contentRevision
-        : undefined,
+      contentRevision: detail.contentRevision,
     };
     return true;
   }

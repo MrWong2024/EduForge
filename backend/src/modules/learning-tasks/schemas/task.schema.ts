@@ -4,7 +4,6 @@ import { User } from '../../users/schemas/user.schema';
 import { TASK_COURSE_LABELS } from '../task-course-labels.constants';
 import {
   TASK_VISIBILITIES,
-  TASK_VISIBILITY_PRIVATE,
   type TaskVisibility,
 } from '../task-template-visibility.constants';
 
@@ -48,7 +47,6 @@ export class Task {
     required: true,
     trim: true,
     enum: TASK_VISIBILITIES,
-    default: TASK_VISIBILITY_PRIVATE,
   })
   visibility!: TaskVisibility;
 

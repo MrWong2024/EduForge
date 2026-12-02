@@ -10,7 +10,8 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import { Course } from '../schemas/course.schema';
+import { Course, isCourseStatus } from '../schemas/course.schema';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
@@ -154,6 +155,11 @@ export class CourseOverviewService {
     if (!course) {
       throw new NotFoundException('Course not found');
     }
+    const courseStatus = requirePersistedField(
+      'Course.status',
+      course.status,
+      isCourseStatus,
+    );
 
     const classroomFilter = {
       courseId: courseObjectId,
@@ -185,7 +191,7 @@ export class CourseOverviewService {
           name: course.name,
           term: course.term,
           courseLabel: this.toSanitizedCourseLabel(course.courseLabel),
-          status: course.status,
+          status: courseStatus,
         },
         window,
         generatedAt,
@@ -411,7 +417,7 @@ export class CourseOverviewService {
         name: course.name,
         term: course.term,
         courseLabel: this.toSanitizedCourseLabel(course.courseLabel),
-        status: course.status,
+        status: courseStatus,
       },
       window,
       generatedAt,

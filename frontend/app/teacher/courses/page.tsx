@@ -19,7 +19,7 @@ import {
 } from "@/lib/learning-tasks/course-labels";
 import { paths } from "@/lib/routes/paths";
 import { findLastPageForOutOfRangeRequest } from "@/lib/routes/teacher-list-pagination";
-import { getCommonErrorSummary, getCourseStatusLabel } from "@/lib/ui/status";
+import { getCommonErrorSummary } from "@/lib/ui/status";
 import { getSingleSearchParam, parsePositiveInt, toDisplayText } from "@/lib/ui/format";
 
 export const metadata: Metadata = {
@@ -258,7 +258,7 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
               {viewModel.response.items.map((course, index) => {
                 const courseId = course.id;
                 const displayName = toDisplayText(course.name);
-                const statusMeta = course.status ? COURSE_STATUS_META[course.status] : undefined;
+                const statusMeta = COURSE_STATUS_META[course.status];
 
                 return (
                   <tr key={courseId ?? `course-${index}`} className="border-t border-zinc-100">
@@ -277,18 +277,14 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
                       </span>
                     </td>
                     <td className="px-4 py-3">
-                      {statusMeta ? (
-                        <div className="space-y-1">
-                          <span
-                            className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${statusMeta.badgeClassName}`}
-                          >
-                            {statusMeta.label}
-                          </span>
-                          <p className="text-xs text-zinc-500">{statusMeta.hint}</p>
-                        </div>
-                      ) : (
-                        <span className="text-zinc-500">{getCourseStatusLabel(course.status)}</span>
-                      )}
+                      <div className="space-y-1">
+                        <span
+                          className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${statusMeta.badgeClassName}`}
+                        >
+                          {statusMeta.label}
+                        </span>
+                        <p className="text-xs text-zinc-500">{statusMeta.hint}</p>
+                      </div>
                     </td>
                     <td className="px-4 py-3 align-top">
                       {courseId ? (

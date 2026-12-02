@@ -6,11 +6,18 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
+import {
+  Classroom,
+  ClassroomStatus,
+  isClassroomStatus,
+} from '../schemas/classroom.schema';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
+  isClassroomTaskStatus,
+  type ClassroomTaskStatus,
 } from '../classroom-tasks/classroom-task-status.constants';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
@@ -39,7 +46,7 @@ type ClassroomTaskDashboardRow = {
   knowledgeModule: string;
   publishedAt: Date;
   dueAt?: Date;
-  classroomTaskStatus: string;
+  classroomTaskStatus: ClassroomTaskStatus;
 };
 
 type ArchiveSuggestionReason =
@@ -126,6 +133,11 @@ export class TeacherClassroomDashboardService {
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
+    requirePersistedField(
+      'Classroom.status',
+      classroom.status,
+      isClassroomStatus,
+    );
 
     const classroomObjectId = new Types.ObjectId(id);
     const visibleStatuses =
@@ -178,6 +190,13 @@ export class TeacherClassroomDashboardService {
         ...snapshot.readOptions(),
       })
       .exec();
+    for (const task of classroomTasks) {
+      requirePersistedField(
+        'ClassroomTask.status',
+        task.classroomTaskStatus,
+        isClassroomTaskStatus,
+      );
+    }
     const visibleStatusSet = new Set<string>(visibleStatuses);
     const visibleClassroomTasks = classroomTasks.filter(
       (task) =>

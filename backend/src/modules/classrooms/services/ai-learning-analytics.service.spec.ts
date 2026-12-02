@@ -930,28 +930,18 @@ describe('V1.2 independently specified timelines (no database)', () => {
     [0.5],
     [Number.MAX_SAFE_INTEGER + 1],
   ])(
-    'keeps resubmission evidence without content timing for revision %j',
+    'rejects malformed persisted content revision %j before computing a sample',
     (contentRevision) => {
       const t = timeline();
       const baseline = t.draft(1, 0);
       const later = t.draft(2, 2, 'new text');
-      const [sample] = buildAiLearningAnalyticsStandardSamples(
-        [baseline, { ...later, contentRevision }],
-        [t.reviewed(baseline, 1), t.reviewed(later, 3)],
-        [t.item(baseline), t.item(later)],
-      );
-      expect(sample).toMatchObject({
-        attemptsCount: 2,
-        aiDelivered: true,
-        postFeedbackResubmitted: true,
-        postFeedbackRevised: true,
-        postFeedbackCodeChanged: false,
-        qualityComparable: false,
-        comparisonReview: null,
-        latestRevision: null,
-        hasNewerUncomparedRevision: null,
-        comparisonWarnings: ['TIME_UNKNOWN'],
-      });
+      expect(() =>
+        buildAiLearningAnalyticsStandardSamples(
+          [baseline, { ...later, contentRevision }],
+          [t.reviewed(baseline, 1), t.reviewed(later, 3)],
+          [t.item(baseline), t.item(later)],
+        ),
+      ).toThrow('Internal Server Error');
     },
   );
 

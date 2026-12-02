@@ -33,7 +33,6 @@ import {
   isSavedSubmissionRevision,
   isSubmissionReviewStarted,
   isSubmissionReviewStartedError,
-  isValidContentRevision,
   planSubmissionEdit,
   selectSubmissionDisplayDetail,
   type SubmissionEditingReadState,
@@ -515,13 +514,11 @@ function SubmissionEditor({
           <div className="space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3">
             <h3 className="font-medium text-amber-900">先核对已保存作品</h3>
             <p className="text-amber-900">
-              {!isValidContentRevision(current.contentRevision)
-                ? "当前已保存作品的版本信息不可用，请先查看最新已保存作品再核对。"
-                : revisionChanged
-                  ? "已保存作品的版本已变化。当前输入仍基于开始修改时的版本，未保存的修改已保留；请核对后明确继续。"
-                  : draft
-                    ? "当前修改需要先核对最新已保存作品，确认当前版本与修改资格后再继续。"
-                    : "请先查看最新已保存作品，核对当前版本与修改资格后再开始修改。"}
+              {revisionChanged
+                ? "已保存作品的版本已变化。当前输入仍基于开始修改时的版本，未保存的修改已保留；请核对后明确继续。"
+                : draft
+                  ? "当前修改需要先核对最新已保存作品，确认当前版本与修改资格后再继续。"
+                  : "请先查看最新已保存作品，核对当前版本与修改资格后再开始修改。"}
             </p>
             <div className="flex flex-wrap items-center gap-3">
               <button
@@ -545,10 +542,9 @@ function SubmissionEditor({
             </div>
             {draft &&
             checked &&
-            (!isValidContentRevision(current.contentRevision) ||
-              checked.contentRevision !== current.contentRevision) ? (
+            checked.contentRevision !== current.contentRevision ? (
               <p className="text-amber-900">
-                已核对的版本已不是当前版本，或当前版本信息不可用；请重新查看最新已保存作品。
+                已核对的版本已不是当前版本，请重新查看最新已保存作品。
               </p>
             ) : null}
           </div>

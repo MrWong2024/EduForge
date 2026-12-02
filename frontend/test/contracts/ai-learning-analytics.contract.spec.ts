@@ -314,7 +314,7 @@ test("uncompared revision messaging distinguishes absence of a reference from un
     {
       point: {
         hasNewerUncomparedRevision: null,
-        baselineReview: { submissionId: "baseline" },
+        baselineReview: { submissionId: "baseline", contentRevision: 0 },
       },
       expected: "时间信息不足，无法确认是否存在较新未纳入版本。",
     },
@@ -490,7 +490,7 @@ test("task comparison projects safe endpoint metadata and distinguishes unknown 
   expect(uncertain.latestRevision).toBeNull();
   for (const attemptNo of [undefined, null, 0, -1, 1.5, "2"]) {
     const legacy = toAiLearningAnalyticsStudentDetailResponse({
-      taskPoints: [{ baselineReview: { submissionId: "legacy", attemptNo } }],
+      taskPoints: [{ baselineReview: { submissionId: "legacy", attemptNo, contentRevision: 0 } }],
     }).taskPoints[0];
     expect(legacy.baselineReview?.attemptNo).toBeNull();
   }
@@ -499,6 +499,17 @@ test("task comparison projects safe endpoint metadata and distinguishes unknown 
       taskPoints: [{ hasNewerUncomparedRevision: false }],
     }).taskPoints[0].hasNewerUncomparedRevision,
   ).toBe(false);
+});
+
+test("a review endpoint must have a valid revision while an absent endpoint stays null", () => {
+  expect(toAiLearningAnalyticsStudentDetailResponse({
+    taskPoints: [{ baselineReview: null }],
+  }).taskPoints[0].baselineReview).toBeNull();
+  for (const contentRevision of [undefined, null, "0", [0], -1]) {
+    expect(() => toAiLearningAnalyticsStudentDetailResponse({
+      taskPoints: [{ baselineReview: { submissionId: "recorded", contentRevision } }],
+    })).toThrow("Invalid AI learning analytics response");
+  }
 });
 
 test("small signed deltas and percentages never masquerade as exact zero", () => {

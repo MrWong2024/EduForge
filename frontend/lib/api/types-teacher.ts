@@ -1,7 +1,7 @@
 import { safeGet } from "@/lib/ui/format";
 import {
-  readClassroomStatus,
-  readClassroomTaskStatus,
+  requireClassroomStatus,
+  requireClassroomTaskStatus,
   type ClassroomStatus,
   type ClassroomTaskStatus,
 } from "@/lib/classroom-status";
@@ -18,6 +18,7 @@ import {
   type TaskTemplateScope,
   type TaskTemplateVisibility,
 } from "@/lib/learning-tasks/template-visibility-scope";
+import { isValidContentRevision } from "@/lib/learning-tasks/text-submission";
 import {
   toFeedbackItem,
   toListFeedbackResponse,
@@ -93,7 +94,7 @@ export type ClassroomSummary = {
   id?: string;
   name?: string;
   joinCode?: string;
-  status?: ClassroomStatus;
+  status: ClassroomStatus;
   courseId?: string;
   course?: ClassroomCourseSummary;
 };
@@ -121,7 +122,7 @@ export type CourseSummary = {
   name?: string;
   term?: string;
   courseLabel?: TaskCourseLabel;
-  status?: CourseStatus;
+  status: CourseStatus;
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
@@ -161,7 +162,7 @@ export type CourseCreateResponse = {
   name?: string;
   term?: string;
   courseLabel?: TaskCourseLabel;
-  status?: CourseStatus;
+  status: CourseStatus;
   raw: unknown;
 };
 
@@ -209,7 +210,7 @@ export type ClassroomTaskSummary = {
   taskId?: string;
   title?: string;
   description?: string;
-  status?: ClassroomTaskStatus;
+  status: ClassroomTaskStatus;
   taskStatus?: string;
   knowledgeModule?: string;
   dueAt?: string;
@@ -235,7 +236,7 @@ export type ClassroomCreateResponse = {
   course?: ClassroomCourseSummary;
   name?: string;
   joinCode?: string;
-  status?: ClassroomStatus;
+  status: ClassroomStatus;
   raw: unknown;
 };
 
@@ -255,7 +256,7 @@ export type TeacherDashboardTaskItem = UnknownRecord & {
   title?: string;
   name?: string;
   dueAt?: string | null;
-  classroomTaskStatus?: string;
+  classroomTaskStatus: ClassroomTaskStatus;
   taskTemplateStatus?: "DRAFT" | "PUBLISHED" | "ARCHIVED" | null;
   taskPublisher?: PublisherSummary | null;
 };
@@ -291,7 +292,7 @@ export type ClassroomTask = {
   id?: string;
   classroomId?: string;
   taskId?: string;
-  status?: ClassroomTaskStatus;
+  status: ClassroomTaskStatus;
   title?: string;
   description?: string;
   dueAt?: string;
@@ -641,7 +642,7 @@ export type AiLearningAnalyticsComparisonWarning =
 export type AiLearningAnalyticsReviewEndpoint = {
   submissionId: string;
   attemptNo: number | null;
-  contentRevision: number | null;
+  contentRevision: number;
   submittedAt: string | null;
   lastEditedAt: string | null;
   contentVersionAt: string | null;
@@ -921,7 +922,7 @@ export const toClassroomSummary = (value: unknown): ClassroomSummary => {
     id: asString(record.id) ?? asString(record.classroomId),
     name: asString(record.name),
     joinCode: asString(record.joinCode),
-    status: readClassroomStatus(record.status),
+    status: requireClassroomStatus(record.status),
     courseId: asString(record.courseId),
     course: toClassroomCourseSummary(record.course),
   };
@@ -937,7 +938,7 @@ const toClassroomCourseSummary = (
     name: asString(record.name),
     term: asString(record.term),
     courseLabel: asString(record.courseLabel),
-    status: readCourseStatus(record.status),
+    status: record.status === undefined ? undefined : requireCourseStatus(record.status),
   };
   const hasReadableCourse =
     Boolean(course.id) ||
@@ -959,7 +960,7 @@ export const toClassroomCreateResponse = (
     course: toClassroomCourseSummary(record.course),
     name: asString(record.name),
     joinCode: asString(record.joinCode),
-    status: readClassroomStatus(record.status),
+    status: requireClassroomStatus(record.status),
     raw: payload,
   };
 };
@@ -1031,7 +1032,7 @@ export const toCourseSummary = (value: unknown): CourseSummary => {
     name: asString(record.name),
     term: asString(record.term),
     courseLabel: normalizeTaskCourseLabel(record.courseLabel),
-    status: readCourseStatus(record.status),
+    status: requireCourseStatus(record.status),
     createdBy: asString(record.createdBy),
     createdAt: asString(record.createdAt),
     updatedAt: asString(record.updatedAt),
@@ -1049,7 +1050,7 @@ export const toCourseCreateResponse = (
     name: asString(record.name),
     term: asString(record.term),
     courseLabel: normalizeTaskCourseLabel(record.courseLabel),
-    status: readCourseStatus(record.status),
+    status: requireCourseStatus(record.status),
     raw: payload,
   };
 };
@@ -1198,7 +1199,7 @@ export const toClassroomTaskSummary = (
       asString(record.name),
     description:
       asString(taskRecord.description) ?? asString(record.description),
-    status: readClassroomTaskStatus(record.status),
+    status: requireClassroomTaskStatus(record.status),
     taskStatus:
       asString(taskRecord.status) ??
       asString(record.taskStatus) ??
@@ -1235,7 +1236,7 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
     id: asString(record.id) ?? asString(record.classroomTaskId),
     classroomId: asString(record.classroomId),
     taskId: asString(record.taskId),
-    status: readClassroomTaskStatus(record.status),
+    status: requireClassroomTaskStatus(record.status),
     title:
       asString(taskRecord.title) ??
       asString(record.title) ??
@@ -1729,6 +1730,9 @@ const toAiLearningAnalyticsReviewEndpoint = (
   const record = asRecord(value);
   const submissionId = asString(record.submissionId);
   if (!submissionId) return null;
+  const revision = record.contentRevision;
+  if (!isValidContentRevision(revision))
+    throw new Error("Invalid AI learning analytics response");
   const timestamp = (value: unknown): string | null =>
     typeof value === "string" && Number.isFinite(Date.parse(value))
       ? value
@@ -1741,9 +1745,7 @@ const toAiLearningAnalyticsReviewEndpoint = (
       record.attemptNo > 0
         ? record.attemptNo
         : null,
-    contentRevision: toAiLearningAnalyticsNullableNumber(
-      record.contentRevision,
-    ),
+    contentRevision: revision,
     submittedAt: timestamp(record.submittedAt),
     lastEditedAt: timestamp(record.lastEditedAt),
     contentVersionAt: timestamp(record.contentVersionAt),
@@ -2329,8 +2331,11 @@ export const toExportSnapshotResponse = (
   };
 };
 
-const readCourseStatus = (value: unknown): CourseStatus | undefined =>
-  COURSE_STATUSES.find((status) => status === value);
+const requireCourseStatus = (value: unknown): CourseStatus => {
+  const status = COURSE_STATUSES.find((candidate) => candidate === value);
+  if (status === undefined) throw new Error("Invalid course response");
+  return status;
+};
 
 const normalizeStudentStatus = (value: unknown): string | undefined => {
   const status = asString(value);
@@ -2498,6 +2503,7 @@ export const toTeacherFeedbackWriteReceipt = (
   viewerId: string,
   feedbackId?: string,
 ): AuthoredTeacherFeedbackItem | null => {
+  if (!viewerId || asRecord(payload).createdBy !== viewerId) return null;
   const item = toFeedbackItem(payload);
   return isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
     item.raw.id === item.id &&
@@ -2599,7 +2605,10 @@ export const getDashboardItems = (
   for (const candidate of candidates) {
     const list = asRecordArray(candidate);
     if (list.length > 0) {
-      return list as TeacherDashboardTaskItem[];
+      return list.map((item) => ({
+        ...item,
+        classroomTaskStatus: requireClassroomTaskStatus(item.classroomTaskStatus),
+      }));
     }
   }
 

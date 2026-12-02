@@ -38,7 +38,6 @@ export const isSubmissionReviewStarted = (
     Number.isFinite(Date.parse(detail.reviewStartedAt)));
 
 export const canEditSubmission = (detail: SubmissionDetailResponse): boolean =>
-  isValidContentRevision(detail.contentRevision) &&
   detail.editing.canEdit === true &&
   !isSubmissionReviewStarted(detail);
 
@@ -71,10 +70,8 @@ function mergeSubmissionEditingDetail(
   local: SubmissionDetailResponse | null,
   received: SubmissionDetailResponse,
 ): SubmissionDetailResponse | null {
-  if (!isValidContentRevision(received.contentRevision)) return local;
   if (
     local &&
-    isValidContentRevision(local.contentRevision) &&
     (local.contentRevision > received.contentRevision ||
       (local.contentRevision === received.contentRevision &&
         isSubmissionReviewStarted(local) &&
@@ -88,12 +85,9 @@ export function selectSubmissionDisplayDetail(
   pageDetail: SubmissionDetailResponse,
   savedDetail: SubmissionDetailResponse | null,
 ): SubmissionDetailResponse {
-  // A malformed current response must close actions rather than reviving an
-  // older permission. A confirmed save can bridge an older page refresh.
-  if (!isValidContentRevision(pageDetail.contentRevision)) return pageDetail;
+  // A confirmed save can bridge an older page refresh.
   if (
     savedDetail &&
-    isValidContentRevision(savedDetail.contentRevision) &&
     (savedDetail.contentRevision > pageDetail.contentRevision ||
       (savedDetail.contentRevision === pageDetail.contentRevision &&
         !canEditSubmission(savedDetail) &&
@@ -119,11 +113,7 @@ export function captureSubmissionEditBaseline(
   requiresConfirmation = false,
 ): UpdateSubmissionRequest | null {
   const revision = detail.contentRevision;
-  if (
-    requiresConfirmation ||
-    !isValidContentRevision(revision) ||
-    !canEditSubmission(detail)
-  )
+  if (requiresConfirmation || !canEditSubmission(detail))
     return null;
 
   return buildUpdateSubmissionRequest(

@@ -354,16 +354,20 @@ describe('ClassroomsService classroom responses', () => {
           courseId,
           teacherId: objectId(),
           name: 'Same view',
+          status: ClassroomStatus.Active,
         },
       ],
-      courses: [{ _id: courseId, name: 'Course in view' }],
+      courses: [
+        { _id: courseId, name: 'Course in view', status: CourseStatus.Active },
+      ],
     });
 
     await expect(
       service.getClassroom(classroomId.toString(), studentId.toString()),
     ).resolves.toMatchObject({
       name: 'Same view',
-      course: { name: 'Course in view' },
+      status: ClassroomStatus.Active,
+      course: { name: 'Course in view', status: CourseStatus.Active },
     });
     expect(enrollmentService.isStudentActiveInClassroom).toHaveBeenCalledWith(
       classroomId,

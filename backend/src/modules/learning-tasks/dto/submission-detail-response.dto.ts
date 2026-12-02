@@ -19,7 +19,7 @@ export class SubmissionDetailResponseDto {
   meta?: { aiUsageDeclaration?: string };
   submittedAt!: Date | null;
   attemptNo!: number | null;
-  contentRevision!: number | null;
+  contentRevision!: number;
   lastEditedAt!: Date | null;
   lastEditIsLate!: boolean | null;
   reviewStartedAt!: Date | null;
