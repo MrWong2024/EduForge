@@ -109,7 +109,7 @@
   - 进行中班级的任务页首次 SSR 查询和加载更多使用同一规范化条件，归档班级跳过候选读取。候选难度沿用上述口径，URL/权威 props 恢复控件与已应用条件。共用入口的筛选实际变化或清空即清除已选 taskId、使旧加载更多请求失效，保留截止/迟交草稿；更新期间禁止选择、加载更多及发布，submit handler 同时校验等待状态和当前候选成员。权威新结果替换候选池并同步页码/总数/limit，旧请求的成功、错误及 finally 均不得覆盖新状态，不自动选首条或重放发布；失败沿用原错误呈现并允许显式重试。
 - 班级任务实例：`/teacher/classrooms/:id/tasks/page.tsx` + 发布/生命周期/编辑组件 -> `/api/proxy/classrooms/:id/tasks*`。
   - 对应后端：`GET/POST /api/classrooms/:classroomId/tasks`、`GET/PATCH/DELETE /api/classrooms/:classroomId/tasks/:classroomTaskId` 及 `PATCH /api/classrooms/:classroomId/tasks/:classroomTaskId/status`。
-  - 注意：发布表单只发送既有截止/迟交设置，不发送 AI 策略字段。列表和详情直接消费服务端发布快照的教学投影。读取失败沿用页面加载错误流程。实例配置与状态动作分开发送；学生或教师可在提交详情主动申请 AI 反馈。
+  - 注意：发布表单只发送既有截止/迟交设置，不发送 AI 策略字段。列表、详情和写入回执的教学字段取正式嵌套 task。缺少所需字段的读取沿用页面加载错误流程，无法确认的回执沿用核对流程。实例配置与状态动作分开发送；学生或教师可在提交详情主动申请 AI 反馈。
   - `ClassroomTaskLifecycleActions` 用实例的 `classroomTaskId` 发起状态 PATCH 或实例 DELETE；源模板 `taskId` 用于发布。删除仅凭 `409` 且 `code=CLASSROOM_TASK_NOT_EMPTY` 展示非空拒绝，空实例资格由后端判定。删除请求失败或结果不明时，后续写入须由教师重新确认；状态、删除与历史读取合同见 [Backend API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 删除成功后以服务端返回的列表和总数刷新当前筛选视图，进行中班级同时刷新候选；当前已发布列表页超出有效范围时按服务端总数回到有效页。撤回成功后以服务端状态更新保留的实例行。
   - 发布请求仍仅使用 `taskId/dueAt/settings`，不传 difficulty；教师课堂详情的难度由 `toClassroomTask` 读取正式 `task.difficulty` 原值，后端负责发布快照。模板修改不覆盖已发布快照，前端不另查实时模板或回填缺失难度。
@@ -118,7 +118,7 @@
 - 课堂任务提交列表：`submissions/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
   - 注意：只按 `classroomTaskId` 读取，不用 `taskId` 兜底过滤。
-- 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 保留完整源码、独立说明、已有声明原文与 AI 摘要。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
+- 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 保留完整源码、独立说明、已有声明原文与 AI 摘要。完整详情的 `taskTitle` 必须为非空白字符串。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - Server 首开与错误页重试在数据读取后核对页面角色。页内组合读取在数据读取后核对 `users/me` 返回的账号与角色，核对成功才交付结果。URL query 的班级和课堂任务上下文用于返回导航。
   - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`。教师编辑历史反馈的原文核对沿用 `GET /api/learning-tasks/submissions/:id/feedback`。
   - 新增教师反馈发送撰写时绑定的 `expectedRevision`；刷新 props 不重绑旧评语。409/结果不确定保留评语，显式读取权威作品及反馈列表，用户确认适用后再允许继续。固定、版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
@@ -135,7 +135,7 @@
   - 注意：只提交 joinCode，入班权限与重复入班由后端判定。
 - 学生任务详情：`student/classrooms/:cid/tasks/:ctid/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/my-task-detail`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/my-task-detail`。
-  - 注意：消费 `participationStatus`；模板当前状态不作为前端阻断依据。前端历史展示按 `createdAt` 倒序，排序不改变后端 latest、完成状态及参与资格。
+  - 注意：完整响应要求 `task` 对象内有非空白的 `title`、`description` 和 `knowledgeModule`，保留原文。教学内容不合规时进入详情加载错误流程。合法响应消费 `participationStatus`；模板当前状态不作为前端阻断依据。前端历史展示按 `createdAt` 倒序，排序不改变后端 latest、完成状态及参与资格。
   - AI 反馈预览沿用该 GET 的 `includeFeedbackItems`（默认 `true`）和 `feedbackLimit`（默认 `5`，页面档位为 `3`、`5`、`10`、`20`）。上限按每次提交计算，提交历史只按返回顺序展示各项自己的 `submissions[i].feedbackItems`。
   - 基础信息难度直接读取正式响应的 `viewModel.data.task.difficulty`，复用上述共享显示规则；沿用后端 task 投影，不查询实时模板补值。
 - 学生提交：`SubmissionForm` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。

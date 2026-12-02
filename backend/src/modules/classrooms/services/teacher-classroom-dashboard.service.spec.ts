@@ -160,8 +160,10 @@ const createHarness = (data: HarnessData = {}) => {
               : task.taskStatus,
         publishedAt: task.publishedAt,
         dueAt: task.dueAt,
-        title: task.title,
-        knowledgeModule: task.knowledgeModule,
+        taskSnapshot: {
+          title: task.title,
+          knowledgeModule: task.knowledgeModule,
+        },
       }));
   };
 
@@ -420,6 +422,33 @@ describe('TeacherClassroomDashboardService', () => {
     jest.useRealTimers();
   });
 
+  it('rejects a visible task with a blank published knowledge module as a generic data error', async () => {
+    const classroomId = objectId();
+    const harness = createHarness({
+      classroomTasks: [
+        {
+          _id: objectId(),
+          taskId: objectId(),
+          classroomId,
+          status: CLASSROOM_TASK_STATUS_ACTIVE,
+          title: 'Published task',
+          knowledgeModule: '\n ',
+          publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    await expect(
+      harness.service.getDashboard(
+        classroomId.toString(),
+        harness.ids.teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({
+      status: 500,
+      message: 'Internal Server Error',
+    });
+  });
+
   it('returns only ACTIVE classroomTasks by default', async () => {
     const activeTaskId = objectId();
     const closedTaskId = objectId();
@@ -500,6 +529,8 @@ describe('TeacherClassroomDashboardService', () => {
     expect(dashboard.tasks[0]).toMatchObject({
       classroomTaskId: activeTaskId.toString(),
       classroomTaskStatus: CLASSROOM_TASK_STATUS_ACTIVE,
+      title: 'Active Task',
+      knowledgeModule: 'module',
       taskPublisher: { name: 'Template Owner' },
       taskTemplateStatus: TaskStatus.Published,
       submissionsCount: 1,

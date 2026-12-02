@@ -1,4 +1,8 @@
 import { readPageAccountId } from "@/lib/api/page-account";
+import {
+  requireClassroomTaskContent,
+  type ClassroomTaskContent,
+} from "@/lib/api/classroom-task-content";
 import { safeGet } from "@/lib/ui/format";
 import {
   requireClassroomStatus,
@@ -174,7 +178,7 @@ export type MyTaskDetailResponse = {
       allowLate?: boolean;
     };
   };
-  task: UnknownRecord;
+  task: ClassroomTaskContent;
   me: UnknownRecord;
   submissions: UnknownRecord[];
   submissionsAvailable: boolean;
@@ -197,7 +201,7 @@ export type SubmissionDetailResponse = {
   classroomTaskId?: string | null;
   studentId?: string;
   studentName?: string | null;
-  taskTitle?: string | null;
+  taskTitle: string;
   language?: string | null;
   content: {
     language?: string | null;
@@ -537,7 +541,7 @@ export const toMyTaskDetailResponse = (
         allowLate: asNullableBoolean(settings.allowLate) ?? undefined,
       },
     },
-    task: asRecord(safeGet(record, "task", undefined)),
+    task: requireClassroomTaskContent(record.task),
     me: asRecord(safeGet(record, "me", undefined)),
     submissions,
     submissionsAvailable:
@@ -552,20 +556,34 @@ export const toMyTaskDetailResponse = (
   };
 };
 
-export const toSubmissionDetailResponse = (
-  payload: unknown,
-): SubmissionDetailResponse => {
+const readSubmissionResponseRecord = (payload: unknown): UnknownRecord => {
   const record = asRecord(payload);
   const dataRecord = pickFirstNonEmptyRecord(
     safeGet(record, "data", undefined),
     safeGet(record, "submission", undefined),
   );
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
+  return Object.keys(dataRecord).length > 0 ? dataRecord : record;
+};
+
+export const readCreatedSubmissionId = (payload: unknown): string | undefined => {
+  const source = readSubmissionResponseRecord(payload);
+  return isValidContentRevision(source.contentRevision)
+    ? asString(source.id)
+    : undefined;
+};
+
+export const toSubmissionDetailResponse = (
+  payload: unknown,
+): SubmissionDetailResponse => {
+  const source = readSubmissionResponseRecord(payload);
   const contentRecord = asRecord(safeGet(source, "content", undefined));
   const meta = asRecord(source.meta);
   const editing = asRecord(source.editing);
   const revision = source.contentRevision;
   if (!isValidContentRevision(revision))
+    throw new Error("Invalid submission response");
+  const taskTitle = source.taskTitle;
+  if (typeof taskTitle !== "string" || !taskTitle.trim())
     throw new Error("Invalid submission response");
   const nullableDate = (value: unknown): string | null | undefined =>
     value === null
@@ -604,7 +622,7 @@ export const toSubmissionDetailResponse = (
     classroomTaskId: asNullableString(source.classroomTaskId),
     studentId: asString(source.studentId),
     studentName: asNullableString(source.studentName),
-    taskTitle: asNullableString(source.taskTitle),
+    taskTitle,
     language,
     content: {
       language,

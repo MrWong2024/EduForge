@@ -56,7 +56,6 @@ const buildContext = (
   classroomId: getSingleSearchParam(query.classroomId),
   classroomTaskId:
     detail.classroomTaskId ?? getSingleSearchParam(query.classroomTaskId),
-  taskTitle: detail.taskTitle ?? undefined,
   studentName: detail.studentName ?? undefined,
 });
 
@@ -195,7 +194,7 @@ export default async function TeacherSubmissionDetailPage({
   const overview = (
     <PageHeader
       title="提交详情 / 教师批阅"
-      description={`任务：${toDisplayText(viewModel.context.taskTitle, "未命名任务")} | 学生：${toDisplayText(
+      description={`任务：${viewModel.detail.taskTitle} | 学生：${toDisplayText(
         viewModel.context.studentName,
         "未知学生",
       )}`}

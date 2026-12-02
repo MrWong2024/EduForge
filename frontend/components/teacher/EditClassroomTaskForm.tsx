@@ -145,8 +145,9 @@ export function EditClassroomTaskForm({
         });
       } else {
         setErrorState({
-          summary: "保存设置失败，请稍后重试。",
+          summary: "保存结果未确认，请先核对课堂任务设置再操作。",
         });
+        router.refresh();
       }
     } finally {
       inFlight.current = false;

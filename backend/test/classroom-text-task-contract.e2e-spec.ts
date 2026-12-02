@@ -2602,4 +2602,168 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       );
     }
   });
+
+  it.each([
+    {
+      field: 'courseLabel',
+      legalCourseLabel: oldContent.courseLabel,
+      invalidValue: ` ${oldContent.courseLabel} `,
+    },
+    {
+      field: 'aiContextRefs',
+      legalCourseLabel: undefined,
+      invalidValue: [
+        {
+          archivePath: 'teacher/book.zip',
+          entryPaths: ['guide.md'],
+          unexpected: 'not part of a reference',
+        },
+      ],
+    },
+  ])(
+    'rejects corrupt persisted $field before publishing or updating settings',
+    async ({ field, legalCourseLabel, invalidValue }) => {
+      const title = namespace + '-snapshot-' + field;
+      const create = await teacherA
+        .post('/api/learning-tasks/tasks')
+        .send({
+          ...oldContent,
+          title,
+          courseLabel: legalCourseLabel,
+          aiContextRefs: [],
+          visibility: 'PRIVATE',
+          status: 'PUBLISHED',
+        })
+        .expect(201);
+      const { id: templateId } = create.body as Resource;
+      const classroomScope = {
+        _id: new Types.ObjectId(classA.id),
+        teacherId: userIds[0],
+      };
+      const instanceScope = {
+        classroomId: classroomScope._id,
+        taskId: new Types.ObjectId(templateId),
+      };
+      const sourceScope = {
+        _id: instanceScope.taskId,
+        createdBy: userIds[0],
+      };
+      const nativeClassrooms = database().collection('classrooms');
+      const nativeTemplates = database().collection(tasks.collection.name);
+      const nativeInstances = database().collection(instances.collection.name);
+      const classroomUrl = '/api/classrooms/' + classA.id;
+      const createUrl = classroomUrl + '/tasks';
+      const classroomBefore = await nativeClassrooms.findOne(
+        classroomScope,
+        dbOptions,
+      );
+      const sourceBefore = await nativeTemplates.findOne(
+        sourceScope,
+        dbOptions,
+      );
+      if (!classroomBefore || !sourceBefore)
+        throw new Error('Classroom or template fixture missing');
+
+      expect(
+        await nativeTemplates.updateOne(
+          sourceScope,
+          { $set: { [field]: invalidValue } },
+          dbOptions,
+        ),
+      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+      const corruptSource = await nativeTemplates.findOne(
+        sourceScope,
+        dbOptions,
+      );
+      expectGenericPersistedDataError(
+        await teacherA.post(createUrl).send({ taskId: templateId }).expect(500),
+      );
+      await teacherB
+        .post('/api/classrooms/' + classB.id + '/tasks')
+        .send({ taskId: templateId })
+        .expect(404);
+      expect(
+        await nativeInstances.countDocuments(instanceScope, dbOptions),
+      ).toBe(0);
+      expect(await nativeClassrooms.findOne(classroomScope, dbOptions)).toEqual(
+        classroomBefore,
+      );
+      expect(await nativeTemplates.findOne(sourceScope, dbOptions)).toEqual(
+        corruptSource,
+      );
+
+      await nativeTemplates.replaceOne(sourceScope, sourceBefore, dbOptions);
+      const instance = await publish(teacherA, classA, templateId);
+      const fullInstanceScope = {
+        ...instanceScope,
+        _id: new Types.ObjectId(instance.id),
+      };
+      const instanceBefore = await nativeInstances.findOne(
+        fullInstanceScope,
+        dbOptions,
+      );
+      if (!instanceBefore)
+        throw new Error('Published instance fixture missing');
+      expect(instanceBefore.taskSnapshot).toMatchObject({
+        title,
+        description: oldContent.description,
+        aiContextRefs: [],
+      });
+      if (legalCourseLabel === undefined) {
+        expect(instanceBefore.taskSnapshot).not.toHaveProperty('courseLabel');
+        expect(instance.task).not.toHaveProperty('courseLabel');
+      } else {
+        expect(instanceBefore.taskSnapshot).toHaveProperty(
+          'courseLabel',
+          legalCourseLabel,
+        );
+        expect(instance.task).toHaveProperty('courseLabel', legalCourseLabel);
+      }
+
+      const instanceUrl = createUrl + '/' + instance.id;
+      expect(
+        await nativeInstances.updateOne(
+          fullInstanceScope,
+          { $set: { [`taskSnapshot.${field}`]: invalidValue } },
+          dbOptions,
+        ),
+      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+      const corruptInstance = await nativeInstances.findOne(
+        fullInstanceScope,
+        dbOptions,
+      );
+      try {
+        for (const response of [
+          await teacherA.get(instanceUrl).expect(500),
+          await studentA.get(instanceUrl + '/my-task-detail').expect(500),
+          await teacherA
+            .patch(instanceUrl)
+            .send({ allowLate: false })
+            .expect(500),
+        ]) {
+          expectGenericPersistedDataError(response);
+        }
+        await teacherB.get(instanceUrl).expect(403);
+        await teacherB
+          .patch(instanceUrl)
+          .send({ allowLate: false })
+          .expect(404);
+        const dashboard = await teacherA
+          .get(classroomUrl + '/dashboard')
+          .expect(200);
+        const dashboardRows = (dashboard.body as { tasks: { title: string }[] })
+          .tasks;
+        expect(dashboardRows.map((task) => task.title)).toContain(title);
+        expect(
+          await nativeInstances.findOne(fullInstanceScope, dbOptions),
+        ).toEqual(corruptInstance);
+      } finally {
+        await nativeInstances.replaceOne(
+          fullInstanceScope,
+          instanceBefore,
+          dbOptions,
+        );
+      }
+    },
+  );
 });

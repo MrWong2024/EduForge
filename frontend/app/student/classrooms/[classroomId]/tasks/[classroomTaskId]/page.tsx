@@ -406,10 +406,7 @@ export default async function StudentTaskDetailPage({
 
   const routePath = paths.student.taskDetail(classroomId, classroomTaskId);
   const queryRecord = toQueryRecord(viewModel.query);
-  const taskTitle = toDisplayText(
-    safeGet(viewModel.data.task, "title", undefined),
-    "任务详情",
-  );
+  const { title: taskTitle, knowledgeModule, description } = viewModel.data.task;
   const classroomName = toDisplayText(
     safeGet(viewModel.data.classroom, "name", undefined),
     "当前班级",
@@ -428,14 +425,6 @@ export default async function StudentTaskDetailPage({
     viewModel.data.classroomTask,
     "settings.allowLate",
     null,
-  );
-  const knowledgeModule = toDisplayText(
-    safeGet(viewModel.data.task, "knowledgeModule", undefined),
-    "当前未设置知识模块",
-  );
-  const description = toDisplayText(
-    safeGet(viewModel.data.task, "description", undefined),
-    "当前未提供任务说明",
   );
   const latestRawStatus = safeGet<string | undefined>(
     viewModel.data.latest,

@@ -5,6 +5,7 @@ import {
   type AiContextRef,
 } from '../../learning-tasks/ai-context/ai-context.types';
 import type { Task } from '../../learning-tasks/schemas/task.schema';
+import { TASK_COURSE_LABELS } from '../../learning-tasks/task-course-labels.constants';
 
 export type TaskSnapshot = Pick<
   Task,
@@ -42,6 +43,9 @@ function isNonBlankText(value: unknown): value is string {
 function isSnapshotReference(value: unknown): value is AiContextRef {
   return (
     isSnapshotObject(value) &&
+    Object.keys(value).length === 2 &&
+    Object.hasOwn(value, 'archivePath') &&
+    Object.hasOwn(value, 'entryPaths') &&
     isNonBlankText(value.archivePath) &&
     Array.isArray(value.entryPaths) &&
     value.entryPaths.length > 0 &&
@@ -67,7 +71,7 @@ function isTaskSnapshot(value: unknown): value is TaskSnapshot {
     isNonBlankText(value.description) &&
     isNonBlankText(value.knowledgeModule) &&
     (value.courseLabel === undefined ||
-      typeof value.courseLabel === 'string') &&
+      TASK_COURSE_LABELS.some((label) => label === value.courseLabel)) &&
     (value.difficulty === undefined || typeof value.difficulty === 'string') &&
     (value.rubric === undefined ||
       value.rubric === null ||

@@ -11,7 +11,7 @@ import {
 } from "@/components/layout/PageAccountBoundary";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
-import { toSubmissionDetailResponse } from "@/lib/api/types-student";
+import { readCreatedSubmissionId } from "@/lib/api/types-student";
 import { SUBMISSION_LANGUAGE_OPTIONS } from "@/lib/learning-tasks/submission-language";
 import {
   getTaskHistoryConfirmation,
@@ -325,7 +325,7 @@ function SubmissionEditor({
         },
       );
 
-      const submissionId = toSubmissionDetailResponse(payload).id;
+      const submissionId = readCreatedSubmissionId(payload);
       if (!submissionId) {
         if (isOriginalPage()) onResultUncertain();
         setErrorState({

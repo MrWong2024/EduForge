@@ -107,6 +107,7 @@ test("conflict review keeps the saved baseline and draft until a matching author
 const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) => ({
   detail: toSubmissionDetailResponse({
     id: submissionId,
+    taskTitle: "已发布任务",
     contentRevision,
     content: { language: "javascript", codeText: "const answer = 1;", submissionNote: "原文" },
     aiFeedbackStatus: "NOT_REQUESTED",

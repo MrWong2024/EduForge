@@ -122,7 +122,7 @@
 | RequestAiFeedbackButton | `components/student/RequestAiFeedbackButton.tsx` | 师生复用的申请按钮展示；disabled/pending 与动作回调由 SubmissionAiReview 提供，不独立持有资格或请求时序 |
 | AiProcessingHint | `components/student/AiProcessingHint.tsx` | 统一 AI 处理中提示；通用状态文案复用 UI Status |
 | SubmissionAutoRefresh | `components/student/SubmissionAutoRefresh.tsx` | 仅学生提交详情：以共享区块已接纳状态在 PENDING/RUNNING 或 FAILED 且计划重试时调用局部读取；操作中和待显式确认时暂停；终态及信息不足停止；沿用退避、失焦暂停和定时器清理，不用于草稿页 |
-| StudentTaskDetailPage | `app/student/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 实例教学内容与历史提交加载，基础信息复用共享难度显示，字段读源见 API Map；明确快照/后端参与资格控制提交，消费 completionStatus；组合共享 rubric 和提交表单，仅显式刷新，提示师生在提交详情主动申请 AI |
+| StudentTaskDetailPage | `app/student/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 实例教学内容与历史提交加载，基础信息复用共享难度显示，字段读源见 API Map；教学内容校验成功后按后端参与资格决定提交入口，消费 completionStatus；组合共享 rubric 和提交表单，仅显式刷新，提示师生在提交详情主动申请 AI |
 | StudentSubmissionDetailPage | `app/student/submissions/[submissionId]/page.tsx` | 加载正式组合响应并核对学生身份，提供返回导航。必需读取暂态失败时在原页提供重试并维持编辑器位置。明确拒绝结束原编辑状态 |
 | SubmissionFeedbackHistory | `components/student/SubmissionFeedbackHistory.tsx` | 展示编辑器已接纳的组合结果中的反馈，保留正式反馈列表顺序 |
 
@@ -131,7 +131,7 @@
 | Component / Module | File | Responsibility / Boundary |
 |---|---|---|
 | TaskRubric | `components/learning-tasks/TaskRubric.tsx` | 师生只读“评阅标准”，仅展示字符串 rubric.notes，保留换行、断行与未填写提示；读取复用纯 helper，不推断成绩 |
-| SubmissionContent | `components/submissions/SubmissionContent.tsx` | 师生作品原文展示；源码局部滚动、说明/声明纯文本换行，展示快照状态；白色作品面板保持明确前景色 |
+| SubmissionContent | `components/submissions/SubmissionContent.tsx` | 师生作品原文展示；源码局部滚动、说明/声明纯文本换行；白色作品面板保持明确前景色 |
 | SubmissionAiReview | `components/submissions/SubmissionAiReview.tsx` | 串行协调当前作品的 AI 申请和组合读取。教师页内刷新与学生主动、自动读取均在接纳详情时一起交付反馈。服务端页面刷新结束即结算当次读取，失败后可重新发起，较新的本地读取、保存或申请优先。有效的页面重读可以更新展示，结果未知的申请仍须由事后显式 AI 详情刷新解除核对门禁。申请绑定页面实际展示并已确认的作品版本 |
 
 ## 8) Context / State
@@ -161,7 +161,7 @@
 | Paths | `lib/routes/paths.ts` | 路径构造及模板/班级/任务上下文导航的单一来源；不在业务页硬编码重复路径 |
 | Text submission helpers | `lib/learning-tasks/text-submission.ts` | 原文请求构造、码点校验、保存后 POST 门禁与同一详情恢复路径、已知公开提交错误安全适配；产品实际调用 |
 | Submission AI operations | `lib/learning-tasks/submission-ai-operations.ts` | 单个挂载提交内的操作标识、串行读写、确认资格与已接纳摘要；无网络、无全局锁，不定义后端 Job 状态转换 |
-| AI Review | `lib/learning-tasks/ai-review.ts` | 快照展示、严格摘要适配及学生轮询资格的纯逻辑，不推断后端授权 |
+| AI Review | `lib/learning-tasks/ai-review.ts` | 严格摘要适配及学生轮询资格的纯逻辑，不推断后端授权 |
 | UI Status | `lib/ui/status.ts` | 按领域显示模板、课程、班级、课堂任务、成员关系和账号状态，统一 AI 状态、失败原因及通用错误摘要；仅转换显示标签，不参与状态或资格判断 |
 | Feedback Options | `lib/ui/feedback-options.ts` | 已知反馈类型、严重程度按“英文 value - 中文”双语显示，来源仍用中文；保留现有选项值、顺序及表单归一化，不把未知值伪装成已知分类 |
 | Feedback Tags | `lib/ui/feedback-tags.ts` | 预设反馈标签的 label 按“英文 value - 中文”双语显示，helper 直接返回 label，不重复拼接前缀；未知非空标签仍保留原文，value、顺序及业务文本不变 |

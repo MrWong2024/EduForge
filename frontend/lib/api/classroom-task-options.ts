@@ -47,7 +47,7 @@ export async function loadAllClassroomTaskOptions({
       addedCount += 1;
       taskOptions.push({
         id,
-        title: task.title?.trim() || "未命名任务",
+        title: task.title,
         ...(task.publishedAt ? { publishedAt: task.publishedAt } : {}),
         ...(task.dueAt ? { dueAt: task.dueAt } : {}),
         status: task.status,

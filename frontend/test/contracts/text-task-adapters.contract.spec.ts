@@ -1,6 +1,7 @@
 import { test, expect } from "@playwright/test";
 import { BrowserFetchJsonError } from "../../lib/api/browser-client";
 import {
+  readCreatedSubmissionId,
   toMyTaskDetailResponse,
   toStudentDashboardResponse,
   toSubmissionDetailResponse,
@@ -9,12 +10,14 @@ import {
   groupTeacherFeedbackItems,
   toClassroomTask,
   toClassroomTaskSummary,
+  toClassroomTasksResponse,
   toClassroomSummary,
   toCourseSummary,
   toLearningTaskOption,
   toPublishableTaskTemplateListResponse,
   toSubmissionDetailResponse as toTeacherDetail,
   toTeacherFeedbackListResponse,
+  toSubmitTaskResponse,
 } from "../../lib/api/types-teacher";
 import {
   acceptSubmissionEditingRead,
@@ -117,15 +120,25 @@ test("template difficulty comes from the top level without changing raw values",
   }
 });
 
+const publishedTeachingContent = {
+  title: "发布时标题",
+  description: "  发布时要求\n  保留第二行的缩进。  ",
+  knowledgeModule: "输入与输出",
+};
+
 const activeStudentTask = {
   classroom: { status: "ACTIVE" },
   classroomTask: { status: "ACTIVE" },
+  task: publishedTeachingContent,
 };
 
 const teacherAuthor = "a".repeat(24);
 
 test("teacher classroom difficulty uses only the formal task projection", () => {
-  const task = Object.freeze({ difficulty: "  综合\n设计  " });
+  const task = Object.freeze({
+    ...publishedTeachingContent,
+    difficulty: "  综合\n设计  ",
+  });
   const payload = Object.freeze({
     task,
     status: "ACTIVE",
@@ -138,16 +151,16 @@ test("teacher classroom difficulty uses only the formal task projection", () => 
   expect(detail.raw).toBe(payload);
   expect(detail.raw.task).toBe(task);
   for (const difficulty of [undefined, null, 1, ""]) {
-    const projected = toClassroomTask({ ...payload, task: { difficulty } });
+    const projected = toClassroomTask({ ...payload, task: { ...task, difficulty } });
     expect(projected.difficulty).toBe(difficulty === "" ? "" : undefined);
   }
   expect(
-    toClassroomTask({ ...payload, task: undefined }).difficulty,
+    toClassroomTask({ ...payload, task: publishedTeachingContent }).difficulty,
   ).toBeUndefined();
 });
 
 test("student difficulty preserves the formal task and server state without live-template fallback", () => {
-  const task = Object.freeze({ difficulty: "综合", title: "发布时标题" });
+  const task = Object.freeze({ ...publishedTeachingContent, difficulty: "综合" });
   const latest = Object.freeze({ submissionId: "older", attemptNo: 2 });
   const payload = Object.freeze({
     task,
@@ -171,6 +184,7 @@ test("student difficulty preserves the formal task and server state without live
   const before = JSON.stringify(payload);
   const detail = toMyTaskDetailResponse(payload);
   expect(detail.task).toBe(task);
+  expect(detail.task.description).toBe(publishedTeachingContent.description);
   expect(detail.task.difficulty).toBe("综合");
   expect(detail.raw).toBe(payload);
   expect(detail.latest).toBe(latest);
@@ -183,9 +197,91 @@ test("student difficulty preserves the formal task and server state without live
     message: null,
   });
   expect(
-    toMyTaskDetailResponse({ ...payload, task: {} }).task.difficulty,
+    toMyTaskDetailResponse({ ...payload, task: publishedTeachingContent }).task.difficulty,
   ).toBeUndefined();
   expect(JSON.stringify(payload)).toBe(before);
+});
+
+test("teacher list, detail and publish receipt require teaching content in the nested task", () => {
+  const instance = {
+    id: "instance",
+    classroomId: "classroom",
+    taskId: "template",
+    status: "ACTIVE",
+    settings: { allowLate: true },
+    title: "旧标题",
+    name: "旧名称",
+    description: "旧说明",
+    knowledgeModule: "旧知识模块",
+  };
+  const valid = { ...instance, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+  const loadListItem = (item: unknown) => toClassroomTasksResponse({ items: [item] }).items[0];
+  for (const read of [toClassroomTask, loadListItem, toSubmitTaskResponse]) {
+    expect(read(valid)).toMatchObject(publishedTeachingContent);
+    for (const task of [
+      undefined,
+      null,
+      [publishedTeachingContent],
+      { ...publishedTeachingContent, title: " \t " },
+      { ...publishedTeachingContent, description: undefined },
+      { ...publishedTeachingContent, knowledgeModule: null },
+    ]) {
+      expect(() => read({ ...instance, task })).toThrow(
+        "Invalid classroom task teaching content",
+      );
+    }
+  }
+  expect(toSubmitTaskResponse(valid)).toMatchObject({
+    id: instance.id,
+    classroomId: instance.classroomId,
+    taskId: instance.taskId,
+    status: "ACTIVE",
+    allowLate: true,
+  });
+});
+
+test("student task detail rejects faulty teaching content even with submit permission", () => {
+  const response = {
+    ...activeStudentTask,
+    participationStatus: {
+      reason: "ACTIVE",
+      readOnly: false,
+      canSubmit: true,
+      canRequestAiFeedback: true,
+      message: null,
+    },
+  };
+  const legal = toMyTaskDetailResponse(response);
+  expect(legal.task).toEqual(publishedTeachingContent);
+  expect(legal.participationStatus?.canSubmit).toBe(true);
+  for (const task of [
+    undefined,
+    null,
+    [publishedTeachingContent],
+    { ...publishedTeachingContent, title: " " },
+    { ...publishedTeachingContent, description: "\r\n\t" },
+    { ...publishedTeachingContent, knowledgeModule: undefined },
+  ]) {
+    expect(() => toMyTaskDetailResponse({ ...response, task })).toThrow(
+      "Invalid classroom task teaching content",
+    );
+  }
+});
+
+test("full student and teacher submission details require the published title but compact creation does not", () => {
+  const receipt = { id: "saved-submission", contentRevision: 0 };
+  const taskTitle = "  已布置任务\n标题原文  ";
+  for (const read of [toSubmissionDetailResponse, toTeacherDetail]) {
+    expect(read({ ...receipt, taskTitle }).taskTitle).toBe(taskTitle);
+    for (const invalidTitle of [undefined, null, "", "\t\n "]) {
+      expect(() => read({ ...receipt, taskTitle: invalidTitle })).toThrow(
+        "Invalid submission response",
+      );
+    }
+  }
+  expect(readCreatedSubmissionId(receipt)).toBe(receipt.id);
+  expect(readCreatedSubmissionId({ ...receipt, id: null })).toBeUndefined();
+  expect(readCreatedSubmissionId({ ...receipt, contentRevision: null })).toBeUndefined();
 });
 
 test("teacher feedback groups keep teacher and AI records in descending creation time without mutating input", () => {
@@ -424,6 +520,7 @@ test("history ordering preserves frozen records, feedback, raw facts and server 
 test("only an explicit valid revision and complete server editing permission allow editing", () => {
   const valid = {
     contentRevision: 0,
+    taskTitle: "已发布任务",
     editing: { canEdit: true, reason: null, message: null },
   };
   expect(canEditSubmission(toSubmissionDetailResponse(valid))).toBe(true);
@@ -464,6 +561,7 @@ test("only an explicit valid revision and complete server editing permission all
     toSubmissionDetailResponse({ ...valid, ...times }),
   );
   const malformed = toSubmissionDetailResponse({
+    ...valid,
     contentRevision: 0,
     lastEditedAt: "bad",
     lastEditIsLate: "true",
@@ -493,7 +591,10 @@ test("edit requests preserve text, require captured revision and contain only th
 test("a refreshed work version invalidates the captured student or teacher draft until explicit confirmation", () => {
   for (const text of ["学生保留的代码草稿", "教师保留的评语草稿"]) {
     const draft = { baseRevision: 2, text };
-    const refreshed = toSubmissionDetailResponse({ contentRevision: 3 });
+    const refreshed = toSubmissionDetailResponse({
+      taskTitle: "已发布任务",
+      contentRevision: 3,
+    });
     expect(
       isDraftRevisionCurrent(draft.baseRevision, refreshed.contentRevision),
     ).toBe(false);
@@ -564,11 +665,13 @@ test("distinguishes real public 409 responses after the exception filter omits c
 test("saved work bridges an old page response and preserves an authoritative review lock", () => {
   const permission = { canEdit: true, reason: null, message: null };
   const old = toSubmissionDetailResponse({
+    taskTitle: "已发布任务",
     contentRevision: 0,
     content: { codeText: "A" },
     editing: permission,
   });
   const saved = toSubmissionDetailResponse({
+    taskTitle: "已发布任务",
     contentRevision: 1,
     content: { codeText: "B" },
     editing: permission,
@@ -590,6 +693,7 @@ test("saved work bridges an old page response and preserves an authoritative rev
 test("only a newly started authoritative editing read can clear an equal-revision refusal", () => {
   const open = toSubmissionDetailResponse({
     id: "submission-1",
+    taskTitle: "已发布任务",
     contentRevision: 3,
     content: { codeText: "unchanged" },
     editing: { canEdit: true, reason: null, message: null },
@@ -618,6 +722,7 @@ test("only a newly started authoritative editing read can clear an equal-revisio
 test("a same-version confirmation preserves review locks and a newer save", () => {
   const open = toSubmissionDetailResponse({
     id: "submission-1",
+    taskTitle: "已发布任务",
     contentRevision: 3,
     editing: { canEdit: true, reason: null, message: null },
   });
@@ -651,6 +756,7 @@ const submissionWithFeedbackPath =
   `learning-tasks/submissions/${submissionId}/with-feedback`;
 const openSubmission = {
   id: submissionId,
+  taskTitle: "已发布任务",
   contentRevision: 2,
   content: { codeText: "version A" },
   editing: { canEdit: true, reason: null, message: null },
@@ -842,6 +948,7 @@ test("failed, incomplete and contradictory combination reads do not display empt
     { detail: { ...reviewedSubmission, id: "other" }, feedback: [] },
     { detail: { ...reviewedSubmission, contentRevision: null }, feedback: [] },
     { detail: { ...reviewedSubmission, contentRevision: undefined }, feedback: [] },
+    { detail: { ...reviewedSubmission, taskTitle: undefined }, feedback: [] },
     { detail: { ...reviewedSubmission, aiReview: {} }, feedback: [] },
     { detail: { ...reviewedSubmission, editing: {} }, feedback: [] },
     { detail: openSubmission, feedback: [teacherFeedback] },
@@ -981,6 +1088,7 @@ test("keeps published teaching content and allowLate without projecting retired 
     task: {
       title: "发布标题",
       description: "发布说明",
+      knowledgeModule: "输入与输出",
       status: "ARCHIVED",
       rubric: { dimensions: { design: 20 }, notes: "教师参考" },
     },
@@ -1020,7 +1128,7 @@ test("keeps published teaching content and allowLate without projecting retired 
   expect(legacyDetail.raw.settings).toBe(legacy.settings);
   expect(legacyDetail.raw).toHaveProperty("settings.maxAttempts", 2);
   expect(legacyDetail.raw).toHaveProperty("maxAttempts", 99);
-  const studentPayload = { classroom: activeStudentTask.classroom, classroomTask: legacy };
+  const studentPayload = { ...activeStudentTask, classroomTask: legacy };
   const studentDetail = toMyTaskDetailResponse(studentPayload);
   expect(studentDetail.classroomTask.settings).toEqual({ allowLate: false });
   expect(studentDetail.raw).toBe(studentPayload);
@@ -1048,16 +1156,16 @@ test("course and classroom states require exact official values while brief cour
 
 test("the instance state is independent from the template state in lists and task details", () => {
   for (const status of ["ACTIVE", "CLOSED", "RECALLED"]) {
-    const instance = { id: "class-task-1", status, task: { status: "PUBLISHED" } };
+    const instance = { id: "class-task-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
     expect(toClassroomTask(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toClassroomTaskSummary(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
-    expect(toMyTaskDetailResponse({ classroom: activeStudentTask.classroom, classroomTask: instance }).classroomTask.status).toBe(status);
+    expect(toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance }).classroomTask.status).toBe(status);
   }
   for (const status of [undefined, null, "", "active", " ACTIVE ", "ARCHIVED", "PUBLISHED", false]) {
-    const instance = { id: "class-task-1", status, task: { status: "PUBLISHED" } };
+    const instance = { id: "class-task-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
     expect(() => toClassroomTask(instance)).toThrow("Invalid classroom task response");
     expect(() => toClassroomTaskSummary(instance)).toThrow("Invalid classroom task response");
-    expect(() => toMyTaskDetailResponse({ classroom: activeStudentTask.classroom, classroomTask: instance })).toThrow("Invalid classroom task response");
+    expect(() => toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance })).toThrow("Invalid classroom task response");
   }
 });
 test("keeps submit permission independent of AI request permission and template status", () => {
@@ -1067,7 +1175,7 @@ test("keeps submit permission independent of AI request permission and template 
       status: "ACTIVE",
       settings: { allowLate: true },
     },
-    task: { status: "ARCHIVED" },
+    task: { ...publishedTeachingContent, status: "ARCHIVED" },
     participationStatus: {
       reason: "ACTIVE",
       readOnly: false,
@@ -1097,6 +1205,7 @@ test("keeps lifecycle read-only participation and closes incomplete participatio
       message: "该任务当前仅可查看历史提交与反馈。",
     };
     const detail = toMyTaskDetailResponse({
+      ...activeStudentTask,
       classroom: { status: classroomStatus },
       classroomTask: { status: taskStatus },
       participationStatus,
@@ -1122,6 +1231,7 @@ test("a late empty page history cannot stand in for the explicit check after an 
   const classroomId = "b".repeat(24);
   const classroomTaskId = "c".repeat(24);
   const payload = {
+    ...activeStudentTask,
     classroom: { id: classroomId, status: "ACTIVE" },
     classroomTask: { id: classroomTaskId, status: "ACTIVE" },
     me: { studentId },
@@ -1178,6 +1288,7 @@ const historyTaskId = "c".repeat(24);
 const sameStudent = { id: historyStudentId, roles: ["STUDENT"] };
 const otherStudent = { id: "d".repeat(24), roles: ["STUDENT"] };
 const historyDetails = {
+  task: activeStudentTask.task,
   classroom: { id: historyClassroomId, status: "ACTIVE" },
   classroomTask: { id: historyTaskId, status: "ACTIVE" },
   me: { studentId: historyStudentId },
@@ -1371,7 +1482,7 @@ test("language labels do not replace raw request or student and teacher response
     expect(
       buildUpdateSubmissionRequest(0, "code", language, "").content.language,
     ).toBe(language);
-    const payload = { contentRevision: 0, content: { language, codeText: "code" } };
+    const payload = { taskTitle: "已发布任务", contentRevision: 0, content: { language, codeText: "code" } };
     for (const detail of [
       toSubmissionDetailResponse(payload),
       toTeacherDetail(payload),
@@ -1390,6 +1501,7 @@ test("student and teacher adapters preserve every nonempty raw language string",
     { language: " \t\r\n ", expected: " \t\r\n " },
   ]) {
     const payload = {
+      taskTitle: "已发布任务",
       contentRevision: 0,
       content: { language, codeText: "print(1)\r\n", submissionNote: "原说明" },
     };
@@ -1406,6 +1518,7 @@ test("student and teacher adapters preserve every nonempty raw language string",
 
 test("editing only a submission note preserves original CRLF code in the whole request", () => {
   const detail = toSubmissionDetailResponse({
+    taskTitle: "已发布任务",
     contentRevision: 2,
     editing: { canEdit: true, reason: null, message: null },
     content: {
@@ -1436,6 +1549,7 @@ test("editing only a submission note preserves original CRLF code in the whole r
 
 const submissionEditSource = Object.freeze({
   id: "submission-edit-plan",
+  taskTitle: "已发布任务",
   studentId: "student-edit-plan",
   contentRevision: 7,
   editing: Object.freeze({ canEdit: true, reason: null, message: null }),

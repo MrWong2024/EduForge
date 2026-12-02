@@ -33,6 +33,7 @@ function renderHistoryEntries(payload: Record<string, unknown>, includeFeedbackI
   const detail = toMyTaskDetailResponse({
     classroom: { status: "ACTIVE" },
     classroomTask: { status: "ACTIVE" },
+    task: { title: "课堂任务", description: "发布要求", knowledgeModule: "输入与输出" },
     ...payload,
   });
   const html = renderToStaticMarkup(createElement("table", null, detail.submissions.map(

@@ -1,4 +1,5 @@
 import { safeGet } from "@/lib/ui/format";
+import { requireClassroomTaskContent } from "@/lib/api/classroom-task-content";
 import {
   requireClassroomStatus,
   requireClassroomTaskStatus,
@@ -207,11 +208,11 @@ export type ClassroomTaskSummary = {
   rubric?: Record<string, unknown>;
   classroomTaskId?: string;
   taskId?: string;
-  title?: string;
-  description?: string;
+  title: string;
+  description: string;
   status: ClassroomTaskStatus;
   taskStatus?: string;
-  knowledgeModule?: string;
+  knowledgeModule: string;
   dueAt?: string;
   allowLate?: boolean;
   aiStatus?: string;
@@ -291,8 +292,9 @@ export type ClassroomTask = {
   classroomId?: string;
   taskId?: string;
   status: ClassroomTaskStatus;
-  title?: string;
-  description?: string;
+  title: string;
+  description: string;
+  knowledgeModule: string;
   dueAt?: string;
   allowLate?: boolean;
   feedbackEnabled?: boolean;
@@ -1175,7 +1177,8 @@ export const toClassroomTaskSummary = (
   value: unknown,
 ): ClassroomTaskSummary => {
   const record = asRecord(value);
-  const taskRecord = asRecord(safeGet(record, "task", undefined));
+  const status = requireClassroomTaskStatus(record.status);
+  const taskRecord = requireClassroomTaskContent(record.task);
   const settingsRecord = asRecord(safeGet(record, "settings", undefined));
 
   return {
@@ -1190,19 +1193,14 @@ export const toClassroomTaskSummary = (
       asString(record.taskId) ??
       asString(taskRecord.id) ??
       asString(taskRecord.taskId),
-    title:
-      asString(taskRecord.title) ??
-      asString(record.title) ??
-      asString(record.name),
-    description:
-      asString(taskRecord.description) ?? asString(record.description),
-    status: requireClassroomTaskStatus(record.status),
+    title: taskRecord.title,
+    description: taskRecord.description,
+    status,
     taskStatus:
       asString(taskRecord.status) ??
       asString(record.taskStatus) ??
       asString(record.learningTaskStatus),
-    knowledgeModule:
-      asString(taskRecord.knowledgeModule) ?? asString(record.knowledgeModule),
+    knowledgeModule: taskRecord.knowledgeModule,
     dueAt: asString(record.dueAt),
     allowLate:
       asBoolean(settingsRecord.allowLate) ?? asBoolean(record.allowLate),
@@ -1215,7 +1213,8 @@ export const toClassroomTaskSummary = (
 
 export const toClassroomTask = (payload: unknown): ClassroomTask => {
   const record = asRecord(payload);
-  const taskRecord = asRecord(safeGet(record, "task", undefined));
+  const status = requireClassroomTaskStatus(record.status);
+  const taskRecord = requireClassroomTaskContent(record.task);
   const settingsRecord = asRecord(safeGet(record, "settings", undefined));
 
   return {
@@ -1232,13 +1231,10 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
     id: asString(record.id) ?? asString(record.classroomTaskId),
     classroomId: asString(record.classroomId),
     taskId: asString(record.taskId),
-    status: requireClassroomTaskStatus(record.status),
-    title:
-      asString(taskRecord.title) ??
-      asString(record.title) ??
-      asString(record.name),
-    description:
-      asString(taskRecord.description) ?? asString(record.description),
+    status,
+    title: taskRecord.title,
+    description: taskRecord.description,
+    knowledgeModule: taskRecord.knowledgeModule,
     dueAt: asString(record.dueAt),
     allowLate:
       asBoolean(settingsRecord.allowLate) ?? asBoolean(record.allowLate),

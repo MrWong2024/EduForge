@@ -605,8 +605,9 @@ export function PublishClassroomTaskForm({
         });
       } else {
         setErrorState({
-          summary: "发布任务失败，请稍后重试。",
+          summary: "发布结果未确认，请先核对课堂任务列表再操作。",
         });
+        router.refresh();
       }
     } finally {
       inFlight.current = false;

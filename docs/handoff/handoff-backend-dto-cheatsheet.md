@@ -428,7 +428,7 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 
 路径以 `/` 分隔且精确匹配，不 trim、改大小写或补前缀；archivePath 相对于 `.local` 且包含教材目录，entryPaths 为 ZIP 内完整文件路径。拒绝绝对路径、盘符/UNC、反斜杠、NUL、`.`/`..` 与空路径段。读取的文本扩展名为 `.md/.markdown/.txt/.json/.diff/.patch/.c/.h/.cc/.hh/.cpp/.hpp/.cxx/.hxx/.java/.py/.js/.jsx/.mjs/.cjs/.ts/.tsx/.mts/.cts`，必须为严格 UTF-8，可带 BOM；不接受 NUL、无效 UTF-8 或二进制。未选中的 DOCX 不影响其它合法文本读取。
 
-内部 TaskSnapshot 深复制引用和 entryPaths；课堂列表、详情及 my-task-detail 的 task 使用明确公开教学字段投影，不返回 aiContextRefs、资料正文或教师包路径。已有完整快照缺少此可选字段按无依赖；实际依赖的快照违反存储契约时走通用持久化异常。Submission/Job 不保存参考资料正文。
+内部 TaskSnapshot 的 courseLabel 可省略，存在时须精确匹配 `TASK_COURSE_LABELS`。资料引用条目仅含 `archivePath` 和 `entryPaths`，校验后深复制并保留顺序；课堂列表、详情及 my-task-detail 的 task 使用明确公开教学字段投影，不返回 aiContextRefs、资料正文或教师包路径。已有完整快照缺少此可选字段按无依赖；实际依赖的快照违反存储契约时走通用持久化异常。Submission/Job 不保存参考资料正文。
 
 以下成员已通过真实第14章 ZIP 只读核实。这是读取与配置示例，不表示已完整审查正式代码评阅所需依赖：
 

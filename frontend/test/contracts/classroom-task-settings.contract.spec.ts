@@ -20,6 +20,11 @@ const baseline: ClassroomTaskSettingsDraft = {
   allowLate: true,
 };
 const changedLocalDueAt = "2026-11-22T09:43";
+const task = {
+  title: "已发布任务",
+  description: "输入并输出结果。",
+  knowledgeModule: "输入与输出",
+};
 
 test.beforeAll(() => {
   process.env.TZ = "Asia/Shanghai";
@@ -154,6 +159,7 @@ test("reopening uses both values from the saved instance response", () => {
       status: "CLOSED",
       dueAt: "2026-11-22T01:43:00.000Z",
       settings: { allowLate: false },
+      task,
     },
     "class-1",
     "task-1",
@@ -173,7 +179,7 @@ test("reopening uses both values from the saved instance response", () => {
 
 test("an absent deadline in the saved instance becomes an empty opening value", () => {
   const saved = readSavedClassroomTaskSettings(
-    { id: "task-1", classroomId: "class-1", status: "ACTIVE", settings: { allowLate: false } },
+    { id: "task-1", classroomId: "class-1", status: "ACTIVE", settings: { allowLate: false }, task },
     "class-1",
     "task-1",
   );
@@ -192,6 +198,7 @@ test("a response for a different instance cannot supply the opening baseline", (
         classroomId: "class-1",
         status: "ACTIVE",
         settings: { allowLate: false },
+        task,
       },
       "class-1",
       "task-1",
@@ -205,7 +212,7 @@ test("only exact active and closed instances can edit settings and accept settin
   for (const status of [undefined, null, "", " active ", "PUBLISHED", "ARCHIVED", "RECALLED"]) {
     expect(canEditClassroomTaskSettings(status)).toBe(false);
     expect(() => readSavedClassroomTaskSettings(
-      { id: "task-1", classroomId: "class-1", status }, "class-1", "task-1",
+      { id: "task-1", classroomId: "class-1", status, task }, "class-1", "task-1",
     )).toThrow(status === "RECALLED"
       ? "Unexpected classroom task settings response"
       : "Invalid classroom task response");

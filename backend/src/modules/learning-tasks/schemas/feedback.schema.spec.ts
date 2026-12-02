@@ -16,6 +16,7 @@ describe('Feedback source schema validation', () => {
     new FeedbackModel({
       submissionId: new Types.ObjectId(),
       source,
+      ...(source === 'TEACHER' ? { createdBy: new Types.ObjectId() } : {}),
       type: FeedbackType.Other,
       severity: FeedbackSeverity.Info,
       message: 'Local feedback source validation.',

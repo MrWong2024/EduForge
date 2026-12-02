@@ -21,7 +21,7 @@ import type {
 import { readSubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
-import { getSingleSearchParam, toDisplayDate, toDisplayText } from "@/lib/ui/format";
+import { getSingleSearchParam, toDisplayDate } from "@/lib/ui/format";
 
 type SubmissionDetailPageProps = {
   params: Promise<{ submissionId: string }>;
@@ -140,7 +140,7 @@ export default async function StudentSubmissionDetailPage({
     <>
       <PageHeader
         title="提交详情 / 反馈"
-        description={`任务：${toDisplayText(viewModel.detail.taskTitle, "未命名任务")} | 首次提交时间：${toDisplayDate(viewModel.detail.submittedAt)}`}
+        description={`任务：${viewModel.detail.taskTitle} | 首次提交时间：${toDisplayDate(viewModel.detail.submittedAt)}`}
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
             {taskDetailHref ? (

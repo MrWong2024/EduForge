@@ -89,7 +89,7 @@ export default async function ClassroomTaskDetailPage({
   return (
     <section className="mt-4 min-w-0 space-y-4">
       <PageHeader
-        title={toDisplayText(task.title, "任务详情")}
+        title={task.title}
         description={`${toDisplayText(viewModel.classroomName, "班级")} | 课堂任务详情`}
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -115,7 +115,7 @@ export default async function ClassroomTaskDetailPage({
       <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm">
         <div className="grid gap-2 md:grid-cols-2">
           <p>学生或教师可在提交详情主动申请 AI 反馈。</p>
-          <p>任务名称：{toDisplayText(task.title, "未命名任务")}</p>
+          <p>任务名称：{task.title}</p>
           <p className="min-w-0 whitespace-pre-wrap break-words">
             任务难度：{getDifficultyLabel(task.difficulty)}
           </p>
@@ -124,7 +124,7 @@ export default async function ClassroomTaskDetailPage({
           <p>发布时间：{toDisplayDate(task.publishedAt)}</p>
         </div>
         <p className="mt-3 whitespace-pre-wrap break-words text-zinc-700">
-          {toDisplayText(task.description, "暂无描述")}
+          {task.description}
         </p>
       </section>
 

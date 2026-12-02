@@ -69,6 +69,41 @@ it('validates only the requested teaching field in partial snapshots', () => {
   );
 });
 
+it.each(['Unknown course', ' 通用编程 ', '', null])(
+  'rejects a persisted course label outside the exact enum: %p',
+  (courseLabel) => {
+    expect(() =>
+      requireClassroomTaskSnapshot({
+        title: 'Frozen title',
+        description: 'Frozen description',
+        knowledgeModule: 'Frozen module',
+        courseLabel,
+      }),
+    ).toThrow('Internal Server Error');
+  },
+);
+
+it('rejects extra persisted reference keys before copying them into a snapshot', () => {
+  const reference = {
+    archivePath: 'teacher/book.zip',
+    entryPaths: ['guide.md'],
+    unexpected: 'not part of a reference',
+  };
+  const task = {
+    title: 'Frozen title',
+    description: 'Frozen description',
+    knowledgeModule: 'Frozen module',
+    aiContextRefs: [reference],
+    visibility: 'PRIVATE' as const,
+    status: TaskStatus.Published,
+    createdBy: new Types.ObjectId(),
+  };
+  expect(() => requireClassroomTaskSnapshot(task)).toThrow(
+    'Internal Server Error',
+  );
+  expect(() => snapshotTask(task)).toThrow('Internal Server Error');
+});
+
 it('rejects duplicate entries in a persisted reference array', () => {
   expect(() =>
     requireClassroomTaskSnapshot({

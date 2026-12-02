@@ -427,7 +427,7 @@ export default async function ClassroomTasksPage({
             <tbody>
               {viewModel.taskList.items.map((task, index) => {
                 const classroomTaskId = task.classroomTaskId;
-                const taskTitle = toDisplayText(task.title, "未命名任务");
+                const taskTitle = task.title;
                 const dueTimeStatus = getDueTimeStatus(task.dueAt);
                 const submissionWindowStatus = getClassroomTaskSubmissionWindowStatus(
                   viewModel.classroomArchived,
@@ -494,7 +494,7 @@ export default async function ClassroomTasksPage({
                         : "—"}
                     </td>
                     <td className="px-4 py-3">
-                      {toDisplayText(task.knowledgeModule)}
+                      {task.knowledgeModule}
                     </td>
                     <td className="px-4 py-3">
                       <ClassroomTaskLifecycleActions

@@ -261,7 +261,18 @@ const createHarness = (data: HarnessData = {}) => {
         );
         return makeAggregate(grouped);
       }
-      return makeAggregate(matchedTasks);
+      return makeAggregate(
+        matchedTasks.map(
+          ({ _id, classroomId, taskId, publishedAt, dueAt, title }) => ({
+            _id,
+            classroomId,
+            taskId,
+            publishedAt,
+            dueAt,
+            taskSnapshot: { title },
+          }),
+        ),
+      );
     }),
   };
   const courseModel = {
@@ -387,6 +398,31 @@ describe('StudentLearningDashboardService', () => {
       harness.enrollmentService.listActiveClassroomIdsByUser,
     ).not.toHaveBeenCalled();
     expect(harness.classroomTaskModel.aggregate).not.toHaveBeenCalled();
+  });
+
+  it('rejects a visible task with a blank published title as a generic data error', async () => {
+    const harness = createHarness({
+      classroomTasks: [
+        {
+          _id: objectId(),
+          classroomId: objectId(),
+          taskId: objectId(),
+          status: CLASSROOM_TASK_STATUS_ACTIVE,
+          title: ' \t',
+          publishedAt: addDays(-1),
+        },
+      ],
+    });
+
+    await expect(
+      harness.service.getMyLearningDashboard(
+        {},
+        harness.ids.studentId.toString(),
+      ),
+    ).rejects.toMatchObject({
+      status: 500,
+      message: 'Internal Server Error',
+    });
   });
 
   it('returns classroom course summary for each classroom item', async () => {
