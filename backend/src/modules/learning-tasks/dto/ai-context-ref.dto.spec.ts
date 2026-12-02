@@ -23,10 +23,10 @@ describe('task template PATCH original values', () => {
     await expect(transform({ expected })).resolves.toMatchObject({ expected });
     await expect(
       transform({
-        expected: { rubric: {}, aiContextRefs: { value: null } },
+        expected: { rubric: { value: null }, aiContextRefs: {} },
       }),
     ).resolves.toMatchObject({
-      expected: { rubric: {}, aiContextRefs: { value: null } },
+      expected: { rubric: { value: null }, aiContextRefs: {} },
     });
   });
 
@@ -35,10 +35,21 @@ describe('task template PATCH original values', () => {
     [],
     { title: { value: 'unprotected' } },
     { description: null },
+    { description: {} },
+    { description: { value: null } },
+    { description: { value: ' \n\t' } },
     { description: { value: 1 } },
     { rubric: { value: [] } },
     { rubric: { field: 'unexpected' } },
     { aiContextRefs: { value: {} } },
+    { aiContextRefs: { value: null } },
+    { aiContextRefs: { value: [{ ...valid[0], unexpected: true }] } },
+    { aiContextRefs: { value: [...valid, ...valid] } },
+    {
+      aiContextRefs: {
+        value: [{ archivePath: 'book/a.zip', entryPaths: ['../bad.txt'] }],
+      },
+    },
   ])('rejects an invalid condition structure %#', async (expected) => {
     await expect(transform({ expected })).rejects.toMatchObject({
       status: 400,

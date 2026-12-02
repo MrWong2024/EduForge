@@ -28,7 +28,7 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 `src/modules/learning-tasks/task-difficulty-validation.spec.ts` 不连接数据库，通过实际 CreateTaskDto / UpdateTaskDto 和内存 Mongoose Task 模型验证四状态、仅 undefined 跳过及 null/异常输入拒绝，不以常量数组断言替代真实校验。
 
-`test/classroom-text-task-contract.e2e-spec.ts` 在既有文本教学验收内负责难度四状态写入、省略/清空、非法 POST/PATCH 无新增或字段/时间戳变化、新发布拒绝非法来源，以及已冻结快照的难度原字符串可读且不回写。覆盖非法持久化课程分类和资料引用多余字段在发布、详情和设置入口的通用 500，并通过独立 Mongo 回读核对拒写终态；同时保留模板列表与候选的严格查询、分页前组合过滤、items/total 一致和权限证据。expected 来自显式 fixture ID 和锁定合同，复用 spec-owned namespace 与 cleanup；不证明 Browser 操作或导航竞争，字段合同见 [DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)，发布边界见 [Service](./handoff-backend-service-map.md#service-card-07)。
+`test/classroom-text-task-contract.e2e-spec.ts` 在既有文本教学验收内负责难度四状态写入、省略/清空、非法 POST/PATCH 无新增或字段/时间戳变化、新发布拒绝非法来源，以及已冻结快照的难度原字符串可读且不回写。覆盖非法持久化课程分类和资料引用多余字段在发布、详情和设置入口的通用 500，并通过独立 Mongo 回读核对拒写终态；同时核对模板列表及候选的精确分类筛选、分页前组合过滤、items/total 一致、候选不依赖未投影的引用字段，以及权限边界。expected 来自显式 fixture ID 和锁定合同，复用 spec-owned namespace 与 cleanup；不证明 Browser 操作或导航竞争，字段合同见 [DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)，发布边界见 [Service](./handoff-backend-service-map.md#service-card-07)。
 
 AI 反馈介入分析的 `ai-learning-analytics.service.spec.ts` 以独立固定时间线与手算结果覆盖 V1.2 配对、来源与时间缺证、空值和聚合。`test/classroom-ai-learning-analytics.e2e-spec.ts` 负责正式提交、修改、手动申请后的字段读取、入口一致性、授权隔离、筛选、只读副作用和精确清理。统计 E2E 可构造套件自有的 Job/Feedback 完成事实，用于验证读取计算。现行算法与字段分别归 [Service](./handoff-backend-service-map.md#service-card-08i) 和 [DTO](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
 
@@ -197,7 +197,7 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroo
 
 该 spec 同时覆盖模板编辑、发布和归档的请求交错，以及首次发布时间和局部字段的真实写入结果。`src/modules/learning-tasks/services/learning-tasks.service.spec.ts` 负责写入条件、入口权限差异、无写入编辑和原子更新落空后的分流。引用竞争由 [ZIP 定向验收](#zip-资料证据与夹具) 承担。写入条件见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
 
-模板条件 PATCH 在同一 spec 比较真实写入回执、详情 GET 和独立 Mongo 回读，覆盖三种编辑字段的同字段竞争、混合字段的整笔拒绝、不同字段并行合并及原值的缺省和空值。引用顺序和清空复用版本库内已有 ZIP 夹具。
+模板条件 PATCH 在同一 spec 比较真实写入回执、详情 GET 和独立 Mongo 回读。覆盖原文与有序引用的输入、同字段竞争、混合字段整笔拒绝、不同字段并行合并、原引用缺省与显式空数组，以及首读后字段变坏时拒写。引用顺序和清空复用版本库内已有 ZIP 夹具。
 
 从 `backend` 目录在独立 `standard_test` 进程使用现有 `test:e2e` 入口，先确认 discovery 仅命中该文件，再以相同路径定向执行：
 

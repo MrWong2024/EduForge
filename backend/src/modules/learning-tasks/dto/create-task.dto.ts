@@ -66,7 +66,7 @@ export class CreateTaskDto extends TaskAiContextDto {
 
   @IsOptional()
   @IsObject()
-  rubric?: Record<string, unknown>;
+  rubric?: Record<string, unknown> | null;
 
   @IsOptional()
   @IsIn(CREATE_TASK_ALLOWED_STATUSES)

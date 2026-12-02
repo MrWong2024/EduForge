@@ -59,11 +59,17 @@ test("successful response notes can seed consecutive edit, clear and refill save
   const edited = toLearningTaskUpdateResponse({
     id: "task",
     visibility: "PRIVATE",
+    description: "任务说明",
     rubric: { notes },
   });
   expect(getRubricNotes(edited.rubric)).toBe(notes);
   expect(buildUpdateTaskRubric("")).toEqual({});
-  const cleared = toLearningTaskUpdateResponse({ id: "task", visibility: "PRIVATE", rubric: {} });
+  const cleared = toLearningTaskUpdateResponse({
+    id: "task",
+    visibility: "PRIVATE",
+    description: "任务说明",
+    rubric: {},
+  });
   expect(cleared.rubric).toBeUndefined();
   expect(getRubricNotes(cleared.rubric)).toBe("");
   expect(buildUpdateTaskRubric("  重新填写\n保留换行  ")).toEqual({

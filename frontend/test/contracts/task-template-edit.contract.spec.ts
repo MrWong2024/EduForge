@@ -410,6 +410,60 @@ test("detail, create and update adapters preserve description text through the e
   }
 });
 
+test("complete and candidate templates reject invalid descriptions and classifications without normalizing", () => {
+  const reads = [
+    toLearningTaskDetailResponse,
+    toLearningTaskCreateResponse,
+    toLearningTaskUpdateResponse,
+    (value: unknown) => toLearningTaskListResponse({ items: [value] }).items[0],
+    (value: unknown) =>
+      toPublishableTaskTemplateListResponse({ items: [value] }).items[0],
+  ];
+  for (const read of reads) {
+    for (const invalid of [
+      { description: undefined },
+      { description: null },
+      { description: ["任务说明"] },
+      { description: " \n\t" },
+      { courseLabel: null },
+      { courseLabel: "" },
+      { courseLabel: " 数据结构 " },
+      { courseLabel: "非枚举分类" },
+      { courseLabel: ["数据结构"] },
+    ]) {
+      expect(() => read({ ...receipt, ...invalid })).toThrow();
+    }
+    for (const courseLabel of [undefined, "未分类", receipt.courseLabel]) {
+      expect(read({ ...newlineReceipt, courseLabel })).toMatchObject({
+        description: newlineReceipt.description,
+        courseLabel,
+      });
+    }
+  }
+});
+
+test("candidate projections omit references and complete template reads enter the existing failure state", () => {
+  const malformed = { ...receipt, aiContextRefs: null };
+  const candidate = toPublishableTaskTemplateListResponse({ items: [malformed] });
+  expect(candidate.items[0]).toMatchObject({
+    description: receipt.description,
+    courseLabel: receipt.courseLabel,
+  });
+  expect(candidate.items[0]).not.toHaveProperty("aiContextRefs");
+  const identity = {
+    status: "fulfilled",
+    value: { id: "000000000000000000000001", roles: ["teacher"] },
+  } as const;
+  expect(
+    resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value: malformed }, identity),
+  ).toMatchObject({ mode: "unavailable" });
+  expect(isConfirmedLearningTaskCreateResponse(malformed, "DRAFT")).toBe(false);
+  expect(confirmTaskTemplateEditReceipt(receipt.id, malformed, {})).toEqual({
+    kind: "invalid",
+    message: "保存结果无法确认，请刷新核对后再操作。",
+  });
+});
+
 test("a title-only edit omits all other fields including the complete existing rubric", () => {
   const loaded = toTaskTemplateEditDraft(toLearningTaskDetailResponse(receipt));
   expect(
@@ -662,6 +716,27 @@ test("explicit references require a matching returned array including an explici
       { title: "新标题" },
     ).kind,
   ).toBe("valid");
+});
+
+test("description and classification edits require matching persisted values in the receipt", () => {
+  const submitted = {
+    description: "  新说明\r\n  保留缩进。\n",
+    courseLabel: "",
+  };
+  const cleared = { ...receipt, description: submitted.description, courseLabel: undefined };
+  expect(confirmTaskTemplateEditReceipt(receipt.id, cleared, submitted).kind).toBe("valid");
+  for (const invalid of [
+    { ...cleared, description: submitted.description.trim() },
+    { ...cleared, courseLabel: "未分类" },
+    { ...cleared, courseLabel: null },
+  ]) {
+    expect(confirmTaskTemplateEditReceipt(receipt.id, invalid, submitted).kind).toBe("invalid");
+  }
+  expect(confirmTaskTemplateEditReceipt(
+    receipt.id,
+    receipt,
+    { courseLabel: " 数据结构 " },
+  ).kind).toBe("valid");
 });
 
 test("wrong targets and incomplete receipts cannot confirm a save", () => {
@@ -1011,10 +1086,10 @@ test("protected conditions use saved literal values and are scoped to the fields
   })).toStrictEqual({ kind: "changed", payload: { title: "新标题" } });
 });
 
-test("missing, null and empty saved fields remain distinct across detail adaptation", () => {
+test("expected distinguishes absent references from an explicit empty array and retains normal rubric values", () => {
   for (const { rubric, aiContextRefs, expected } of [
     { rubric: undefined, aiContextRefs: undefined, expected: { rubric: {}, aiContextRefs: {} } },
-    { rubric: null, aiContextRefs: null, expected: { rubric: { value: null }, aiContextRefs: { value: null } } },
+    { rubric: null, aiContextRefs: undefined, expected: { rubric: { value: null }, aiContextRefs: {} } },
     { rubric: {}, aiContextRefs: [], expected: { rubric: { value: {} }, aiContextRefs: { value: [] } } },
   ]) {
     const task = toLearningTaskDetailResponse({ ...receipt, rubric, aiContextRefs });
@@ -1027,9 +1102,6 @@ test("missing, null and empty saved fields remain distinct across detail adaptat
       payload: { rubric: { notes: "新评阅" }, aiContextRefs: refs, expected },
     });
   }
-  expect(confirmTaskTemplateEditReceipt(
-    receipt.id, { ...receipt, aiContextRefs: null }, { title: receipt.title },
-  ).kind).toBe("valid");
 });
 
 test("publication, refresh and field confirmation preserve independent edit origins", () => {

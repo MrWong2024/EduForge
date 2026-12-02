@@ -820,6 +820,83 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     await studentA.get(candidatesUrl).query({ difficulty: 'easy' }).expect(403);
   });
 
+  it('matches missing and exact scalar classifications in template and candidate filters', async () => {
+    const templatesUrl = '/api/learning-tasks/tasks';
+    const candidatesUrl = `/api/classrooms/${classA.id}/publishable-task-templates`;
+    const knowledgeModule = namespace + '-classification-shapes';
+    async function createSample(label?: string) {
+      const response = await teacherA
+        .post(templatesUrl)
+        .send({
+          ...oldContent,
+          knowledgeModule,
+          courseLabel: label,
+          visibility: 'PRIVATE',
+          status: 'PUBLISHED',
+        })
+        .expect(201);
+      return (response.body as Resource).id;
+    }
+    const missing = await createSample();
+    const unclassified = await createSample('未分类');
+    const java = await createSample('Java 程序设计');
+    const native = database().collection(tasks.collection.name);
+    const corrupt: Array<{
+      scope: { _id: Types.ObjectId; createdBy: Types.ObjectId };
+      courseLabel: string | string[] | null;
+    }> = [];
+    try {
+      for (const courseLabel of [null, '', ['未分类'], ['Java 程序设计']]) {
+        const scope = {
+          _id: new Types.ObjectId(await createSample()),
+          createdBy: userIds[0],
+        };
+        corrupt.push({ scope, courseLabel });
+        expect(
+          await native.updateOne(scope, { $set: { courseLabel } }, dbOptions),
+        ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+      }
+      for (const [url, extra] of [
+        [templatesUrl, { scope: 'mine', status: 'PUBLISHED' }],
+        [candidatesUrl, { onlyMine: true }],
+      ] as const) {
+        for (const [courseLabel, expected] of [
+          ['未分类', [missing, unclassified]],
+          ['Java 程序设计', [java]],
+        ] as const) {
+          const query = { ...extra, knowledgeModule, courseLabel };
+          const response = await teacherA.get(url).query(query).expect(200);
+          const body = response.body as List;
+          expect(body.total).toBe(expected.length);
+          expect(body.items.map((item) => item.id).sort()).toEqual(
+            [...expected].sort(),
+          );
+          const limited = await teacherA
+            .get(url)
+            .query({ ...query, page: 1, limit: 1 })
+            .expect(200);
+          const page = limited.body as List;
+          expect(page.total).toBe(expected.length);
+          expect(page.items).toHaveLength(1);
+          expect(expected).toContain(page.items[0].id);
+        }
+      }
+      for (const { scope, courseLabel } of corrupt) {
+        expect(await native.findOne(scope, dbOptions)).toMatchObject({
+          courseLabel,
+        });
+      }
+    } finally {
+      for (const { scope } of corrupt) {
+        await native.updateOne(
+          scope,
+          { $unset: { courseLabel: '' } },
+          dbOptions,
+        );
+      }
+    }
+  });
+
   it('persists template visibility and enforces the same owner and shared access in list, detail and publication', async () => {
     const knowledgeModule = namespace + '-visibility';
     const templatesUrl = '/api/learning-tasks/tasks';
@@ -2605,11 +2682,31 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
 
   it.each([
     {
+      caseName: 'description absent',
+      field: 'description',
+      legalCourseLabel: oldContent.courseLabel,
+      invalidValue: undefined,
+    },
+    {
+      caseName: 'description blank',
+      field: 'description',
+      legalCourseLabel: oldContent.courseLabel,
+      invalidValue: ' \t\n ',
+    },
+    {
+      caseName: 'noncanonical courseLabel',
       field: 'courseLabel',
       legalCourseLabel: oldContent.courseLabel,
       invalidValue: ` ${oldContent.courseLabel} `,
     },
     {
+      caseName: 'aiContextRefs null',
+      field: 'aiContextRefs',
+      legalCourseLabel: undefined,
+      invalidValue: null,
+    },
+    {
+      caseName: 'aiContextRefs extra keys',
       field: 'aiContextRefs',
       legalCourseLabel: undefined,
       invalidValue: [
@@ -2621,14 +2718,16 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       ],
     },
   ])(
-    'rejects corrupt persisted $field before publishing or updating settings',
-    async ({ field, legalCourseLabel, invalidValue }) => {
-      const title = namespace + '-snapshot-' + field;
+    'rejects $caseName before template updates or snapshot operations',
+    async ({ caseName, field, legalCourseLabel, invalidValue }) => {
+      const title = namespace + '-snapshot-' + caseName;
+      const knowledgeModule = namespace + '-template-corruption-' + caseName;
       const create = await teacherA
         .post('/api/learning-tasks/tasks')
         .send({
           ...oldContent,
           title,
+          knowledgeModule,
           courseLabel: legalCourseLabel,
           aiContextRefs: [],
           visibility: 'PRIVATE',
@@ -2653,6 +2752,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       const nativeInstances = database().collection(instances.collection.name);
       const classroomUrl = '/api/classrooms/' + classA.id;
       const createUrl = classroomUrl + '/tasks';
+      const templateUrl = '/api/learning-tasks/tasks/' + templateId;
       const classroomBefore = await nativeClassrooms.findOne(
         classroomScope,
         dbOptions,
@@ -2667,7 +2767,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       expect(
         await nativeTemplates.updateOne(
           sourceScope,
-          { $set: { [field]: invalidValue } },
+          invalidValue === undefined
+            ? { $unset: { [field]: '' } }
+            : { $set: { [field]: invalidValue } },
           dbOptions,
         ),
       ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
@@ -2675,9 +2777,52 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         sourceScope,
         dbOptions,
       );
-      expectGenericPersistedDataError(
+      for (const response of [
+        await teacherA.get(templateUrl).expect(500),
+        await teacherA
+          .get('/api/learning-tasks/tasks')
+          .query({ knowledgeModule, scope: 'mine' })
+          .expect(500),
+        await teacherA
+          .patch(templateUrl)
+          .send({ title: 'Must remain unchanged' })
+          .expect(500),
+        await teacherA
+          .post(templateUrl + '/publish')
+          .send({})
+          .expect(500),
+        await teacherA
+          .post(templateUrl + '/archive')
+          .send({})
+          .expect(500),
         await teacherA.post(createUrl).send({ taskId: templateId }).expect(500),
-      );
+      ])
+        expectGenericPersistedDataError(response);
+      const candidate = teacherA
+        .get(classroomUrl + '/publishable-task-templates')
+        .query({ knowledgeModule });
+      if (field === 'aiContextRefs') {
+        const response = await candidate.expect(200);
+        const list = response.body as List;
+        expect(list.total).toBe(1);
+        expect(list.items).toHaveLength(1);
+        expect(list.items[0]).toMatchObject({
+          id: templateId,
+          description: oldContent.description,
+        });
+        expect(list.items[0]).not.toHaveProperty('aiContextRefs');
+      } else {
+        expectGenericPersistedDataError(await candidate.expect(500));
+      }
+      await teacherB.get(templateUrl).expect(404);
+      await teacherB
+        .patch(templateUrl)
+        .send({ title: 'Foreign edit' })
+        .expect(404);
+      await teacherB
+        .post(templateUrl + '/archive')
+        .send({})
+        .expect(403);
       await teacherB
         .post('/api/classrooms/' + classB.id + '/tasks')
         .send({ taskId: templateId })
@@ -2724,7 +2869,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       expect(
         await nativeInstances.updateOne(
           fullInstanceScope,
-          { $set: { [`taskSnapshot.${field}`]: invalidValue } },
+          invalidValue === undefined
+            ? { $unset: { [`taskSnapshot.${field}`]: '' } }
+            : { $set: { [`taskSnapshot.${field}`]: invalidValue } },
           dbOptions,
         ),
       ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });

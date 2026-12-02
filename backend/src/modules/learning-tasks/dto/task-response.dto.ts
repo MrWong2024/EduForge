@@ -1,15 +1,16 @@
 import { TaskStatus } from '../schemas/task.schema';
+import type { TaskCourseLabel } from '../task-course-labels.constants';
 import type { TaskVisibility } from '../task-template-visibility.constants';
 
 import type { AiContextRef } from '../ai-context/ai-context.types';
 
 export class TaskResponseDto {
-  aiContextRefs?: AiContextRef[] | null;
+  aiContextRefs?: AiContextRef[];
   id!: string;
   title!: string;
   description!: string;
   knowledgeModule!: string;
-  courseLabel?: string;
+  courseLabel?: TaskCourseLabel;
   visibility!: TaskVisibility;
   difficulty?: string;
   rubric?: Record<string, unknown> | null;

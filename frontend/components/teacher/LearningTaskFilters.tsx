@@ -16,9 +16,8 @@ import {
 } from "@/lib/api/types-teacher";
 import {
   TASK_COURSE_LABELS,
+  TASK_COURSE_LABEL_UNCLASSIFIED,
   normalizeTaskCourseLabel,
-  isUnclassifiedTaskCourseLabel,
-  toTaskCourseLabelDisplayText,
 } from "@/lib/learning-tasks/course-labels";
 import {
   TASK_TEMPLATE_SCOPE_LABELS,
@@ -501,7 +500,7 @@ export function LearningTaskFilters({
                 const statusUpper = toStatusUpper(task.status);
                 const rubricSummary = getRubricSummary(task.rubric);
                 const titleText = toDisplayText(task.title, "未命名模板");
-                const descriptionText = toDisplayText(task.description);
+                const courseLabel = task.courseLabel ?? TASK_COURSE_LABEL_UNCLASSIFIED;
                 const taskId = task.id;
                 const statusBadgeClass =
                   statusUpper === "PUBLISHED"
@@ -553,9 +552,9 @@ export function LearningTaskFilters({
                         ) : null}
                         <p
                           className="max-h-[4.5rem] overflow-hidden break-words text-sm leading-6 text-zinc-700"
-                          title={descriptionText}
+                          title={task.description}
                         >
-                          {descriptionText}
+                          {task.description}
                         </p>
                       </div>
                     </td>
@@ -574,12 +573,12 @@ export function LearningTaskFilters({
                           <p className="text-xs text-zinc-500">课程分类</p>
                           <span
                             className={`inline-flex max-w-full rounded border px-2 py-0.5 text-xs font-medium ${
-                              isUnclassifiedTaskCourseLabel(task.courseLabel)
+                              courseLabel === TASK_COURSE_LABEL_UNCLASSIFIED
                                 ? "border-zinc-200 bg-zinc-100 text-zinc-700"
                                 : "border-indigo-200 bg-indigo-100 text-indigo-700"
                             }`}
                           >
-                            {toTaskCourseLabelDisplayText(task.courseLabel)}
+                            {courseLabel}
                           </span>
                         </div>
                         <div className="space-y-1">

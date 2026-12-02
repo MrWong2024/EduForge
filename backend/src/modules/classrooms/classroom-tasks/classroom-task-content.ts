@@ -1,11 +1,11 @@
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
-import { validateAiContextReferences } from '../../learning-tasks/ai-context/ai-context-reader.service';
 import {
-  AiContextError,
-  type AiContextRef,
-} from '../../learning-tasks/ai-context/ai-context.types';
+  isNonBlankTaskText,
+  isTaskAiContextRefs,
+  isTaskContentObject,
+  isTaskCourseLabel,
+} from '../../learning-tasks/task-template-fields';
 import type { Task } from '../../learning-tasks/schemas/task.schema';
-import { TASK_COURSE_LABELS } from '../../learning-tasks/task-course-labels.constants';
 
 export type TaskSnapshot = Pick<
   Task,
@@ -30,54 +30,19 @@ export function publicTaskContent(task: TaskSnapshot): PublicTaskContent {
   };
 }
 
-function isSnapshotObject(value: unknown): value is Record<string, unknown> {
-  if (value === null || typeof value !== 'object') return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === null || Object.getPrototypeOf(prototype) === null;
-}
-
-function isNonBlankText(value: unknown): value is string {
-  return typeof value === 'string' && /\S/u.test(value);
-}
-
-function isSnapshotReference(value: unknown): value is AiContextRef {
-  return (
-    isSnapshotObject(value) &&
-    Object.keys(value).length === 2 &&
-    Object.hasOwn(value, 'archivePath') &&
-    Object.hasOwn(value, 'entryPaths') &&
-    isNonBlankText(value.archivePath) &&
-    Array.isArray(value.entryPaths) &&
-    value.entryPaths.length > 0 &&
-    value.entryPaths.every(isNonBlankText)
-  );
-}
-
-function isSnapshotReferences(value: unknown): value is AiContextRef[] {
-  if (!Array.isArray(value) || !value.every(isSnapshotReference)) return false;
-  try {
-    validateAiContextReferences(value);
-    return true;
-  } catch (error) {
-    if (error instanceof AiContextError) return false;
-    throw error;
-  }
-}
-
 function isTaskSnapshot(value: unknown): value is TaskSnapshot {
   return (
-    isSnapshotObject(value) &&
-    isNonBlankText(value.title) &&
-    isNonBlankText(value.description) &&
-    isNonBlankText(value.knowledgeModule) &&
-    (value.courseLabel === undefined ||
-      TASK_COURSE_LABELS.some((label) => label === value.courseLabel)) &&
+    isTaskContentObject(value) &&
+    isNonBlankTaskText(value.title) &&
+    isNonBlankTaskText(value.description) &&
+    isNonBlankTaskText(value.knowledgeModule) &&
+    (value.courseLabel === undefined || isTaskCourseLabel(value.courseLabel)) &&
     (value.difficulty === undefined || typeof value.difficulty === 'string') &&
     (value.rubric === undefined ||
       value.rubric === null ||
-      isSnapshotObject(value.rubric)) &&
+      isTaskContentObject(value.rubric)) &&
     (value.aiContextRefs === undefined ||
-      isSnapshotReferences(value.aiContextRefs))
+      isTaskAiContextRefs(value.aiContextRefs))
   );
 }
 
@@ -92,8 +57,8 @@ export function requireClassroomTaskSnapshot(value: unknown): TaskSnapshot {
 export function requireClassroomTaskSnapshotTitle(value: unknown): string {
   return requirePersistedField(
     'ClassroomTask.taskSnapshot',
-    isSnapshotObject(value) ? value.title : undefined,
-    isNonBlankText,
+    isTaskContentObject(value) ? value.title : undefined,
+    isNonBlankTaskText,
   );
 }
 
@@ -102,8 +67,8 @@ export function requireClassroomTaskSnapshotKnowledgeModule(
 ): string {
   return requirePersistedField(
     'ClassroomTask.taskSnapshot',
-    isSnapshotObject(value) ? value.knowledgeModule : undefined,
-    isNonBlankText,
+    isTaskContentObject(value) ? value.knowledgeModule : undefined,
+    isNonBlankTaskText,
   );
 }
 

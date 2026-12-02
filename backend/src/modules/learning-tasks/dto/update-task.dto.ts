@@ -1,12 +1,12 @@
 import { TaskAiContextDto } from './ai-context-ref.dto';
 import {
-  IsArray,
   IsIn,
   IsEnum,
   IsObject,
   IsOptional,
   IsString,
   Matches,
+  ValidateBy,
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
@@ -17,6 +17,8 @@ import type { TaskCourseLabel } from '../task-course-labels.constants';
 import { TASK_VISIBILITIES } from '../task-template-visibility.constants';
 import type { TaskVisibility } from '../task-template-visibility.constants';
 import { TASK_DIFFICULTY_WRITE_VALUES } from '../task-difficulty-filter.constants';
+import { isTaskAiContextRefs } from '../task-template-fields';
+import type { AiContextRef } from '../ai-context/ai-context.types';
 
 const trimCourseLabelInput = ({ value }: { value: unknown }): unknown => {
   if (typeof value !== 'string') {
@@ -35,9 +37,9 @@ const trimVisibilityInput = ({ value }: { value: unknown }): unknown => {
 };
 
 class ExpectedDescriptionDto {
-  @IsOptional()
   @IsString()
-  value?: string | null;
+  @Matches(/\S/u)
+  value!: string;
 }
 
 class ExpectedRubricDto {
@@ -47,13 +49,23 @@ class ExpectedRubricDto {
 }
 
 class ExpectedAiContextRefsDto {
-  @IsOptional()
-  @IsArray()
-  value?: unknown[] | null;
+  @Transform(({ obj }: { obj: { value?: unknown } }) => obj.value, {
+    toClassOnly: true,
+  })
+  @ValidateIf((_object, value: unknown) => value !== undefined)
+  @ValidateBy({
+    name: 'isTaskAiContextRefs',
+    validator: {
+      validate: isTaskAiContextRefs,
+      defaultMessage: () =>
+        'value must contain canonical AI context references',
+    },
+  })
+  value?: AiContextRef[];
 }
 
 class ExpectedTaskContentDto {
-  // An empty field object represents absence. Null is an explicit value.
+  // An empty field object represents absence for optional fields.
   @ValidateIf((_object, value: unknown) => value !== undefined)
   @IsObject()
   @ValidateNested()
@@ -106,7 +118,7 @@ export class UpdateTaskDto extends TaskAiContextDto {
 
   @IsOptional()
   @IsObject()
-  rubric?: Record<string, unknown>;
+  rubric?: Record<string, unknown> | null;
 
   @IsOptional()
   @IsEnum(TaskStatus)

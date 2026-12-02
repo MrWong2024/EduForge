@@ -1,4 +1,5 @@
 import { TaskStatus } from '../../../learning-tasks/schemas/task.schema';
+import type { TaskCourseLabel } from '../../../learning-tasks/task-course-labels.constants';
 import type { TaskVisibility } from '../../../learning-tasks/task-template-visibility.constants';
 
 export class PublishableTaskTemplateItemResponseDto {
@@ -6,7 +7,7 @@ export class PublishableTaskTemplateItemResponseDto {
   title!: string;
   description!: string;
   knowledgeModule!: string;
-  courseLabel?: string;
+  courseLabel?: TaskCourseLabel;
   visibility!: TaskVisibility;
   difficulty?: string;
   status!: TaskStatus;

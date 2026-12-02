@@ -68,7 +68,10 @@ const firstSubmissionFacts = {
 };
 
 test("publishable template pages advance through repeat rows and stop on an empty response", () => {
-  const items = [{ id: "A", visibility: "PRIVATE" }, { id: "B", visibility: "SHARED" }];
+  const items = [
+    { id: "A", visibility: "PRIVATE", description: "任务 A" },
+    { id: "B", visibility: "SHARED", description: "任务 B" },
+  ];
   const first = toPublishableTaskTemplateListResponse({
     items,
     page: 1,
@@ -98,7 +101,9 @@ test("publishable template pages advance through repeat rows and stop on an empt
 });
 
 test("publishable template pagination stops on a short or full last page", () => {
-  const items = ["C", "D"].map((id) => toLearningTaskOption({ id, visibility: "SHARED" }));
+  const { items } = toPublishableTaskTemplateListResponse(
+    ["C", "D"].map((id) => ({ id, visibility: "SHARED", description: `任务 ${id}` })),
+  );
   const expected = { page: 2, limit: 2, total: 5 };
   expect(
     resolvePublishableTemplatePage({ items: items.slice(0, 1) }, expected),
@@ -116,6 +121,7 @@ test("template difficulty comes from the top level without changing raw values",
     const payload = Object.freeze({
       id: "template-1",
       visibility: "PRIVATE",
+      description: "任务说明",
       difficulty,
       task: Object.freeze({ difficulty: "hard" }),
     });
@@ -124,7 +130,9 @@ test("template difficulty comes from the top level without changing raw values",
     expect(option.raw).toBe(payload);
   }
   for (const difficulty of [undefined, null, 1, true, {}]) {
-    expect(toLearningTaskOption({ difficulty, visibility: "PRIVATE" }).difficulty).toBeUndefined();
+    expect(
+      toLearningTaskOption({ difficulty, visibility: "PRIVATE", description: "任务说明" }).difficulty,
+    ).toBeUndefined();
   }
 });
 

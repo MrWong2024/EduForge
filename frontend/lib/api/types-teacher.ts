@@ -16,6 +16,7 @@ import {
 } from "@/lib/learning-tasks/ai-context-refs";
 import {
   normalizeTaskCourseLabel,
+  TASK_COURSE_LABELS,
   type TaskCourseLabel,
 } from "@/lib/learning-tasks/course-labels";
 import {
@@ -356,9 +357,9 @@ export type CreateLearningTaskRequest = {
 };
 
 export type TaskTemplateEditExpected = {
-  description?: { value?: string | null };
+  description?: { value: string };
   rubric?: { value?: Record<string, unknown> | null };
-  aiContextRefs?: { value?: TaskAiContextRef[] | null };
+  aiContextRefs?: { value?: TaskAiContextRef[] };
 };
 
 export type UpdateLearningTaskRequest = {
@@ -366,7 +367,7 @@ export type UpdateLearningTaskRequest = {
   title?: string;
   description?: string;
   knowledgeModule?: string;
-  courseLabel?: string;
+  courseLabel?: string | null;
   visibility?: TaskTemplateVisibility;
   rubric?: Record<string, unknown>;
   aiContextRefs?: TaskAiContextRef[];
@@ -390,20 +391,23 @@ export type ListPublishableTaskTemplatesRequest = {
   knowledgeModule?: string;
 };
 
-export type LearningTaskOption = {
+export type PublishableTaskTemplate = {
   difficulty?: string;
   id?: string;
   title?: string;
-  description?: string;
+  description: string;
   status?: string;
   knowledgeModule?: string;
-  courseLabel?: string;
+  courseLabel?: TaskCourseLabel;
   visibility: TaskTemplateVisibility;
   createdById?: string;
   publisher?: PublisherSummary | null;
   createdAt?: string;
   updatedAt?: string;
   rubric?: Record<string, unknown>;
+};
+
+export type LearningTaskOption = PublishableTaskTemplate & {
   aiContextRefs?: TaskAiContextRef[];
   raw: UnknownRecord;
 };
@@ -413,15 +417,19 @@ export type PublisherSummary = {
   name?: string;
 };
 
-export type LearningTaskListResponse = {
-  items: LearningTaskOption[];
+type TaskTemplatePage<T> = {
+  items: T[];
   page?: number;
   limit?: number;
   total?: number;
+};
+
+export type LearningTaskListResponse = TaskTemplatePage<LearningTaskOption> & {
   raw: unknown;
 };
 
-export type PublishableTaskTemplateListResponse = LearningTaskListResponse;
+export type PublishableTaskTemplateListResponse =
+  TaskTemplatePage<PublishableTaskTemplate>;
 
 export type LearningTaskDetailResponse = LearningTaskOption;
 export type LearningTaskCreateResponse = LearningTaskOption;
@@ -1264,10 +1272,22 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
 export const toSubmitTaskResponse = (payload: unknown): SubmitTaskResponse =>
   toClassroomTask(payload);
 
-export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
-  const record = asRecord(value);
+const toPublishableTaskTemplate = (
+  record: UnknownRecord,
+): PublishableTaskTemplate => {
   const visibility = readTaskTemplateVisibility(record.visibility);
-  if (!visibility) throw new Error("Invalid task template response");
+  const { description } = record;
+  const courseLabel = TASK_COURSE_LABELS.find(
+    (label) => label === record.courseLabel,
+  );
+  if (
+    !visibility ||
+    typeof description !== "string" ||
+    !description.trim() ||
+    (record.courseLabel !== undefined && courseLabel === undefined)
+  ) {
+    throw new Error("Invalid task template response");
+  }
   const createdByRecord = asRecord(record.createdBy);
   const rubricRecord = asRecord(record.rubric);
   return {
@@ -1275,13 +1295,10 @@ export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
       typeof record.difficulty === "string" ? record.difficulty : undefined,
     id: asString(record.id) ?? asString(record.taskId),
     title: asString(record.title),
-    description:
-      typeof record.description === "string" && record.description.trim()
-        ? record.description
-        : undefined,
+    description,
     status: asString(record.status),
     knowledgeModule: asString(record.knowledgeModule),
-    courseLabel: asString(record.courseLabel),
+    courseLabel,
     visibility,
     createdById:
       asString(record.createdBy) ??
@@ -1292,22 +1309,27 @@ export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
     createdAt: asString(record.createdAt),
     updatedAt: asString(record.updatedAt),
     rubric: Object.keys(rubricRecord).length > 0 ? rubricRecord : undefined,
+  };
+};
+
+export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
+  const record = asRecord(value);
+  return {
+    ...toPublishableTaskTemplate(record),
     aiContextRefs:
-      record.aiContextRefs == null
+      record.aiContextRefs === undefined
         ? undefined
         : readAiContextRefs(record.aiContextRefs),
     raw: record,
   };
 };
 
-export const toLearningTaskListResponse = (
+function toTaskTemplatePage<T>(
   payload: unknown,
-): LearningTaskListResponse => {
+  toItem: (record: UnknownRecord) => T,
+): TaskTemplatePage<T> {
   if (Array.isArray(payload)) {
-    return {
-      items: payload.map((item) => toLearningTaskOption(item)),
-      raw: payload,
-    };
+    return { items: asRecordArray(payload).map(toItem) };
   }
 
   const record = asRecord(payload);
@@ -1317,19 +1339,24 @@ export const toLearningTaskListResponse = (
     safeGet<unknown>(record, "data", undefined);
 
   return {
-    items: asRecordArray(candidateItems).map((item) =>
-      toLearningTaskOption(item),
-    ),
+    items: asRecordArray(candidateItems).map(toItem),
     page: asNumber(record.page),
     limit: asNumber(record.limit),
     total: asNumber(record.total),
-    raw: payload,
   };
-};
+}
+
+export const toLearningTaskListResponse = (
+  payload: unknown,
+): LearningTaskListResponse => ({
+  ...toTaskTemplatePage(payload, toLearningTaskOption),
+  raw: payload,
+});
 
 export const toPublishableTaskTemplateListResponse = (
   payload: unknown,
-): PublishableTaskTemplateListResponse => toLearningTaskListResponse(payload);
+): PublishableTaskTemplateListResponse =>
+  toTaskTemplatePage(payload, toPublishableTaskTemplate);
 
 export const toLearningTaskDetailResponse = (
   payload: unknown,

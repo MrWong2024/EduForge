@@ -46,6 +46,7 @@ const password = 'ResourceWrite123!';
 const timeout = { response: 10000, deadline: 15000 };
 const description = '  第一行\n    第二行保留缩进\n第三行  ';
 const updatedDescription = ' \n更新后的第一行\n    更新后的第二行\n ';
+const literalDescription = '$description\n    保留缩进\n ';
 const references: AiContextRef[] = [
   {
     archivePath: 'ai-context/student.zip',
@@ -136,6 +137,21 @@ function expectValidation400(
   expect(body.path).toBe(path);
   expect(typeof body.timestamp).toBe('string');
   expect(body.message).toEqual(expect.stringContaining(field));
+}
+
+function expectPersistedData500(response: request.Response): void {
+  expect(response.status).toBe(500);
+  const body = response.body as Record<string, unknown>;
+  expect(Object.keys(body).sort()).toEqual([
+    'message',
+    'path',
+    'statusCode',
+    'timestamp',
+  ]);
+  expect(body).toMatchObject({
+    statusCode: 500,
+    message: 'Internal server error',
+  });
 }
 const paths: Record<Family, string> = {
   course: '/api/courses',
@@ -259,8 +275,10 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
           publishedAt: 1,
           title: 1,
           description: 1,
+          courseLabel: 1,
           rubric: 1,
           aiContextRefs: 1,
+          updatedAt: 1,
         },
         maxTimeMS: 5000,
         signal: AbortSignal.timeout(5000),
@@ -1189,6 +1207,127 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     }
   });
 
+  it('returns and stores exact literal description and ordered references from POST and conditional PATCH', async () => {
+    const created = await post('task', {
+      ...validCreate('task'),
+      description: literalDescription,
+      aiContextRefs: references,
+      rubric: null,
+    }).expect(201);
+    const { id } = created.body as ResourceResponse;
+    expect(created.body).toMatchObject({
+      description: literalDescription,
+      aiContextRefs: references,
+      rubric: null,
+    });
+    expect(await storedTask(id)).toMatchObject({
+      description: literalDescription,
+      aiContextRefs: references,
+      rubric: null,
+      courseLabel: 'Java 程序设计',
+    });
+
+    const saved = await patchTask(id, {
+      description: updatedDescription,
+      aiContextRefs: reorderedReferences,
+      rubric: originalRubric,
+      courseLabel: ' \t ',
+      expected: {
+        description: { value: literalDescription },
+        aiContextRefs: { value: references },
+        rubric: { value: null },
+      },
+    }).expect(200);
+    const finalContent = {
+      description: updatedDescription,
+      aiContextRefs: reorderedReferences,
+      rubric: originalRubric,
+    };
+    const fetched = await fetchTask(id).expect(200);
+    for (const result of [
+      saved.body as ResourceResponse,
+      fetched.body as ResourceResponse,
+      await storedTask(id),
+    ]) {
+      expect(result).toMatchObject(finalContent);
+      expect(result).not.toHaveProperty('courseLabel');
+    }
+    const empty = await post('task', {
+      ...validCreate('task'),
+      courseLabel: ' ',
+      aiContextRefs: [],
+    }).expect(201);
+    const emptyId = (empty.body as ResourceResponse).id;
+    expect(empty.body).toMatchObject({ aiContextRefs: [] });
+    expect(empty.body).not.toHaveProperty('courseLabel');
+    expect(await storedTask(emptyId)).toMatchObject({ aiContextRefs: [] });
+    expect(await storedTask(emptyId)).not.toHaveProperty('courseLabel');
+  });
+
+  it('rejects legacy expected request shapes without a sibling write', async () => {
+    const id = await createLifecycleTask();
+    const before = await storedTask(id);
+    for (const expected of [
+      { description: {} },
+      { description: { value: null } },
+      { description: { value: ' \n \t ' } },
+      { aiContextRefs: { value: null } },
+      {
+        aiContextRefs: {
+          value: [{ ...references[0], metadata: 'unrecognized' }],
+        },
+      },
+    ]) {
+      await patchTask(id, {
+        title: 'Rejected sibling title',
+        description: updatedDescription,
+        aiContextRefs: [],
+        expected,
+      }).expect(400);
+      expect(await storedTask(id)).toEqual(before);
+    }
+  });
+
+  it('rejects a delayed PATCH when the unchanged description becomes corrupt before the write', async () => {
+    const id = await createLifecycleTask('PUBLISHED');
+    const scope = { _id: new Types.ObjectId(id), createdBy: teacherId };
+    const previous = await storedTask(id);
+    expect(previous).toMatchObject({
+      description,
+      status: 'PUBLISHED',
+    });
+    expect(previous?.publishedAt).toBeInstanceOf(Date);
+    expect(previous?.updatedAt).toBeInstanceOf(Date);
+    const gate = pauseNextValidatedSave();
+    const delayed = startHttp(
+      patchTask(
+        id,
+        { title: 'Must not be saved', rubric: {} },
+        { response: 25000, deadline: 30000 },
+      ),
+    );
+    try {
+      await gate.reached();
+      expect(
+        await collection('task').updateOne(
+          scope,
+          { $set: { description: ' \t\n ' } },
+          { maxTimeMS: 5000 },
+        ),
+      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+      const corrupt = await storedTask(id);
+      expect(corrupt).toEqual({ ...previous, description: ' \t\n ' });
+      gate.release();
+      expectPersistedData500(await httpResponse(delayed));
+      expect(await storedTask(id)).toEqual(corrupt);
+      console.info(
+        'Template corruption race: PATCH 500; independent Mongo confirmed title, rubric, status, publishedAt, and updatedAt unchanged.',
+      );
+    } finally {
+      await gate.close([delayed]);
+    }
+  });
+
   it('distinguishes omitted, null, and explicitly empty protected values', async () => {
     const id = (
       (await post('task', validCreate('task')).expect(201))
@@ -1197,6 +1336,15 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     const initial = (await fetchTask(id).expect(200)).body as ResourceResponse;
     expect(initial).not.toHaveProperty('rubric');
     expect(initial).not.toHaveProperty('aiContextRefs');
+    expect(await storedTask(id)).not.toHaveProperty('aiContextRefs');
+    const missingMismatch = await patchTask(id, {
+      aiContextRefs: references,
+      expected: { aiContextRefs: { value: [] } },
+    }).expect(409);
+    expect(missingMismatch.body).toMatchObject({
+      code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
+    });
+    expect(await storedTask(id)).not.toHaveProperty('aiContextRefs');
     await patchTask(id, {
       rubric: null,
       aiContextRefs: [],

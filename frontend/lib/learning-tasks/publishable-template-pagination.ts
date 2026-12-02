@@ -1,4 +1,4 @@
-import type { LearningTaskOption } from "../api/types-teacher";
+import type { PublishableTaskTemplate } from "../api/types-teacher";
 
 type TemplatePagePosition = {
   page: number;
@@ -7,7 +7,7 @@ type TemplatePagePosition = {
 };
 
 type TemplatePage = Partial<TemplatePagePosition> & {
-  items: readonly LearningTaskOption[];
+  items: readonly PublishableTaskTemplate[];
 };
 
 function pageValue(value: number | undefined, minimum: number, fallback: number) {
@@ -31,9 +31,9 @@ export function resolvePublishableTemplatePage(
 }
 
 export function mergePublishableTemplates(
-  previous: readonly LearningTaskOption[],
-  items: readonly LearningTaskOption[],
-): LearningTaskOption[] {
+  previous: readonly PublishableTaskTemplate[],
+  items: readonly PublishableTaskTemplate[],
+): PublishableTaskTemplate[] {
   const seen = new Set<string>();
   return [...previous, ...items].filter(({ id }) => {
     if (!id) return true;

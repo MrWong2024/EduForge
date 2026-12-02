@@ -47,7 +47,11 @@ import {
 } from '../dto/publishable-task-template-response.dto';
 import { CreateSubmissionDto } from '../../../learning-tasks/dto/create-submission.dto';
 import { Task, TaskStatus } from '../../../learning-tasks/schemas/task.schema';
-import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../../../learning-tasks/task-course-labels.constants';
+import {
+  requireTaskCourseLabel,
+  requireTaskDescription,
+  taskCourseLabelFilter,
+} from '../../../learning-tasks/task-template-fields';
 import { TASK_DIFFICULTY_WRITE_VALUES } from '../../../learning-tasks/task-difficulty-filter.constants';
 import {
   readTaskVisibility,
@@ -828,11 +832,7 @@ export class ClassroomTasksService {
       });
     }
     if (query.courseLabel) {
-      if (query.courseLabel === TASK_COURSE_LABEL_UNCLASSIFIED) {
-        andFilters.push({ $or: this.getUnclassifiedCourseLabelFilter() });
-      } else {
-        baseFilter.courseLabel = query.courseLabel;
-      }
+      andFilters.push(taskCourseLabelFilter(query.courseLabel));
     }
     andFilters.unshift(baseFilter);
     const filter =
@@ -864,6 +864,7 @@ export class ClassroomTasksService {
       { $sort: sortStage },
       { $skip: (page - 1) * limit },
       { $limit: limit },
+      { $project: { aiContextRefs: 0 } },
     ];
 
     const [items, total] = await Promise.all([
@@ -2117,15 +2118,6 @@ export class ClassroomTasksService {
     return order === 'asc' ? diff : -diff;
   }
 
-  private getUnclassifiedCourseLabelFilter(): Record<string, unknown>[] {
-    return [
-      { courseLabel: TASK_COURSE_LABEL_UNCLASSIFIED },
-      { courseLabel: { $exists: false } },
-      { courseLabel: null },
-      { courseLabel: '' },
-    ];
-  }
-
   private toSanitizedCourseLabel(value: unknown): string | undefined {
     if (typeof value !== 'string') {
       return undefined;
@@ -2306,9 +2298,9 @@ export class ClassroomTasksService {
     return {
       id: task._id.toString(),
       title: task.title,
-      description: task.description,
+      description: requireTaskDescription(task.description),
       knowledgeModule: task.knowledgeModule,
-      courseLabel: this.toSanitizedCourseLabel(task.courseLabel),
+      courseLabel: requireTaskCourseLabel(task.courseLabel),
       visibility: readTaskVisibility(task.visibility),
       difficulty: task.difficulty,
       status: task.status,

@@ -69,7 +69,14 @@ import {
 import { FeedbackResponseDto } from '../dto/feedback-response.dto';
 import { SubmissionDetailResponseDto } from '../dto/submission-detail-response.dto';
 import { SubmissionWithFeedbackResponseDto } from '../dto/submission-with-feedback-response.dto';
-import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../task-course-labels.constants';
+import {
+  requireTaskAiContextRefs,
+  requireTaskCourseLabel,
+  requireTaskDescription,
+  taskCourseLabelFilter,
+  VALID_TASK_TEACHING_TEXT_FILTER,
+} from '../task-template-fields';
+import type { AiContextRef } from '../ai-context/ai-context.types';
 import {
   readTaskVisibility,
   SHARED_TASK_VISIBILITY_FILTER,
@@ -224,7 +231,7 @@ export class LearningTasksService {
       createdBy: new Types.ObjectId(userId),
       publishedAt: initialStatus === TaskStatus.Published ? now : undefined,
     });
-    return this.toTaskResponse(task);
+    return this.toTaskResponse(task.toObject());
   }
 
   async updateTask(id: string, dto: UpdateTaskDto, userId: string) {
@@ -328,24 +335,28 @@ export class LearningTasksService {
   }
 
   async archiveTask(id: string, teacherId: string) {
-    await this.assertTaskTemplateArchivable(id, teacherId);
+    const task = await this.readArchivableTaskTemplate(id, teacherId);
     const archived = await this.writeTaskTemplate(
       {
         _id: id,
         createdBy: new Types.ObjectId(teacherId),
         status: TaskStatus.Published,
+        ...this.taskTemplateContentCondition(
+          'aiContextRefs',
+          task.aiContextRefs,
+        ),
       },
       { $set: { status: TaskStatus.Archived } },
     );
     if (archived) return this.toTaskResponse(archived);
 
-    await this.assertTaskTemplateArchivable(id, teacherId);
+    await this.readArchivableTaskTemplate(id, teacherId);
     throw new ConflictException(
       LearningTasksService.TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE,
     );
   }
 
-  private async assertTaskTemplateArchivable(id: string, teacherId: string) {
+  private async readArchivableTaskTemplate(id: string, teacherId: string) {
     const current = await this.readTaskTemplateForWrite({ _id: id });
     if (current.createdBy.toString() !== teacherId) {
       throw new ForbiddenException('Not allowed to archive task');
@@ -356,6 +367,8 @@ export class LearningTasksService {
         LearningTasksService.ONLY_PUBLISHED_TASK_TEMPLATE_ARCHIVE_MESSAGE,
       );
     }
+    this.requireTaskTemplateFields(current);
+    return current;
   }
 
   private async readTaskTemplateForWrite(filter: {
@@ -372,12 +385,16 @@ export class LearningTasksService {
   }
 
   private writeTaskTemplate(
-    filter: QueryFilter<Task>,
+    { $and, ...filter }: QueryFilter<Task>,
     update: UpdateQuery<Task>,
   ) {
     return this.taskModel
       .findOneAndUpdate(
-        { ...filter, ...VALID_TASK_VISIBILITY_FILTER },
+        {
+          ...filter,
+          ...VALID_TASK_VISIBILITY_FILTER,
+          $and: [VALID_TASK_TEACHING_TEXT_FILTER, ...($and ?? [])],
+        },
         update,
         { returnDocument: 'after', runValidators: true },
       )
@@ -406,9 +423,13 @@ export class LearningTasksService {
     protectedFields: TaskContentField[],
   ): void {
     if (
-      protectedFields.some(
-        (field) =>
-          !isDeepStrictEqual(task[field], dto.expected?.[field]?.value),
+      protectedFields.some((field) =>
+        field === 'aiContextRefs'
+          ? !this.taskReferencesEqual(
+              task.aiContextRefs,
+              dto.expected?.aiContextRefs?.value,
+            )
+          : !isDeepStrictEqual(task[field], dto.expected?.[field]?.value),
       )
     ) {
       throw new ConflictException({
@@ -418,10 +439,30 @@ export class LearningTasksService {
     }
   }
 
-  private assertTaskTemplateEditable(
-    { status, visibility }: Task,
-    requested?: TaskStatus,
-  ): void {
+  private taskReferencesEqual(
+    stored: AiContextRef[] | undefined,
+    expected: AiContextRef[] | undefined,
+  ): boolean {
+    if (stored === undefined || expected === undefined)
+      return stored === expected;
+    return (
+      stored.length === expected.length &&
+      stored.every(
+        (reference, index) =>
+          reference.archivePath === expected[index].archivePath &&
+          isDeepStrictEqual(reference.entryPaths, expected[index].entryPaths),
+      )
+    );
+  }
+
+  private requireTaskTemplateFields(task: Task): void {
+    requireTaskDescription(task.description);
+    requireTaskCourseLabel(task.courseLabel);
+    requireTaskAiContextRefs(task.aiContextRefs);
+  }
+
+  private assertTaskTemplateEditable(task: Task, requested?: TaskStatus): void {
+    const { status, visibility } = task;
     readTaskVisibility(visibility);
     if (status === TaskStatus.Archived) {
       throw new BadRequestException('Archived tasks cannot be updated');
@@ -431,9 +472,11 @@ export class LearningTasksService {
         LearningTasksService.TASK_TEMPLATE_STATUS_ACTION_REQUIRED_MESSAGE,
       );
     }
+    this.requireTaskTemplateFields(task);
   }
 
-  private assertTaskTemplatePublishable({ status, visibility }: Task): void {
+  private assertTaskTemplatePublishable(task: Task): void {
+    const { status, visibility } = task;
     readTaskVisibility(visibility);
     if (status === TaskStatus.Archived) {
       throw new BadRequestException(
@@ -445,6 +488,7 @@ export class LearningTasksService {
         'Only draft task templates can be published',
       );
     }
+    this.requireTaskTemplateFields(task);
   }
 
   async restoreTask(id: string, userId: string) {
@@ -478,18 +522,7 @@ export class LearningTasksService {
       baseFilter.difficulty = query.difficulty;
     }
     if (query.courseLabel) {
-      if (query.courseLabel === TASK_COURSE_LABEL_UNCLASSIFIED) {
-        andFilters.push({
-          $or: [
-            { courseLabel: TASK_COURSE_LABEL_UNCLASSIFIED },
-            { courseLabel: { $exists: false } },
-            { courseLabel: null },
-            { courseLabel: '' },
-          ],
-        });
-      } else {
-        baseFilter.courseLabel = query.courseLabel;
-      }
+      andFilters.push(taskCourseLabelFilter(query.courseLabel));
     }
     if (scope === TASK_TEMPLATE_SCOPE_MINE) {
       if (legacyCreatedBy && legacyCreatedBy !== userId) {
@@ -1382,17 +1415,18 @@ export class LearningTasksService {
     return {
       id: task._id.toString(),
       title: task.title,
-      description: task.description,
+      description: requireTaskDescription(task.description),
       knowledgeModule: task.knowledgeModule,
-      courseLabel: this.toSanitizedCourseLabel(task.courseLabel),
+      courseLabel: requireTaskCourseLabel(task.courseLabel),
       visibility: readTaskVisibility(task.visibility),
       difficulty: task.difficulty,
       rubric: task.rubric,
-      aiContextRefs:
-        task.aiContextRefs?.map((ref) => ({
+      aiContextRefs: requireTaskAiContextRefs(task.aiContextRefs)?.map(
+        (ref) => ({
           archivePath: ref.archivePath,
           entryPaths: [...ref.entryPaths],
-        })) ?? task.aiContextRefs,
+        }),
+      ),
       status: task.status,
       createdBy: task.createdBy.toString(),
       publisher: publisher ?? this.toPublisherSummary(task.createdBy, null),

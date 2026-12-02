@@ -414,17 +414,20 @@ summary、taskTrend 和学生 metrics 均有 `evidenceSummary={sourceUncertainCo
 
 - Task 的创建、更新、模板列表及发布候选查询不接受 `stage`，严格白名单对旧参数返回 400；公开模板、课堂内容、学生详情及教师看板均不投影旧记录中的该字段。新 Task 和新快照不写入该字段；迁移完成状态见[退役运维记录](./handoff-backend-config-matrix.md#taskstage-定向退役运维)。
 - `title/description/knowledgeModule` 的 POST 必须提供，PATCH 省略保留原值，仅 undefined 跳过；显式 null、非字符串、空串或纯空白均返回 400。非空白判断不统一 trim：title/knowledgeModule 沿用 Schema trim，description 的换行、缩进及首尾空白原样保留。knowledgeModule 无枚举白名单。
-- `expected` 仅接受 `description`、`rubric` 和 `aiContextRefs`。省略某条件表示该字段无原值约束，`expected.<字段>: {}` 匹配存储缺省，`{ value: null }` 匹配存储 null。其余 `value` 分别为未格式化的原文、完整 rubric 对象和有序引用数组。空对象与空数组是各自明确的原值。只有同次 PATCH 提供写入值的条件才生效。
-- `courseLabel` 使用 `TASK_COURSE_LABELS` 单选白名单（如未分类、通用编程、Java 程序设计、数据结构、人工智能），不是 Course 外键。创建沿用 trim 后空白视为未设置；PATCH 省略保留原分类，合法分类 trim 后更新，显式空串、纯空白或 null 清空并采用既有可选字段表示；非法枚举或类型返回 400。列表“未分类”查询语义不变。
+- `expected` 仅接受 `description`、`rubric` 和 `aiContextRefs`。省略某条件表示该字段无原值约束。只有同次 PATCH 提供对应写入值的条件才生效。
+  - `expected.description` 必须是 `{value: 原文}`，且原文是含非空白内容的字符串。比较保留换行、缩进和首尾空白。
+  - `expected.aiContextRefs` 用 `{}` 匹配存储缺省，用 `{value: []}` 匹配显式空数组。非空 `value` 必须是合法有序数组，按数据值比较。拒绝 `null` 和非法条目。
+  - `expected.rubric` 用 `{}` 匹配存储缺省，用 `{value: null}` 匹配存储 null。`{value: {}}` 与自由结构对象分别按实际对象值比较。
+- `courseLabel` 使用 `TASK_COURSE_LABELS` 单选白名单（如未分类、通用编程、Java 程序设计、数据结构、人工智能），不是 Course 外键。创建沿用 trim 后空白视为未设置；PATCH 省略保留原分类，合法分类 trim 后更新，显式空串、纯空白或 null 清空并移除字段。持久化 `courseLabel` 可缺省，存在时必须精确匹配枚举。
 - Task 的新写入值域由 CreateTaskDto / UpdateTaskDto 与 Schema 共同约束：字段缺失或空串 `""` 表示未设置，三个准确英文值 `easy/medium/hard` 表示标准档位。创建省略不设置默认档位，PATCH 省略保留原值，显式空串清空；仅 undefined 跳过字段校验，null、空白、未知值、中文标签、大小写或首尾空格变体、数组、对象及数字均拒绝，不做值转换。UI 选项与安全显示约定由 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) 维护。
 - 难度查询合同：`QueryTaskDto` 与 `QueryPublishableTaskTemplateDto` 的可选 `difficulty` 仅接受准确单值 `easy/medium/hard`；省略表示不限制。显式空串、空白、未知值、大小写变体或数组均返回 400，不 trim、不转大小写、不推断别名。写入允许空串不代表查询也允许空串。
 - `visibility: PRIVATE | SHARED` 是模板和发布候选的必有字段。请求值 trim + uppercase，空白视为未传。创建省略时写入 `PRIVATE`，PATCH 省略时保留原值。
-- `courseLabel=未分类` 查询兼容匹配字段缺省/空值。`createdBy` 保留输入兼容但不提供越权筛选；scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。`rubric` 和 `aiContextRefs` 的读取保留存储缺省、null 和空值。`publisher={id,name?}|null`，不返回完整 User。
+- 模板列表和发布候选的 `courseLabel=未分类` 只匹配字段缺省或标量 `未分类`。具名分类只匹配同名标量。items 与 total 共用同一筛选条件。`createdBy` 保留输入兼容但不提供越权筛选；scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
+- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。完整响应校验实际保存的描述、引用与课程分类。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。`publisher={id,name?}|null`，不返回完整 User。
 
 ### ZIP 资料引用配置
 
-CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiContextRefs?: Array<{archivePath:string;entryPaths:string[]}>`；Task Schema 持久化引用，教师模板列表/详情按既有可见性返回。创建省略为无依赖；PATCH 省略保留最终引用，`[]` 清空，`null` 不合法。非空引用必须选择条目；拒绝重复 archivePath、同包重复 entryPath、非法嵌套字段；保留配置顺序。大小上限由 [Config Matrix §7](./handoff-backend-config-matrix.md#7-zip-资料资源) 维护。
+CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiContextRefs?: Array<{archivePath:string;entryPaths:string[]}>`；Task Schema 持久化引用，教师模板列表/详情按既有可见性返回。创建省略为无依赖；PATCH 省略保留最终引用，`[]` 清空，`null` 不合法。非空引用必须选择条目；拒绝重复 archivePath、同包重复 entryPath、非法嵌套字段；保留配置顺序。模板读取和 expected 比较只校验静态结构。正式创建、保存和发布仍按 API 约定检查实际 ZIP。大小上限由 [Config Matrix §7](./handoff-backend-config-matrix.md#7-zip-资料资源) 维护。
 
 路径以 `/` 分隔且精确匹配，不 trim、改大小写或补前缀；archivePath 相对于 `.local` 且包含教材目录，entryPaths 为 ZIP 内完整文件路径。拒绝绝对路径、盘符/UNC、反斜杠、NUL、`.`/`..` 与空路径段。读取的文本扩展名为 `.md/.markdown/.txt/.json/.diff/.patch/.c/.h/.cc/.hh/.cpp/.hpp/.cxx/.hxx/.java/.py/.js/.jsx/.mjs/.cjs/.ts/.tsx/.mts/.cts`，必须为严格 UTF-8，可带 BOM；不接受 NUL、无效 UTF-8 或二进制。未选中的 DOCX 不影响其它合法文本读取。
 

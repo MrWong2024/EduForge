@@ -8,16 +8,12 @@ import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { buildErrorDescription } from "@/lib/api/error-presenter";
 import {
-  type LearningTaskOption,
   toPublishableTaskTemplateListResponse,
   toSubmitTaskResponse,
   type PublishClassroomTaskRequest,
+  type PublishableTaskTemplate,
 } from "@/lib/api/types-teacher";
-import {
-  TASK_COURSE_LABELS,
-  TASK_COURSE_LABEL_UNCLASSIFIED,
-  toTaskCourseLabelDisplayText,
-} from "@/lib/learning-tasks/course-labels";
+import { TASK_COURSE_LABELS } from "@/lib/learning-tasks/course-labels";
 import { paths } from "@/lib/routes/paths";
 import { getCandidateRubricSummary } from "@/lib/learning-tasks/rubric";
 import {
@@ -36,7 +32,7 @@ import { useClassroomTaskPublishReceipt } from "./ClassroomTaskListInteractions"
 type PublishClassroomTaskFormProps = {
   classroomId: string;
   currentUserId?: string;
-  availableTasks: LearningTaskOption[];
+  availableTasks: PublishableTaskTemplate[];
   initialAvailableTasksTotal?: number;
   initialAvailableTasksPage?: number;
   initialAvailableTasksLimit?: number;
@@ -88,18 +84,11 @@ const toDisplayText = (value: unknown, fallback = "—"): string => {
   return fallback;
 };
 
-const toDescriptionSnippet = (value: unknown, maxLength = 90): string => {
-  if (typeof value !== "string") {
-    return "—";
+const toDescriptionSnippet = (description: string, maxLength = 90): string => {
+  if (description.length <= maxLength) {
+    return description;
   }
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return "—";
-  }
-  if (trimmed.length <= maxLength) {
-    return trimmed;
-  }
-  return `${trimmed.slice(0, maxLength)}...`;
+  return `${description.slice(0, maxLength)}...`;
 };
 
 const toIsoDateTime = (value: string): string | undefined => {
@@ -262,24 +251,6 @@ export function PublishClassroomTaskForm({
     () => getPublisherLabel(selectedTask?.publisher, currentUserId),
     [currentUserId, selectedTask],
   );
-
-  const courseLabelOptions = useMemo(() => {
-    if (
-      courseLabelFilter &&
-      !TASK_COURSE_LABELS.includes(
-        courseLabelFilter as (typeof TASK_COURSE_LABELS)[number],
-      )
-    ) {
-      return [
-        TASK_COURSE_LABEL_UNCLASSIFIED,
-        courseLabelFilter,
-        ...TASK_COURSE_LABELS.filter(
-          (label) => label !== TASK_COURSE_LABEL_UNCLASSIFIED,
-        ),
-      ];
-    }
-    return [...TASK_COURSE_LABELS];
-  }, [courseLabelFilter]);
 
   const knowledgeModuleOptions = useMemo(() => {
     const moduleSet = new Set<string>();
@@ -696,9 +667,9 @@ export function PublishClassroomTaskForm({
                 className="w-full rounded-md border border-zinc-300 px-3 py-2"
               >
                 <option value="">全部课程分类</option>
-                {courseLabelOptions.map((option) => (
+                {TASK_COURSE_LABELS.map((option) => (
                   <option key={option} value={option}>
-                    {toTaskCourseLabelDisplayText(option)}
+                    {option}
                   </option>
                 ))}
               </select>

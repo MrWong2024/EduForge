@@ -2,6 +2,9 @@ import { InternalServerErrorException, Logger } from '@nestjs/common';
 
 type PersistedField =
   | 'Task.visibility'
+  | 'Task.description'
+  | 'Task.aiContextRefs'
+  | 'Task.courseLabel'
   | 'Feedback.createdBy'
   | 'Course.status'
   | 'Classroom.status'

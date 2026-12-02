@@ -2000,6 +2000,23 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
           aiContextRefs: refs,
           publishedAt: publishedBefore.publishedAt?.toISOString(),
         });
+        const conflict = await teacherAgent
+          .patch('/api/learning-tasks/tasks/' + published)
+          .send({
+            aiContextRefs: [],
+            expected: {
+              aiContextRefs: {
+                value: [
+                  { archivePath: 'book/missing.zip', entryPaths: ['a.txt'] },
+                ],
+              },
+            },
+          })
+          .expect(409);
+        expect(conflict.body).toMatchObject({
+          code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
+        });
+        expect(validation).not.toHaveBeenCalled();
         expect(await readReferenceTask(published)).toEqual(publishedBefore);
       } finally {
         validation.mockRestore();

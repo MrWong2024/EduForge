@@ -28,7 +28,7 @@ export enum TaskStatus {
   Archived = 'ARCHIVED',
 }
 
-@Schema({ timestamps: true })
+@Schema({ timestamps: true, minimize: false })
 export class Task {
   @Prop({ required: true, trim: true })
   title!: string;
@@ -65,7 +65,7 @@ export class Task {
   aiContextRefs?: AiContextRef[];
 
   @Prop({ type: Object })
-  rubric?: Record<string, unknown>;
+  rubric?: Record<string, unknown> | null;
 
   @Prop({ type: String, required: true, enum: TaskStatus })
   status!: TaskStatus;

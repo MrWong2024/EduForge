@@ -1346,6 +1346,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
     });
     expect(itemsPipeline).toContainEqual({ $skip: 10 });
     expect(itemsPipeline).toContainEqual({ $limit: 10 });
+    expect(itemsPipeline).toContainEqual({ $project: { aiContextRefs: 0 } });
   });
 });
 

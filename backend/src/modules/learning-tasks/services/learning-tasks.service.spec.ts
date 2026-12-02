@@ -32,6 +32,8 @@ import {
   SubmissionStatus,
 } from '../schemas/submission.schema';
 import { Task, TaskStatus } from '../schemas/task.schema';
+import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../task-course-labels.constants';
+import { VALID_TASK_TEACHING_TEXT_FILTER } from '../task-template-fields';
 import {
   TASK_TEMPLATE_SCOPE_ALL,
   TASK_VISIBILITY_PRIVATE,
@@ -308,10 +310,12 @@ const createTaskManagementHarness = (
     'findOneResult' in options ? options.findOneResult : findByIdResult;
   const taskModel = {
     create: jest.fn((payload: Record<string, unknown>) => ({
-      _id: taskId,
-      createdAt: new Date('2026-01-01T00:00:00.000Z'),
-      updatedAt: new Date('2026-01-02T00:00:00.000Z'),
-      ...payload,
+      toObject: () => ({
+        _id: taskId,
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+        ...payload,
+      }),
     })),
     findById: jest.fn(() => makeTaskQuery(findByIdResult)),
     findOne: jest.fn((_filter: Record<string, unknown>) => {
@@ -702,7 +706,7 @@ describe('LearningTasksService task template lifecycle', () => {
 describe('LearningTasksService task template conditional writes (no database)', () => {
   type Operation = 'patch' | 'publish' | 'archive';
   const references = (archive = 'unit-a.zip'): AiContextRef[] => [
-    { archivePath: archive, entryPaths: ['first.md', 'second.md'] },
+    { archivePath: `unit/${archive}`, entryPaths: ['first.md', 'second.md'] },
   ];
   const invoke = (
     harness: ReturnType<typeof createTaskManagementHarness>,
@@ -734,6 +738,23 @@ describe('LearningTasksService task template conditional writes (no database)', 
       await expect(invoke(h, operation)).rejects.toMatchObject({
         status: 500,
       });
+      expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
+      expect(h.validateForSave).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['patch', { description: ' \u00a0\t' }],
+    ['publish', { courseLabel: [TASK_COURSE_LABEL_UNCLASSIFIED] }],
+    ['archive', { aiContextRefs: [{ ...references()[0], extra: true }] }],
+  ] as const)(
+    '%s refuses bad fields needed for its success receipt before writing',
+    async (operation, badFields) => {
+      const h = setup(operation);
+      h.taskModel.findOne.mockReturnValueOnce(
+        makeTaskQuery({ ...h.task, ...badFields }),
+      );
+      await expect(invoke(h, operation)).rejects.toMatchObject({ status: 500 });
       expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
       expect(h.validateForSave).not.toHaveBeenCalled();
     },
@@ -885,6 +906,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
           ],
         },
         $and: [
+          VALID_TASK_TEACHING_TEXT_FILTER,
           {
             $expr: {
               $eq: [
@@ -942,7 +964,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
     expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it('includes explicit legacy null references when clearing with a matching original', async () => {
+  it('rejects stored null references before replacing them or checking ZIP files', async () => {
     const h = setup('patch');
     h.taskModel.findOne.mockReturnValueOnce(
       makeTaskQuery({ ...h.task, aiContextRefs: null }),
@@ -950,14 +972,33 @@ describe('LearningTasksService task template conditional writes (no database)', 
     await expect(
       h.service.updateTask(
         h.ids.taskId.toString(),
-        { aiContextRefs: [], expected: { aiContextRefs: { value: null } } },
+        { aiContextRefs: [] },
+        h.ids.teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({ status: 500 });
+    expect(h.validateForSave).not.toHaveBeenCalled();
+    expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('compares a nonempty expected reference by data rather than its prototype', async () => {
+    const h = setup('patch');
+    class ReferenceDto {
+      archivePath = references()[0].archivePath;
+      entryPaths = [...references()[0].entryPaths];
+    }
+
+    await expect(
+      h.service.updateTask(
+        h.ids.taskId.toString(),
+        {
+          aiContextRefs: [],
+          expected: { aiContextRefs: { value: [new ReferenceDto()] } },
+        },
         h.ids.teacherId.toString(),
       ),
     ).resolves.toMatchObject({ aiContextRefs: [] });
+    expect(h.validateForSave).toHaveBeenCalledTimes(1);
     expect(h.validateForSave).toHaveBeenCalledWith([]);
-    expect(h.taskModel.findOneAndUpdate.mock.calls[0]?.[0]).toMatchObject({
-      $and: [{ $expr: { $eq: [{ $type: '$aiContextRefs' }, 'null'] } }],
-    });
   });
 
   it('requires explicit status to remain equal at the conditional write', async () => {
@@ -1230,7 +1271,7 @@ describe('LearningTasksService task template publisher contract', () => {
     title: params.title,
     description: 'Description',
     knowledgeModule: 'Module',
-    courseLabel: 'Course',
+    courseLabel: TASK_COURSE_LABEL_UNCLASSIFIED,
     visibility: TASK_VISIBILITY_SHARED,
     status: params.status ?? TaskStatus.Published,
     createdBy: params.createdBy,

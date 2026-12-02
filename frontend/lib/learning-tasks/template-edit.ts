@@ -135,13 +135,11 @@ function expectedValue<T>(value: T | undefined): { value?: T } {
 function taskTemplateExpectedValues(
   task: LearningTaskDetailResponse,
 ): TaskTemplateEditSession["expected"] {
-  const { description, rubric, aiContextRefs } = task.raw;
+  const { rubric } = task.raw;
   return {
-    description: expectedValue(
-      typeof description === "string" || description === null ? description : undefined,
-    ),
+    description: { value: task.description },
     rubric: expectedValue(isRecord(rubric) || rubric === null ? rubric : undefined),
-    aiContextRefs: expectedValue(aiContextRefs === null ? null : task.aiContextRefs),
+    aiContextRefs: expectedValue(task.aiContextRefs),
   };
 }
 
@@ -173,9 +171,12 @@ export function toTaskTemplateEditDraft(
 ): TaskTemplateEditDraft {
   return {
     title: task.title ?? "",
-    description: task.description ?? "",
+    description: task.description,
     knowledgeModule: task.knowledgeModule ?? "",
-    courseLabel: courseLabelInput(task.courseLabel),
+    courseLabel:
+      task.courseLabel === TASK_COURSE_LABEL_UNCLASSIFIED
+        ? ""
+        : task.courseLabel ?? "",
     visibility: task.visibility,
     difficulty: toDifficultyInputValue(task.difficulty),
     rubricNotes: getRubricNotes(task.rubric),
@@ -448,19 +449,25 @@ export function confirmTaskTemplateEditReceipt(
     if (
       source.id !== taskId ||
       !task.createdById ||
-      ["title", "description", "knowledgeModule"].some(
+      ["title", "knowledgeModule"].some(
         (field) => typeof source[field] !== "string" || !source[field].trim(),
       ) ||
       (source.status !== "DRAFT" &&
         source.status !== "PUBLISHED" &&
         source.status !== "ARCHIVED") ||
-      (source.courseLabel !== undefined &&
-        typeof source.courseLabel !== "string") ||
       (source.difficulty !== undefined &&
         typeof source.difficulty !== "string") ||
       (source.rubric !== undefined &&
         source.rubric !== null &&
         !isRecord(source.rubric))
+    ) {
+      return invalid;
+    }
+    if (
+      (submittedPayload.description !== undefined &&
+        task.description !== submittedPayload.description) ||
+      (submittedPayload.courseLabel !== undefined &&
+        task.courseLabel !== normalizeTaskCourseLabel(submittedPayload.courseLabel))
     ) {
       return invalid;
     }
@@ -486,9 +493,8 @@ export function confirmTaskTemplateEditReceipt(
       }
     }
     if (submittedPayload.aiContextRefs !== undefined) {
-      const returnedRefs = readAiContextRefs(source.aiContextRefs);
       const submittedRefs = readAiContextRefs(submittedPayload.aiContextRefs);
-      if (JSON.stringify(returnedRefs) !== JSON.stringify(submittedRefs)) {
+      if (JSON.stringify(task.aiContextRefs) !== JSON.stringify(submittedRefs)) {
         return invalid;
       }
     }

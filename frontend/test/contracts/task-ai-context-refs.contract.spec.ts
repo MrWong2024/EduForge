@@ -22,7 +22,7 @@ const refs = [
 ];
 
 test("teacher template response adapters retain exact paths and configured order", () => {
-  const template = { id: "task", visibility: "PRIVATE" };
+  const template = { id: "task", visibility: "PRIVATE", description: "任务说明" };
   const payload = { ...template, aiContextRefs: refs };
   for (const adapt of [
     toLearningTaskDetailResponse,
@@ -32,11 +32,13 @@ test("teacher template response adapters retain exact paths and configured order
     expect(adapt(payload).aiContextRefs).toEqual(refs);
     expect(adapt({ data: payload }).aiContextRefs).toEqual(refs);
     expect(adapt(template).aiContextRefs).toBeUndefined();
-    const absentDisplay = adapt({ ...template, aiContextRefs: null });
-    expect(absentDisplay.aiContextRefs).toBeUndefined();
-    expect(absentDisplay.raw.aiContextRefs).toBeNull();
     expect(adapt({ ...template, aiContextRefs: [] }).aiContextRefs).toEqual([]);
-    for (const invalid of [{}, [{ ...refs[0], entryPaths: null }]]) {
+    for (const invalid of [
+      null,
+      {},
+      [{ ...refs[0], entryPaths: null }],
+      [{ ...refs[0], surplus: true }],
+    ]) {
       expect(() => adapt({ ...template, aiContextRefs: invalid })).toThrow();
     }
   }
@@ -63,13 +65,13 @@ for (const [label, text] of [
   ["array item", "[[]]"],
   ["missing archive", '[{"entryPaths":["a.md"]}]'],
   ["wrong archive", '[{"archivePath":1,"entryPaths":["a.md"]}]'],
-  ["missing entries", '[{"archivePath":"a.zip"}]'],
-  ["empty entries", '[{"archivePath":"a.zip","entryPaths":[]}]'],
-  ["wrong entry type", '[{"archivePath":"a.zip","entryPaths":[1]}]'],
-  ["empty entry", '[{"archivePath":"a.zip","entryPaths":[""]}]'],
+  ["missing entries", '[{"archivePath":"book/a.zip"}]'],
+  ["empty entries", '[{"archivePath":"book/a.zip","entryPaths":[]}]'],
+  ["wrong entry type", '[{"archivePath":"book/a.zip","entryPaths":[1]}]'],
+  ["empty entry", '[{"archivePath":"book/a.zip","entryPaths":[""]}]'],
   [
     "unknown key",
-    '[{"archivePath":"a.zip","entryPaths":["a.md"],"language":"cpp"}]',
+    '[{"archivePath":"book/a.zip","entryPaths":["a.md"],"language":"cpp"}]',
   ],
 ] as const) {
   test(`rejects ${label} without turning errors into empty references`, () => {
@@ -78,14 +80,28 @@ for (const [label, text] of [
   });
 }
 
-test("does not normalize paths or infer backend validity", () => {
+test("matches the static path rules while retaining exact characters and case", () => {
   const exact = [
     {
-      archivePath: " 教材\\C++.ZIP ",
-      entryPaths: [" ./正文.md ", "work/../x.cpp"],
+      archivePath: " 教材/C++.ZIP",
+      entryPaths: ["正文/ 说明.MD", "work/示例.cpp"],
     },
   ];
   expect(parseAiContextRefsJson(JSON.stringify(exact))).toEqual(exact);
+  for (const invalid of [
+    [{ ...refs[0], archivePath: "a.zip" }],
+    [{ ...refs[0], archivePath: " 教材\\C++.ZIP " }],
+    [{ ...refs[0], archivePath: "/book/a.zip" }],
+    [{ ...refs[0], entryPaths: ["work/../x.cpp"] }],
+    [{ ...refs[0], entryPaths: ["notes.pdf"] }],
+    [{ ...refs[0], entryPaths: ["a".repeat(1024) + ".md"] }],
+    [refs[0], refs[0]],
+    [{ ...refs[0], entryPaths: ["a.md", "a.md"] }],
+    Array.from({ length: 9 }, (_, index) => ({ ...refs[0], archivePath: `book/${index}.zip` })),
+    [{ ...refs[0], entryPaths: Array.from({ length: 33 }, (_, index) => `${index}.md`) }],
+  ]) {
+    expect(() => parseAiContextRefsJson(JSON.stringify(invalid))).toThrow();
+  }
 });
 
 test("omits unchanged references despite indentation and object property order", () => {
@@ -111,6 +127,7 @@ test("the successful response is the next baseline; subsequent unrelated saves o
   const saved = toLearningTaskUpdateResponse({
     id: "task",
     visibility: "PRIVATE",
+    description: "任务说明",
     aiContextRefs: [refs[1]],
   });
   expect(buildAiContextRefsPatch(JSON.stringify([refs[1]]), refs)).toEqual({
