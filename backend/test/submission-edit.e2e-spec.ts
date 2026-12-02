@@ -1912,19 +1912,81 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       suggestion: '  本地建议\r\n\t详情  ',
       severity: FeedbackSeverity.Info,
     };
-    await teacher
-      .patch(patchUrl)
-      .send({
-        ...draft,
-        expected: {
-          message: reviewPayload.message,
-          suggestion: reviewPayload.suggestion,
-        },
-      })
-      .expect(409)
-      .expect(({ body }) => {
-        expect(body).toMatchObject({ code: 'TEACHER_FEEDBACK_TEXT_CONFLICT' });
+    const operations: Array<
+      | { kind: 'read'; preference: string | null }
+      | { kind: 'write'; matched: boolean }
+    > = [];
+    const collection: {
+      findOne(
+        filter: mongo.Filter<StoredFeedback>,
+        options?: mongo.FindOptions,
+      ): Promise<StoredFeedback | null>;
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = feedback.collection;
+    const findOne = collection.findOne.bind(
+      collection,
+    ) as typeof collection.findOne;
+    const findOneAndUpdate = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const readSpy = jest
+      .spyOn(collection, 'findOne')
+      .mockImplementation(async (filter, options) => {
+        const result = await findOne(filter, options);
+        if (matchesId(filter._id, id)) {
+          const preference = options?.readPreference;
+          operations.push({
+            kind: 'read',
+            preference:
+              typeof preference === 'string'
+                ? preference
+                : (preference?.mode ?? null),
+          });
+        }
+        return result;
       });
+    const writeSpy = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementation(async (filter, update, options) => {
+        const result = await findOneAndUpdate(filter, update, options);
+        if (matchesId(filter._id, id))
+          operations.push({ kind: 'write', matched: result !== null });
+        return result;
+      });
+    try {
+      const conflict = await teacher
+        .patch(patchUrl)
+        .timeout({ response: 15000, deadline: 20000 })
+        .send({
+          ...draft,
+          expected: {
+            message: reviewPayload.message,
+            suggestion: reviewPayload.suggestion,
+          },
+        })
+        .expect(409)
+        .expect(({ body }) => {
+          expect(body).toMatchObject({
+            code: 'TEACHER_FEEDBACK_TEXT_CONFLICT',
+          });
+        });
+      expect(operations).toEqual([
+        { kind: 'read', preference: null },
+        { kind: 'write', matched: false },
+        { kind: 'read', preference: 'primary' },
+      ]);
+      console.info('Teacher feedback conditional miss read preference', {
+        status: conflict.status,
+        operations,
+      });
+    } finally {
+      writeSpy.mockRestore();
+      readSpy.mockRestore();
+    }
     const readback = readbackConnection?.db;
     if (!readback) throw new Error('Missing guarded feedback readback');
     const readStored = () =>

@@ -109,6 +109,7 @@ Notes:
 Notes:
 
 - 教师管理与报表入口要求 teacher owner；班级详情允许 owner teacher 或当前正式学生成员。成员权威来源为 Enrollment，不回退 legacy studentIds。
+- 建班允许本人 `ACTIVE` 或 `ARCHIVED` 课程。课程不存在或不属于当前教师时返回 `404`，本人课程状态损坏时返回通用 `500`。移出学生时，授权后若回执所需的班级状态或已存在的关联课程状态损坏，返回通用 `500`，成员关系保持原样。
 - 编辑与归档交错时，归档先写入则含名称的 PATCH 整笔返回 `400 Archived classrooms cannot be updated`。编辑先写入时两项均可成功，归档回执包含已保存名称。DELETE 先删除空班级时，在途的资料更新或归档返回 `404 Classroom not found`。PATCH 条件写未命中后，若复读确认班级仍允许本次修改且目标值已满足，返回 200 并沿用当前 `updatedAt`。若仍允许修改但目标值未满足，返回通用 `409 Conflict`，保留其他写入方已保存的值。PATCH 成功返回 200，兼容 POST archive 成功返回 201。
 - 正式成员列表仅 owner teacher 可读，非 owner 返回 `404`；默认 ACTIVE，显式包含移除成员时返回 ACTIVE + REMOVED 历史。数据及选项解析见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)，默认成员排序和读取策略见 [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
 - 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED 实例不返回。已读取且用于看板决策的非法实例状态触发通用 500。既有实例不因关联模板非 PUBLISHED 而消失。统计范围与返回任务集合一致，默认排除 REMOVED 学生历史提交贡献；归档建议只作提示，不自动改变班级状态。

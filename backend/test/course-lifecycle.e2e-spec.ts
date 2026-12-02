@@ -1349,9 +1349,45 @@ describe('Course Lifecycle (e2e)', () => {
       expect(body).not.toHaveProperty('code');
     }
     await patch(courseId, { name: 'Hidden' }, otherTeacherAgent).expect(404);
-    await buildClassroom(courseId, 'without-course-status').expect(404);
-    expect(await storedCourse(courseId)).toEqual(legacy);
-    expect(await storedClassrooms(courseId)).toEqual([]);
+    await buildClassroom(
+      courseId,
+      'hidden-broken-course',
+      otherTeacherAgent,
+    ).expect(404);
+
+    const beforeCreate = await storedCourse(courseId);
+    expect(beforeCreate).toEqual(legacy);
+    const rejected = await buildClassroom(
+      courseId,
+      'without-course-status',
+    ).expect(500);
+    const error = rejected.body as Record<string, unknown>;
+    expect(error).toMatchObject({
+      statusCode: 500,
+      message: 'Internal server error',
+    });
+    expect(Object.keys(error).sort()).toEqual([
+      'message',
+      'path',
+      'statusCode',
+      'timestamp',
+    ]);
+
+    const afterCreate = await storedCourse(courseId);
+    const classrooms = await storedClassrooms(courseId);
+    expect(afterCreate).toEqual(beforeCreate);
+    expect(classrooms).toEqual([]);
+    console.info(
+      JSON.stringify({
+        stage: 'course-lifecycle-reject-classroom-on-broken-course',
+        status: rejected.status,
+        versionBefore: beforeCreate?.__v,
+        versionAfter: afterCreate?.__v,
+        updatedAtBefore: beforeCreate?.updatedAt,
+        updatedAtAfter: afterCreate?.updatedAt,
+        newClassrooms: classrooms.length,
+      }),
+    );
   });
 
   it('keeps role and course ownership checks for deletion and classroom creation', async () => {
@@ -1363,6 +1399,10 @@ describe('Course Lifecycle (e2e)', () => {
       404,
     );
     expect(await storedCourse(courseId)).not.toBeNull();
+    expect(await storedClassrooms(courseId)).toEqual([]);
+    await remove(courseId).expect(200);
+    await buildClassroom(courseId, 'deleted-course').expect(404);
+    expect(await storedCourse(courseId)).toBeNull();
     expect(await storedClassrooms(courseId)).toEqual([]);
   });
 

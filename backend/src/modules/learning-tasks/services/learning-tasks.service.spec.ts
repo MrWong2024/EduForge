@@ -2144,8 +2144,13 @@ describe('Teacher feedback atomic edit (no database)', () => {
     );
   });
 
-  it('reports a text conflict for a missed conditional write by the existing author', async () => {
+  it('rereads the primary once to classify a missed conditional write as a text conflict', async () => {
     const h = setup();
+    const initialRead = makeQuery({ ...h.feedback, suggestion: undefined });
+    const reread = makeQuery(h.feedback);
+    h.feedbackModel.findById
+      .mockReturnValueOnce(initialRead)
+      .mockReturnValueOnce(reread);
     h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
 
     await expect(
@@ -2159,6 +2164,12 @@ describe('Teacher feedback atomic edit (no database)', () => {
       { $set: { suggestion: '' } },
       { returnDocument: 'after', runValidators: true },
     );
+    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
+    expect(initialRead.read).not.toHaveBeenCalled();
+    expect(reread.read).toHaveBeenCalledTimes(1);
+    expect(reread.read).toHaveBeenCalledWith('primary');
+    expect(reread.exec).toHaveBeenCalledTimes(1);
   });
 
   it.each([

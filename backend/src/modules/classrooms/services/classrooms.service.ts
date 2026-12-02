@@ -40,11 +40,7 @@ import {
   ClassroomCourseSummaryDto,
   ClassroomResponseDto,
 } from '../dto/classroom-response.dto';
-import {
-  Course,
-  CourseStatus,
-  isCourseStatus,
-} from '../../courses/schemas/course.schema';
+import { Course, isCourseStatus } from '../../courses/schemas/course.schema';
 import { User } from '../../users/schemas/user.schema';
 import { TeacherClassroomDashboardService } from './teacher-classroom-dashboard.service';
 import { TeacherClassroomWeeklyReportService } from './teacher-classroom-weekly-report.service';
@@ -154,10 +150,6 @@ export class ClassroomsService {
                 {
                   _id: dto.courseId,
                   createdBy: teacherId,
-                  status: {
-                    $in: [CourseStatus.Active, CourseStatus.Archived],
-                    $not: { $type: 'array' },
-                  },
                 },
                 { $inc: { __v: 1 } },
                 {
@@ -663,18 +655,19 @@ export class ClassroomsService {
 
   async removeStudent(id: string, studentId: string, userId: string) {
     await this.ensureTeacher(userId);
-    const classroom = await this.classroomModel.findOne({
-      _id: id,
-      teacherId: new Types.ObjectId(userId),
-    });
+    const classroom = await this.classroomModel
+      .findOne({ _id: id, teacherId: new Types.ObjectId(userId) })
+      .lean<ClassroomWithMeta>()
+      .exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
+    const response = await this.toClassroomResponse(classroom);
     await this.enrollmentService.removeStudent(
       classroom._id.toString(),
       studentId,
     );
-    return this.toClassroomResponse(classroom);
+    return response;
   }
 
   private async ensureTeacher(userId: string) {

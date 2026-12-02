@@ -126,12 +126,13 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 班级与班级统计入口。
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`EnrollmentModel`、`CourseModel`、`UserModel`、`EnrollmentService`，以及教师/学生看板、周报、过程性评价、导出、AI Learning Analytics 专用 Service。建班、删班与入班复用既有课堂事务连接。
 - Consistency / State / Idempotency:
-  - 建班在同一事务内按课程 ID 和作者递增 Course 的现有版本键，关闭该操作的时间戳更新，再写入 Classroom。与 [Card 03](#service-card-03) 的课程删除竞争同一文档，遵循 [Card 07](#service-card-07) 的事务规则。
+  - 建班在同一事务内按课程 ID 和作者递增 Course 的现有版本键，关闭该操作的时间戳更新。校验取回的课程摘要后才写入 Classroom，状态损坏时回滚事务。与 [Card 03](#service-card-03) 的课程删除竞争同一文档，遵循 [Card 07](#service-card-07) 的事务规则。
   - joinCode 分配最多尝试 8 次。仅本轮 Classroom 插入明确命中 joinCode 唯一键且事务已结束时才换码开启新事务。提交结果不明时只按共用规则确认原事务。
   - 条件写按班级 ID、`teacherId` 和合法状态匹配，含名称的更新要求明确为 ACTIVE。首读和写失配后的单次复读均从 `primary` 核对实际存储状态。混合请求存在实际变化时一次应用全部显式字段，省略名称的纯归档保留并发改名。以写后文档构造回执，课程摘要按原入口读取。目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。条件写失配后若仍允许本次修改且目标值未满足，返回 409，不重放写入。
   - 单项班级详情在命名连接的同一只读快照内串行读取班级、请求人角色、学生的 ACTIVE Enrollment 和返回的课程摘要。成员判定委托 EnrollmentService 并沿用该 session。教师 owner 仍可直接查看，沿用既有 403/404。
   - 删班在事务内按班级 ID 和归属删除 Classroom，再用同一 session 顺序检查 Enrollment 和 ClassroomTask 引用。任一关联都会回滚删除，包括 REMOVED 历史和任意任务状态。旧成员数组不参与判断。
   - 入班先将加入码绑定到班级 ID，在事务内以同一 ID 与加入码校验班级明确为 ACTIVE，递增 Classroom 版本键并关闭该次时间戳更新，再由 EnrollmentService 在同一 session upsert。重复加入收敛到一条 ACTIVE 关系，保留首次 `joinedAt`，恢复已移除成员时清空 `removedAt`。
+  - 移出学生先核对班级归属并构造班级回执，再委托 EnrollmentService 移出。回执需要的持久化状态校验失败时，成员关系保持原样。
   - 删班、入班与 [Card 07](#service-card-07) 的发布协调写竞争同一 Classroom。入班与移出均不维护或回填旧成员数组。
 - Isolation: Service 负责管理/加入角色及 `teacherId` 归属边界；成员判定委托 EnrollmentService。向统计 Service 委托前保留角色校验，下游按课堂任务隔离。
 - Side Effects: 班级管理写 Classroom，建班事务同时写 Course 版本键。入班写 Classroom 版本键和 Enrollment，移出只写 Enrollment。入班保留原 `Classroom.updatedAt`，统计委托本身不写业务数据。

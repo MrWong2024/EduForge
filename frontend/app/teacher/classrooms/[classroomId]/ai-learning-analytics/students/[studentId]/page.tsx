@@ -15,6 +15,7 @@ import {
 } from "@/lib/api/error-presenter";
 import {
   toAiLearningAnalyticsStudentDetailResponse,
+  type AiLearningAnalyticsStudentDetailResponse,
   type AiLearningAnalyticsTaskPoint,
   type AiLearningAnalyticsReviewEndpoint,
 } from "@/lib/api/types-teacher";
@@ -298,15 +299,16 @@ export default async function AiLearningAnalyticsStudentPage({
   });
   const backToAnalyticsHref = buildBackToAnalyticsHref(classroomId, queryState);
 
-  let payload: unknown;
+  let detail: AiLearningAnalyticsStudentDetailResponse;
   try {
-    payload = await fetchJson<unknown>(
+    const payload = await fetchJson<unknown>(
       `classrooms/${encodeURIComponent(classroomId)}/ai-learning-analytics/students/${encodeURIComponent(studentId)}?${backendQuery}`,
       { cache: "no-store" },
     );
+    detail = toAiLearningAnalyticsStudentDetailResponse(payload);
   } catch (error) {
     const status = error instanceof FetchJsonError ? error.status : 500;
-    const detail =
+    const rawDetail =
       error instanceof FetchJsonError ? extractRawDetail(error) : undefined;
     const summary =
       status === 404
@@ -339,13 +341,12 @@ export default async function AiLearningAnalyticsStudentPage({
         <ErrorState
           status={status}
           title="学生分析详情加载失败"
-          description={buildErrorDescription(summary, detail)}
+          description={buildErrorDescription(summary, rawDetail)}
         />
       </section>
     );
   }
 
-  const detail = toAiLearningAnalyticsStudentDetailResponse(payload);
   const { context, student, summary, taskPoints } = detail;
   const hasComparableTasks = summary.qualityComparableTasksCount > 0;
   const hasComparablePoints = taskPoints.some(

@@ -1032,6 +1032,7 @@ export class LearningTasksService {
     if (!updated) {
       const current = await this.feedbackModel
         .findById(feedbackId)
+        .read('primary')
         .lean<FeedbackWithMeta>()
         .exec();
       if (!current || current.submissionId.toString() !== submissionId) {

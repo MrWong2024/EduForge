@@ -212,8 +212,8 @@ describe('Classroom Lifecycle (e2e)', () => {
     teacherAgent.get(classroomPath(classroom)).timeout(httpTimeout);
   const remove = (classroom: ClassroomRow) =>
     teacherAgent.delete(classroomPath(classroom)).timeout(httpTimeout);
-  const removeStudent = (classroom: ClassroomRow) =>
-    teacherAgent
+  const removeStudent = (classroom: ClassroomRow, agent = teacherAgent) =>
+    agent
       .post(
         `${classroomPath(classroom)}/students/${studentId.toHexString()}/remove`,
       )
@@ -1418,6 +1418,85 @@ describe('Classroom Lifecycle (e2e)', () => {
     ]);
     expect(rejoined[0].removedAt ?? null).toBeNull();
   });
+
+  it.each(['Classroom.status', 'Course.status'] as const)(
+    'rejects student removal on invalid %s before changing the active enrollment',
+    async (field) => {
+      const classroom = await createClassroom('invalid-removal-' + field);
+      await join(classroom).expect(201);
+      const [before] = await storedEnrollments(classroom._id);
+      expect(before).toMatchObject({
+        classroomId: classroom._id,
+        userId: studentId,
+        status: EnrollmentStatus.Active,
+        removedAt: null,
+      });
+      expect(before.updatedAt).toBeInstanceOf(Date);
+
+      const target =
+        field === 'Classroom.status'
+          ? {
+              collection: 'classrooms',
+              filter: { _id: classroom._id, teacherId: ownerId, courseId },
+            }
+          : {
+              collection: 'courses',
+              filter: { _id: courseId, createdBy: ownerId, code: namespace },
+            };
+      const invalid = 'INVALID_LIFECYCLE_STATUS';
+      const writeStatus = async (from: string, to: string) => {
+        const filter = { ...target.filter, status: from };
+        const reply = await runAuthTestWrite(
+          database(),
+          {
+            update: target.collection,
+            updates: [{ q: filter, u: { $set: { status: to } } }],
+          },
+          { collection: target.collection, filter },
+        );
+        expect(reply.nModified).toBe(1);
+      };
+      await writeStatus('ACTIVE', invalid);
+      try {
+        await removeStudent(classroom, otherTeacherAgent).expect(404);
+        const rejected = await removeStudent(classroom).expect(500);
+        const error = rejected.body as Record<string, unknown>;
+        expect(error).toMatchObject({
+          statusCode: 500,
+          message: 'Internal server error',
+        });
+        expect(Object.keys(error).sort()).toEqual([
+          'message',
+          'path',
+          'statusCode',
+          'timestamp',
+        ]);
+
+        const remaining = await storedEnrollments(classroom._id);
+        expect(remaining).toEqual([before]);
+        const [after] = remaining;
+        console.info(
+          JSON.stringify({
+            stage: 'classroom-lifecycle-reject-removal-on-broken-status',
+            field,
+            status: rejected.status,
+            before: {
+              status: before.status,
+              removedAt: before.removedAt,
+              updatedAt: before.updatedAt,
+            },
+            after: {
+              status: after.status,
+              removedAt: after.removedAt,
+              updatedAt: after.updatedAt,
+            },
+          }),
+        );
+      } finally {
+        await writeStatus(invalid, 'ACTIVE');
+      }
+    },
+  );
 
   it('preserves the first effective removal timestamps until the student rejoins', async () => {
     const classroom = await createClassroom('repeated-removal');

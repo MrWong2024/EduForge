@@ -206,10 +206,6 @@ describe('ClassroomsService createClassroom transaction', () => {
       {
         _id: courseId.toString(),
         createdBy: teacherId,
-        status: {
-          $in: [CourseStatus.Active, CourseStatus.Archived],
-          $not: { $type: 'array' },
-        },
       },
       { $inc: { __v: 1 } },
       expect.objectContaining({ session: firstSession, timestamps: false }),
@@ -219,10 +215,6 @@ describe('ClassroomsService createClassroom transaction', () => {
       {
         _id: courseId.toString(),
         createdBy: teacherId,
-        status: {
-          $in: [CourseStatus.Active, CourseStatus.Archived],
-          $not: { $type: 'array' },
-        },
       },
       { $inc: { __v: 1 } },
       expect.objectContaining({ session: secondSession, timestamps: false }),
