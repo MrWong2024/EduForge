@@ -28,7 +28,10 @@ import {
   isUserRoles,
   type UserRole,
 } from '../src/modules/users/schemas/user-roles.constants';
-import { VALID_USER_ROLES_EXPRESSION } from '../src/modules/users/schemas/user-roles.persistence';
+import {
+  requireUserRoles,
+  VALID_USER_ROLES_EXPRESSION,
+} from '../src/modules/users/schemas/user-roles.persistence';
 import { buildHeaderKeys, CsvInputError, parseCsv } from './import-users-csv';
 import type { CsvHeader, CsvRecord } from './import-users-csv';
 import {
@@ -369,10 +372,7 @@ function updatePayload(
   incoming: NormalizedCsvRow,
 ): UpdateUserPayload {
   const changes: UpdateUserPayload = {};
-  const existingRoles = user.roles;
-  if (!isUserRoles(existingRoles)) {
-    throw new ImportUsersError('USER_ROLES_INVALID');
-  }
+  const existingRoles = requireUserRoles(user.roles);
   if (
     existingRoles.length !== incoming.roles.length ||
     !existingRoles.every((role, index) => role === incoming.roles[index])

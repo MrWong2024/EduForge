@@ -238,68 +238,83 @@ test("a response cannot complete UI work after its page scope ends", async () =>
   }
 });
 
-test("a delayed success is withheld if the browser account changed or is temporarily unconfirmed", async () => {
+test("a delayed success requires the same account with valid roles", async () => {
   const originalFetch = globalThis.fetch;
+  const receipt = { id: "already-created" };
+  const cases = [
+    ["same account with valid roles", Response.json({ id: pageAccountA, roles: ["teacher"] }), "deliver"],
+    ["same account with missing roles", Response.json({ id: pageAccountA, role: "teacher" }), "unconfirmed"],
+    ["same account with mixed roles", Response.json({ id: pageAccountA, roles: ["teacher", "unknown"] }), "unconfirmed"],
+    ["changed account with valid roles", Response.json({ id: pageAccountB, roles: ["teacher"] }), "mismatch", true],
+    ["changed account with missing roles", Response.json({ id: pageAccountB }), "mismatch"],
+    ["changed account with mixed roles", Response.json({ id: pageAccountB, roles: ["teacher", "unknown"] }), "mismatch"],
+    ["invalid account ID", Response.json({ id: "malformed", roles: ["teacher"] }), "unconfirmed"],
+    ["unsuccessful identity request", Response.json({}, { status: 503 }), "unconfirmed"],
+  ] as const;
   try {
-    for (const result of ["different-account", "unavailable", "old-role", "mixed-roles"] as const) {
-      const response = Promise.withResolvers<Response>();
-      const identity = Promise.withResolvers<Response>();
-      const identityStarted = Promise.withResolvers<void>();
-      let live = true;
-      let pageCurrent = true;
-      let canWrite = true;
-      let writeCount = 0;
-      let identities = 0;
-      globalThis.fetch = (path, options) => {
-        if (path === "/api/proxy/users/me") {
-          identities += 1;
-          expect(options?.cache).toBe("no-store");
-          expect(options?.signal).toBeInstanceOf(AbortSignal);
-          identityStarted.resolve();
-          return identity.promise;
-        }
-        writeCount += 1;
-        return response.promise;
-      };
-      const client = createPageFetch({
-        expectedUserId: pageAccountA,
-        capture: () => () => live,
-        capturePage: () => () => pageCurrent,
-        canWrite: () => canWrite,
-        onMismatch: () => { live = false; },
-        onUnconfirmedSuccess: () => { canWrite = false; },
-      });
-      const write = () => client("courses", { method: "POST" });
-      const delayed = write();
-      expect(writeCount).toBe(1);
-      expect(identities).toBe(0);
-      response.resolve(Response.json({ id: "already-created" }, { status: 201 }));
-      await identityStarted.promise;
-      if (result === "different-account") {
-        pageCurrent = false;
-        identity.resolve(Response.json({ id: pageAccountB, roles: ["teacher"] }));
-        await expect(delayed).rejects.toMatchObject({
-          status: 409,
-          data: { code: "PAGE_ACCOUNT_MISMATCH" },
+    for (const [name, probe, outcome, leavePage] of cases) {
+      await test.step(name, async () => {
+        const response = Promise.withResolvers<Response>();
+        const identity = Promise.withResolvers<Response>();
+        const identityStarted = Promise.withResolvers<void>();
+        let live = true;
+        let pageCurrent = true;
+        let canWrite = true;
+        let mismatches = 0;
+        let unconfirmed = 0;
+        const requested: string[] = [];
+        const delivered: unknown[] = [];
+        globalThis.fetch = (path, options) => {
+          requested.push(String(path));
+          if (path === "/api/proxy/users/me") {
+            expect(options?.cache).toBe("no-store");
+            expect(options?.signal).toBeInstanceOf(AbortSignal);
+            identityStarted.resolve();
+            return identity.promise;
+          }
+          return response.promise;
+        };
+        const client = createPageFetch({
+          expectedUserId: pageAccountA,
+          capture: () => () => live,
+          capturePage: () => () => pageCurrent,
+          canWrite: () => canWrite,
+          onMismatch: () => { mismatches += 1; live = false; },
+          onUnconfirmedSuccess: () => { unconfirmed += 1; canWrite = false; },
         });
-        expect(live).toBe(false);
-        expect(canWrite).toBe(true);
-      } else {
-        const response = result === "unavailable"
-          ? Response.json({}, { status: 503 })
-          : Response.json(result === "old-role"
-              ? { id: pageAccountA, role: "teacher" }
-              : { id: pageAccountA, roles: ["teacher", "unknown"] });
-        identity.resolve(response);
-        await expect(delayed).rejects.toThrow(
-          "操作已收到成功回执，暂时无法确认当前账号，请先核对结果。",
-        );
-        expect(live).toBe(true);
-        expect(canWrite).toBe(false);
-      }
-      await expect(write()).rejects.toThrow();
-      expect(writeCount).toBe(1);
-      expect(identities).toBe(1);
+        const write = () => client("courses", { method: "POST" });
+        const delayed = write().then((value) => { delivered.push(value); });
+        try {
+          expect(requested).toEqual(["/api/proxy/courses"]);
+          response.resolve(Response.json(receipt, { status: 201 }));
+          await identityStarted.promise;
+          pageCurrent = !leavePage;
+          identity.resolve(probe);
+          if (outcome === "mismatch") {
+            await expect(delayed).rejects.toMatchObject({
+              status: 409,
+              data: { code: "PAGE_ACCOUNT_MISMATCH" },
+            });
+          } else if (outcome === "unconfirmed") {
+            await expect(delayed).rejects.toThrow(
+              "操作已收到成功回执，暂时无法确认当前账号，请先核对结果。",
+            );
+          } else {
+            await delayed;
+          }
+          expect(delivered).toEqual(outcome === "deliver" ? [receipt] : []);
+          expect(mismatches).toBe(outcome === "mismatch" ? 1 : 0);
+          expect(unconfirmed).toBe(outcome === "unconfirmed" ? 1 : 0);
+          expect(live).toBe(outcome !== "mismatch");
+          expect(canWrite).toBe(outcome !== "unconfirmed");
+          if (outcome !== "deliver") await expect(write()).rejects.toThrow();
+          expect(requested).toEqual(["/api/proxy/courses", "/api/proxy/users/me"]);
+        } finally {
+          response.resolve(Response.json(receipt, { status: 201 }));
+          identity.resolve(probe);
+          await delayed.catch(() => undefined);
+        }
+      });
     }
   } finally {
     globalThis.fetch = originalFetch;

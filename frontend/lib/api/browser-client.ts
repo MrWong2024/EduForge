@@ -92,20 +92,28 @@ export const buildProxyPath = (path: string): string => {
   return `${PROXY_PREFIX}/${cleanPath}`;
 };
 
-export async function readCurrentPageAccount(): Promise<string | null> {
+export async function readCurrentPageAccount(
+  expectedUserId: string,
+): Promise<"match" | "mismatch" | "unavailable"> {
+  const expectedId = readPageAccountId(expectedUserId);
+  if (!expectedId) return "unavailable";
+
   try {
     const response = await fetch(buildProxyPath("users/me"), {
       cache: "no-store",
       credentials: "include",
       signal: AbortSignal.timeout(5000),
     });
-    if (!response.ok) return null;
+    if (!response.ok) return "unavailable";
     const me: unknown = await response.json();
-    return isRoleAwareMe(me) && "id" in me
+    const currentUserId = typeof me === "object" && me !== null && "id" in me
       ? readPageAccountId(me.id)
       : null;
+    if (!currentUserId) return "unavailable";
+    if (currentUserId !== expectedId) return "mismatch";
+    return isRoleAwareMe(me) ? "match" : "unavailable";
   } catch {
-    return null;
+    return "unavailable";
   }
 }
 
@@ -166,9 +174,9 @@ async function requestJson<T>(
   if (expectedUserId && scope) {
     // The completed write was admitted with its own session. Before letting
     // its reply drive navigation, check whether the browser still uses it.
-    const currentUserId = await readCurrentPageAccount();
+    const account = await readCurrentPageAccount(expectedUserId);
     if (!isAccountCurrent()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
-    if (currentUserId && currentUserId !== expectedUserId) {
+    if (account === "mismatch") {
       scope.onMismatch();
       throw new BrowserFetchJsonError(
         409,
@@ -177,7 +185,7 @@ async function requestJson<T>(
       );
     }
     if (!isOriginalPage()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
-    if (!currentUserId) {
+    if (account === "unavailable") {
       const registerRecovery = prepareRecovery?.(body);
       const resume = scope.onUnconfirmedSuccess(registerRecovery !== undefined);
       if (resume) registerRecovery?.(resume);

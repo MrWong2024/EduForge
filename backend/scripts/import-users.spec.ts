@@ -487,8 +487,8 @@ describe('import-users row results and preview (fake store only)', () => {
         mode === 'dry-run',
       );
       expect(h.errors).toEqual([
-        '[import-users] line=2 failed code=USER_ROLES_INVALID',
-        '[import-users] line=3 failed code=USER_ROLES_INVALID',
+        '[import-users] line=2 failed code=IMPORT_USERS_OPERATION_FAILED',
+        '[import-users] line=3 failed code=IMPORT_USERS_OPERATION_FAILED',
       ]);
       expectNoWrites(h);
     },
@@ -524,6 +524,9 @@ describe('import-users row results and preview (fake store only)', () => {
       { total: 4, created: 1, updated: 1, skipped: 1, failed: 1 },
       true,
     );
+    expect(h.errors).toEqual([
+      '[import-users] line=5 failed code=CSV_ROLE_INVALID',
+    ]);
     expectNoWrites(h);
     expect(h.connection.close).toHaveBeenCalledTimes(1);
   });

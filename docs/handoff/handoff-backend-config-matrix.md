@@ -84,7 +84,7 @@ npm run sync-indexes -- --apply --confirm-db <精确库名> --allow-drop
 - 使用独立 Mongoose 连接，明确 `autoCreate=false`、`autoIndex=false`，复用现有 Schema，不启动 AppModule、认证模块、Worker 或 Provider，不显式调用 `init`、`ensureIndexes`、`syncIndexes`、`createCollection` 等初始化写入入口。成功、失败及实际库名不符时均回收本轮连接。
 - `--dry-run` 可以读取目标库现有用户以计算**预计**创建、更新、跳过和失败数量；不创建或修改用户、不生成密码哈希、不撤销凭据、不处理作业、不调用模型或发送邮件。预计统计不是实际写入结果；离线测试与真实数据库验收的证据边界见 [Backend Testing Playbook](./handoff-backend-testing-playbook.md#import-users-定向离线回归)。
 - 邮箱 trim + lowercase 后复用认证 DTO 相同的 `isEmail` 校验；正式密码写入复用[共享密码策略](./handoff-backend-dto-cheatsheet.md#密码与公开错误合同)。默认不修改已有账号密码；CSV 省略 status 时保留数据库当前值，普通资料或 roles 更新不轮换凭据。
-- CSV 必须填写 `roles`。输入允许既有分隔符，逐项 trim、转小写、去重后校验。dry-run 和 apply 均单独验证已有账号原始存储的角色数组。损坏时该行计为失败，脱敏报告 `USER_ROLES_INVALID`，不写资料或轮换、撤销凭据。
+- CSV 必须填写 `roles`。输入允许既有分隔符，逐项 trim、转小写、去重后校验。dry-run 和 apply 均通过持久化校验核对已有账号的原始角色数组。损坏时该行在任何写入前终止，脱敏报告通用行失败码 `IMPORT_USERS_OPERATION_FAILED`。
 - `--reset-password` 或实际 status 变化时，以读取的 `credentialVersion` 条件更新 User，同一次写入递增版本；两者同时发生只递增一次。确认密码/状态及版本写入后，仅删除该用户 `< 本次新版本` 的 Session，并作废同边界内尚未使用且未过期的重置令牌。两类撤销均须尝试，零条受影响记录正常；任一清理失败或写入未确认，该行只计一次失败，不计更新成功。CAS 未命中不继续撤销、不重试；再次显式重置重新读取版本执行完整流程。
 - 保留逐行部分成功语义，不使用整批事务；失败可能已经部分生效，不回滚、不自动重试。任一行失败或致命启动、连接、关闭错误均以非零状态退出，不把部分成功报告为全部完成。
 

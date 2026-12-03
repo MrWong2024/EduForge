@@ -66,8 +66,8 @@ async function checkCourseReadAccount(
   if (!pageAccount || !isCurrent()) return;
   const isCurrentAccount = pageAccount.capture();
   // A new identity read can confirm a switch in this tab's shared session.
-  const currentUserId = await readCurrentPageAccount();
-  if (currentUserId && currentUserId !== pageAccount.expectedUserId && isCurrent() && isCurrentAccount()) {
+  const account = await readCurrentPageAccount(pageAccount.expectedUserId);
+  if (account === "mismatch" && isCurrent() && isCurrentAccount()) {
     pageAccount.onMismatch();
   }
 }

@@ -724,7 +724,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       expect(summary).toMatchObject({ created: 0, updated: 0, failed: 1 });
       expect(error).toHaveBeenCalledTimes(1);
       expect(error).toHaveBeenCalledWith(
-        expect.stringContaining('USER_ROLES_INVALID'),
+        '[import-users] line=2 failed code=IMPORT_USERS_OPERATION_FAILED',
       );
       expect(hashPassword).not.toHaveBeenCalled();
       expect(await snapshot()).toEqual(before);
