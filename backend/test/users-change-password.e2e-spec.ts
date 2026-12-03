@@ -402,19 +402,25 @@ describe('Users change password (e2e)', () => {
         expiresAt,
       };
     };
-    // These tied IDs are inserted in rank order. Some historical rows only
-    // have createdAt, and one has no timestamps at all.
+    // The tied IDs are consecutive, so higher IDs win within that group.
+    const oldest = new Date(tie.getTime() - 1000);
+    const pastCutoff = new Date(now + 1000);
     await sessionModel.collection.insertMany([
-      fixture('undated'),
+      { ...fixture('oldest'), createdAt: oldest, updatedAt: oldest },
       { ...fixture('tie-low'), createdAt: tie, updatedAt: tie },
-      { ...fixture('tie-mid'), createdAt: tie },
+      { ...fixture('tie-mid'), createdAt: tie, updatedAt: tie },
       { ...fixture('tie-high'), createdAt: tie, updatedAt: tie },
       {
         ...fixture('past-cutoff', account.id, 0, new Date(now + 300000)),
-        updatedAt: new Date(now + 1000),
+        createdAt: pastCutoff,
+        updatedAt: pastCutoff,
       },
-      { ...fixture('other-version', account.id, 1), updatedAt: tie },
-      { ...fixture('other-user', other.id), updatedAt: tie },
+      {
+        ...fixture('other-version', account.id, 1),
+        createdAt: tie,
+        updatedAt: tie,
+      },
+      { ...fixture('other-user', other.id), createdAt: tie, updatedAt: tie },
     ]);
     expect(
       (await readSessions(account)).some(
@@ -427,19 +433,19 @@ describe('Users change password (e2e)', () => {
     const clock = jest.spyOn(Date, 'now').mockReturnValue(now + 600000);
     try {
       expect(await effectiveLabels(account, 0, labels)).toEqual([
+        'oldest',
         'tie-high',
         'tie-low',
         'tie-mid',
-        'undated',
       ]);
       const exactlyFull = await issue(account, password);
       labels.set(exactlyFull.tokenHash, 'login-first');
       expect(await effectiveLabels(account, 0, labels)).toEqual([
         'login-first',
+        'oldest',
         'tie-high',
         'tie-low',
         'tie-mid',
-        'undated',
       ]);
 
       const originalIds = (await readEffectiveSessions(account, 0))
@@ -568,7 +574,7 @@ describe('Users change password (e2e)', () => {
         .set('Cookie', second.cookie)
         .expect(401);
       console.info(
-        'Session limit login: active 4→5, then the sixth admission evicted the undated row while the other request waited. The final five kept the three logins and two higher-ranked tied rows; expired and both isolation controls remained outside the trim.',
+        'Session limit login went from 4 to 5 active sessions. The sixth admission evicted the oldest session. The final five were login-first, login-held, login-later, tie-high and tie-mid. The cutoff, other-version and other-user rows remained outside the trim.',
       );
     } finally {
       clock.mockRestore();
@@ -762,4 +768,121 @@ describe('Users change password (e2e)', () => {
       'Session limit migration: transition 401, promotion 200 with 5 active (promoted plus four same-millisecond logins), five later logins kept 5 and evicted the promoted session.',
     );
   });
+
+  it.each(['source', 'target'] as const)(
+    'commits the password change and rolls back migration when %s times are invalid',
+    async (location) => {
+      const password = 'SyntheticLimit123!';
+      const next = 'SyntheticLimit456!';
+      const account = await createFixtureAccount(password);
+      const current = await issue(account, password);
+      await issue(account, password);
+      const original = (await readSessions(account)).find(
+        (row) => row.tokenHash === current.tokenHash,
+      );
+      if (!original) throw new Error('SESSION_LIMIT_SOURCE_REQUIRED');
+      expect(original.credentialVersion).toBe(0);
+      expect(original.createdAt).toBeInstanceOf(Date);
+      expect(original.updatedAt).toEqual(original.createdAt);
+
+      const sessions = readback().collection(sessionModel.collection.name);
+      if (location === 'source') {
+        const damaged = await sessions.updateOne(
+          { _id: original._id, userId: account.id },
+          { $unset: { updatedAt: '' } },
+          { maxTimeMS: 5000 },
+        );
+        expect(damaged.modifiedCount).toBe(1);
+      } else {
+        const now = Date.now();
+        const createdAt = new Date(now - 60000);
+        await sessions.insertMany(
+          Array.from({ length: 5 }, (_, index) => ({
+            userId: account.id,
+            credentialVersion: 1,
+            tokenHash: hashSessionToken(randomUUID()),
+            expiresAt: new Date(now + 3600000),
+            createdAt,
+            updatedAt: index === 0 ? null : createdAt,
+          })),
+          { maxTimeMS: 5000 },
+        );
+      }
+
+      const readSessionRows = () =>
+        sessions
+          .find(
+            { userId: account.id },
+            {
+              projection: { tokenHash: 0 },
+              signal: AbortSignal.timeout(5000),
+            },
+          )
+          .sort({ _id: 1 })
+          .toArray();
+      const readAccount = () =>
+        readback()
+          .collection<
+            Pick<User, 'credentialVersion' | 'passwordHash'> & { __v: number }
+          >(userModel.collection.name)
+          .findOne(
+            { _id: account.id },
+            {
+              projection: {
+                _id: 0,
+                credentialVersion: 1,
+                passwordHash: 1,
+                __v: 1,
+              },
+              signal: AbortSignal.timeout(5000),
+            },
+          );
+      const before = await readAccount();
+      if (!before) throw new Error('SESSION_LIMIT_ACCOUNT_REQUIRED');
+      expect(before.credentialVersion).toBe(0);
+      expect(before.__v).toBe(2);
+      const beforeSessions = await readSessionRows();
+      const sourceBefore = beforeSessions.find((row) =>
+        original._id.equals(row._id),
+      );
+      if (!sourceBefore) throw new Error('SESSION_LIMIT_SOURCE_REQUIRED');
+      if (location === 'source') {
+        expect(sourceBefore).not.toHaveProperty('updatedAt');
+        expect(beforeSessions).toHaveLength(2);
+      } else {
+        expect(sourceBefore.updatedAt).toEqual(original.updatedAt);
+        const targetBefore = beforeSessions.filter(
+          (row) => row.credentialVersion === 1,
+        );
+        expect(targetBefore).toHaveLength(5);
+        expect(targetBefore.some((row) => row.updatedAt === null)).toBe(true);
+      }
+
+      const response = await request(app.getHttpServer())
+        .post('/api/users/me/change-password')
+        .timeout({ response: 10000, deadline: 15000 })
+        .set('Cookie', current.cookie)
+        .send({ currentPassword: password, newPassword: next })
+        .expect(500);
+      const { timestamp, ...error } = response.body as Record<string, unknown>;
+      expect(typeof timestamp).toBe('string');
+      expect(error).toEqual({
+        statusCode: 500,
+        path: '/api/users/me/change-password',
+        message: 'Internal server error',
+      });
+
+      const after = await readAccount();
+      if (!after) throw new Error('SESSION_LIMIT_ACCOUNT_REQUIRED');
+      expect(after.credentialVersion).toBe(1);
+      expect(after.__v).toBe(before.__v);
+      expect(await bcrypt.compare(next, after.passwordHash)).toBe(true);
+      expect(await bcrypt.compare(password, after.passwordHash)).toBe(false);
+      expect(await readSessionRows()).toEqual(beforeSessions);
+      await request(app.getHttpServer())
+        .get('/api/users/me')
+        .set('Cookie', current.cookie)
+        .expect(401);
+    },
+  );
 });

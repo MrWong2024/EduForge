@@ -7,6 +7,8 @@ import { hashSessionToken, SessionService } from './session.service';
 type Row = Pick<Session, 'userId' | 'credentialVersion' | 'expiresAt'> & {
   _id: Types.ObjectId;
   tokenHash: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
 };
 
 function barrier() {
@@ -26,15 +28,18 @@ function fixture() {
     userId: Types.ObjectId,
     version: number,
     expiresAt: Date,
+    at = new Date(0),
   ): Row => ({
     _id: new Types.ObjectId(),
     userId,
     credentialVersion: version,
     expiresAt,
     tokenHash: '',
+    createdAt: at,
+    updatedAt: at,
   });
-  const original = Array.from({ length: 5 }, () =>
-    row(userId, version, expires),
+  const original = Array.from({ length: 5 }, (_, index) =>
+    row(userId, version, expires, new Date(index)),
   );
   const excluded = [
     row(otherAccount, version, expires),
@@ -108,8 +113,9 @@ function fixture() {
     );
     const insertMany = jest.fn(([candidate]: Row[], options: object) => {
       expect(options).toMatchObject({ session });
-      inserts.push(candidate);
-      pending = candidate;
+      const at = new Date();
+      pending = { ...candidate, createdAt: at, updatedAt: at };
+      inserts.push(pending);
       return Promise.resolve();
     });
     const aggregate = jest.fn((pipeline: unknown[]) => {
@@ -121,14 +127,16 @@ function fixture() {
         },
         option: jest.fn().mockReturnThis(),
         exec: async () => {
-          expect(pipeline[0]).toEqual({
-            $match: {
-              userId,
-              credentialVersion: version,
-              expiresAt: { $gt: expect.any(Date) as unknown },
+          expect(pipeline).toEqual([
+            {
+              $match: {
+                userId,
+                credentialVersion: version,
+                expiresAt: { $gt: expect.any(Date) as unknown },
+              },
             },
-          });
-          expect(pipeline).toContainEqual({ $skip: 5 });
+            { $project: { _id: 1, createdAt: 1, updatedAt: 1 } },
+          ]);
           const visible = [
             ...committed.filter(
               (doc) =>
@@ -140,8 +148,11 @@ function fixture() {
           ];
           observed.push(visible.map((doc) => doc._id));
           await beforeAggregate();
-          // Fixture rows become older in their insertion order. The candidate is last.
-          return visible.slice(0, Math.max(0, visible.length - 5));
+          return visible.map(({ _id, createdAt, updatedAt }) => ({
+            _id,
+            createdAt,
+            updatedAt,
+          }));
         },
       };
       return query;
@@ -213,6 +224,58 @@ describe('SessionService quota admission', () => {
     } finally {
       log.mockRestore();
     }
+  });
+
+  it.each([
+    ['missing createdAt', 'createdAt', undefined],
+    ['missing updatedAt', 'updatedAt', undefined],
+    ['null', 'createdAt', null],
+    ['date-like string', 'updatedAt', '2026-01-01T00:00:00.000Z'],
+    ['array', 'updatedAt', [new Date(2)]],
+    ['invalid Date', 'createdAt', new Date(NaN)],
+    ['reversed dates', 'updatedAt', new Date(-1)],
+  ] as const)(
+    'aborts admission for %s even below the session limit',
+    async (_label, field, value) => {
+      const data = fixture();
+      const existing = data.original[0];
+      if (value === undefined) delete existing[field];
+      else existing[field] = value;
+      data.committed.splice(1, data.original.length - 1);
+      const before = [...data.committed];
+      const attempt = data.actor();
+      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+      try {
+        await expect(
+          attempt.service.createUserSession(data.userId, data.version),
+        ).rejects.toThrow(InternalServerErrorException);
+        expect(log.mock.calls).toEqual([[`Session.${field}`]]);
+        expect(attempt.aggregate).toHaveBeenCalledTimes(1);
+        expect(attempt.session.abortTransaction).toHaveBeenCalledTimes(1);
+        expect(attempt.session.commitTransaction).not.toHaveBeenCalled();
+        expect(attempt.deleteMany).not.toHaveBeenCalled();
+        expect(data.committed).toEqual(before);
+      } finally {
+        log.mockRestore();
+      }
+    },
+  );
+
+  it('accepts equal creation and update timestamps below the session limit', async () => {
+    const data = fixture();
+    data.committed.splice(1, data.original.length - 1);
+    const attempt = data.actor();
+
+    await expect(
+      attempt.service.createUserSession(data.userId, data.version),
+    ).resolves.not.toBeNull();
+    expect(attempt.aggregate).toHaveBeenCalledTimes(1);
+    expect(attempt.deleteMany).not.toHaveBeenCalled();
+    expect(data.committed).toEqual([
+      data.original[0],
+      ...data.excluded,
+      attempt.inserts[0],
+    ]);
   });
 
   it('preserves exact committed sessions while one candidate is pending and excludes it from the next trim after rollback', async () => {

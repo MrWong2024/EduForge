@@ -62,7 +62,9 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - 登录在版本键协调写返回的 User 中校验本次回执所需的角色，再插入和裁剪 Session。发现角色损坏时回滚事务。
 - Isolation: 按 `userId + credentialVersion` 隔离淘汰与清理。改密仅将指定当前 Session 从精确旧版本晋升到新版本，条件含 `_id/userId/旧版本/未过期`，不 upsert、不重建、不续期；其它旧凭据清理只处理 `< 新版本`。
 - Side Effects: 创建、晋升或删除会话；Service 初始化不主动执行索引 DDL，索引生命周期见 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理)。
-- Important Performance / Recovery: 以会话进入当前凭据版本的时间降序保留前 5 个。创建和迁入更新 `updatedAt`，历史记录回退到 `createdAt`。同毫秒优先保留迁入的会话，其余并列以 `_id` 降序决定。后续登录仍可按正常额度淘汰迁入会话。登录 token 由 32 个随机字节生成，数据库保存不可逆 `tokenHash`。事务重试沿用候选 `_id` 和 hash。提交结果不明时只确认原事务。
+- 配额裁剪在主节点事务快照中一次读取同用户、同目标凭据版本且未过期的全部候选。每条候选的 `createdAt` 和 `updatedAt` 均须为实际保存的有效 BSON Date，且 `updatedAt >= createdAt`。全部校验通过后按 `updatedAt` 降序保留前 5 条。同毫秒时 `updatedAt > createdAt` 的候选优先，仍并列时按 `_id` 降序。两日期相等是合法状态。
+- 迁入通过现有精确条件更新返回源会话写前的时间并校验。发现源时间或配额候选时间损坏时走通用持久化异常。登录事务回滚候选写入、额度协调和裁剪。改密迁入事务回滚迁入、额度协调和裁剪，先行提交的密码与凭据版本仍有效，旧 Cookie 随凭据版本失效。
+- Important Performance / Recovery: 后续登录仍可按正常额度淘汰迁入会话。登录 token 由 32 个随机字节生成，数据库保存不可逆 `tokenHash`。事务重试沿用候选 `_id` 和 hash。提交结果不明时只确认原事务。
 - SoT: `backend/src/modules/auth/services/session.service.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。
 - Boundary / Non-responsibility: 不校验业务角色或课堂权限；会话有效期与 Cookie 配置见 [Config Matrix](./handoff-backend-config-matrix.md)。
 

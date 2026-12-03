@@ -2,6 +2,8 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, type mongo, Types } from 'mongoose';
 import { createHash, randomBytes } from 'crypto';
+import { isDate } from 'node:util/types';
+import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Session } from '../schemas/session.schema';
 import { SESSION_TTL_MS } from '../auth.constants';
 import { User, UserStatus } from '../../users/schemas/user.schema';
@@ -13,8 +15,23 @@ import {
 } from '../../../lib/mongo-transaction';
 
 type SessionId = { _id: Types.ObjectId };
+type SessionTimes = { createdAt?: unknown; updatedAt?: unknown };
 type QuotaAccountLean = { _id: Types.ObjectId; roles?: unknown };
 type AdmittedUserSession = { sessionToken: string; roles: UserRole[] };
+
+function requireSessionTimes({ createdAt, updatedAt }: SessionTimes) {
+  const createdAtMs = requirePersistedField(
+    'Session.createdAt',
+    createdAt,
+    (value): value is Date => isDate(value) && Number.isFinite(value.getTime()),
+  ).getTime();
+  const updatedAtMs = requirePersistedField(
+    'Session.updatedAt',
+    updatedAt,
+    (value): value is Date => isDate(value) && value.getTime() >= createdAtMs,
+  ).getTime();
+  return { createdAtMs, updatedAtMs };
+}
 
 export const isSessionToken = (token: unknown): token is string =>
   typeof token === 'string' &&
@@ -108,36 +125,37 @@ export class SessionService {
       credentialVersion,
       expiresAt: { $gt: new Date(Date.now()) },
     };
-    // A promotion wins ties with new sessions created in the same millisecond
-    // even if its original ObjectId is older.
-    const staleSessions = await this.sessionModel
-      .aggregate<SessionId>([
+    const sessions = await this.sessionModel
+      .aggregate<SessionId & SessionTimes>([
         { $match: scope },
-        {
-          $project: {
-            admittedAt: { $ifNull: ['$updatedAt', '$createdAt'] },
-            wasPromoted: {
-              $ne: [
-                { $ifNull: ['$updatedAt', '$createdAt', null] },
-                { $ifNull: ['$createdAt', null] },
-              ],
-            },
-          },
-        },
-        { $sort: { admittedAt: -1, wasPromoted: -1, _id: -1 } },
-        { $skip: this.maxSessionsPerUser },
-        { $project: { _id: 1 } },
+        { $project: { _id: 1, createdAt: 1, updatedAt: 1 } },
       ])
       .read('primary')
       .session(transaction.session)
       .option(transaction.readOptions())
       .exec();
-    if (staleSessions.length > 0) {
+    // Validate the whole scope, including candidates that would be kept.
+    const candidates = sessions.map((session) => ({
+      _id: session._id,
+      ...requireSessionTimes(session),
+    }));
+    // An updated session wins same-millisecond ties over one just created.
+    candidates.sort(
+      (left, right) =>
+        right.updatedAtMs - left.updatedAtMs ||
+        Number(right.updatedAtMs > right.createdAtMs) -
+          Number(left.updatedAtMs > left.createdAtMs) ||
+        Buffer.compare(right._id.id, left._id.id),
+    );
+    const staleIds = candidates
+      .slice(this.maxSessionsPerUser)
+      .map((candidate) => candidate._id);
+    if (staleIds.length > 0) {
       await this.sessionModel
         .deleteMany(
           {
             ...scope,
-            _id: { $in: staleSessions.map((session) => session._id) },
+            _id: { $in: staleIds },
           },
           {
             session: transaction.session,
@@ -192,8 +210,8 @@ export class SessionService {
         ) {
           return false;
         }
-        const result = await this.sessionModel
-          .updateOne(
+        const source = await this.sessionModel
+          .findOneAndUpdate(
             {
               _id: sessionId,
               userId: normalizedUserId,
@@ -205,10 +223,15 @@ export class SessionService {
               session: transaction.session,
               timeoutMS: transaction.remainingMs(),
               upsert: false,
+              returnDocument: 'before',
             },
           )
+          .select({ _id: 0, createdAt: 1, updatedAt: 1 })
+          .lean<SessionTimes>()
           .exec();
-        if (result.matchedCount !== 1) return false;
+        if (!source) return false;
+        // Validate the pre-update image before accepting the new timestamp.
+        requireSessionTimes(source);
         await this.pruneUserSessions(normalizedUserId, newVersion, transaction);
         return true;
       },

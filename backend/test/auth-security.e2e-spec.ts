@@ -36,6 +36,28 @@ const password = 'SyntheticPass123!';
 const nextPassword = 'SyntheticNext456!';
 const namespace = `auth-security-${randomUUID()}`;
 type TestUser = { id: Types.ObjectId; email: string };
+type NativeQuotaSession = Pick<
+  Session,
+  'userId' | 'credentialVersion' | 'expiresAt' | 'tokenHash'
+> & { _id: Types.ObjectId; createdAt?: unknown; updatedAt?: unknown };
+type QuotaTimes = Pick<NativeQuotaSession, 'createdAt' | 'updatedAt'>;
+
+function quotaFixture(
+  userId: Types.ObjectId,
+  expiresAt: Date,
+  times: QuotaTimes,
+  credentialVersion = 0,
+): NativeQuotaSession {
+  const _id = new Types.ObjectId();
+  return {
+    _id,
+    userId,
+    expiresAt,
+    credentialVersion,
+    tokenHash: createHash('sha256').update(_id.toHexString()).digest('hex'),
+    ...times,
+  };
+}
 
 function publicResponse(response: request.Response): Record<string, unknown> {
   const body: unknown = response.body;
@@ -156,6 +178,36 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     if (!Array.isArray(value) || typeof value[0] !== 'string')
       throw new Error('AUTH_TEST_COOKIE_MISSING');
     return value[0].split(';')[0];
+  }
+  function independentDatabase(): mongo.Db {
+    if (!importConnection?.db)
+      throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');
+    return importConnection.db;
+  }
+  function nativeSessions(): mongo.Collection<NativeQuotaSession> {
+    return independentDatabase().collection(sessions.collection.name);
+  }
+  function readQuotaSessions(filter: mongo.Filter<NativeQuotaSession>) {
+    return nativeSessions()
+      .find(filter, {
+        projection: { tokenHash: 0 },
+        maxTimeMS: 5000,
+        signal: AbortSignal.timeout(5000),
+      })
+      .sort({ _id: 1 })
+      .toArray();
+  }
+  function readQuotaAccount(user: TestUser) {
+    return independentDatabase()
+      .collection(users.collection.name)
+      .findOne(
+        { _id: user.id },
+        {
+          projection: { __v: 1, updatedAt: 1, credentialVersion: 1 },
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      );
   }
   async function makeUser(
     status: UserStatus = UserStatus.Active,
@@ -476,16 +528,28 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   it('uses only the session hash and exposes only public user fields, then logs out', async () => {
     if (!app) throw new Error('AUTH_TEST_APP_REQUIRED');
     const user = await makeUser();
+    const beforeLogin = Date.now();
     const response = await login(user).expect(201);
+    const afterLogin = Date.now();
     const cookie = cookieFrom(response);
     const raw = cookie.slice('ef_session='.length);
-    const session = await sessions.collection.findOne({ userId: user.id });
+    const session = await nativeSessions().findOne(
+      { userId: user.id },
+      { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+    );
     expect(
       session !== null &&
         !Object.hasOwn(session, 'token') &&
         session.tokenHash === createHash('sha256').update(raw).digest('hex') &&
         session.credentialVersion === 0,
     ).toBe(true);
+    const { createdAt, updatedAt } = session ?? {};
+    expect(createdAt).toBeInstanceOf(Date);
+    expect(updatedAt).toEqual(createdAt);
+    if (!(createdAt instanceof Date))
+      throw new Error('AUTH_TEST_NATIVE_SESSION_DATE_REQUIRED');
+    expect(createdAt.getTime()).toBeGreaterThanOrEqual(beforeLogin);
+    expect(createdAt.getTime()).toBeLessThanOrEqual(afterLogin);
     for (const key of [
       'passwordHash',
       'tokenHash',
@@ -503,6 +567,100 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     const profile = jest.spyOn(app.get(UsersService), 'getMe');
     await probe(cookie).expect(401);
     expect(profile).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    {
+      position: 'within the limit after login insertion',
+      existingCount: 4,
+      badIndex: 1,
+      badTimes: (createdAt: Date) => ({ createdAt }),
+    },
+    {
+      position: 'among the five previously retained after login insertion',
+      existingCount: 5,
+      badIndex: 3,
+      badTimes: (createdAt: Date) => ({ createdAt, updatedAt: null }),
+    },
+    {
+      position: 'at the previous eviction boundary after login insertion',
+      existingCount: 5,
+      badIndex: 0,
+      badTimes: (createdAt: Date) => ({
+        createdAt,
+        updatedAt: new Date(createdAt.getTime() - 1000),
+      }),
+    },
+  ])('rejects a bad session timestamp $position', async (fixture) => {
+    const user = await makeUser();
+    const scope = { userId: user.id };
+    const now = Date.now();
+    const expiresAt = new Date(now + 3600000);
+    // Older to newer, with every original row older than the new login.
+    const originals = Array.from(
+      { length: fixture.existingCount },
+      (_, index) => {
+        const createdAt = new Date(now - 60000 + index * 1000);
+        const times =
+          index === fixture.badIndex
+            ? fixture.badTimes(createdAt)
+            : { createdAt, updatedAt: createdAt };
+        return quotaFixture(user.id, expiresAt, times);
+      },
+    );
+    await nativeSessions().insertMany(originals, { maxTimeMS: 5000 });
+    const originalRows = await readQuotaSessions(scope);
+    const quota = await readQuotaAccount(user);
+    expect(originalRows).toHaveLength(fixture.existingCount);
+    expect(quota).toMatchObject({ __v: 0, credentialVersion: 0 });
+
+    const unauthorized = await login(user, 'wrong-synthetic-password').expect(
+      401,
+    );
+    expect(unauthorized.headers['set-cookie'] === undefined).toBe(true);
+    const rejected = await login(user).expect(500);
+    expect(rejected.headers['set-cookie'] === undefined).toBe(true);
+    expectGenericServerError(rejected, '/api/auth/login');
+    expect(await readQuotaSessions(scope)).toEqual(originalRows);
+    expect(await readQuotaAccount(user)).toEqual(quota);
+  });
+
+  it('admits a login while bad session times outside the quota scope remain untouched', async () => {
+    const user = await makeUser();
+    const other = await makeUser();
+    const now = Date.now();
+    const cutoff = now + 600000;
+    const createdAt = new Date(now - 60000);
+    const expiresAt = new Date(now + 3600000);
+    const outside = [
+      quotaFixture(other.id, expiresAt, { createdAt }),
+      quotaFixture(user.id, expiresAt, { createdAt, updatedAt: 'invalid' }, 1),
+      quotaFixture(user.id, new Date(cutoff), { createdAt, updatedAt: null }),
+    ];
+    await nativeSessions().insertMany(outside, { maxTimeMS: 5000 });
+    const outsideFilter = { _id: { $in: outside.map((row) => row._id) } };
+    const originalRows = await readQuotaSessions(outsideFilter);
+    expect(originalRows).toHaveLength(3);
+
+    // Mongo TTL uses real time, so the cutoff row is still present to test.
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(cutoff);
+    try {
+      await login(user).expect(201);
+    } finally {
+      clock.mockRestore();
+    }
+    expect(await readQuotaSessions(outsideFilter)).toEqual(originalRows);
+    expect(
+      await readQuotaSessions({
+        userId: user.id,
+        credentialVersion: 0,
+        expiresAt: { $gt: new Date(cutoff) },
+      }),
+    ).toHaveLength(1);
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 1,
+      credentialVersion: 0,
+    });
   });
 
   it('authenticates the current account roles and credential version in one snapshot command', async () => {
