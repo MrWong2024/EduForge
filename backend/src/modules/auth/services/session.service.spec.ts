@@ -1,3 +1,4 @@
+import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { Model, mongo, Types } from 'mongoose';
 import { User, UserStatus } from '../../users/schemas/user.schema';
 import { Session } from '../schemas/session.schema';
@@ -43,7 +44,7 @@ function fixture() {
   const committed = [...original, ...excluded];
   const observed: Array<Types.ObjectId[]> = [];
 
-  function actor() {
+  function actor(roles: unknown = ['student', 'teacher']) {
     const inserts: Row[] = [];
     let deletes: Types.ObjectId[] = [];
     let pending: Row | undefined;
@@ -74,7 +75,7 @@ function fixture() {
     };
     const acquire = jest.fn(() => Promise.resolve());
     const beforeAggregate = jest.fn(() => Promise.resolve());
-    const updateOne = jest.fn(
+    const findOneAndUpdate = jest.fn(
       (
         filter: {
           _id: Types.ObjectId;
@@ -84,16 +85,25 @@ function fixture() {
         update: object,
         options: object,
       ) => ({
-        exec: async () => {
-          expect(update).toEqual({ $inc: { __v: 1 } });
-          expect(options).toMatchObject({ session, timestamps: false });
-          await acquire();
-          const matched =
-            filter._id.equals(userId) &&
-            filter.status === UserStatus.Active &&
-            filter.credentialVersion === version;
-          return { matchedCount: matched ? 1 : 0 };
-        },
+        select: (projection: string) => ({
+          lean: () => ({
+            exec: async () => {
+              expect(projection).toBe('roles');
+              expect(update).toEqual({ $inc: { __v: 1 } });
+              expect(options).toMatchObject({
+                session,
+                timestamps: false,
+                returnDocument: 'after',
+              });
+              await acquire();
+              const matched =
+                filter._id.equals(userId) &&
+                filter.status === UserStatus.Active &&
+                filter.credentialVersion === version;
+              return matched ? { _id: userId, roles } : null;
+            },
+          }),
+        }),
       }),
     );
     const insertMany = jest.fn(([candidate]: Row[], options: object) => {
@@ -150,7 +160,7 @@ function fixture() {
         aggregate,
         deleteMany,
       } as unknown as Model<Session>,
-      { updateOne } as unknown as Model<User>,
+      { findOneAndUpdate } as unknown as Model<User>,
     );
     return {
       service,
@@ -184,6 +194,27 @@ describe('SessionService quota admission', () => {
     expect(attempt.deleteMany).not.toHaveBeenCalled();
   });
 
+  it('aborts quota coordination before creating or evicting sessions when roles are invalid', async () => {
+    const data = fixture();
+    const attempt = data.actor(['teacher', 'unknown']);
+    const original = [...data.committed];
+    const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
+    try {
+      await expect(
+        attempt.service.createUserSession(data.userId, data.version),
+      ).rejects.toThrow(InternalServerErrorException);
+      expect(log.mock.calls).toEqual([['User.roles']]);
+      expect(attempt.session.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(attempt.session.commitTransaction).not.toHaveBeenCalled();
+      expect(data.committed).toEqual(original);
+      expect(attempt.insertMany).not.toHaveBeenCalled();
+      expect(attempt.aggregate).not.toHaveBeenCalled();
+      expect(attempt.deleteMany).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
   it('preserves exact committed sessions while one candidate is pending and excludes it from the next trim after rollback', async () => {
     const data = fixture();
     const first = data.actor();
@@ -203,7 +234,7 @@ describe('SessionService quota admission', () => {
     });
     const rejected = first.service.createUserSession(data.userId, data.version);
     const failure = expect(rejected).rejects.toBe(denied);
-    let accepted: Promise<string | null> | undefined;
+    let accepted: ReturnType<SessionService['createUserSession']> | undefined;
     try {
       await firstInTrim.reached;
       accepted = second.service.createUserSession(data.userId, data.version);
@@ -219,8 +250,9 @@ describe('SessionService quota admission', () => {
       await Promise.allSettled([failure, accepted]);
     }
     await failure;
-    const token = await accepted;
-    if (!token) throw new Error('expected one admitted session');
+    const admission = await accepted;
+    if (!admission) throw new Error('expected one admitted session');
+    expect(admission.roles).toEqual(['student', 'teacher']);
     expect(data.observed[1]).toEqual([
       ...data.original.map((doc) => doc._id),
       second.inserts[0]._id,
@@ -228,7 +260,10 @@ describe('SessionService quota admission', () => {
     expect(data.committed).toEqual([
       ...data.original.slice(1),
       ...data.excluded,
-      { ...second.inserts[0], tokenHash: hashSessionToken(token) },
+      {
+        ...second.inserts[0],
+        tokenHash: hashSessionToken(admission.sessionToken),
+      },
     ]);
   });
 
@@ -242,12 +277,12 @@ describe('SessionService quota admission', () => {
     conflict.addErrorLabel(mongo.MongoErrorLabel.TransientTransactionError);
     attempt.beforeAggregate.mockRejectedValueOnce(conflict);
 
-    const token = await attempt.service.createUserSession(
+    const admission = await attempt.service.createUserSession(
       data.userId,
       data.version,
     );
 
-    if (!token)
+    if (!admission)
       throw new Error('expected transaction retry to admit one session');
     expect(attempt.session.abortTransaction).toHaveBeenCalledTimes(1);
     expect(attempt.session.commitTransaction).toHaveBeenCalledTimes(1);
@@ -256,7 +291,7 @@ describe('SessionService quota admission', () => {
     ).toEqual(
       Array.from({ length: 2 }, () => ({
         _id: attempt.inserts[0]._id,
-        tokenHash: hashSessionToken(token),
+        tokenHash: hashSessionToken(admission.sessionToken),
       })),
     );
     expect(data.committed.map((doc) => doc._id)).toEqual([

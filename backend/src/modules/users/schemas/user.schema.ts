@@ -1,6 +1,6 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
-import { HydratedDocument } from 'mongoose';
-import { USER_ROLE_USER } from './user-roles.constants';
+import { HydratedDocument, Schema as MongooseSchema } from 'mongoose';
+import { isUserRoles, type UserRole } from './user-roles.constants';
 
 export type UserDocument = HydratedDocument<User>;
 
@@ -35,8 +35,13 @@ export class User {
   @Prop({ type: Date, default: null })
   passwordResetRequestedAt!: Date | null;
 
-  @Prop({ type: [String], default: [USER_ROLE_USER] })
-  roles!: string[];
+  // Array casting during hydration can turn a persisted scalar into an array.
+  @Prop({
+    type: MongooseSchema.Types.Mixed,
+    required: true,
+    validate: isUserRoles,
+  })
+  roles!: UserRole[];
 
   @Prop({ type: String, default: UserStatus.Active })
   status!: UserStatus;

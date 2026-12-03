@@ -762,7 +762,7 @@ test("the history read waits for confirmation of the original teacher after the 
     `learning-tasks/submissions/${submissionId}/feedback`,
     "users/me",
   ]);
-  viewer.resolve({ id: viewerId, roles: ["TEACHER"] });
+  viewer.resolve({ id: viewerId, roles: ["teacher"] });
   await delivery;
   await expect(read).resolves.toEqual([feedback]);
 });
@@ -778,8 +778,10 @@ test("history verification discards an old teacher's result and distinguishes a 
       return result;
     },
   );
-  await expect(probe({ id: "b".repeat(24), roles: ["TEACHER"] })).rejects.toMatchObject({ status: 403 });
-  await expect(probe({ id: viewerId, role: "STUDENT" })).rejects.toMatchObject({ status: 403 });
+  await expect(probe({ id: "b".repeat(24), roles: ["teacher"] })).rejects.toMatchObject({ status: 403 });
+  await expect(probe({ id: viewerId, roles: ["student"] })).rejects.toMatchObject({ status: 403 });
+  await expect(probe({ id: viewerId, role: "teacher" })).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
+  await expect(probe({ id: viewerId, roles: ["teacher", "unknown"] })).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
   await expect(probe(null)).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
   await expect(probe({ id: viewerId })).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
   await expect(probe(new BrowserFetchJsonError(503, null))).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
@@ -789,7 +791,7 @@ test("history verification discards an old teacher's result and distinguishes a 
   await expect(readTeacherFeedbackForViewer(submissionId, viewerId, async () => {
     throw workDenied;
   })).rejects.toBe(workDenied);
-  await expect(probe({ id: viewerId, role: "TEACHER" })).resolves.toEqual([feedback]);
+  await expect(probe({ id: viewerId, roles: ["teacher"] })).resolves.toEqual([feedback]);
 });
 
 test("an accepted equal-time automatic read reaches both comparisons while preserving the open history draft", () => {

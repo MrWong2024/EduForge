@@ -8,10 +8,10 @@ import { Reflector } from '@nestjs/core';
 import { ROLES_KEY } from '../decorators/roles.decorator';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
 import {
-  AUTHENTICATED_ROLES,
-  UserRole,
   hasAnyRole,
+  isUserRoles,
 } from '../../modules/users/schemas/user-roles.constants';
+import type { AuthenticatedUser } from '../types/authenticated-user.type';
 
 @Injectable()
 export class RolesGuard implements CanActivate {
@@ -34,18 +34,15 @@ export class RolesGuard implements CanActivate {
       ]) ?? [];
 
     const request = context.switchToHttp().getRequest<{
-      user?: { id: string; roles?: string[] };
+      user?: AuthenticatedUser;
     }>();
-    const userRoles = request.user?.roles ?? [];
-    const normalizedUserRoles = userRoles.filter((role): role is UserRole =>
-      AUTHENTICATED_ROLES.includes(role as UserRole),
-    );
+    const userRoles = request.user?.roles;
 
     if (requiredRoles.length === 0) {
       throw new ForbiddenException('Forbidden resource');
     }
 
-    if (hasAnyRole(normalizedUserRoles, requiredRoles)) {
+    if (isUserRoles(userRoles) && hasAnyRole(userRoles, requiredRoles)) {
       return true;
     }
 

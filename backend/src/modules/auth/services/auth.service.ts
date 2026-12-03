@@ -10,11 +10,7 @@ import {
 } from '../../users/password.utils';
 import { WithId } from '../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../common/types/with-timestamps.type';
-import {
-  AUTHENTICATED_ROLES,
-  USER_ROLE_USER,
-  UserRole,
-} from '../../users/schemas/user-roles.constants';
+import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import { AuthenticatedUser } from '../../../common/types/authenticated-user.type';
 import {
   hashSessionToken,
@@ -22,10 +18,15 @@ import {
   SessionService,
 } from './session.service';
 
-type UserWithMeta = User & WithId & WithTimestamps & { passwordHash?: string };
+type UserWithMeta = WithId &
+  Pick<WithTimestamps, 'createdAt'> &
+  Pick<User, 'email' | 'status' | 'credentialVersion'> & {
+    passwordHash?: string;
+    roles?: unknown;
+  };
 type SessionAuthentication = WithId &
   Pick<Session, 'credentialVersion' | 'expiresAt'> & {
-    user?: WithId & Pick<User, 'credentialVersion'> & { roles?: string[] };
+    user?: WithId & Pick<User, 'credentialVersion'> & { roles?: unknown };
   };
 
 @Injectable()
@@ -39,10 +40,11 @@ export class AuthService {
   async login(dto: LoginDto) {
     const email = dto.email.trim().toLowerCase();
     const password = validateLoginPassword(dto.password);
-    const user = (await this.userModel
+    const user = await this.userModel
       .findOne({ email, status: UserStatus.Active })
-      .select('+passwordHash')
-      .exec()) as UserWithMeta | null;
+      .select('email roles status credentialVersion createdAt +passwordHash')
+      .lean<UserWithMeta>()
+      .exec();
     if (!user || !user.passwordHash) {
       throw new UnauthorizedException('Unauthorized');
     }
@@ -52,20 +54,21 @@ export class AuthService {
       throw new UnauthorizedException('Unauthorized');
     }
 
-    const sessionToken = await this.sessionService.createUserSession(
+    requireUserRoles(user.roles);
+    const admitted = await this.sessionService.createUserSession(
       user._id,
       user.credentialVersion,
     );
-    if (!sessionToken) {
+    if (!admitted) {
       throw new UnauthorizedException('Unauthorized');
     }
 
     return {
-      sessionToken,
+      sessionToken: admitted.sessionToken,
       user: {
         id: user._id.toString(),
         email: user.email,
-        roles: user.roles,
+        roles: admitted.roles,
         status: user.status,
         createdAt: user.createdAt,
       },
@@ -128,14 +131,9 @@ export class AuthService {
     ) {
       return null;
     }
-    const roles = user.roles === undefined ? [USER_ROLE_USER] : user.roles;
-    const userRoles = Array.isArray(roles) ? roles : [];
-    const normalizedRoles = userRoles.filter((role): role is UserRole =>
-      AUTHENTICATED_ROLES.includes(role as UserRole),
-    );
     return {
       id: user._id.toString(),
-      roles: normalizedRoles,
+      roles: requireUserRoles(user.roles),
       sessionId: session._id.toString(),
       credentialVersion: session.credentialVersion,
     };

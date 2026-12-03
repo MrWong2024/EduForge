@@ -802,7 +802,10 @@ describe('Classroom AI learning analytics (e2e)', () => {
         name: 'Foreign Student',
         studentNo: 'S-004',
       },
-    ];
+    ] satisfies (Pick<
+      User,
+      'email' | 'passwordHash' | 'roles' | 'name' | 'studentNo'
+    > & { _id: Types.ObjectId })[];
     const userIds = userFixtures.map(({ _id }) => _id);
     [
       teacherId,

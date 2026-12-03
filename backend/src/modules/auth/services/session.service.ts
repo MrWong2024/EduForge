@@ -5,12 +5,16 @@ import { createHash, randomBytes } from 'crypto';
 import { Session } from '../schemas/session.schema';
 import { SESSION_TTL_MS } from '../auth.constants';
 import { User, UserStatus } from '../../users/schemas/user.schema';
+import type { UserRole } from '../../users/schemas/user-roles.constants';
+import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import {
   runMongoTransaction,
   type MongoTransaction,
 } from '../../../lib/mongo-transaction';
 
 type SessionId = { _id: Types.ObjectId };
+type QuotaAccountLean = { _id: Types.ObjectId; roles?: unknown };
+type AdmittedUserSession = { sessionToken: string; roles: UserRole[] };
 
 export const isSessionToken = (token: unknown): token is string =>
   typeof token === 'string' &&
@@ -32,18 +36,21 @@ export class SessionService {
   async createUserSession(
     userId: Types.ObjectId,
     credentialVersion: number,
-  ): Promise<string | null> {
+  ): Promise<AdmittedUserSession | null> {
     const sessionToken = randomBytes(32).toString('hex');
     const sessionId = new Types.ObjectId();
     const tokenHash = hashSessionToken(sessionToken);
     return runMongoTransaction(
       this.sessionModel.db,
       async (transaction) => {
-        if (
-          !(await this.coordinateQuota(userId, credentialVersion, transaction))
-        ) {
-          return null;
-        }
+        const account = await this.coordinateQuota(
+          userId,
+          credentialVersion,
+          transaction,
+          'roles',
+        );
+        if (!account) return null;
+        const roles = requireUserRoles(account.roles);
         const insertOptions = {
           session: transaction.session,
           timeoutMS: transaction.remainingMs(),
@@ -61,7 +68,7 @@ export class SessionService {
           insertOptions,
         );
         await this.pruneUserSessions(userId, credentialVersion, transaction);
-        return sessionToken;
+        return { sessionToken, roles };
       },
       { snapshot: true },
     );
@@ -71,21 +78,24 @@ export class SessionService {
     userId: Types.ObjectId,
     credentialVersion: number,
     transaction: MongoTransaction,
-  ): Promise<boolean> {
+    projection: '_id' | 'roles',
+  ): Promise<QuotaAccountLean | null> {
     // A real write to the User serializes quota changes and conflicts with
     // credential changes, without changing the account's business timestamp.
-    const result = await this.userModel
-      .updateOne(
+    return this.userModel
+      .findOneAndUpdate(
         { _id: userId, status: UserStatus.Active, credentialVersion },
         { $inc: { __v: 1 } },
         {
           session: transaction.session,
           timeoutMS: transaction.remainingMs(),
           timestamps: false,
+          returnDocument: 'after',
         },
       )
+      .select(projection)
+      .lean<QuotaAccountLean>()
       .exec();
-    return result.matchedCount === 1;
   }
 
   private async pruneUserSessions(
@@ -177,6 +187,7 @@ export class SessionService {
             normalizedUserId,
             newVersion,
             transaction,
+            '_id',
           ))
         ) {
           return false;

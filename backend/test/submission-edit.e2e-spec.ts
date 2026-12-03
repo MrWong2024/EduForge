@@ -484,7 +484,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(config.get('AI_FEEDBACK_WORKER_ENABLED')).not.toBe(true);
     config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
     const agents: Agent[] = [];
-    for (const role of ['teacher', 'student', 'student']) {
+    for (const role of [
+      'teacher',
+      'student',
+      'student',
+    ] satisfies User['roles']) {
       const email = namespace + '-' + agents.length + '@example.invalid';
       const user = await users.create({
         email,

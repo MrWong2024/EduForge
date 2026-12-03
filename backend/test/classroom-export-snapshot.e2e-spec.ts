@@ -273,7 +273,11 @@ describe('Classroom Export Snapshot (e2e)', () => {
       { id: teacherId, role: 'teacher', label: 'teacher' },
       { id: studentId, role: 'student', label: 'student' },
       { id: extraStudentId, role: 'student', label: 'extra' },
-    ];
+    ] satisfies {
+      id: Types.ObjectId;
+      role: User['roles'][number];
+      label: string;
+    }[];
     const agents: Agent[] = [];
     fixtureWritesAllowed = true;
     for (const account of accounts) {

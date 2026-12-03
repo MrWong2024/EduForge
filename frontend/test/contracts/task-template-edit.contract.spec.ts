@@ -150,7 +150,7 @@ test("definitive access loss ends the edit session even during a simultaneous id
   expect(resolveTaskTemplateEditRead(receipt.id, { status: "rejected", reason: { status: 404 } }, outage))
     .toMatchObject({ mode: "denied", status: 404 });
   expect(resolveTaskTemplateEditRead(receipt.id, detail, {
-    status: "fulfilled", value: { id: "000000000000000000000001", roles: ["TEACHER"] },
+    status: "fulfilled", value: { id: "000000000000000000000001", roles: ["teacher"] },
   })).toMatchObject({ mode: "ready", viewerId: "000000000000000000000001", task: { id: receipt.id } });
 });
 
@@ -185,6 +185,11 @@ test("a current review retains the session during genuine read outages", () => {
     .toMatchObject({ mode: "unavailable", status: 503, viewerId });
   expect(resolveTaskTemplateReviewRead(scope, generation, detail, outage))
     .toEqual({ mode: "unavailable", status: 503, identity: true });
+  for (const roles of [{ role: "teacher" }, { roles: ["teacher", "unknown"] }]) {
+    expect(resolveTaskTemplateReviewRead(scope, generation, detail, {
+      status: "fulfilled", value: { id: viewerId, ...roles },
+    })).toEqual({ mode: "unavailable", status: 503, identity: true });
+  }
   expect(resolveTaskTemplateReviewRead(scope, generation, outage, { status: "rejected", reason: { status: 401 } }))
     .toMatchObject({ mode: "denied", status: 401 });
 });

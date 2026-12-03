@@ -25,6 +25,7 @@ import {
   TEACHER_ROLES,
   hasAnyRole,
 } from '../../users/schemas/user-roles.constants';
+import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import {
   CLASSROOM_WEEKLY_REPORT_WINDOWS,
   ClassroomWeeklyReportWindow,
@@ -91,12 +92,12 @@ export class TeacherClassroomWeeklyReportService {
           .select('roles')
           .session(snapshot.session)
           .setOptions(snapshot.readOptions())
-          .lean<Pick<User, 'roles'>>()
+          .lean<{ roles?: unknown }>()
           .exec();
         if (!user) {
           throw new ForbiddenException('Not allowed');
         }
-        if (!hasAnyRole(user.roles ?? [], TEACHER_ROLES)) {
+        if (!hasAnyRole(requireUserRoles(user.roles), TEACHER_ROLES)) {
           throw new ForbiddenException('Not allowed to manage classrooms');
         }
         const classroomObjectId = this.parseObjectId(

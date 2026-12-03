@@ -7,7 +7,7 @@ import {
   type UpdateLearningTaskRequest,
 } from "../api/types-teacher";
 import { readPageAccountId } from "../api/page-account";
-import { hasRole, type RoleAwareMe } from "../auth/role-home";
+import { hasRole, isRoleAwareMe } from "../auth/role-home";
 import { getCommonErrorSummary } from "../ui/status";
 import {
   toMultilineInputValue,
@@ -77,7 +77,9 @@ export function resolveTaskTemplateEditRead(
   const me = identity.value;
   const viewerId = isRecord(me) ? readPageAccountId(me.id) : null;
   if (!viewerId) return { mode: "unavailable", status: 503, identity: true };
-  if ((expectedViewerId && viewerId !== expectedViewerId) || !hasRole(me as RoleAwareMe, "TEACHER")) {
+  if (expectedViewerId && viewerId !== expectedViewerId) return { mode: "denied", status: 403 };
+  if (!isRoleAwareMe(me)) return { mode: "unavailable", status: 503, identity: true };
+  if (!hasRole(me, "TEACHER")) {
     return { mode: "denied", status: 403 };
   }
   if (detail.status === "rejected") return { ...taskTemplateReadProblem(detail.reason), viewerId };

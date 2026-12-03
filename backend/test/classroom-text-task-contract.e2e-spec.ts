@@ -305,7 +305,12 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     });
     const agents: Agent[] = [];
     fixtureWritesAllowed = true;
-    for (const role of ['teacher', 'teacher', 'student', 'student']) {
+    for (const role of [
+      'teacher',
+      'teacher',
+      'student',
+      'student',
+    ] satisfies User['roles']) {
       const email = namespace + '-' + agents.length + '@example.invalid';
       await users.create({
         _id: userIds[agents.length],

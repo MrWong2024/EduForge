@@ -26,6 +26,7 @@ import {
   STUDENT_ROLES,
   hasAnyRole,
 } from '../../users/schemas/user-roles.constants';
+import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import { Course } from '../../courses/schemas/course.schema';
 import {
   CompletionFeedback,
@@ -111,12 +112,12 @@ export class StudentLearningDashboardService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .select('roles')
-      .lean<Pick<User, 'roles'>>()
+      .lean<{ roles?: unknown }>()
       .exec();
     if (!user) {
       throw new ForbiddenException('Not allowed');
     }
-    if (!hasAnyRole(user.roles ?? [], STUDENT_ROLES)) {
+    if (!hasAnyRole(requireUserRoles(user.roles), STUDENT_ROLES)) {
       throw new ForbiddenException('Not allowed to join classrooms');
     }
 

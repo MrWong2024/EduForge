@@ -24,6 +24,16 @@ export const MEMBER_OR_OWNER_ROLES: readonly UserRole[] = [
   USER_ROLE_ADMIN,
 ];
 
+export function isUserRoles(value: unknown): value is UserRole[] {
+  if (!Array.isArray(value) || value.length === 0) return false;
+  const roles: unknown[] = value;
+  return (
+    [...roles].every((role) =>
+      USER_ROLES.some((allowed) => allowed === role),
+    ) && new Set(roles).size === roles.length
+  );
+}
+
 export const hasAnyRole = (
   userRoles: readonly string[],
   requiredRoles: readonly string[],

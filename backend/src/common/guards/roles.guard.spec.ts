@@ -39,7 +39,7 @@ class ClassRoleTargets {
   }
 }
 
-type GuardRequest = { user?: { id: string; roles?: string[] } };
+type GuardRequest = { user?: { id: string; roles?: unknown } };
 
 function context(
   handler: () => string,
@@ -132,6 +132,14 @@ describe('RolesGuard (no I/O)', () => {
     {
       label: 'unknown roles',
       request: { user: { id: 'unit-user', roles: ['unknown'] } },
+    },
+    {
+      label: 'mixed valid and unknown roles',
+      request: { user: { id: 'unit-user', roles: ['teacher', 'unknown'] } },
+    },
+    {
+      label: 'duplicates of an allowed role',
+      request: { user: { id: 'unit-user', roles: ['teacher', 'teacher'] } },
     },
     { label: 'missing roles', request: { user: { id: 'unit-user' } } },
     { label: 'missing user', request: {} },

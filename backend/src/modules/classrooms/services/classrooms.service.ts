@@ -57,7 +57,9 @@ import {
   STUDENT_ROLES,
   TEACHER_ROLES,
   hasAnyRole,
+  type UserRole,
 } from '../../users/schemas/user-roles.constants';
+import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import { WithId } from '../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../common/types/with-timestamps.type';
 import { AiLearningAnalyticsService } from './ai-learning-analytics.service';
@@ -71,13 +73,13 @@ type CourseSummaryLean = Pick<
   WithId;
 type StudentUserLean = Pick<
   User,
-  'email' | 'roles' | 'status' | 'name' | 'studentNo' | 'employeeNo'
+  'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'
 > &
-  WithId;
+  WithId & { roles?: unknown };
 type ClassroomStudentItem = {
   id: string;
   email: string;
-  roles: string[];
+  roles: UserRole[];
   status: string;
   name: string | null;
   studentNo: string | null;
@@ -686,7 +688,10 @@ export class ClassroomsService {
 
   private async getUserRoles(userId: string, snapshot?: ClassroomReadSnapshot) {
     const model = snapshot ? snapshot.model(this.userModel) : this.userModel;
-    const query = model.findById(userId).select('roles').lean();
+    const query = model
+      .findById(userId)
+      .select('roles')
+      .lean<{ roles?: unknown }>();
     if (snapshot) {
       query.session(snapshot.session).setOptions(snapshot.readOptions());
     }
@@ -694,7 +699,7 @@ export class ClassroomsService {
     if (!user) {
       throw new ForbiddenException('Not allowed');
     }
-    return user.roles ?? [];
+    return requireUserRoles(user.roles);
   }
 
   private generateJoinCode() {
@@ -846,7 +851,7 @@ export class ClassroomsService {
       items.push({
         id: user._id.toString(),
         email: user.email,
-        roles: user.roles,
+        roles: requireUserRoles(user.roles),
         status: membership.status,
         name: user.name ?? null,
         studentNo: user.studentNo ?? null,

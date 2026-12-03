@@ -59,11 +59,8 @@ type HarnessOptions = {
   userRoles?: string[];
   activeStudentIds?: Types.ObjectId[];
   users?: Array<
-    Pick<
-      User,
-      'email' | 'roles' | 'status' | 'name' | 'studentNo' | 'employeeNo'
-    > &
-      WithId
+    Pick<User, 'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'> &
+      WithId & { roles?: unknown }
   >;
 };
 
@@ -929,6 +926,44 @@ describe('ClassroomTasksService listClassroomTaskSubmissions ACTIVE enrollment f
       'primary',
       expect.objectContaining({ session: harness.transactionSession }),
     );
+  });
+
+  it('distinguishes an absent submission participant from a present participant with invalid roles', async () => {
+    const classroomTaskId = objectId();
+    const taskId = objectId();
+    const studentId = objectId();
+    const input = {
+      userRoles: ['teacher'],
+      activeStudentIds: [studentId],
+      submissions: [
+        submissionFixture({ classroomTaskId, taskId, studentId, attemptNo: 1 }),
+      ],
+    };
+    const read = (users: HarnessOptions['users']) => {
+      const harness = createHarness({ ...input, users });
+      return harness.service.listClassroomTaskSubmissions(
+        harness.ids.classroomId.toString(),
+        classroomTaskId.toString(),
+        { page: 1, limit: 20 },
+        harness.ids.studentId.toString(),
+      );
+    };
+
+    const result = await read([]);
+    expect(result.items[0].student).toMatchObject({
+      id: studentId.toString(),
+      roles: [],
+    });
+    await expect(
+      read([
+        {
+          _id: studentId,
+          email: 'fixture@example.invalid',
+          status: UserStatus.Active,
+          roles: ['student', 'unknown-role-for-test'],
+        },
+      ]),
+    ).rejects.toMatchObject({ status: 500 });
   });
 
   it('returns empty items and zero total when there are no ACTIVE students', async () => {

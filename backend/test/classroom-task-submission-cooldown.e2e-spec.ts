@@ -72,7 +72,11 @@ const accounts = [
     email: `${namespace}.t2@example.invalid`,
     role: 'teacher',
   },
-];
+] satisfies {
+  id: Types.ObjectId;
+  email: string;
+  role: User['roles'][number];
+}[];
 // Dedicated synthetic application credential, unrelated to real accounts.
 const password = 'SubmissionCooldown123!';
 const httpTimeout = { response: 10000, deadline: 15000 };

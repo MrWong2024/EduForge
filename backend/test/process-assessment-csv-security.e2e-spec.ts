@@ -130,7 +130,11 @@ describe('Process assessment CSV security (real HTTP and Mongo)', () => {
       email: `${namespace}.student@example.invalid`,
       role: 'student',
     },
-  ];
+  ] satisfies {
+    id: Types.ObjectId;
+    email: string;
+    role: User['roles'][number];
+  }[];
   const [owner, , student] = fixtures;
   const userIds = fixtures.map(({ id }) => id);
   const userFilter = {

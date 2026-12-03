@@ -319,7 +319,7 @@ describe('B1-2 thin smoke support gates (no database)', () => {
       status: UserStatus.Active,
       roles: ['teacher'],
       passwordHash: await hashPassword(SYNTHETIC_PASSWORD),
-    };
+    } satisfies NonNullable<Parameters<typeof assertSyntheticAccount>[0]>;
     await expect(
       assertSyntheticAccount(user, record, 'teacher'),
     ).resolves.toBeUndefined();

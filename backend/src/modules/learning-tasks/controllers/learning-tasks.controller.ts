@@ -16,6 +16,7 @@ import { LearningTasksService } from '../services/learning-tasks.service';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import type { AuthenticatedUser } from '../../../common/types/authenticated-user.type';
 import { CreateTaskDto } from '../dto/create-task.dto';
 import { UpdateTaskDto } from '../dto/update-task.dto';
 import { QueryTaskDto } from '../dto/query-task.dto';
@@ -141,7 +142,7 @@ export class LearningTasksController {
   @Get('submissions/:id')
   getSubmissionDetail(
     @Param('id') submissionId: string,
-    @CurrentUser() user: { id: string; roles?: string[] },
+    @CurrentUser() user: Pick<AuthenticatedUser, 'id' | 'roles'>,
   ) {
     return this.learningTasksService.getSubmissionDetail(submissionId, user);
   }
@@ -151,7 +152,7 @@ export class LearningTasksController {
   @Get('submissions/:id/with-feedback')
   getSubmissionWithFeedback(
     @Param('id') submissionId: string,
-    @CurrentUser() user: { id: string; roles?: string[] },
+    @CurrentUser() user: Pick<AuthenticatedUser, 'id' | 'roles'>,
   ) {
     return this.learningTasksService.getSubmissionWithFeedback(
       submissionId,
@@ -165,7 +166,7 @@ export class LearningTasksController {
   updateSubmission(
     @Param('id') submissionId: string,
     @Body() dto: UpdateSubmissionDto,
-    @CurrentUser() user: { id: string; roles?: string[] },
+    @CurrentUser() user: Pick<AuthenticatedUser, 'id' | 'roles'>,
   ) {
     return this.learningTasksService.updateSubmission(submissionId, dto, user);
   }
@@ -203,7 +204,7 @@ export class LearningTasksController {
   @Get('submissions/:id/feedback')
   listFeedback(
     @Param('id') submissionId: string,
-    @CurrentUser() user: { id: string; roles?: string[] },
+    @CurrentUser() user: Pick<AuthenticatedUser, 'id' | 'roles'>,
   ) {
     return this.learningTasksService.listFeedback(submissionId, user);
   }
@@ -215,7 +216,7 @@ export class LearningTasksController {
   requestAiFeedback(
     @Param('submissionId') submissionId: string,
     @Body() dto: RequestAiFeedbackDto,
-    @CurrentUser() user: { id: string; roles?: string[] },
+    @CurrentUser() user: Pick<AuthenticatedUser, 'id' | 'roles'>,
   ) {
     return this.learningTasksService.requestAiFeedback(submissionId, user, dto);
   }

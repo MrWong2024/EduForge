@@ -6,7 +6,7 @@ import {
 } from "../api/types-student";
 import { BrowserFetchJsonError } from "../api/browser-client";
 import { readPageAccountId } from "../api/page-account";
-import { hasRole, type RoleAwareMe } from "../auth/role-home";
+import { hasRole, isRoleAwareMe } from "../auth/role-home";
 import type { UserRole } from "../routes/paths";
 import { hasCompleteAiReview } from "./submission-ai-operations";
 
@@ -114,17 +114,12 @@ export async function confirmSubmissionViewer(
   readJson: ReadSubmissionJson,
   signal: AbortSignal,
 ): Promise<void> {
-  const me = (await readJson("users/me", { cache: "no-store", signal })) as
-    | (RoleAwareMe & { id?: unknown })
-    | null;
-  const accountId = readPageAccountId(me?.id);
-  if (!me || !accountId) throw new SubmissionViewerUnavailableError();
+  const me = await readJson("users/me", { cache: "no-store", signal });
+  const accountId = typeof me === "object" && me !== null && "id" in me
+    ? readPageAccountId(me.id)
+    : null;
+  if (!accountId) throw new SubmissionViewerUnavailableError();
   if (accountId !== viewer.id) throw new BrowserFetchJsonError(403, null);
-  if (hasRole(me, viewer.role)) return;
-
-  const knownRole = typeof me.role === "string" && me.role.trim() !== "";
-  const knownRoles = Array.isArray(me.roles) &&
-    me.roles.every((role) => typeof role === "string" && role.trim() !== "");
-  if (!knownRole && !knownRoles) throw new SubmissionViewerUnavailableError();
-  throw new BrowserFetchJsonError(403, null);
+  if (!isRoleAwareMe(me)) throw new SubmissionViewerUnavailableError();
+  if (!hasRole(me, viewer.role)) throw new BrowserFetchJsonError(403, null);
 }

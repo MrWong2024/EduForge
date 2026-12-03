@@ -45,6 +45,16 @@ function publicResponse(response: request.Response): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
+function expectGenericServerError(response: request.Response, path: string) {
+  const { timestamp, ...details } = publicResponse(response);
+  expect(typeof timestamp).toBe('string');
+  expect(details).toEqual({
+    statusCode: 500,
+    path,
+    message: 'Internal server error',
+  });
+}
+
 async function waitForBarrier(signal: Promise<void>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -531,19 +541,28 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       userRead.mockRestore();
     }
 
-    // Changing only roles leaves the same session eligible for its new role.
     const independentUsers = importConnection.db.collection<
-      Pick<User, 'roles' | 'status' | 'credentialVersion'>
+      Pick<User, 'status' | 'credentialVersion'> & { roles?: unknown }
     >(users.collection.name);
+    const damaged = await independentUsers.updateOne(
+      { _id: student.id },
+      { $set: { roles: ['student', 'unknown-role-for-test'] } },
+    );
+    expect(damaged.modifiedCount).toBe(1);
+    expectGenericServerError(await probe(cookie).expect(500), '/api/users/me');
+    expectGenericServerError(await list().expect(500), '/api/courses');
+    expect(handler).not.toHaveBeenCalled();
+
+    // Changing only roles leaves the same session eligible for its new role.
     const changeRole = await independentUsers.updateOne(
-      { _id: student.id, roles: ['student'], credentialVersion: 0 },
-      { $set: { roles: ['teacher'] } },
+      { _id: student.id, credentialVersion: 0 },
+      { $set: { roles: ['user', 'teacher'] } },
       { maxTimeMS: 5000 },
     );
     expect(changeRole.modifiedCount).toBe(1);
     expect(publicResponse(await probe(cookie).expect(200))).toMatchObject({
       id: student.id.toHexString(),
-      roles: ['teacher'],
+      roles: ['user', 'teacher'],
     });
     await list().expect(200);
     expect(handler).toHaveBeenCalledTimes(1);
@@ -581,6 +600,135 @@ describe('Authentication security (real HTTP and Mongo)', () => {
         'same session reached teacher handler with the current identity',
       mismatchedVersionHandlerCalls: handler.mock.calls.length,
     });
+  });
+
+  it('keeps quota and all existing sessions intact when a correct password reaches missing roles', async () => {
+    if (!importConnection?.db)
+      throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');
+    const user = await makeUser();
+    for (let index = 0; index < 5; index++) await login(user).expect(201);
+    const db = importConnection.db;
+    const accounts = db.collection(users.collection.name);
+    const scope = { _id: user.id };
+    const corrupted = await accounts.updateOne(scope, {
+      $unset: { roles: '' },
+    });
+    expect(corrupted.modifiedCount).toBe(1);
+    const quota = () =>
+      accounts.findOne(scope, {
+        projection: { __v: 1, updatedAt: 1, credentialVersion: 1, roles: 1 },
+      });
+    const sessionsForUser = () =>
+      db
+        .collection(sessions.collection.name)
+        .find({ userId: user.id }, { projection: { tokenHash: 0 } })
+        .sort({ _id: 1 })
+        .toArray();
+    const before = await quota();
+    const active = await sessionsForUser();
+    expect(before).toMatchObject({ __v: 5, credentialVersion: 0 });
+    expect(before).not.toHaveProperty('roles');
+    expect(active).toHaveLength(5);
+
+    const correct = await login(user).expect(500);
+    expect(correct.headers['set-cookie']).toBeUndefined();
+    expectGenericServerError(correct, '/api/auth/login');
+    expect(await quota()).toEqual(before);
+    expect(await sessionsForUser()).toEqual(active);
+
+    const wrong = await login(user, 'wrong-synthetic-password').expect(401);
+    expect(wrong.headers['set-cookie']).toBeUndefined();
+    expect(await quota()).toEqual(before);
+    expect(await sessionsForUser()).toEqual(active);
+  });
+
+  it('rolls back quota coordination when roles become invalid before admission', async () => {
+    if (!importConnection?.db)
+      throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');
+    const user = await makeUser();
+    const db = importConnection.db;
+    const accounts = db.collection(users.collection.name);
+    const scope = { _id: user.id };
+    const quota = () =>
+      accounts.findOne(scope, { projection: { __v: 1, updatedAt: 1 } });
+    const before = await quota();
+    const admit = sessionService.createUserSession.bind(
+      sessionService,
+    ) as typeof sessionService.createUserSession;
+    const interleave = jest
+      .spyOn(sessionService, 'createUserSession')
+      .mockImplementationOnce(async (...args) => {
+        const damaged = await accounts.updateOne(scope, {
+          $set: { roles: [] },
+        });
+        expect(damaged.modifiedCount).toBe(1);
+        return admit(...args);
+      });
+    const response = await login(user).expect(500);
+    expect(interleave).toHaveBeenCalledTimes(1);
+    expect(response.headers['set-cookie']).toBeUndefined();
+    expectGenericServerError(response, '/api/auth/login');
+    expect(await quota()).toEqual(before);
+    expect(
+      await db
+        .collection(sessions.collection.name)
+        .countDocuments({ userId: user.id }),
+    ).toBe(0);
+  });
+
+  it('fails a corrupt existing roles row in real import dry-run and apply without side effects', async () => {
+    if (!importConnection?.db || !importStore)
+      throw new Error('AUTH_TEST_IMPORT_CONNECTION_REQUIRED');
+    const user = await makeUser();
+    await login(user).expect(201);
+    await forgot(user).expect(200);
+    const db = importConnection.db;
+    const accounts = db.collection(users.collection.name);
+    const scope = { _id: user.id };
+    const corrupted = await accounts.updateOne(scope, {
+      $unset: { roles: '' },
+    });
+    expect(corrupted.modifiedCount).toBe(1);
+    const snapshot = async () => ({
+      user: await accounts.findOne(scope, { projection: { passwordHash: 0 } }),
+      sessions: await db
+        .collection(sessions.collection.name)
+        .find({ userId: user.id }, { projection: { tokenHash: 0 } })
+        .sort({ _id: 1 })
+        .toArray(),
+      resets: await db
+        .collection(resets.collection.name)
+        .find({ userId: user.id }, { projection: { tokenHash: 0 } })
+        .sort({ _id: 1 })
+        .toArray(),
+    });
+    const before = await snapshot();
+    expect(before.sessions).toHaveLength(1);
+    expect(before.resets).toHaveLength(1);
+    const [header, ...records] = parseCsv(
+      `email,roles,status,name\n${user.email},student,suspended,Should not save`,
+    );
+    const hashPassword = jest.fn(() =>
+      passwordUtils.hashPassword(nextPassword),
+    );
+    const error = jest.fn();
+    for (const dryRun of [true, false]) {
+      error.mockClear();
+      const summary = await importUsers(
+        importStore,
+        records,
+        buildHeaderKeys(header.cells),
+        { dryRun, resetPassword: true },
+        { hashPassword, now: () => new Date(), error },
+      );
+      expect(summary).toMatchObject({ created: 0, updated: 0, failed: 1 });
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining('USER_ROLES_INVALID'),
+      );
+      expect(hashPassword).not.toHaveBeenCalled();
+      expect(await snapshot()).toEqual(before);
+    }
   });
 
   it('rejects real JSON Cookies, malformed tokens and expired sessions', async () => {

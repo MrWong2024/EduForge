@@ -294,7 +294,10 @@ describe('Classroom Process Assessment (e2e)', () => {
         roles: ['student'],
         name: '   ',
       },
-    ]) {
+    ] satisfies (Pick<
+      User,
+      'email' | 'passwordHash' | 'roles' | 'name' | 'studentNo'
+    > & { _id: Types.ObjectId })[]) {
       await createFixtureUser(userModel, { ...defaults, ...fixture });
     }
 

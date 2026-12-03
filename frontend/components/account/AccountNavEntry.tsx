@@ -9,7 +9,7 @@ type AccountNavEntryProps = {
 export function AccountNavEntry({ href, user }: AccountNavEntryProps) {
   const primaryName = getPrimaryAccountName(user);
   const primaryRole = getRoleLabels(user)[0];
-  const identityLabel = primaryRole ? `${primaryName} · ${primaryRole}` : primaryName;
+  const identityLabel = `${primaryName} · ${primaryRole}`;
 
   return (
     <Link

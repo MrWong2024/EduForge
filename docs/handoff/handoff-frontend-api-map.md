@@ -49,7 +49,7 @@
 
 - 登录：`LoginForm` -> `browser-client.fetchJson("auth/login")` -> `/api/proxy/auth/login` -> `POST /api/auth/login`。
   - 调用页面：`/login`。
-  - 注意：后端写 `ef_session`；登录成功后再以 `users/me` 确认会话与角色。
+  - 后端写 `ef_session`。登录成功后，`users/me` 必须返回符合 [Backend DTO](./handoff-backend-dto-cheatsheet.md#profile-与-changepassword) 的完整 `roles`，前端才处理站内 `next` 或角色首页。
 - 登出：师生 `LogoutButton` 使用 Shell 持有的服务端页面账号，通过 BFF 发送 `POST /api/auth/logout` 和 `x-expected-user-id`。收到 `409 PAGE_ACCOUNT_MISMATCH` 后提示重新打开页面。成功时沿用清 Cookie 及回首页的处理，以注销回执完成流程。
 - 忘记密码：`ForgotPasswordForm` -> `/api/proxy/auth/forgot-password` -> `POST /api/auth/forgot-password`。
   - 调用页面：`/forgot-password`。
@@ -59,7 +59,7 @@
   - 注意：token 只从 URL query 读取，不写入 storage/cookie。
 - 当前用户：`lib/auth/session.ts` -> `client.fetchJson("users/me")` -> `/api/proxy/users/me` -> `GET /api/users/me`。
   - 调用方：`app/teacher/layout.tsx`、`app/student/layout.tsx`。
-  - 注意：Teacher / Student role gate 的登录态锚点。
+  - 师生角色门禁、账号展示和编辑身份复核消费同一正式角色合同。旧单值 `role` 无授权或展示用途。畸形角色会进入相应的身份未确认路径，合法身份缺少所需角色沿用原失权路径。
 - 当前用户改密：`ChangePasswordForm` -> `/api/proxy/users/me/change-password` -> `POST /api/users/me/change-password`。
   - 注意：会话失效策略由后端处理，前端不自行清理其它 session。
 

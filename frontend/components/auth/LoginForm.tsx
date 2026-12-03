@@ -8,8 +8,7 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { fetchJson } from "@/lib/api/browser-client";
 import { getAuthError, type AuthError } from "@/lib/auth/auth-errors";
 import { PASSWORD_RULES, validatePassword } from "@/lib/auth/password-policy";
-import { getRoleHomePath, type RoleAwareMe } from "@/lib/auth/role-home";
-import { getSafeNextPath } from "@/lib/auth/safe-next";
+import { getLoginDestination } from "@/lib/auth/role-home";
 import { useCurrentPage } from "@/lib/routes/use-current-page";
 
 export function LoginForm() {
@@ -55,23 +54,15 @@ export function LoginForm() {
 
       loginSucceeded = true;
       setPassword("");
-      const me = await fetchJson<RoleAwareMe>("users/me", {
+      const me = await fetchJson<unknown>("users/me", {
         method: "GET",
         cache: "no-store",
       });
       if (!isOriginalPage()) return;
 
-      const nextPath = getSafeNextPath(searchParams.get("next"));
-      if (nextPath) {
-        router.push(nextPath);
-        navigating = true;
-        router.refresh();
-        return;
-      }
-
-      const roleHomePath = getRoleHomePath(me);
-      if (roleHomePath) {
-        router.push(roleHomePath);
+      const destination = getLoginDestination(me, searchParams.get("next"));
+      if (destination) {
+        router.push(destination);
         navigating = true;
         router.refresh();
         return;

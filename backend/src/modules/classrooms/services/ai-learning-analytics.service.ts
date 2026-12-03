@@ -33,6 +33,7 @@ import {
   hasAnyRole,
   TEACHER_ROLES,
 } from '../../users/schemas/user-roles.constants';
+import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
 import {
@@ -964,12 +965,12 @@ export class AiLearningAnalyticsService {
       .select('roles')
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .lean<Pick<User, 'roles'>>()
+      .lean<{ roles?: unknown }>()
       .exec();
     if (!teacher) {
       throw new ForbiddenException('Not allowed');
     }
-    if (!hasAnyRole(teacher.roles ?? [], TEACHER_ROLES)) {
+    if (!hasAnyRole(requireUserRoles(teacher.roles), TEACHER_ROLES)) {
       throw new ForbiddenException('Not allowed to manage classrooms');
     }
     const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');

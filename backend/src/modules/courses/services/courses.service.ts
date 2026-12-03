@@ -26,6 +26,7 @@ import {
   TEACHER_ROLES,
   hasAnyRole,
 } from '../../users/schemas/user-roles.constants';
+import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 
 type CourseWithMeta = Course & WithId & WithTimestamps;
 
@@ -238,9 +239,9 @@ export class CoursesService {
     const user = await this.userModel
       .findById(userId)
       .select('roles')
-      .lean()
+      .lean<{ roles?: unknown }>()
       .exec();
-    if (!user || !hasAnyRole(user.roles ?? [], TEACHER_ROLES)) {
+    if (!user || !hasAnyRole(requireUserRoles(user.roles), TEACHER_ROLES)) {
       throw new ForbiddenException('Not allowed to manage courses');
     }
   }

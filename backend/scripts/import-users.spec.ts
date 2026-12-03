@@ -10,6 +10,7 @@ import {
   SessionSchema,
 } from '../src/modules/auth/schemas/session.schema';
 import { User, UserSchema } from '../src/modules/users/schemas/user.schema';
+import { VALID_USER_ROLES_EXPRESSION } from '../src/modules/users/schemas/user-roles.persistence';
 import {
   runImportUsersCli,
   type ExistingImportUser,
@@ -460,6 +461,50 @@ describe('import-users CLI configuration and connection gates (no database)', ()
 });
 
 describe('import-users row results and preview (fake store only)', () => {
+  it.each(['dry-run', 'apply'])(
+    'fails %s rows with missing or malformed stored roles without a write',
+    async (mode) => {
+      const h = harness({
+        csv: 'email,roles,name\nmissing@example.test,teacher,New\nmixed@example.test,teacher,New',
+      });
+      h.store.findUser.mockImplementation((email) =>
+        Promise.resolve({
+          ...existingUser(),
+          roles: email.startsWith('mixed@')
+            ? ['student', 'private-role-for-test']
+            : undefined,
+        }),
+      );
+      const flags =
+        mode === 'dry-run'
+          ? ['--dry-run', '--reset-password']
+          : ['--reset-password'];
+
+      expect(await h.run(flags)).toBe(1);
+      expectCounts(
+        h,
+        { total: 2, created: 0, updated: 0, skipped: 0, failed: 2 },
+        mode === 'dry-run',
+      );
+      expect(h.errors).toEqual([
+        '[import-users] line=2 failed code=USER_ROLES_INVALID',
+        '[import-users] line=3 failed code=USER_ROLES_INVALID',
+      ]);
+      expectNoWrites(h);
+    },
+  );
+
+  it('requires roles in each CSV row before reading the account', async () => {
+    const h = harness({ csv: 'email,roles\nexisting@example.test,' });
+
+    expect(await h.run([])).toBe(1);
+    expect(h.errors).toEqual([
+      '[import-users] line=2 failed code=CSV_ROLES_REQUIRED',
+    ]);
+    expect(h.store.findUser).not.toHaveBeenCalled();
+    expectNoWrites(h);
+  });
+
   it('previews create, update, unchanged and failure without any write or hash', async () => {
     const h = harness({
       csv: [
@@ -593,7 +638,7 @@ describe('import-users row results and preview (fake store only)', () => {
 
   it('preserves omitted status and optional blanks while updating roles without rotating credentials', async () => {
     const h = harness({
-      csv: 'email,roles,name\nexisting@example.test,teacher,',
+      csv: 'email,roles,name\nexisting@example.test," Teacher | student;TEACHER,user ",',
     });
     h.store.findUser.mockResolvedValue({
       ...existingUser(),
@@ -603,7 +648,7 @@ describe('import-users row results and preview (fake store only)', () => {
     expect(await h.run([])).toBe(0);
     expect(h.store.updateUser).toHaveBeenCalledWith(
       userId,
-      { roles: ['teacher'] },
+      { roles: ['teacher', 'student', 'user'] },
       { expectedCredentialVersion: 3, rotateCredentials: false },
     );
     expect(h.hashPassword).not.toHaveBeenCalled();
@@ -678,7 +723,8 @@ describe('import-users explicit password resets (fake credentials only)', () => 
     const findExec = jest
       .fn<Promise<ExistingImportUser>, []>()
       .mockResolvedValue(existingUser());
-    const maxTimeMS = jest.fn(() => ({ exec: findExec }));
+    const lean = jest.fn(() => ({ exec: findExec }));
+    const maxTimeMS = jest.fn(() => ({ lean }));
     const users = {
       ...initializers,
       findOne: jest.fn(() => ({ maxTimeMS })),
@@ -760,13 +806,14 @@ describe('import-users explicit password resets (fake credentials only)', () => 
       email: 'existing@example.test',
     });
     expect(maxTimeMS).toHaveBeenCalledWith(5000);
+    expect(lean).toHaveBeenCalledTimes(1);
     expect(users.updateOne).toHaveBeenCalledWith(
-      { _id: userId, credentialVersion: 3 },
+      { _id: userId, credentialVersion: 3, $expr: VALID_USER_ROLES_EXPRESSION },
       {
         $set: { name: 'New Name', passwordHash: syntheticHash },
         $inc: { credentialVersion: 1 },
       },
-      { runValidators: true, maxTimeMS: 5000 },
+      { runValidators: true, maxTimeMS: 5000, collation: { locale: 'simple' } },
     );
     expect(sessions.deleteMany).toHaveBeenCalledWith(
       { userId, credentialVersion: { $lt: 4 } },

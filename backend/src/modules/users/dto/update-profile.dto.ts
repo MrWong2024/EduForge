@@ -4,15 +4,15 @@ export class UpdateProfileDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)
-  name?: string;
+  name?: string | null;
 
   @IsOptional()
   @IsString()
   @MaxLength(64)
-  studentNo?: string;
+  studentNo?: string | null;
 
   @IsOptional()
   @IsString()
   @MaxLength(64)
-  employeeNo?: string;
+  employeeNo?: string | null;
 }

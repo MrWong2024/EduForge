@@ -1,6 +1,7 @@
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 
 type PersistedField =
+  | 'User.roles'
   | 'Task.visibility'
   | 'Task.description'
   | 'Task.aiContextRefs'

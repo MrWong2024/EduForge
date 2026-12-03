@@ -45,7 +45,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: Auth 与 Session 协作，校验登录凭据、注销会话并为认证 Guard 解析会话。
 - Upstream: 认证入口；`SessionAuthGuard` 的登录态校验。
 - Downstream / Dependencies: `UserModel`、`SessionModel`、`SessionService` 与共享密码 helper。
-- Consistency / State / Idempotency: 密码校验在事务外完成。`SessionService` 使用该次校验读取的 `credentialVersion` 做最终准入，事务提交确认后才返回登录 Cookie。只有当前 token 格式的字符串可哈希查询。主节点的一条快照聚合按 token hash 关联 Session 与 active User，一起核对到期、凭据版本和角色。仅改角色时，有效会话可使用新角色。成功后向 Guard 提供内部 `sessionId/credentialVersion`。
+- Consistency / State / Idempotency: 在事务外核对账号状态和密码，随后校验登录实际依赖的已存角色。`SessionService` 使用该次校验读取的 `credentialVersion` 做最终准入，事务提交确认后才返回登录 Cookie。主节点的一条快照聚合按合法 token 的 hash 关联 Session 和 active User，先核对到期及凭据版本，再校验当前角色。坏角色走通用持久化异常，合法角色变更对同一有效会话生效。成功后向 Guard 提供内部 `sessionId/credentialVersion`。
 - Isolation: 会话与用户身份按 `userId` 关联，不使用课堂任务隔离键。
 - Side Effects: 登录/注销通过 SessionService 写入或删除会话；验证过程可删除过期会话。
 - 师生顶栏注销复用 `SessionAuthGuard` 的页面账号检查。真实会话匹配后才进入注销处理。账号冲突在 Guard 返回，注销服务和清 Cookie 均未执行。退出成功仍以注销回执为准。
@@ -59,6 +59,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: `AuthService` 登录/注销，`UsersService` 改密，`PasswordResetService` 重置密码。
 - Downstream / Dependencies: 默认连接的 `UserModel`、`SessionModel`、共用 Mongo 事务执行器、`randomBytes` 与 SHA-256。
 - Consistency / State / Idempotency: 登录与改密迁入在事务内按用户 ID、active 状态和目标凭据版本执行 User 版本键协调写，保留 User 的 `updatedAt`。同一 Mongo 客户端及 session 内完成候选写入与裁剪。事务提交生效时会话正式计入额度，同账号同版本最多保留 5 个未过期会话。准入条件不满足时不创建或裁剪，其他事务也看不到未提交候选。改密先提交凭据版本 CAS，当前会话按既有过渡窗口随后迁入。注销先校验 token 格式，再按 hash 删除。
+- 登录在版本键协调写返回的 User 中校验本次回执所需的角色，再插入和裁剪 Session。发现角色损坏时回滚事务。
 - Isolation: 按 `userId + credentialVersion` 隔离淘汰与清理。改密仅将指定当前 Session 从精确旧版本晋升到新版本，条件含 `_id/userId/旧版本/未过期`，不 upsert、不重建、不续期；其它旧凭据清理只处理 `< 新版本`。
 - Side Effects: 创建、晋升或删除会话；Service 初始化不主动执行索引 DDL，索引生命周期见 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理)。
 - Important Performance / Recovery: 以会话进入当前凭据版本的时间降序保留前 5 个。创建和迁入更新 `updatedAt`，历史记录回退到 `createdAt`。同毫秒优先保留迁入的会话，其余并列以 `_id` 降序决定。后续登录仍可按正常额度淘汰迁入会话。登录 token 由 32 个随机字节生成，数据库保存不可逆 `tokenHash`。事务重试沿用候选 `_id` 和 hash。提交结果不明时只确认原事务。
@@ -101,6 +102,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 用户资料与改密入口。
 - Downstream / Dependencies: `UserModel`、`PasswordResetTokenModel`、`SessionService` 与共享密码 helper。
 - Consistency / State / Idempotency: 改密校验原文当前密码并复用新密码策略；以 Guard 内部上下文的版本为预期，User 单次 CAS 匹配 `_id/active/预期版本`，同次写 hash 并递增版本。仅将 Guard 指定的当前 Session 从精确旧版本晋升，不续期或重建；其余 Session/reset token 仅清理 `< 新版本`。资料更新仍只写白名单及已提交值。
+- 资料读取校验投影中的已存角色。非空资料 PATCH 在同一次原子操作中检查当前 `roles`，合法时写入资料字段和 `updatedAt`，角色损坏时保留原文档，由返回的同一文档判定通用 500。空 PATCH 沿用资料读取。
 - Isolation: 所有操作绑定当前会话用户；公开资料读取采用 `lean + select` 最小投影。
 - Side Effects: 写资料、CAS 更新密码及版本、由 [Card 01A](#service-card-01a) 在会话额度事务内晋升当前 Session、清理旧凭据。
 - SoT: `backend/src/modules/users/services/users.service.ts`；`backend/src/modules/users/schemas/user.schema.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。

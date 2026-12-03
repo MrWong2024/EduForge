@@ -63,6 +63,8 @@
 
 当前用户读取与资料更新共用公开投影 `{id,email,roles,status,name?,studentNo?,employeeNo?,createdAt}`，不返回 `passwordHash`。改密成功数据为 `{ok:true}`；会话副作用见 [API Users](./handoff-backend-api-map.md#users)。
 
+登录、个人资料、课堂成员及提交者投影中的 `roles` 是非空、无重复的有序数组，元素精确为 `user`、`student`、`teacher` 或 `admin`。服务端返回已存顺序。关联用户不存在时沿用相应端点的用户缺失合同。
+
 ## Courses
 
 ### Course DTO / response family

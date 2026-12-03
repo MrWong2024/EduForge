@@ -25,9 +25,10 @@ import {
   PasswordResetTokenSchema,
 } from '../src/modules/auth/schemas/password-reset-token.schema';
 import {
-  USER_ROLES,
+  isUserRoles,
   type UserRole,
 } from '../src/modules/users/schemas/user-roles.constants';
+import { VALID_USER_ROLES_EXPRESSION } from '../src/modules/users/schemas/user-roles.persistence';
 import { buildHeaderKeys, CsvInputError, parseCsv } from './import-users-csv';
 import type { CsvHeader, CsvRecord } from './import-users-csv';
 import {
@@ -63,7 +64,7 @@ export type ImportStats = {
 export type ExistingImportUser = {
   _id: Types.ObjectId;
   credentialVersion: number;
-  roles?: string[];
+  roles?: unknown;
   status?: string;
   name?: string;
   studentNo?: string;
@@ -242,7 +243,12 @@ export function createMongooseStore(connection: Connection): ImportStore {
     resetTokenSchema,
   );
   return {
-    findUser: (email) => users.findOne({ email }).maxTimeMS(5000).exec(),
+    findUser: (email) =>
+      users
+        .findOne({ email })
+        .maxTimeMS(5000)
+        .lean<ExistingImportUser>()
+        .exec(),
     createUser: async (payload) => {
       await users.create(payload);
     },
@@ -252,6 +258,7 @@ export function createMongooseStore(connection: Connection): ImportStore {
           {
             _id: userId,
             credentialVersion: credentials.expectedCredentialVersion,
+            $expr: VALID_USER_ROLES_EXPRESSION,
           },
           {
             $set: changes,
@@ -259,7 +266,11 @@ export function createMongooseStore(connection: Connection): ImportStore {
               ? { $inc: { credentialVersion: 1 } }
               : {}),
           },
-          { runValidators: true, maxTimeMS: 5000 },
+          {
+            runValidators: true,
+            maxTimeMS: 5000,
+            collation: { locale: 'simple' },
+          },
         )
         .exec(),
     deleteSessions: (userId, newVersion) =>
@@ -332,10 +343,7 @@ function normalizeRow(
         .filter(Boolean),
     ),
   );
-  if (
-    roles.length === 0 ||
-    roles.some((role) => !USER_ROLES.includes(role as UserRole))
-  ) {
+  if (!isUserRoles(roles)) {
     throw new ImportUsersError('CSV_ROLE_INVALID');
   }
   const status = raw.status?.trim().toLowerCase() || undefined;
@@ -348,7 +356,7 @@ function normalizeRow(
   }
   return {
     email,
-    roles: roles as UserRole[],
+    roles,
     status: status as UserStatus | undefined,
     name: normalizeOptional(raw.name),
     studentNo: normalizeOptional(raw.studentNo),
@@ -361,7 +369,10 @@ function updatePayload(
   incoming: NormalizedCsvRow,
 ): UpdateUserPayload {
   const changes: UpdateUserPayload = {};
-  const existingRoles = user.roles ?? [];
+  const existingRoles = user.roles;
+  if (!isUserRoles(existingRoles)) {
+    throw new ImportUsersError('USER_ROLES_INVALID');
+  }
   if (
     existingRoles.length !== incoming.roles.length ||
     !existingRoles.every((role, index) => role === incoming.roles[index])

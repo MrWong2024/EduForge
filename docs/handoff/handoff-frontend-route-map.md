@@ -3,7 +3,7 @@
 ## Scope / Owner
 
 - 本文维护当前 `frontend/app/**` 实际存在的 route inventory：角色与访问投影、页面用途、主要数据/领域依赖、核心用户交互、route-specific 高层边界及 implementation state。当前源码是最高事实源。
-- `/teacher/**` 与 `/student/**` 由对应 layout 执行 server-side role gate：仅在既有 gate 明确确认 401 后，将未登录访问重定向到干净的 `/`（不附带 query、hash 或 `next`）；角色不匹配仍展示 403 UI，其他错误沿用原处理；前端入口约束不替代后端权限。
+- `/teacher/**` 与 `/student/**` 由对应 layout 执行 server-side role gate。探针明确返回 401 时重定向到干净的 `/`。合法身份缺少页面角色时展示既有 403 UI，探针角色字段无效时沿用错误处理。
 - 正式业务请求统一走 `/api/proxy/**`。API helper、BFF、backend endpoint、request/response adaptation 与 integration boundary 由 [Frontend API Map](./handoff-frontend-api-map.md) 维护；下表只列高层数据依赖，不维护第二套接口清单。
 - 组件职责、local state 与 composition 见 [Component Map](./handoff-frontend-component-map.md)，稳定 UX/视觉/交互原则见 [Design Baseline](./handoff-frontend-design-baseline.md)，Browser/smoke/evidence 见 [Frontend Testing Playbook](./handoff-frontend-testing-playbook.md)。本文不复制 DTO 字段、HTTP error matrix、普通分页参数、mapper、selector/Portal 或完整布局。
 - 完成度是 route implementation state：`Done` = 当前主视图、主要交互和真链路已存在；`Partial` = 页面存在但能力不完整。Done 不等于最终交付定版，也不替代 [Roadmap](./handoff-roadmap.md) 的 CURRENT/ACTIVE/PLANNED/DEFERRED。
@@ -16,7 +16,7 @@
 | `/cases/orbitpass` | OrbitPass｜大会席位预约 | 静态工程案例与共享 CasesLayout | 独立 metadata、唯一正文 h1，阅读预约并发与重试的审查、修订及验收标准；自然滚动，返回首页/切换案例/登录由共享布局提供 | Done |
 | `/cases/framepilot` | FramePilot｜智能视频剪辑工作台 | 静态工程案例与共享 CasesLayout | 独立 metadata、唯一正文 h1，阅读字幕时间映射与静态时间轴；不处理真实视频，导航与访问边界同共享布局 | Done |
 | `/cases/patchdock` | PatchDock｜AI 代码补丁审查台 | 静态工程案例与共享 CasesLayout | 独立 metadata、唯一正文 h1，阅读文件快照补丁预检与差异；不实际应用补丁，导航与访问边界同共享布局 | Done |
-| `/login` | 登录与角色分流 | Auth / 当前用户 | 主动登录；合法单斜杠站内 `next` 优先，非法值回退既有角色首页，无可用角色仍提示。请求中锁定表单，成功建立会话后独立确认并导航；确认失败提供刷新核对或返回登录，页面错误只展示安全摘要。共享品牌外壳和返回首页入口保持 | Done |
+| `/login` | 登录与角色分流 | Auth / 当前用户 | 建立会话后独立确认完整角色。确认后优先采用合法的单斜杠站内 `next`，否则教师首页优先于学生首页，合法账号没有首页角色时沿用现有提示。身份无法确认时留在登录页，提供刷新核对或返回登录。请求中锁定表单，页面错误只展示安全摘要 | Done |
 | `/forgot-password` | 忘记密码 | Auth 密码重置请求 | 输入邮箱提交申请，请求期间锁定；成功保留邮箱和 60 秒冷却，只提示请求已提交及邮箱存在时将发送邮件，不承诺送达；可返回登录 | Done |
 | `/reset-password` | 重置密码 | Auth 密码重置 | 使用链接设置并确认新密码，请求期间锁定，成功清空密码并保持完成态；缺少 token 提供申请入口，明确失效链接可重新申请；普通输入错误与结果不确定各自提供安全提示与恢复入口，token 处理归 API/Component Owner | Done |
 

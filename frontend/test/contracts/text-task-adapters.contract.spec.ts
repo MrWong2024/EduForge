@@ -1052,9 +1052,9 @@ test("failed, incomplete and contradictory combination reads do not display empt
 test("browser consumers confirm account and role after the joined data read", async () => {
   const viewer = { id: "a00000000000000000000002", role: "TEACHER" as const };
   for (const [me, allowed] of [
-    [{ id: viewer.id, role: "TEACHER" }, true],
-    [{ id: viewer.id, role: "STUDENT" }, false],
-    [{ id: "a00000000000000000000003", role: "TEACHER" }, false],
+    [{ id: viewer.id, roles: ["teacher"] }, true],
+    [{ id: viewer.id, roles: ["student"] }, false],
+    [{ id: "a00000000000000000000003", roles: ["teacher"] }, false],
   ] as const) {
     const paths: string[] = [];
     const read = readSubmissionForViewer(submissionId, viewer, async (path) => {
@@ -1093,10 +1093,12 @@ test("the joined work check distinguishes an uncertain viewer from a failed work
 test("the saved work check hands over detail only after confirming the same student", async () => {
   const viewer = { id: "a00000000000000000000002", role: "STUDENT" as const };
   for (const [identity, status] of [
-    [{ id: viewer.id, role: "STUDENT" }, null],
+    [{ id: viewer.id, roles: ["student"] }, null],
     [{ id: viewer.id }, 503],
-    [{ id: "a00000000000000000000003", role: "STUDENT" }, 403],
-    [{ id: viewer.id, role: "TEACHER" }, 403],
+    [{ id: viewer.id, role: "student" }, 503],
+    [{ id: viewer.id, roles: ["student", "unknown"] }, 503],
+    [{ id: "a00000000000000000000003", roles: ["student"] }, 403],
+    [{ id: viewer.id, roles: ["teacher"] }, 403],
   ] as const) {
     const paths: string[] = [];
     const read = readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
@@ -1332,7 +1334,7 @@ test("a late empty page history cannot stand in for the explicit check after an 
   const paths: string[] = [];
   const checked = await readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "includeFeedbackItems=false", async (path) => {
     paths.push(path);
-    return path === "users/me" ? { id: studentId, role: "STUDENT" } : payload;
+    return path === "users/me" ? { id: studentId, roles: ["student"] } : payload;
   }, () => true);
   expect(paths).toEqual([
     `classrooms/${classroomId}/tasks/${classroomTaskId}/my-task-detail?includeFeedbackItems=false`,
@@ -1350,7 +1352,7 @@ test("a late empty page history cannot stand in for the explicit check after an 
     { ...payload, classroomTask: { ...payload.classroomTask, id: "d".repeat(24) } },
   ]) {
     await expect(readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "", async (path) =>
-      path === "users/me" ? { id: studentId, role: "STUDENT" } : wrongScope,
+      path === "users/me" ? { id: studentId, roles: ["student"] } : wrongScope,
     () => true)).resolves.toStrictEqual({ mode: "unavailable", status: 503 });
   }
 });
@@ -1371,8 +1373,8 @@ test("local recovery can confirm an authoritative empty history, but not a missi
 const historyStudentId = "a".repeat(24);
 const historyClassroomId = "b".repeat(24);
 const historyTaskId = "c".repeat(24);
-const sameStudent = { id: historyStudentId, roles: ["STUDENT"] };
-const otherStudent = { id: "d".repeat(24), roles: ["STUDENT"] };
+const sameStudent = { id: historyStudentId, roles: ["student"] };
+const otherStudent = { id: "d".repeat(24), roles: ["student"] };
 const historyDetails = {
   task: activeStudentTask.task,
   classroom: { id: historyClassroomId, status: "ACTIVE" },
@@ -1399,11 +1401,11 @@ for (const status of [401, 403] as const) {
 }
 
 test("credible identity change rejects access and missing identity data keeps recovery possible", async () => {
-  for (const me of [otherStudent, { id: historyStudentId, roles: ["TEACHER"] }]) {
+  for (const me of [otherStudent, { id: historyStudentId, roles: ["teacher"] }]) {
     await expect(readHistory(async (path) => path === "users/me" ? me : historyDetails))
       .resolves.toStrictEqual({ mode: "denied", status: 403 });
   }
-  for (const me of [{ roles: ["STUDENT"] }, { id: historyStudentId }]) {
+  for (const me of [{ roles: ["student"] }, { id: historyStudentId }]) {
     await expect(readHistory(async (path) => path === "users/me" ? me : historyDetails))
       .resolves.toStrictEqual({ mode: "unavailable", status: 503 });
   }

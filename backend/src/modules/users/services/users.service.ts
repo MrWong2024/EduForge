@@ -9,6 +9,11 @@ import { Model, Types } from 'mongoose';
 import { UpdateProfileDto } from '../dto/update-profile.dto';
 import { ChangePasswordDto } from '../dto/change-password.dto';
 import { User, UserStatus } from '../schemas/user.schema';
+import type { UserRole } from '../schemas/user-roles.constants';
+import {
+  requireUserRoles,
+  VALID_USER_ROLES_EXPRESSION,
+} from '../schemas/user-roles.persistence';
 import { AuthenticatedUser } from '../../../common/types/authenticated-user.type';
 import {
   comparePassword,
@@ -19,11 +24,12 @@ import {
 import { SessionService } from '../../auth/services/session.service';
 import { PasswordResetToken } from '../../auth/schemas/password-reset-token.schema';
 
-type PublicUserProfileLean = Pick<
-  User,
-  'email' | 'roles' | 'status' | 'name' | 'studentNo' | 'employeeNo'
-> & {
+type PublicUserProfileLean = Pick<User, 'email' | 'status'> & {
   _id: Types.ObjectId;
+  roles?: unknown;
+  name?: string | null;
+  studentNo?: string | null;
+  employeeNo?: string | null;
   createdAt?: Date;
 };
 type UserWithPassword = Pick<
@@ -33,16 +39,13 @@ type UserWithPassword = Pick<
 type PublicUserProfile = {
   id: string;
   email: string;
-  roles: string[];
+  roles: UserRole[];
   status: string;
-  name?: string;
-  studentNo?: string;
-  employeeNo?: string;
+  name?: string | null;
+  studentNo?: string | null;
+  employeeNo?: string | null;
   createdAt?: Date;
 };
-type ProfileUpdatePayload = Partial<
-  Pick<User, 'name' | 'studentNo' | 'employeeNo'>
->;
 
 @Injectable()
 export class UsersService {
@@ -78,10 +81,32 @@ export class UsersService {
     }
 
     const user = await this.userModel
-      .findByIdAndUpdate(
-        userId,
-        { $set: updatePayload },
-        { returnDocument: 'after', runValidators: true },
+      .findOneAndUpdate(
+        { _id: userId },
+        [
+          {
+            $replaceWith: {
+              $cond: [
+                VALID_USER_ROLES_EXPRESSION,
+                {
+                  $mergeObjects: [
+                    '$$ROOT',
+                    { $literal: updatePayload },
+                    { updatedAt: '$$NOW' },
+                  ],
+                },
+                // The projection exposes this same unmodified row to the mapper.
+                '$$ROOT',
+              ],
+            },
+          },
+        ],
+        {
+          collation: { locale: 'simple' },
+          returnDocument: 'after',
+          timestamps: false,
+          updatePipeline: true,
+        },
       )
       .select(this.publicUserProjection)
       .lean<PublicUserProfileLean>()
@@ -175,18 +200,16 @@ export class UsersService {
     return { ok: true };
   }
 
-  private buildProfileUpdatePayload(
-    dto: UpdateProfileDto,
-  ): ProfileUpdatePayload {
-    const payload: ProfileUpdatePayload = {};
+  private buildProfileUpdatePayload(dto: UpdateProfileDto): UpdateProfileDto {
+    const payload: UpdateProfileDto = {};
     if (dto.name !== undefined) {
-      payload.name = dto.name;
+      payload.name = dto.name?.trim() ?? null;
     }
     if (dto.studentNo !== undefined) {
-      payload.studentNo = dto.studentNo;
+      payload.studentNo = dto.studentNo?.trim() ?? null;
     }
     if (dto.employeeNo !== undefined) {
-      payload.employeeNo = dto.employeeNo;
+      payload.employeeNo = dto.employeeNo?.trim() ?? null;
     }
     return payload;
   }
@@ -195,7 +218,7 @@ export class UsersService {
     return {
       id: user._id.toString(),
       email: user.email,
-      roles: user.roles,
+      roles: requireUserRoles(user.roles),
       status: user.status,
       name: user.name,
       studentNo: user.studentNo,

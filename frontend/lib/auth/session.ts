@@ -2,7 +2,13 @@ import "server-only";
 
 import { redirect, unstable_rethrow } from "next/navigation";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
-import { hasRole, type RoleAwareMe, getRoleHomePath } from "@/lib/auth/role-home";
+import {
+  getRoleHomePath,
+  hasRole,
+  isRoleAwareMe,
+  UnconfirmedRoleIdentityError,
+  type RoleAwareMe,
+} from "@/lib/auth/role-home";
 import { paths, type UserRole } from "@/lib/routes/paths";
 
 export type MeResponse = RoleAwareMe & {
@@ -26,11 +32,13 @@ type RoleLayoutIdentity =
 export { hasRole, getRoleHomePath };
 
 export async function getMe(signal?: AbortSignal): Promise<MeResponse> {
-  return fetchJson<MeResponse>("users/me", {
+  const me = await fetchJson<MeResponse>("users/me", {
     headers: { accept: "application/json" },
     cache: "no-store",
     signal,
   });
+  if (!isRoleAwareMe(me)) throw new UnconfirmedRoleIdentityError();
+  return me;
 }
 
 export async function requireRole(
@@ -63,6 +71,7 @@ export async function readRoleLayoutIdentity(
       return { mode: "denied" };
     }
     if (
+      error instanceof UnconfirmedRoleIdentityError ||
       (error instanceof FetchJsonError && error.status >= 500 && error.status < 600) ||
       (error instanceof TypeError && error.cause instanceof Error) ||
       (error instanceof DOMException &&

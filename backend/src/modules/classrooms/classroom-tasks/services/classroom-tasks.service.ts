@@ -83,7 +83,9 @@ import {
   STUDENT_ROLES,
   TEACHER_ROLES,
   hasAnyRole,
+  type UserRole,
 } from '../../../users/schemas/user-roles.constants';
+import { requireUserRoles } from '../../../users/schemas/user-roles.persistence';
 import { WithId } from '../../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
 import {
@@ -131,9 +133,9 @@ type ClassroomTaskSubmissionLean = Pick<
   WithTimestamps;
 type SubmissionStudentLean = Pick<
   User,
-  'email' | 'roles' | 'status' | 'name' | 'studentNo' | 'employeeNo'
+  'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'
 > &
-  WithId;
+  WithId & { roles?: unknown };
 type ClassroomTaskSubmissionListItem = {
   id: string;
   taskId: string;
@@ -141,7 +143,7 @@ type ClassroomTaskSubmissionListItem = {
   student: {
     id: string;
     email: string;
-    roles: string[];
+    roles: UserRole[];
     status: string;
     name: string | null;
     studentNo: string | null;
@@ -1806,7 +1808,7 @@ export class ClassroomTasksService {
     const query = model
       .findById(userId)
       .select('roles')
-      .lean<Pick<User, 'roles'>>();
+      .lean<{ roles?: unknown }>();
     if (snapshot) {
       query.session(snapshot.session).setOptions(snapshot.readOptions());
     }
@@ -1814,7 +1816,7 @@ export class ClassroomTasksService {
     if (!user) {
       throw new ForbiddenException('Not allowed');
     }
-    return user.roles ?? [];
+    return requireUserRoles(user.roles);
   }
 
   private buildStudentTaskParticipationStatus(
@@ -2173,7 +2175,7 @@ export class ClassroomTasksService {
       student: {
         id: submission.studentId.toString(),
         email: student?.email ?? '',
-        roles: student?.roles ?? [],
+        roles: student ? requireUserRoles(student.roles) : [],
         status: student?.status ?? '',
         name: student?.name ?? null,
         studentNo: student?.studentNo ?? null,

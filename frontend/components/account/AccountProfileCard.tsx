@@ -6,11 +6,6 @@ type AccountProfileCardProps = {
   user: AccountUser;
 };
 
-const toRoleDisplay = (user: AccountUser): string => {
-  const roles = getRoleLabels(user);
-  return roles.length > 0 ? roles.join(" / ") : "—";
-};
-
 export function AccountProfileCard({ user }: AccountProfileCardProps) {
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
@@ -26,7 +21,7 @@ export function AccountProfileCard({ user }: AccountProfileCardProps) {
         </div>
         <div>
           <p className="text-xs text-zinc-500">角色</p>
-          <p className="mt-1 text-sm text-zinc-900">{toRoleDisplay(user)}</p>
+          <p className="mt-1 text-sm text-zinc-900">{getRoleLabels(user).join(" / ")}</p>
         </div>
         <div>
           <p className="text-xs text-zinc-500">账号状态</p>

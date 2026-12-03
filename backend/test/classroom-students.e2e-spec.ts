@@ -1,16 +1,17 @@
 import {
   assertAuthTestConnection,
   authTestEnvironment,
+  openAuthTestConnection,
 } from './helpers/auth-test-environment';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { Course } from '../src/modules/courses/schemas/course.schema';
@@ -52,6 +53,7 @@ type ListClassroomStudentsResponse = {
 describe('Classroom Students List (e2e)', () => {
   let app: INestApplication<App>;
   let fixtureWritesAllowed = false;
+  let independent: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -121,25 +123,19 @@ describe('Classroom Students List (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.use(cookieParser());
+    configureApp(app);
     const connection = app.get<Connection>(getConnectionToken());
     const transactionConnection = app.get<Connection>(
       getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
     );
     await assertAuthTestConnection(connection);
     await assertAuthTestConnection(transactionConnection);
+    independent = await openAuthTestConnection();
     fixtureWritesAllowed = true;
     console.info('Enrollment fixture database gates passed', {
       default: connection.db?.databaseName,
       transaction: transactionConnection.db?.databaseName,
+      independent: independent.db?.databaseName,
       topology: 'loopback rs0 PRIMARY',
     });
     await app.init();
@@ -317,6 +313,7 @@ describe('Classroom Students List (e2e)', () => {
           await runFixtureSteps(cleanup, 'parallel');
         },
         'close app': () => app?.close(),
+        'close independent connection': () => independent?.close(),
         'restore test environment': () => authTestEnvironment.restore(),
       },
       'serial',
@@ -352,6 +349,39 @@ describe('Classroom Students List (e2e)', () => {
       expect(item).toHaveProperty('employeeNo');
       expect(item).toHaveProperty('joinedAt');
       expect(item).not.toHaveProperty('passwordHash');
+    }
+  });
+
+  it('rejects a selected member with corrupt roles only for an authorized reader', async () => {
+    const reader = independent?.db;
+    if (!reader)
+      throw new Error('Classroom members independent readback required');
+    const accounts = reader.collection(userModel.collection.name);
+    const scope = { _id: new Types.ObjectId(studentAId) };
+    expect(
+      (await accounts.updateOne(scope, { $set: { roles: 'student' } }))
+        .modifiedCount,
+    ).toBe(1);
+    const path = `/api/classrooms/${classroomId}/students`;
+    try {
+      await otherTeacherAgent.get(path).expect(404);
+      await studentBAgent.get(path).expect(403);
+      const response = await ownerTeacherAgent.get(path).expect(500);
+      const { timestamp, ...details } = response.body as Record<
+        string,
+        unknown
+      >;
+      expect(typeof timestamp).toBe('string');
+      expect(details).toEqual({
+        statusCode: 500,
+        path,
+        message: 'Internal server error',
+      });
+      expect(
+        await accounts.findOne(scope, { projection: { roles: 1 } }),
+      ).toMatchObject({ roles: 'student' });
+    } finally {
+      await accounts.updateOne(scope, { $set: { roles: ['student'] } });
     }
   });
 

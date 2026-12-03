@@ -1921,7 +1921,10 @@ describe('Submission classroom association contract (no database)', () => {
       if (value === undefined)
         Reflect.deleteProperty(h.submission, 'classroomTaskId');
       else Reflect.set(h.submission, 'classroomTaskId', value);
-      const owner = { id: h.ids.studentId.toString(), roles: ['student'] };
+      const owner = {
+        id: h.ids.studentId.toString(),
+        roles: [USER_ROLE_STUDENT],
+      } satisfies Parameters<LearningTasksService['getSubmissionDetail']>[1];
       for (const action of [
         () =>
           h.service.getSubmissionDetail(h.ids.submissionId.toString(), owner),

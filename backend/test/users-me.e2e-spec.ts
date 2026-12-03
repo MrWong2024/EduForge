@@ -249,4 +249,54 @@ describe('Users /me profile update (e2e)', () => {
 
     expect(patchBody).toEqual(beforeBody);
   });
+
+  it('does not save profile values or their timestamp when roles become invalid after Guard', async () => {
+    const reader = readbackConnection?.db;
+    if (!reader) throw new Error('Users me independent readback required');
+    const collection = userModel.collection;
+    const independent = reader.collection(collection.name);
+    const scope = { _id: new Types.ObjectId(createdUserId) };
+    const profile = () =>
+      independent.findOne(scope, {
+        projection: { name: 1, studentNo: 1, employeeNo: 1, updatedAt: 1 },
+      });
+    const before = await profile();
+    expect(before?.updatedAt).toBeInstanceOf(Date);
+    const actual = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const roles = ['teacher', 'unknown-role-for-test'];
+    const update = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        const result = await independent.updateOne(scope, { $set: { roles } });
+        expect(result.modifiedCount).toBe(1);
+        return actual(...args);
+      });
+
+    try {
+      const response = await agent
+        .patch('/api/users/me')
+        .send({ name: 'Should not save', employeeNo: 'SHOULD-NOT-SAVE' })
+        .expect(500);
+      const { timestamp, ...details } = response.body as Record<
+        string,
+        unknown
+      >;
+      expect(typeof timestamp).toBe('string');
+      expect(details).toEqual({
+        statusCode: 500,
+        path: '/api/users/me',
+        message: 'Internal server error',
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(await profile()).toEqual(before);
+      expect(
+        await independent.findOne(scope, { projection: { roles: 1 } }),
+      ).toMatchObject({ roles });
+    } finally {
+      update.mockRestore();
+      await independent.updateOne(scope, { $set: { roles: ['teacher'] } });
+    }
+  });
 });

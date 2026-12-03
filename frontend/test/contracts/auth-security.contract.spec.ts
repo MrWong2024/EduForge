@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { NextRequest } from "next/server";
 import { GET as proxyGet, POST as proxyPost } from "../../app/api/proxy/[...path]/route";
+import { getRoleLabels } from "../../components/account/account-types";
 import {
   BrowserFetchJsonError,
   createPageFetch,
@@ -15,11 +16,55 @@ import {
   validatePassword,
 } from "../../lib/auth/password-policy";
 import { getSafeNextPath } from "../../lib/auth/safe-next";
+import {
+  getLoginDestination,
+  hasRole,
+  isRoleAwareMe,
+  UnconfirmedRoleIdentityError,
+} from "../../lib/auth/role-home";
 import { getFrontendOrigin } from "../../lib/http/frontend-origin";
 
 const pageAccountA = "000000000000000000000001";
 const pageAccountB = "000000000000000000000002";
 const pageAccountHeader = "x-expected-user-id";
+
+test("the public role array is exact, ordered, nonempty, and unique", () => {
+  const stored = { roles: ["student", "teacher", "user"] as const, role: "admin" };
+  expect(isRoleAwareMe(stored)).toBe(true);
+  expect(getRoleLabels(stored)).toEqual(["学生", "教师", "用户"]);
+  expect(hasRole({ roles: ["student"] }, "TEACHER")).toBe(false);
+  expect(isRoleAwareMe({ roles: ["admin"] })).toBe(true);
+  for (const invalid of [
+    null,
+    { role: "teacher" },
+    { roles: "teacher" },
+    { roles: null },
+    { roles: [] },
+    { roles: ["teacher", "teacher"] },
+    { roles: ["teacher", "stranger"] },
+    { roles: ["teacher", null] },
+    { roles: [["teacher"]] },
+    { roles: ["TEACHER"] },
+    { roles: [" student "] },
+  ]) {
+    expect(isRoleAwareMe(invalid)).toBe(false);
+  }
+});
+
+test("login confirms roles before using safe next or selecting a role home", () => {
+  const next = "/teacher/account";
+  for (const malformed of [{ role: "teacher" }, { roles: ["teacher", "unknown"] }]) {
+    expect(() => getLoginDestination(malformed, next)).toThrow(UnconfirmedRoleIdentityError);
+  }
+  const both = { roles: ["student", "teacher"], role: "admin" };
+  expect(getLoginDestination(both, next)).toBe(next);
+  expect(getLoginDestination(both, null)).toBe("/teacher/classrooms");
+  expect(getLoginDestination(both, "//foreign.example/")).toBe("/teacher/classrooms");
+  expect(getLoginDestination({ roles: ["student"] }, null)).toBe("/student");
+  expect(getLoginDestination({ roles: ["user"] }, null)).toBeNull();
+  expect(getLoginDestination({ roles: ["admin"] }, null)).toBeNull();
+  expect(getLoginDestination({ roles: ["admin"] }, next)).toBe(next);
+});
 
 test("protected writes take their expected identity from the page scope", async () => {
   const originalFetch = globalThis.fetch;
@@ -31,7 +76,7 @@ test("protected writes take their expected identity from the page scope", async 
       method: options?.method,
       userId: new Headers(options?.headers).get(pageAccountHeader),
     });
-    return Response.json({ ok: true, id: currentUserId });
+    return Response.json({ ok: true, id: currentUserId, roles: ["teacher"] });
   };
   try {
     const scope = {
@@ -196,7 +241,7 @@ test("a response cannot complete UI work after its page scope ends", async () =>
 test("a delayed success is withheld if the browser account changed or is temporarily unconfirmed", async () => {
   const originalFetch = globalThis.fetch;
   try {
-    for (const result of ["different-account", "unavailable"] as const) {
+    for (const result of ["different-account", "unavailable", "old-role", "mixed-roles"] as const) {
       const response = Promise.withResolvers<Response>();
       const identity = Promise.withResolvers<Response>();
       const identityStarted = Promise.withResolvers<void>();
@@ -232,7 +277,7 @@ test("a delayed success is withheld if the browser account changed or is tempora
       await identityStarted.promise;
       if (result === "different-account") {
         pageCurrent = false;
-        identity.resolve(Response.json({ id: pageAccountB }));
+        identity.resolve(Response.json({ id: pageAccountB, roles: ["teacher"] }));
         await expect(delayed).rejects.toMatchObject({
           status: 409,
           data: { code: "PAGE_ACCOUNT_MISMATCH" },
@@ -240,7 +285,12 @@ test("a delayed success is withheld if the browser account changed or is tempora
         expect(live).toBe(false);
         expect(canWrite).toBe(true);
       } else {
-        identity.resolve(Response.json({}, { status: 503 }));
+        const response = result === "unavailable"
+          ? Response.json({}, { status: 503 })
+          : Response.json(result === "old-role"
+              ? { id: pageAccountA, role: "teacher" }
+              : { id: pageAccountA, roles: ["teacher", "unknown"] });
+        identity.resolve(response);
         await expect(delayed).rejects.toThrow(
           "操作已收到成功回执，暂时无法确认当前账号，请先核对结果。",
         );
@@ -336,7 +386,7 @@ test("an earlier visit's unconfirmed receipt does not block the current visit", 
         }
         return Promise.resolve(
           url === "/api/proxy/users/me"
-            ? Response.json({ id: pageAccountA })
+            ? Response.json({ id: pageAccountA, roles: ["teacher"] })
             : Response.json({ id: "created" }, { status: 201 }),
         );
       };

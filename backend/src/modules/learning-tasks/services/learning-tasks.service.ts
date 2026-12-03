@@ -109,6 +109,7 @@ import {
   TEACHER_ROLES,
   hasAnyRole,
 } from '../../users/schemas/user-roles.constants';
+import type { AuthenticatedUser } from '../../../common/types/authenticated-user.type';
 import { WithId } from '../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../common/types/with-timestamps.type';
 import {
@@ -124,6 +125,7 @@ type TaskWithMeta = Task & WithId & WithTimestamps;
 const TASK_CONTENT_FIELDS = ['description', 'rubric', 'aiContextRefs'] as const;
 type TaskContentField = (typeof TASK_CONTENT_FIELDS)[number];
 type SubmissionWithMeta = Submission & WithId & WithTimestamps;
+type SubmissionViewer = Pick<AuthenticatedUser, 'id' | 'roles'>;
 type FeedbackWithMeta = Feedback & WithId & WithTimestamps;
 type ClassroomTaskDeadlineConfig = Pick<
   ClassroomTask,
@@ -609,7 +611,7 @@ export class LearningTasksService {
 
   async requestAiFeedback(
     submissionId: string,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
     dto: RequestAiFeedbackDto,
   ) {
     const submission = await runClassroomReadSnapshot(
@@ -657,7 +659,7 @@ export class LearningTasksService {
   async updateSubmission(
     submissionId: string,
     dto: UpdateSubmissionDto,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
   ): Promise<SubmissionDetailResponseDto> {
     const { submission, firstFacts, taskTitle, lastEditedAt, lastEditIsLate } =
       await runClassroomReadSnapshot(
@@ -717,7 +719,7 @@ export class LearningTasksService {
   private async admitSubmissionEdit(
     submissionId: string,
     expectedRevision: number,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
     snapshot: ClassroomReadSnapshot,
   ) {
     const beforeSnapshot = new Date();
@@ -730,7 +732,7 @@ export class LearningTasksService {
       .exec();
     if (!submission) throw new NotFoundException('Submission not found');
     if (
-      !hasAnyRole(user.roles ?? [], STUDENT_ROLES) ||
+      !hasAnyRole(user.roles, STUDENT_ROLES) ||
       submission.studentId.toString() !== user.id
     ) {
       throw new ForbiddenException(
@@ -1109,10 +1111,7 @@ export class LearningTasksService {
     return this.toFeedbackResponse(updated);
   }
 
-  async listFeedback(
-    submissionId: string,
-    user: { id: string; roles?: string[] },
-  ) {
+  async listFeedback(submissionId: string, user: SubmissionViewer) {
     const submission = await this.submissionModel
       .findById(submissionId)
       .lean<SubmissionWithMeta>()
@@ -1121,7 +1120,7 @@ export class LearningTasksService {
       throw new NotFoundException('Submission not found');
     }
     const isOwner = submission.studentId.toString() === user.id;
-    if (!isOwner && !hasAnyRole(user.roles ?? [], TEACHER_ROLES)) {
+    if (!isOwner && !hasAnyRole(user.roles, TEACHER_ROLES)) {
       throw new ForbiddenException('Not allowed to view feedback');
     }
     const { classroom } = await this.loadSubmissionAuthContext(submission);
@@ -1153,7 +1152,7 @@ export class LearningTasksService {
 
   async getSubmissionDetail(
     submissionId: string,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
   ): Promise<SubmissionDetailResponseDto> {
     return (await this.readSubmissionSnapshot(submissionId, user, false))
       .detail;
@@ -1161,7 +1160,7 @@ export class LearningTasksService {
 
   async getSubmissionWithFeedback(
     submissionId: string,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
   ): Promise<SubmissionWithFeedbackResponseDto> {
     return this.readSubmissionSnapshot(submissionId, user, true);
   }
@@ -1181,7 +1180,7 @@ export class LearningTasksService {
 
   private async readSubmissionSnapshot(
     submissionId: string,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
     includeFeedback: boolean,
   ): Promise<SubmissionWithFeedbackResponseDto> {
     return runClassroomReadSnapshot(
@@ -1242,7 +1241,7 @@ export class LearningTasksService {
 
   private async readAuthorizedSubmissionDetail(
     submissionId: string,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
     snapshot?: ClassroomReadSnapshot,
   ) {
     const submissionQuery = (
@@ -1261,9 +1260,9 @@ export class LearningTasksService {
     }
 
     const isStudentOwner =
-      hasAnyRole(user.roles ?? [], STUDENT_ROLES) &&
+      hasAnyRole(user.roles, STUDENT_ROLES) &&
       submission.studentId.toString() === user.id;
-    if (!isStudentOwner && !hasAnyRole(user.roles ?? [], TEACHER_ROLES)) {
+    if (!isStudentOwner && !hasAnyRole(user.roles, TEACHER_ROLES)) {
       throw new ForbiddenException('Not allowed to view submission detail');
     }
     const context = await this.loadSubmissionAuthContext(submission, snapshot);
@@ -1288,7 +1287,7 @@ export class LearningTasksService {
 
   private async readSubmissionSaveReceipt(
     submissionId: string,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
     savedSubmission: SubmissionWithMeta,
     taskTitle: string,
   ): Promise<SubmissionDetailResponseDto> {
@@ -1958,7 +1957,7 @@ export class LearningTasksService {
 
   private async getSubmissionEditing(
     submission: SubmissionWithMeta,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
     knownClassroomTask?: ClassroomTaskDeadlineConfig | null,
     knownHasJob?: boolean,
     facts?: SubmissionSnapshotFacts,
@@ -1994,7 +1993,7 @@ export class LearningTasksService {
     if (feedback || hasJob)
       return blocked('REVIEW_STARTED', '本次提交已有评阅记录，不能修改作品。');
     if (
-      !hasAnyRole(user.roles ?? [], STUDENT_ROLES) ||
+      !hasAnyRole(user.roles, STUDENT_ROLES) ||
       submission.studentId.toString() !== user.id
     )
       return blocked('NOT_OWNER', '仅提交的学生本人可以修改作品。');
@@ -2194,7 +2193,7 @@ export class LearningTasksService {
 
   private async aiRequestBlockReason(
     submission: SubmissionWithMeta,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
     facts?: SubmissionSnapshotFacts,
   ): Promise<string | null> {
     try {
@@ -2221,12 +2220,12 @@ export class LearningTasksService {
 
   private async ensureCanRequestAiFeedback(
     submission: SubmissionWithMeta,
-    user: { id: string; roles?: string[] },
+    user: SubmissionViewer,
     facts?: SubmissionSnapshotFacts,
     snapshot?: ClassroomReadSnapshot,
   ) {
-    const teacher = hasAnyRole(user.roles ?? [], TEACHER_ROLES);
-    const student = hasAnyRole(user.roles ?? [], STUDENT_ROLES);
+    const teacher = hasAnyRole(user.roles, TEACHER_ROLES);
+    const student = hasAnyRole(user.roles, STUDENT_ROLES);
     if (!teacher && !(student && submission.studentId.toString() === user.id)) {
       throw new ForbiddenException('Not allowed to request AI feedback');
     }

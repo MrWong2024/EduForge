@@ -1,3 +1,4 @@
+import { isRoleAwareMe } from "../auth/role-home";
 import {
   PAGE_ACCOUNT_HEADER,
   PAGE_ACCOUNT_MISMATCH_CODE,
@@ -100,7 +101,7 @@ export async function readCurrentPageAccount(): Promise<string | null> {
     });
     if (!response.ok) return null;
     const me: unknown = await response.json();
-    return typeof me === "object" && me !== null && "id" in me
+    return isRoleAwareMe(me) && "id" in me
       ? readPageAccountId(me.id)
       : null;
   } catch {
