@@ -60,6 +60,7 @@ export function runClassroomTaskTransaction<T>(
     distinguishUnconfirmedCommit?: boolean;
     snapshot?: boolean;
     retrySnapshotOn?: (error: unknown) => boolean;
+    retryTransient?: boolean;
   },
 ): Promise<T> {
   let classroomTransaction: ClassroomTaskTransaction | undefined;
@@ -75,6 +76,7 @@ export function runClassroomTaskTransaction<T>(
     {
       snapshot: options?.snapshot,
       retrySnapshotOn: options?.retrySnapshotOn,
+      retryTransient: options?.retryTransient,
       unconfirmedCommitError: options?.distinguishUnconfirmedCommit
         ? (cause) => new UnconfirmedClassroomTaskCommitError(cause)
         : undefined,

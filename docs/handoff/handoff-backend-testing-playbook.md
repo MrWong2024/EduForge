@@ -24,7 +24,7 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 `src/modules/auth/services/auth-index-initialization.spec.ts` 的数据库用途为 `none`，通过实际 Nest `TestingModule.init()` 验证 `SessionService` 和 `PasswordResetService` 初始化期间不会主动调用索引写入入口。
 
-`test/submission-edit.e2e-spec.ts` 负责同次作品修改与正式评阅受理的真实 HTTP、版本竞争、首次提交事实和部分失败续行。受控时钟覆盖准时、亚秒迟交和正常迟交。原生 Mongo 写入坏字段，验证完整读取及条件写竞争的通用 500，并独立回读正文、版本和编辑时间；复用正式鉴权/发布/提交与 spec-owned cleanup，不添加生产测试开关。expectedRevision 变更涉及的既有反馈/AI 请求继续保留各自原业务断言。学生作品回执用相邻版本的两次真实 PATCH 交错验证，逐项对照各自回执、最终 GET 与独立 Mongo。教师反馈 PATCH 回归比较两次 HTTP 回执、独立 Mongo 回读和反馈列表。提交争用在 HTTP 层断言状态、公开消息及内部业务码未暴露，过滤器另有白名单单测。合同明细引用 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，实际 discovery/执行及退出码归当次报告。
+`test/submission-edit.e2e-spec.ts` 负责同次作品修改与正式评阅受理的真实 HTTP、版本竞争、首次提交事实和部分失败续行。受控时钟覆盖准时、亚秒迟交、正常迟交，以及首次提交与编辑在受理后、资格判定前跨截止。并发教师设置已生效时，核对编辑回执采用当前设置及其判定时刻，坏设置回滚并独立回读。原生 Mongo 写入坏字段，验证完整读取及条件写竞争的通用 500，并独立回读正文、版本和编辑时间；复用正式鉴权/发布/提交与 spec-owned cleanup，不添加生产测试开关。expectedRevision 变更涉及的既有反馈/AI 请求继续保留各自原业务断言。学生作品回执用相邻版本的两次真实 PATCH 交错验证，逐项对照各自回执、最终 GET 与独立 Mongo。教师反馈 PATCH 回归比较两次 HTTP 回执、独立 Mongo 回读和反馈列表。提交争用在 HTTP 层断言状态、公开消息及内部业务码未暴露，过滤器另有白名单单测。合同明细引用 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，实际 discovery/执行及退出码归当次报告。
 
 教学资源时间回归在 `teaching-resource-write-contract` 核对存储类型和完整 HTTP 读响应，在 `classroom-lifecycle` 独立回读入班回执失败后的协调版本和成员关系。`classroom-report-task-status` 用现行查询范围验证统计排序、迟交设置与首读后持久值变坏的条件写。三组均沿用正式 HTTP、原生 Mongo 合成夹具及独立回读。
 
@@ -168,7 +168,7 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/course-o
 npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroom-review-pack.e2e-spec.ts
 ```
 
-三套测试各在真实作品读取返回空集后暂停，期间经正式入口提交并申请评阅。独立回读核对唯一作品、PENDING Job 及空反馈，再放行并核对在途响应和再次读取。保留移出成员的历史 Job、课程页内排序与复盘原子评阅完成对照。导出与任务状态的直接回归分别使用 `classroom-export-snapshot.e2e-spec.ts` 和 `classroom-report-task-status.e2e-spec.ts`。读取范围见 Service Map 的 [周报](./handoff-backend-service-map.md#service-card-08b)、[课程总览](./handoff-backend-service-map.md#service-card-08c) 和 [复盘包](./handoff-backend-service-map.md#service-card-08f)。
+三套测试各在真实作品读取返回空集后暂停，期间经正式入口提交并申请评阅。独立回读核对唯一作品、PENDING Job 及空反馈，再放行并核对在途响应和再次读取。保留移出成员的历史 Job、课程页内排序与复盘原子评阅完成对照。复盘另用原生 BSON 改坏反馈日期，核对未入选标签仍可读取、入选组截断前候选导致通用 500，以及修复后的样例和顺序。导出与任务状态的直接回归分别使用 `classroom-export-snapshot.e2e-spec.ts` 和 `classroom-report-task-status.e2e-spec.ts`。读取范围见 Service Map 的 [周报](./handoff-backend-service-map.md#service-card-08b)、[课程总览](./handoff-backend-service-map.md#service-card-08c) 和 [复盘包](./handoff-backend-service-map.md#service-card-08f)。
 
 ### 学习轨迹与模板报表读取交错
 

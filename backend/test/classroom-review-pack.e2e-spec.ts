@@ -5,7 +5,7 @@ import {
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { assertAuthTestWritesConfirmed } from './helpers/auth-test-writes';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import {
@@ -16,10 +16,10 @@ import {
   type PipelineStage,
 } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   getClassroomTaskTransactionModel,
@@ -49,6 +49,7 @@ import {
 } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
 import { AiFeedbackMetricsAggregator } from '../src/modules/classrooms/classroom-tasks/services/ai-feedback-metrics-aggregator.service';
+import { ClassReviewPackService } from '../src/modules/classrooms/classroom-tasks/services/class-review-pack.service';
 
 jest.setTimeout(30000);
 
@@ -157,6 +158,7 @@ describe('Classroom Review Pack (e2e)', () => {
   const taskTitle = `Review Pack Task ${scope}`;
   const raceTaskTitle = `Review Pack Race ${scope}`;
   const snapshotTaskTitle = `Review Pack Snapshot ${scope}`;
+  const dateScopeTaskTitle = `Review Pack Date Scope ${scope}`;
   const teacherEmail = `teacher.review.pack.${scope}@example.com`;
   const studentAEmail = `studentA.review.pack.${scope}@example.com`;
   const studentBEmail = `studentB.review.pack.${scope}@example.com`;
@@ -193,15 +195,7 @@ describe('Classroom Review Pack (e2e)', () => {
       .compile();
 
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.use(cookieParser());
+    configureApp(app);
     userModel = app.get(getModelToken(User.name));
     sessionModel = app.get(getModelToken(Session.name));
     resetTokenModel = app.get(getModelToken(PasswordResetToken.name));
@@ -306,7 +300,14 @@ describe('Classroom Review Pack (e2e)', () => {
         teacherId: teacherObjectId,
       };
       const taskFilter = {
-        title: { $in: [taskTitle, raceTaskTitle, snapshotTaskTitle] },
+        title: {
+          $in: [
+            taskTitle,
+            raceTaskTitle,
+            snapshotTaskTitle,
+            dateScopeTaskTitle,
+          ],
+        },
         createdBy: teacherObjectId,
       };
       const ownedClassrooms = await classroomModel
@@ -417,6 +418,135 @@ describe('Classroom Review Pack (e2e)', () => {
       ),
     };
   };
+
+  it('validates feedback dates only in the selected review-pack sample groups', async () => {
+    const db = independentConnection.db;
+    if (!db || !app) throw new Error('Missing review pack connections');
+    const { classroomTaskId } = await publishClassroomTask(dateScopeTaskTitle);
+    const taskPath = `/api/classrooms/${classroomId}/tasks/${classroomTaskId.toHexString()}`;
+    const submission = (
+      await studentAAgent
+        .post(`${taskPath}/submissions`)
+        .send({
+          content: { codeText: 'const answer = 19;', language: 'typescript' },
+        })
+        .timeout({ deadline: 18000 })
+        .expect(201)
+    ).body as { id: string };
+    const submissionId = new Types.ObjectId(submission.id);
+    const feedback = db.collection(feedbackModel.collection.name);
+    const older = {
+      _id: new Types.ObjectId(),
+      createdAt: new Date('2026-01-01T09:00:00Z'),
+      tags: ['performance'],
+      type: FeedbackType.Performance,
+      message: 'Older performance sample',
+    };
+    const newer = {
+      _id: new Types.ObjectId(),
+      createdAt: new Date('2026-01-01T10:00:00Z'),
+      tags: ['performance'],
+      type: FeedbackType.Performance,
+      message: 'Newer performance sample',
+    };
+    const security = {
+      _id: new Types.ObjectId(),
+      createdAt: new Date('2026-01-01T11:00:00Z'),
+      tags: ['security'],
+      type: FeedbackType.Security,
+      message: 'Security sample',
+    };
+    await feedback.insertMany(
+      [older, newer, security].map((row) => ({
+        ...row,
+        submissionId,
+        source: FeedbackSource.Teacher,
+        createdBy: new Types.ObjectId(teacherId),
+        severity: FeedbackSeverity.Warn,
+        updatedAt: row.createdAt,
+      })),
+      { timeoutMS: 5000 },
+    );
+    const readPack = (examplesPerTag: number) =>
+      teacherAgent
+        .get(`${taskPath}/review-pack`)
+        .query({ window: 'all', topK: 1, examplesPerTag })
+        .timeout({ deadline: 18000 });
+    const expectOrderedSamples = async () => {
+      const response = await readPack(2).expect(200);
+      const body = response.body as ReviewPackResponse;
+      expect(body.commonIssues.topTags).toEqual([
+        { tag: 'performance', count: 2 },
+      ]);
+      expect(
+        body.examples.map(({ feedbackId, primaryTag }) => ({
+          feedbackId,
+          primaryTag,
+        })),
+      ).toEqual([
+        { feedbackId: older._id.toHexString(), primaryTag: 'performance' },
+        { feedbackId: newer._id.toHexString(), primaryTag: 'performance' },
+      ]);
+      const limited = (await readPack(1).expect(200))
+        .body as ReviewPackResponse;
+      expect(limited.examples.map(({ feedbackId }) => feedbackId)).toEqual([
+        newer._id.toHexString(),
+      ]);
+    };
+    const writeDate = async (
+      row: typeof older,
+      createdAt: Date | string | null,
+      bsonType: 'date' | 'string' | 'null',
+    ) => {
+      const filter = { _id: row._id, submissionId };
+      const result = await feedback.updateOne(
+        filter,
+        { $set: { createdAt } },
+        { timeoutMS: 5000 },
+      );
+      expect(result.modifiedCount).toBe(1);
+      const types = await feedback
+        .aggregate(
+          [
+            { $match: filter },
+            { $project: { _id: 0, dateType: { $type: '$createdAt' } } },
+          ],
+          { readPreference: 'primary', timeoutMS: 5000 },
+        )
+        .toArray();
+      expect(types).toEqual([{ dateType: bsonType }]);
+    };
+    const expectDateError = async () => {
+      const response = await readPack(1).expect(500);
+      expect(response.body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+    };
+
+    await expectOrderedSamples();
+    await writeDate(security, security.createdAt.toISOString(), 'string');
+    await expectOrderedSamples();
+    await writeDate(older, null, 'null');
+    await expectDateError();
+    const counts = await app
+      .get(ClassReviewPackService)
+      .aggregateCommonIssuesBySubmissionIds([submissionId], 2);
+    expect(counts.topTags).toEqual([
+      { tag: 'performance', count: 2 },
+      { tag: 'security', count: 1 },
+    ]);
+    await writeDate(older, older.createdAt, 'date');
+    await expectOrderedSamples();
+
+    const overlap = await feedback.updateOne(
+      { _id: security._id, submissionId },
+      { $set: { tags: ['security', 'performance'] } },
+      { timeoutMS: 5000 },
+    );
+    expect(overlap.modifiedCount).toBe(1);
+    await expectDateError();
+  });
 
   it('53C keeps submissions, student tiers and Job totals at one read point', async () => {
     const db = independentConnection.db;

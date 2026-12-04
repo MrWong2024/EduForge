@@ -65,6 +65,7 @@ export async function runMongoTransaction<T>(
     unconfirmedCommitError?: (cause: unknown) => Error;
     snapshot?: boolean;
     retrySnapshotOn?: (error: unknown) => boolean;
+    retryTransient?: boolean;
   },
 ): Promise<T> {
   return withMongoOperationDeadline(TRANSACTION_BUDGET_MS, async (deadline) => {
@@ -101,6 +102,12 @@ export async function runMongoTransaction<T>(
           deadline.remainingMs();
         } catch (error) {
           if (session.inTransaction()) await session.abortTransaction();
+          if (
+            options?.retryTransient === false &&
+            isTransientTransaction(error)
+          ) {
+            throw error;
+          }
           if (options?.snapshot && options.retrySnapshotOn?.(error)) {
             deadline.remainingMs();
             continue;
@@ -145,6 +152,7 @@ export async function runMongoTransaction<T>(
             }
             throw error;
           }
+          if (options?.retryTransient === false) throw error;
           await waitToRetry();
         }
       }

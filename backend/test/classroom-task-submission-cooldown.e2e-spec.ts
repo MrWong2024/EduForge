@@ -36,8 +36,7 @@ import { runMongoWriteCommand } from '../src/lib/mongo-command';
 import { readMongoIndexes } from '../src/lib/mongo-index-cursor';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { AiFeedbackJobStatus } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
-import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
-import { LearningTasksModule } from '../src/modules/learning-tasks/learning-tasks.module';
+import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   Submission,
   SubmissionSchema,
@@ -1353,30 +1352,72 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     },
   );
 
-  it('keeps one committed attempt when the response read fails after commit', async () => {
+  it('rolls back the tentative attempt when the response read fails before commit', async () => {
     if (!app) throw new Error('COOLDOWN_APPLICATION_REQUIRED');
-    const target = await freshInstance('committed-response-read-failure');
+    const target = await freshInstance('response-read-rollback');
+    const targetId = new Types.ObjectId(target.classroomTaskId);
     const before = await storedInstances(target);
-    const code = 'const committedBeforeReadFailure = 1;';
-    const jobs = app
-      .select(LearningTasksModule)
-      .get(AiFeedbackJobService, { strict: true });
-    const read = jest.spyOn(jobs, 'getReviewJob').mockRejectedValueOnce(
-      new mongo.MongoServerError({
-        code: 11000,
-        message: 'Injected post-commit editing read failure',
-        keyPattern: { classroomTaskId: 1, studentId: 1, attemptNo: 1 },
-      }),
-    );
+    expect(before).toHaveLength(1);
+    expect(await storedSubmissions(target, null)).toEqual([]);
+    const submissions: Pick<mongo.Collection, 'insertOne'> =
+      transactionSubmissionModel.collection;
+    const feedback: {
+      findOne(
+        filter: mongo.Filter<mongo.Document>,
+        options?: mongo.FindOptions,
+      ): Promise<mongo.Document | null>;
+    } = app.get<Model<Feedback>>(getModelToken(Feedback.name)).collection;
+    const insert = submissions.insertOne.bind(
+      submissions,
+    ) as typeof submissions.insertOne;
+    const findFeedback = feedback.findOne.bind(
+      feedback,
+    ) as typeof feedback.findOne;
+    const attempts: { id: Types.ObjectId; session?: mongo.ClientSession }[] =
+      [];
+    const receiptReads: boolean[] = [];
+    const insertSpy = jest
+      .spyOn(submissions, 'insertOne')
+      .mockImplementation(async (document, options) => {
+        const inserted = await insert(document, options);
+        if (
+          document.classroomTaskId instanceof Types.ObjectId &&
+          targetId.equals(document.classroomTaskId) &&
+          document._id instanceof Types.ObjectId
+        ) {
+          attempts.push({ id: document._id, session: options?.session });
+        }
+        return inserted;
+      });
+    const readSpy = jest
+      .spyOn(feedback, 'findOne')
+      .mockImplementation((filter, options) => {
+        const submissionId: unknown = filter.submissionId;
+        const attempt = attempts.find(
+          ({ id }) =>
+            submissionId instanceof Types.ObjectId && id.equals(submissionId),
+        );
+        if (!attempt) return findFeedback(filter, options);
+        receiptReads.push(attempt.session?.inTransaction() === true);
+        return Promise.reject(
+          new mongo.MongoServerError({
+            code: 11000,
+            message: 'Injected editing eligibility read failure',
+            keyPattern: { classroomTaskId: 1, studentId: 1, attemptNo: 1 },
+          }),
+        );
+      });
     try {
-      expect((await submit(target, code)).status).toBe(500);
-      expect(read).toHaveBeenCalledTimes(1);
-      expect(await storedInstances(target)).toEqual([{ ...before[0], __v: 1 }]);
-      expect(await storedSubmissions(target, null)).toMatchObject([
-        { studentId, attemptNo: 1, content: { codeText: code } },
-      ]);
+      const response = await submit(target, 'const rolledBackReceipt = 1;');
+      expect(response.status).toBe(500);
+      expect(response.body).toMatchObject({ message: 'Internal server error' });
+      expect(attempts).toHaveLength(1);
+      expect(receiptReads).toEqual([true]);
+      expect(await storedInstances(target)).toEqual(before);
+      expect(await storedSubmissions(target, null)).toEqual([]);
     } finally {
-      read.mockRestore();
+      readSpy.mockRestore();
+      insertSpy.mockRestore();
     }
   });
   it('allocates distinct attempts to zero-cooldown overlapping submissions and still accepts a consecutive submission', async () => {

@@ -188,11 +188,7 @@ type SubmissionAuthContext = {
 type SubmissionSnapshotFacts = SubmissionAuthContext & {
   hasActiveEnrollment: boolean;
   hasFeedback: boolean;
-  referenceTime: Date;
-};
-type SubmissionDeadlineFacts = {
-  classroomTask: Pick<ClassroomTaskDeadlineConfig, 'dueAt' | 'settings'>;
-  referenceTime: Date;
+  referenceTime?: Date;
 };
 type PublisherSummary = { id: string; name?: string };
 type PublisherUserLean = Pick<User, 'name'> & WithId;
@@ -205,11 +201,6 @@ class SubmissionAdmissionTimeBoundary extends Error {}
 
 const retrySubmissionAdmission = (error: unknown) =>
   error instanceof SubmissionAdmissionTimeBoundary;
-
-type CommittedClassroomSubmission = {
-  submission: SubmissionWithMeta;
-  classroomTask: ClassroomTaskDeadlineConfig;
-};
 
 class SubmissionAttemptCollision extends Error {
   constructor(cause: mongo.MongoServerError) {
@@ -713,7 +704,6 @@ export class LearningTasksService {
       taskTitle,
       lastEditedAt,
       lastEditIsLate,
-      deadline,
     } = await runClassroomReadSnapshot(
       this.classroomTaskTransactionConnection,
       (snapshot) =>
@@ -725,50 +715,76 @@ export class LearningTasksService {
         ),
       retrySubmissionAdmission,
     );
-    const updated = await this.submissionModel
-      .findOneAndUpdate(
-        {
-          _id: submission._id,
-          $and: [
-            this.submissionRevisionFilter(dto.expectedRevision),
-            { reviewStartedAt: { $exists: false } },
-          ],
-          $expr: {
-            $and: [
-              { $eq: ['$attemptNo', attemptNo] },
-              { $in: [{ $type: '$attemptNo' }, ['int', 'long', 'double']] },
-              { $eq: ['$submittedAt', firstFacts.submittedAt] },
-              { $eq: ['$isLate', firstFacts.isLate] },
-              { $eq: ['$lateBySeconds', firstFacts.lateBySeconds] },
-              { $in: [{ $type: '$lateBySeconds' }, ['int', 'long', 'double']] },
-            ],
-          },
-          status: SubmissionStatus.Submitted,
+    try {
+      const receipt = await runClassroomTaskTransaction(
+        this.classroomTaskTransactionConnection,
+        async (transaction) => {
+          const updated = await transaction
+            .model(this.submissionModel)
+            .findOneAndUpdate(
+              {
+                _id: submission._id,
+                $and: [
+                  this.submissionRevisionFilter(dto.expectedRevision),
+                  { reviewStartedAt: { $exists: false } },
+                ],
+                $expr: {
+                  $and: [
+                    { $eq: ['$attemptNo', attemptNo] },
+                    {
+                      $in: [{ $type: '$attemptNo' }, ['int', 'long', 'double']],
+                    },
+                    { $eq: ['$submittedAt', firstFacts.submittedAt] },
+                    { $eq: ['$isLate', firstFacts.isLate] },
+                    { $eq: ['$lateBySeconds', firstFacts.lateBySeconds] },
+                    {
+                      $in: [
+                        { $type: '$lateBySeconds' },
+                        ['int', 'long', 'double'],
+                      ],
+                    },
+                  ],
+                },
+                status: SubmissionStatus.Submitted,
+              },
+              {
+                $set: {
+                  content: {
+                    language: dto.content.language,
+                    codeText: dto.content.codeText,
+                    submissionNote: dto.content.submissionNote ?? '',
+                  },
+                  lastEditedAt,
+                  lastEditIsLate,
+                },
+                $inc: { contentRevision: 1 },
+              },
+              {
+                session: transaction.session,
+                maxTimeMS: transaction.remainingMs(),
+                returnDocument: 'after',
+              },
+            )
+            .lean<SubmissionWithMeta>()
+            .exec();
+          return updated
+            ? this.readSubmissionSaveReceipt(user, updated, taskTitle)
+            : null;
         },
-        {
-          $set: {
-            content: {
-              language: dto.content.language,
-              codeText: dto.content.codeText,
-              submissionNote: dto.content.submissionNote ?? '',
-            },
-            lastEditedAt,
-            lastEditIsLate,
-          },
-          $inc: { contentRevision: 1 },
-        },
-        { returnDocument: 'after' },
-      )
-      .lean<SubmissionWithMeta>()
-      .exec();
-    if (!updated) return this.throwCurrentSubmissionConflict(submission._id);
-    return this.readSubmissionSaveReceipt(
-      submissionId,
-      user,
-      updated,
-      taskTitle,
-      deadline,
-    );
+        { snapshot: true, retryTransient: false },
+      );
+      if (receipt) return receipt;
+    } catch (error) {
+      if (
+        !(error instanceof mongo.MongoServerError) ||
+        error.code !== 112 ||
+        !error.hasErrorLabel(mongo.MongoErrorLabel.TransientTransactionError)
+      ) {
+        throw error;
+      }
+      // A concurrent write can abort the transaction before the CAS returns.
+    }
+    return this.throwCurrentSubmissionConflict(submission._id);
   }
 
   private async admitSubmissionEdit(
@@ -855,10 +871,6 @@ export class LearningTasksService {
       taskTitle,
       lastEditedAt,
       lastEditIsLate,
-      deadline: {
-        classroomTask: context.classroomTask,
-        referenceTime: lastEditedAt,
-      },
     };
   }
 
@@ -1378,7 +1390,14 @@ export class LearningTasksService {
     if (!submission) {
       throw new NotFoundException('Submission not found');
     }
+    return this.readAuthorizedSubmissionFacts(submission, user, snapshot);
+  }
 
+  private async readAuthorizedSubmissionFacts(
+    submission: SubmissionWithMeta,
+    user: SubmissionViewer,
+    snapshot?: ClassroomReadSnapshot,
+  ) {
     const isStudentOwner =
       hasAnyRole(user.roles, STUDENT_ROLES) &&
       submission.studentId.toString() === user.id;
@@ -1406,28 +1425,43 @@ export class LearningTasksService {
   }
 
   private async readSubmissionSaveReceipt(
-    submissionId: string,
     user: SubmissionViewer,
     savedSubmission: SubmissionWithMeta,
     taskTitle: string,
-    deadline: SubmissionDeadlineFacts,
   ): Promise<SubmissionDetailResponseDto> {
-    const { submission, context, student } =
-      await this.readAuthorizedSubmissionDetail(submissionId, user);
-    const job = await this.aiFeedbackJobService.getReviewJob(submission._id);
-    const reason = await this.aiRequestBlockReason(submission, user);
+    // The tentative write holds the submission until commit. Read the other
+    // documents outside its snapshot to see settings committed since admission.
+    const { context, student } = await this.readAuthorizedSubmissionFacts(
+      savedSubmission,
+      user,
+    );
+    const [job, hasActiveEnrollment, feedback] = await Promise.all([
+      this.aiFeedbackJobService.getReviewJob(savedSubmission._id),
+      this.hasActiveSubmissionEnrollment(
+        context.classroomTask,
+        savedSubmission.studentId,
+      ),
+      this.feedbackModel.exists({ submissionId: savedSubmission._id }),
+    ]);
+    const facts = {
+      ...context,
+      hasActiveEnrollment,
+      hasFeedback: Boolean(feedback),
+    };
+    const reason = await this.aiRequestBlockReason(
+      savedSubmission,
+      user,
+      facts,
+    );
     const editing = await this.getSubmissionEditing(
-      submission,
+      savedSubmission,
       user,
       context.classroomTask,
       Boolean(job),
-      undefined,
-      deadline,
+      facts,
     );
-    // The title was validated before writing and is frozen at publication.
-    // A review admitted after this save can still change editing eligibility.
     return this.buildSubmissionDetail(
-      { ...savedSubmission, reviewStartedAt: submission.reviewStartedAt },
+      savedSubmission,
       taskTitle,
       student,
       job,
@@ -1767,9 +1801,9 @@ export class LearningTasksService {
       round < LearningTasksService.MAX_SUBMISSION_INSERT_ATTEMPTS;
       round += 1
     ) {
-      let committed: CommittedClassroomSubmission;
+      let receipt: SubmissionResponseDto;
       try {
-        committed = await runClassroomTaskTransaction(
+        receipt = await runClassroomTaskTransaction(
           this.classroomTaskTransactionConnection,
           async (transaction) => {
             const { session } = transaction;
@@ -1803,8 +1837,8 @@ export class LearningTasksService {
                 )
               : 1;
             transaction.remainingMs();
-            try {
-              const [submission] = await submissionModel.create(
+            const [submission] = await submissionModel
+              .create(
                 [
                   {
                     taskId: taskObjectId,
@@ -1818,14 +1852,24 @@ export class LearningTasksService {
                   },
                 ],
                 { session },
-              );
-              return { submission, classroomTask };
-            } catch (error) {
-              if (this.isSubmissionAttemptCollision(error)) {
-                throw new SubmissionAttemptCollision(error);
-              }
-              throw error;
-            }
+              )
+              .catch((error: unknown) => {
+                if (this.isSubmissionAttemptCollision(error)) {
+                  throw new SubmissionAttemptCollision(error);
+                }
+                throw error;
+              });
+            const editing = await this.getSubmissionEditing(
+              submission,
+              { id: userId, roles: [...STUDENT_ROLES] },
+              classroomTask,
+              false,
+            );
+            return this.toSubmissionResponse(
+              submission,
+              AiFeedbackStatus.NotRequested,
+              editing,
+            );
           },
           { snapshot: true, retrySnapshotOn: retrySubmissionAdmission },
         );
@@ -1834,23 +1878,7 @@ export class LearningTasksService {
         continue;
       }
 
-      const { submission, classroomTask } = committed;
-      const editing = await this.getSubmissionEditing(
-        submission,
-        { id: userId, roles: [...STUDENT_ROLES] },
-        classroomTask,
-        undefined,
-        undefined,
-        {
-          classroomTask,
-          referenceTime: submission.submittedAt,
-        },
-      );
-      return this.toSubmissionResponse(
-        submission,
-        AiFeedbackStatus.NotRequested,
-        editing,
-      );
+      return receipt;
     }
 
     const classroomTask = await this.loadClassroomTaskForSubmission(
@@ -2135,7 +2163,6 @@ export class LearningTasksService {
     knownClassroomTask?: ClassroomTaskDeadlineConfig | null,
     knownHasJob?: boolean,
     facts?: SubmissionSnapshotFacts,
-    deadline?: SubmissionDeadlineFacts,
   ): Promise<SubmissionEditing> {
     const blocked = (reason: string, message: string): SubmissionEditing => ({
       canEdit: false,
@@ -2229,15 +2256,11 @@ export class LearningTasksService {
         'CLASSROOM_TASK_CLOSED',
         '课堂任务已关闭，不能修改本次提交。',
       );
-    // A write receipt uses the deadline facts already checked at admission.
-    // Review, participation and lifecycle checks above still follow this read.
-    const deadlineTask = deadline?.classroomTask ?? classroomTask;
-    const { dueAt } = deadlineTask;
-    const referenceTime = deadline?.referenceTime ?? facts?.referenceTime;
+    const { dueAt } = classroomTask;
     if (
       dueAt &&
-      (referenceTime?.getTime() ?? Date.now()) > dueAt.getTime() &&
-      readPersistedClassroomTaskSettings(deadlineTask)?.allowLate === false
+      (facts?.referenceTime?.getTime() ?? Date.now()) > dueAt.getTime() &&
+      readPersistedClassroomTaskSettings(classroomTask)?.allowLate === false
     )
       return blocked(
         'DEADLINE_PASSED',

@@ -237,6 +237,53 @@ describe('classroom task transaction deadline', () => {
     expect(session.abortTransaction).not.toHaveBeenCalled();
   });
 
+  it.each(['body', 'commit'] as const)(
+    'can propagate a transient %s failure without starting another transaction',
+    async (step) => {
+      const { connection, session } = setup();
+      const error = mongoError('TransientTransactionError');
+      const run = jest.fn<Promise<string>, []>().mockResolvedValue('saved');
+      if (step === 'body') {
+        run.mockRejectedValueOnce(error);
+      } else {
+        session.commitTransaction.mockRejectedValueOnce(error);
+      }
+
+      const transaction = runClassroomTaskTransaction(connection, run, {
+        retryTransient: false,
+      });
+      const rejection = expect(transaction).rejects.toBe(error);
+      await jest.advanceTimersByTimeAsync(10);
+      await rejection;
+
+      expect(run).toHaveBeenCalledTimes(1);
+      expect(session.startTransaction).toHaveBeenCalledTimes(1);
+      expect(session.abortTransaction).toHaveBeenCalledTimes(
+        step === 'body' ? 1 : 0,
+      );
+      expect(session.commitTransaction).toHaveBeenCalledTimes(
+        step === 'commit' ? 1 : 0,
+      );
+      expect(session.endSession).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('can confirm an unknown commit without allowing a transaction replay', async () => {
+    const { connection, session } = setup();
+    const run = jest.fn<Promise<string>, []>().mockResolvedValue('saved');
+    session.commitTransaction.mockRejectedValueOnce(
+      mongoError('UnknownTransactionCommitResult'),
+    );
+
+    await expect(
+      runClassroomTaskTransaction(connection, run, { retryTransient: false }),
+    ).resolves.toBe('saved');
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(session.startTransaction).toHaveBeenCalledTimes(1);
+    expect(session.commitTransaction).toHaveBeenCalledTimes(2);
+    expect(session.endSession).toHaveBeenCalledTimes(1);
+  });
+
   it('confirms an unknown commit on the same session and honors late success', async () => {
     const { connection, session } = setup();
     const run = jest.fn().mockResolvedValue('saved');

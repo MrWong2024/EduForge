@@ -1545,8 +1545,11 @@ describe('LearningTasksService student participation status gates', () => {
 describe('Student submission save receipt (no database)', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('returns saved content and the current review pin before feedback or Job creation', async () => {
-    const h = createHarness();
+  it('returns the saved content with editing eligibility from current classroom settings', async () => {
+    const h = createHarness({
+      dueAt: new Date(Date.now() - 2000),
+      allowLate: true,
+    });
     const content = {
       language: 'typescript',
       codeText: '  const saved = 1;\n',
@@ -1557,21 +1560,13 @@ describe('Student submission save receipt (no database)', () => {
       content,
       contentRevision: 1,
       lastEditedAt: new Date('2026-01-01T00:01:00.000Z'),
-      lastEditIsLate: false,
+      lastEditIsLate: true,
     };
-    const reviewStartedAt = new Date('2026-01-01T00:03:00.000Z');
     h.submissionModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(saved));
-    h.submissionModel.findById
-      .mockReturnValueOnce(makeQuery(h.submission))
+    h.classroomTaskModel.findById
+      .mockReturnValueOnce(makeQuery(h.classroomTask))
       .mockReturnValueOnce(
-        makeQuery({
-          ...saved,
-          content: { language: 'python', codeText: 'later = 2' },
-          contentRevision: 2,
-          lastEditedAt: new Date('2026-01-01T00:02:00.000Z'),
-          lastEditIsLate: true,
-          reviewStartedAt,
-        }),
+        makeQuery({ ...h.classroomTask, settings: { allowLate: false } }),
       );
     const receipt = await h.service.updateSubmission(
       h.ids.submissionId.toHexString(),
@@ -1586,11 +1581,12 @@ describe('Student submission save receipt (no database)', () => {
       content,
       contentRevision: 1,
       lastEditedAt: saved.lastEditedAt,
-      lastEditIsLate: false,
-      reviewStartedAt,
-      editing: { canEdit: false, reason: 'REVIEW_STARTED' },
+      lastEditIsLate: true,
+      reviewStartedAt: null,
+      editing: { canEdit: false, reason: 'DEADLINE_PASSED' },
     });
     expect(receipt.aiFeedbackStatus).toBe(AiFeedbackStatus.NotRequested);
+    expect(h.submissionModel.findById).toHaveBeenCalledTimes(1);
     expect(h.snapshotFeedbackModel.exists).toHaveBeenCalledWith({
       submissionId: h.ids.submissionId,
     });
@@ -2654,13 +2650,17 @@ describe('Classroom submission attempt allocation (no database)', () => {
     expect(h.aiFeedbackJobService.getReviewJob).not.toHaveBeenCalled();
   });
 
-  it('does not reinsert after an editing read fails following a successful insert', async () => {
+  it('aborts without reinserting if the receipt read fails after the insert', async () => {
     const h = setup();
     const error = duplicate();
-    h.aiFeedbackJobService.getReviewJob.mockRejectedValueOnce(error);
+    const session = makeSubmissionTestSession();
+    h.transactionConnection.startSession.mockResolvedValueOnce(session);
+    h.feedbackModel.exists.mockRejectedValueOnce(error);
 
     await expect(h.submit()).rejects.toBe(error);
     expect(h.submissionModel.create).toHaveBeenCalledTimes(1);
+    expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(session.commitTransaction).not.toHaveBeenCalled();
   });
 
   it('does not start inserting when a required read finishes after the transaction budget', async () => {

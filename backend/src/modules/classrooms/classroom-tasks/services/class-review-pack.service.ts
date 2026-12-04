@@ -64,6 +64,7 @@ type ExampleSampleAgg = {
 type ExamplesByTagAgg = {
   tag: string;
   count: number;
+  hasInvalidCreatedAt: boolean;
   samples: ExampleSampleAgg[];
 };
 type SubmissionErrorCountAgg = {
@@ -75,7 +76,6 @@ type ReviewFeedbackFacetResult = {
   topTypes: IssueTypeAgg[];
   topSeverities: IssueSeverityAgg[];
   examplesByTag?: ExamplesByTagAgg[];
-  invalidFeedbackDates?: Array<{ invalid: true }>;
   latestErrorCountsBySubmission: SubmissionErrorCountAgg[];
 };
 type ReviewPackExampleItem = {
@@ -684,19 +684,6 @@ export class ClassReviewPackService {
           ...(examplesPerTag === undefined
             ? {}
             : {
-                invalidFeedbackDates: [
-                  { $match: { tags: { $exists: true, $ne: [] } } },
-                  { $unwind: '$tags' },
-                  {
-                    $match: {
-                      $expr: {
-                        $not: [persistedDateIsValidExpression('$createdAt')],
-                      },
-                    },
-                  },
-                  { $limit: 1 },
-                  { $project: { _id: 0, invalid: { $literal: true } } },
-                ],
                 examplesByTag: [
                   { $match: { tags: { $exists: true, $ne: [] } } },
                   {
@@ -737,6 +724,11 @@ export class ClassReviewPackService {
                     $group: {
                       _id: '$tags',
                       count: { $sum: 1 },
+                      hasInvalidCreatedAt: {
+                        $max: {
+                          $not: [persistedDateIsValidExpression('$createdAt')],
+                        },
+                      },
                       samples: {
                         $push: {
                           feedbackId: '$_id',
@@ -757,6 +749,7 @@ export class ClassReviewPackService {
                       _id: 0,
                       tag: '$_id',
                       count: 1,
+                      hasInvalidCreatedAt: 1,
                       samples: { $slice: ['$samples', examplesPerTag] },
                     },
                   },
@@ -786,10 +779,10 @@ export class ClassReviewPackService {
     }
     if (readPreference) aggregation.read(readPreference);
     const rows = await aggregation.exec();
-    if (examplesPerTag !== undefined && rows[0]) {
+    for (const group of rows[0]?.examplesByTag ?? []) {
       requireValidPersistedDateAggregate(
         'Feedback.createdAt',
-        rows[0].invalidFeedbackDates?.length !== 0,
+        group.hasInvalidCreatedAt,
       );
     }
     return rows;

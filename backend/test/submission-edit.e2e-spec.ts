@@ -147,6 +147,23 @@ function holdNextRead(
   });
 }
 
+function holdSuccessfulSubmissionCommit(
+  session: unknown,
+  hold: () => Promise<void>,
+) {
+  if (!(session instanceof mongo.ClientSession))
+    throw new Error('Expected transactional submission update');
+  const commit = session.commitTransaction.bind(
+    session,
+  ) as typeof session.commitTransaction;
+  return jest
+    .spyOn(session, 'commitTransaction')
+    .mockImplementationOnce(async () => {
+      await commit();
+      await hold();
+    });
+}
+
 function matchesId(reported: unknown, expected: string) {
   return reported instanceof Types.ObjectId
     ? reported.toHexString() === expected
@@ -300,25 +317,36 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const events: string[] = [];
     companionFailures.push({ scenario, events });
     const pause = requestPause('72 ' + scenario);
-    const collection = submissions.collection;
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = transactionSubmissions.collection;
     const actual = collection.findOneAndUpdate.bind(
       collection,
     ) as typeof collection.findOneAndUpdate;
     let held = false;
+    let commitSpy:
+      ReturnType<typeof holdSuccessfulSubmissionCommit> | undefined;
     const spy = jest
       .spyOn(collection, 'findOneAndUpdate')
       .mockImplementation(async (...args) => {
-        const [filter, update] = args;
+        const [filter, update, options] = args;
         const result = await actual(...args);
         if (
           !held &&
+          result &&
           matchesId(filter._id, id) &&
           !Array.isArray(update) &&
           update.$inc?.contentRevision === 1
         ) {
           held = true;
-          events.push('database write paused');
-          await pause.hold();
+          commitSpy = holdSuccessfulSubmissionCommit(options?.session, () => {
+            events.push('database commit observed and receipt paused');
+            return pause.hold();
+          });
         }
         return result;
       });
@@ -343,6 +371,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       );
     } finally {
       spy.mockRestore();
+      commitSpy?.mockRestore();
       events.push('substitute restored');
     }
   }
@@ -858,6 +887,265 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(saved.lateBySeconds).toBe(0);
     expect((await raw(created.id))?.submittedAt).toEqual(before?.submittedAt);
   });
+
+  it('reports current editing eligibility when a first submission was accepted before the cutoff', async () => {
+    const target = await publish();
+    const admittedAt = Date.now();
+    const dueAt = admittedAt + 5_000;
+    const eligibilityAt = dueAt + 1_000;
+    await teacher
+      .patch(instanceUrl(target.id))
+      .send({ dueAt: new Date(dueAt), allowLate: false })
+      .expect(200);
+
+    const scope = {
+      classroomTaskId: new Types.ObjectId(target.id),
+      studentId: userIds[1],
+    };
+    const collection: Pick<mongo.Collection, 'insertOne'> =
+      transactionSubmissions.collection;
+    const insert = collection.insertOne.bind(
+      collection,
+    ) as typeof collection.insertOne;
+    const pause = requestPause('First submission inserted before receipt');
+    let inserts = 0;
+    const spy = jest
+      .spyOn(collection, 'insertOne')
+      .mockImplementation(async (document, options) => {
+        const result = await insert(document, options);
+        if (matchesId(document.classroomTaskId, target.id) && ++inserts === 1) {
+          expect(document.submittedAt).toEqual(new Date(admittedAt));
+          await pause.hold();
+        }
+        return result;
+      });
+    freezeSubmissionClock(admittedAt);
+    const pending = student
+      .post(instanceUrl(target.id) + '/submissions')
+      .send({ content: original })
+      .then((response) => response);
+    try {
+      await pause.wait(pending);
+      expect(
+        await storedSubmissions().countDocuments(scope, readOptions()),
+      ).toBe(0);
+      jest.setSystemTime(eligibilityAt);
+      pause.release();
+      const response = await pending;
+      expect(response.status).toBe(201);
+      const receipt = response.body as Detail;
+      const current = await detail(student, receipt.id);
+      const stored = await storedSubmissions()
+        .find(scope, readOptions())
+        .toArray();
+      const editing = { canEdit: false, reason: 'DEADLINE_PASSED' };
+      const firstFacts = {
+        submittedAt: new Date(admittedAt),
+        content: original,
+        attemptNo: 1,
+        contentRevision: 0,
+        isLate: false,
+        lateBySeconds: 0,
+      };
+      console.info('First submission eligibility after cutoff', {
+        admittedAt: new Date(admittedAt).toISOString(),
+        dueAt: new Date(dueAt).toISOString(),
+        eligibilityAt: new Date(eligibilityAt).toISOString(),
+        httpStatus: response.status,
+        receiptEditing: receipt.editing,
+        getEditing: current.editing,
+        inserts,
+        storedCount: stored.length,
+        storedRevision: stored[0]?.contentRevision,
+        storedSubmittedAt: stored[0]?.submittedAt,
+        storedIsLate: stored[0]?.isLate,
+        storedLateBySeconds: stored[0]?.lateBySeconds,
+      });
+      expect(inserts).toBe(1);
+      expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({
+        ...firstFacts,
+        _id: new Types.ObjectId(receipt.id),
+      });
+      expect(stored[0]).not.toHaveProperty('lastEditedAt');
+      expect(stored[0]).not.toHaveProperty('lastEditIsLate');
+      expect(current.editing).toMatchObject(editing);
+      expect(receipt).toMatchObject({
+        ...firstFacts,
+        submittedAt: firstFacts.submittedAt.toISOString(),
+        editing: current.editing,
+      });
+    } finally {
+      pause.release();
+      await Promise.allSettled([pending]);
+      spy.mockRestore();
+      jest.useRealTimers();
+    }
+  });
+
+  it.each(['cutoff', 'teacher setting', 'invalid setting'] as const)(
+    'uses current PATCH receipt eligibility after a %s change',
+    async (change) => {
+      const target = await publish();
+      const created = await submit(target);
+      const before = await readStoredSubmission(created.id);
+      if (!before) throw new Error('Submission fixture missing');
+      const admittedAt = Date.now() + 1_000;
+      const isLate = change !== 'cutoff';
+      const dueAt = admittedAt + (isLate ? -1_000 : 5_000);
+      const eligibilityAt = isLate ? admittedAt : dueAt + 1_000;
+      const path = instanceUrl(target.id);
+      const scope = {
+        classroomTaskId: new Types.ObjectId(target.id),
+        studentId: userIds[1],
+      };
+      await teacher
+        .patch(path)
+        .send({ dueAt: new Date(dueAt), allowLate: isLate })
+        .expect(200);
+
+      const pause = requestPause(
+        'Content saved before reading receipt settings',
+      );
+      let writeAttempts = 0;
+      const watchWrite = (collection: {
+        findOneAndUpdate(
+          filter: mongo.Filter<mongo.Document>,
+          update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+          options?: mongo.FindOneAndUpdateOptions,
+        ): Promise<mongo.Document | null>;
+      }) => {
+        const write = collection.findOneAndUpdate.bind(
+          collection,
+        ) as typeof collection.findOneAndUpdate;
+        return jest
+          .spyOn(collection, 'findOneAndUpdate')
+          .mockImplementation(async (...args) => {
+            const [filter, update] = args;
+            if (
+              !matchesId(filter._id, created.id) ||
+              Array.isArray(update) ||
+              update.$inc?.contentRevision !== 1
+            )
+              return write(...args);
+            writeAttempts += 1;
+            const result = await write(...args);
+            if (writeAttempts === 1) {
+              expect(result).toMatchObject({
+                content: changed,
+                contentRevision: 1,
+                lastEditedAt: new Date(admittedAt),
+                lastEditIsLate: isLate,
+              });
+              await pause.hold();
+            }
+            return result;
+          });
+      };
+      const spies = [
+        watchWrite(submissions.collection),
+        watchWrite(transactionSubmissions.collection),
+      ];
+      freezeSubmissionClock(admittedAt);
+      const pending = edit(created.id).then((response) => response);
+      try {
+        await pause.wait(pending);
+        const beforeCommit =
+          change === 'invalid setting'
+            ? await readStoredSubmission(created.id)
+            : undefined;
+        jest.setSystemTime(eligibilityAt);
+        if (change === 'teacher setting') {
+          await teacher.patch(path).send({ allowLate: false }).expect(200);
+        }
+        if (change === 'invalid setting') {
+          const database = independentDatabase();
+          const instanceId = new Types.ObjectId(target.id);
+          const filter = {
+            _id: instanceId,
+            classroomId: new Types.ObjectId(classroom.id),
+            'settings.allowLate': true,
+          };
+          expect(
+            await database
+              .collection(instances.collection.name)
+              .updateOne(
+                filter,
+                { $set: { 'settings.allowLate': 'invalid receipt fixture' } },
+                { timeoutMS: 5_000 },
+              ),
+          ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+        }
+        pause.release();
+        const response = await pending;
+        const stored = await readStoredSubmission(created.id);
+        const storedCount = await storedSubmissions().countDocuments(
+          scope,
+          readOptions(),
+        );
+        expect(writeAttempts).toBe(1);
+        expect(storedCount).toBe(1);
+        if (change === 'invalid setting') {
+          console.info('Invalid receipt setting after PATCH admission', {
+            admittedAt: new Date(admittedAt).toISOString(),
+            eligibilityAt: new Date(eligibilityAt).toISOString(),
+            httpStatus: response.status,
+            writeAttempts,
+            storedCount,
+            revisionBeforeCommit: beforeCommit?.contentRevision,
+            storedRevision: stored?.contentRevision,
+          });
+          expectPersistedDataError(response);
+          expect(beforeCommit).toEqual(before);
+          expect(stored).toEqual(before);
+          return;
+        }
+
+        expect(response.status).toBe(200);
+        const receipt = response.body as Detail;
+        const current = await detail(student, created.id);
+        const editing = { canEdit: false, reason: 'DEADLINE_PASSED' };
+        console.info('Current PATCH receipt eligibility', {
+          change,
+          admittedAt: new Date(admittedAt).toISOString(),
+          dueAt: new Date(dueAt).toISOString(),
+          eligibilityAt: new Date(eligibilityAt).toISOString(),
+          httpStatus: response.status,
+          receiptEditing: receipt.editing,
+          getEditing: current.editing,
+          writeAttempts,
+          storedCount,
+          storedRevision: stored?.contentRevision,
+          storedLastEditedAt: stored?.lastEditedAt,
+          storedLastEditIsLate: stored?.lastEditIsLate,
+        });
+        expect(stored).toMatchObject({
+          content: changed,
+          contentRevision: 1,
+          lastEditedAt: new Date(admittedAt),
+          lastEditIsLate: isLate,
+          submittedAt: before.submittedAt,
+          isLate: before.isLate,
+          lateBySeconds: before.lateBySeconds,
+        });
+        expect(current.editing).toMatchObject(editing);
+        expect(receipt).toMatchObject({
+          id: created.id,
+          attemptNo: 1,
+          content: changed,
+          contentRevision: 1,
+          lastEditedAt: new Date(admittedAt).toISOString(),
+          lastEditIsLate: isLate,
+          editing: current.editing,
+        });
+      } finally {
+        pause.release();
+        await Promise.allSettled([pending]);
+        for (const spy of spies) spy.mockRestore();
+        jest.useRealTimers();
+      }
+    },
+  );
 
   it.each([false, true])(
     '60 saves on time when the deadline is extended during admission (allowLate: %s)',
@@ -1501,18 +1789,19 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         { _id: submissionId },
         { readPreference: 'primary', signal: AbortSignal.timeout(5000) },
       );
-    const reached = requestCheckpoint();
-    const released = requestCheckpoint();
+    const pause = requestPause('Student write A committed before receipt');
     const collection: {
       findOneAndUpdate(
         filter: mongo.Filter<mongo.Document>,
         update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
         options?: mongo.FindOneAndUpdateOptions,
       ): Promise<mongo.Document | null>;
-    } = submissions.collection;
+    } = transactionSubmissions.collection;
     const write = collection.findOneAndUpdate.bind(
       collection,
     ) as typeof collection.findOneAndUpdate;
+    let commitSpy:
+      ReturnType<typeof holdSuccessfulSubmissionCommit> | undefined;
     const spy = jest
       .spyOn(collection, 'findOneAndUpdate')
       .mockImplementation(async (filter, update, options) => {
@@ -1526,8 +1815,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           submissionId.equals(filter._id) &&
           fields?.content?.codeText === payloadA.codeText
         ) {
-          reached.resolve();
-          await released.promise;
+          commitSpy = holdSuccessfulSubmissionCommit(options?.session, () =>
+            pause.hold(),
+          );
         }
         return result;
       });
@@ -1536,11 +1826,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     let responseB: request.Response;
     let firstWritten: mongo.WithId<Submission> | null;
     try {
-      await waitForRequestCheckpoint(
-        reached.promise,
-        pending,
-        'Student write A',
-      );
+      await pause.wait(pending);
       firstWritten = await read();
       expect(firstWritten).toMatchObject({
         content: payloadA,
@@ -1555,13 +1841,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .expect(200);
       responseB = await edit(created.id, afterA.contentRevision, payloadB);
       expect(responseB.status).toBe(200);
-      released.resolve();
+      pause.release();
       responseA = await pending;
     } finally {
-      released.resolve();
+      pause.release();
       try {
         await Promise.allSettled([pending]);
       } finally {
+        commitSpy?.mockRestore();
         spy.mockRestore();
       }
     }
@@ -3268,7 +3555,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const created = await submit(await publish());
       const before = await readStoredSubmission(created.id);
       if (!before) throw new Error('Submission fixture missing');
-      const collection = submissions.collection;
+      const collection = transactionSubmissions.collection;
       const write = collection.findOneAndUpdate.bind(
         collection,
       ) as typeof collection.findOneAndUpdate;
@@ -3363,10 +3650,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const before = await readStoredSubmission(created.id);
       expect(before).toMatchObject({ content: original, contentRevision: 0 });
       expect(before).not.toHaveProperty('reviewStartedAt');
-      const collection =
-        entry === 'content PATCH'
-          ? submissions.collection
-          : transactionSubmissions.collection;
+      const collection = transactionSubmissions.collection;
       const write = collection.findOneAndUpdate.bind(
         collection,
       ) as typeof collection.findOneAndUpdate;
