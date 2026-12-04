@@ -18,7 +18,6 @@ import {
   AiFeedbackJobStatus,
 } from '../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import {
-  AI_JOB_MAX_ATTEMPTS,
   requireAiJobAttempts,
   requireAiJobLedger,
   requireAiJobStatus,
@@ -370,33 +369,12 @@ const successfulRequestModel = (
   if (requests === null || requests.length === 0 || provider !== 'bailian') {
     return null;
   }
-  const attempts = requireAiJobAttempts(job.attempts);
-  const matching = requests
-    .map((record) =>
-      requirePersistedField(
-        'AiJob.requests',
-        record,
-        (
-          value,
-        ): value is {
-          claimNo: number;
-          provider?: unknown;
-          model?: unknown;
-        } =>
-          typeof value === 'object' &&
-          value !== null &&
-          'claimNo' in value &&
-          typeof value.claimNo === 'number' &&
-          Number.isSafeInteger(value.claimNo) &&
-          value.claimNo >= 1 &&
-          value.claimNo <= AI_JOB_MAX_ATTEMPTS,
-      ),
-    )
-    .filter((record) => record.claimNo === attempts);
-  if (matching.length !== 1) return null;
+  const attempts = requireAiJobAttempts(job.attempts, 1);
+  const matching = requests.find((record) => record.claimNo === attempts);
+  if (matching === undefined) return null;
   const record = requirePersistedField(
     'AiJob.requests',
-    matching[0],
+    matching,
     (value): value is { provider: 'bailian'; model: string } =>
       typeof value === 'object' &&
       value !== null &&

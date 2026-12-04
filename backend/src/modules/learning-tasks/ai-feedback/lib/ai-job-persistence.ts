@@ -4,6 +4,7 @@ import type { AiTokenUsage } from '../interfaces/ai-feedback-provider.interface'
 import { AiFeedbackJobStatus } from '../interfaces/ai-feedback-status.enum';
 
 export const AI_JOB_MAX_ATTEMPTS = 3;
+export const AI_JOB_CLAIM_NUMBERS = [1, 2, AI_JOB_MAX_ATTEMPTS] as const;
 
 const statuses = new Set<string>(Object.values(AiFeedbackJobStatus));
 const jobErrorCodes = [
@@ -41,41 +42,100 @@ export function isNonnegativeSafeInteger(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-export function requireAiJobAttempts(value: unknown): number {
-  return requirePersistedField(
-    'AiJob.attempts',
-    value,
-    isNonnegativeSafeInteger,
+export function isAiJobAttempts(
+  value: unknown,
+  version: 1 | null,
+): value is number {
+  return (
+    isNonnegativeSafeInteger(value) &&
+    (version === null || value <= AI_JOB_MAX_ATTEMPTS)
   );
 }
 
-export function requireAiJobMaxAttempts(value: unknown): number {
+export function isAiJobMaxAttempts(
+  value: unknown,
+  version: 1 | null,
+): value is number {
+  return version === 1
+    ? value === AI_JOB_MAX_ATTEMPTS
+    : isNonnegativeSafeInteger(value) && value > 0;
+}
+
+export function requireAiJobAttempts(
+  value: unknown,
+  version: 1 | null,
+): number {
+  return requirePersistedField(
+    'AiJob.attempts',
+    value,
+    (candidate): candidate is number => isAiJobAttempts(candidate, version),
+  );
+}
+
+export function requireAiJobMaxAttempts(
+  value: unknown,
+  version: 1 | null,
+): number {
   return requirePersistedField(
     'AiJob.maxAttempts',
     value,
-    (candidate): candidate is number =>
-      isNonnegativeSafeInteger(candidate) && candidate > 0,
+    (candidate): candidate is number => isAiJobMaxAttempts(candidate, version),
   );
+}
+
+export function requireAiJobBudgetVersion(
+  status: AiFeedbackJobStatus,
+  budgetVersion: unknown,
+): 1 | null {
+  return requirePersistedField(
+    'AiJob.budgetVersion',
+    budgetVersion,
+    (candidate): candidate is 1 | null =>
+      candidate === 1 || (candidate === null && isTerminalAiJobStatus(status)),
+  );
+}
+
+export function isAiJobClaimNo(value: unknown): value is number {
+  return AI_JOB_CLAIM_NUMBERS.some((claimNo) => value === claimNo);
+}
+
+type AiJobRequestIdentity = { claimNo: number };
+
+function isAiJobRequestIdentity(value: unknown): value is AiJobRequestIdentity {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    'claimNo' in value &&
+    isAiJobClaimNo(value.claimNo)
+  );
+}
+
+export function isAiJobRequestLedger(
+  value: unknown,
+): value is AiJobRequestIdentity[] {
+  if (!Array.isArray(value) || value.length > AI_JOB_MAX_ATTEMPTS) return false;
+  const records: unknown[] = value;
+  const claims = new Set<number>();
+  for (const record of records) {
+    if (!isAiJobRequestIdentity(record) || claims.has(record.claimNo))
+      return false;
+    claims.add(record.claimNo);
+  }
+  return true;
 }
 
 export function requireAiJobLedger(
   status: AiFeedbackJobStatus,
   budgetVersion: unknown,
   requests: unknown,
-): unknown[] | null {
-  const version = requirePersistedField(
-    'AiJob.budgetVersion',
-    budgetVersion,
-    (candidate): candidate is 1 | null =>
-      candidate === 1 || (candidate === null && isTerminalAiJobStatus(status)),
-  );
+): AiJobRequestIdentity[] | null {
+  const version = requireAiJobBudgetVersion(status, budgetVersion);
   return requirePersistedField(
     'AiJob.requests',
     requests,
-    (candidate): candidate is unknown[] | null =>
-      version === 1
-        ? Array.isArray(candidate) && candidate.length <= AI_JOB_MAX_ATTEMPTS
-        : candidate === null,
+    (candidate): candidate is AiJobRequestIdentity[] | null =>
+      version === 1 ? isAiJobRequestLedger(candidate) : candidate === null,
   );
 }
 

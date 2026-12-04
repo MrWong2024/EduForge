@@ -395,6 +395,18 @@ describe('public AI review summary', () => {
     });
   });
   it.each([
+    { attempts: 3, maxAttempts: 4 },
+    { attempts: 4, maxAttempts: 3 },
+    { attempts: -1, maxAttempts: 3 },
+  ])('rejects invalid FAILED counters: %j', (counters) => {
+    const failed = { ...job, ...counters, status: AiFeedbackJobStatus.Failed };
+    for (const workerEnabled of [false, true]) {
+      expect(() => buildAiReviewSummary(failed, null, workerEnabled)).toThrow(
+        'Internal Server Error',
+      );
+    }
+  });
+  it.each([
     { budgetVersion: undefined, requests: undefined },
     { budgetVersion: 1, requests: null },
     { budgetVersion: [1], requests: [] },
@@ -405,10 +417,21 @@ describe('public AI review summary', () => {
     },
     {
       requests: [
-        { usage: { promptTokens: 1, completionTokens: 0, totalTokens: 1 } },
+        {
+          claimNo: 1,
+          usage: { promptTokens: 1, completionTokens: 0, totalTokens: 1 },
+        },
       ],
     },
     { requests: [{}] },
+    { requests: [{ claimNo: 0, usage: null }] },
+    { requests: [{ claimNo: '1', usage: null }] },
+    {
+      requests: [
+        { claimNo: 1, usage: null },
+        { claimNo: 1, usage: null },
+      ],
+    },
   ])('rejects damaged ledger or raw usage: %p', (invalid) => {
     expect(() =>
       buildAiReviewSummary({ ...job, ...invalid }, null, false),

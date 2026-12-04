@@ -427,6 +427,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
     const nativeJobs = nativeDB.collection(aiFeedbackJobModel.collection.name);
     const filter = { submissionId: new Types.ObjectId(submissionId) };
     const before = await nativeJobs.findOne(filter);
+    if (!before) throw new Error('Missing owned pending Job');
     expect(before).toMatchObject({
       budgetVersion: 1,
       requests: [],
@@ -443,6 +444,51 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
       expect(await nativeJobs.findOne(filter)).not.toHaveProperty('attempts');
     } finally {
       await nativeJobs.updateOne(filter, { $set: { attempts: 0 } });
+    }
+    const readDiagnostics = (status: string) =>
+      teacherAgent
+        .get('/api/learning-tasks/ai-feedback/jobs')
+        .query({ status, limit: 20 });
+    try {
+      for (const counters of [
+        { attempts: 3, maxAttempts: 4 },
+        { attempts: 4, maxAttempts: 3 },
+      ]) {
+        await nativeJobs.updateOne(filter, {
+          $set: {
+            ...counters,
+            status: 'FAILED',
+            failureCode: 'UPSTREAM_UNAVAILABLE',
+            lastError: 'AI_FEEDBACK: TIMEOUT',
+          },
+        });
+        const poisoned = await nativeJobs.findOne(filter);
+        const rejected = await readDiagnostics('FAILED').expect(500);
+        expect(rejected.body).toMatchObject({
+          statusCode: 500,
+          message: 'Internal Server Error',
+        });
+        expect(await nativeJobs.findOne(filter)).toEqual(poisoned);
+      }
+      await nativeJobs.updateOne(filter, {
+        $set: {
+          status: 'SUCCEEDED',
+          budgetVersion: null,
+          requests: null,
+          attempts: 0,
+          maxAttempts: 3,
+          lastError: null,
+          failureCode: null,
+        },
+      });
+      const historical = await nativeJobs.findOne(filter);
+      const response = await readDiagnostics('SUCCEEDED').expect(200);
+      expect(
+        findJobBySubmission(response.body as JobListItem[], submissionId),
+      ).toMatchObject({ attempts: 0, maxAttempts: 3 });
+      expect(await nativeJobs.findOne(filter)).toEqual(historical);
+    } finally {
+      await nativeJobs.replaceOne(filter, before);
     }
 
     const mineBefore = await studentAgent

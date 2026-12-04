@@ -344,6 +344,41 @@ describe('claim and paid request persistence gates (no database)', () => {
     const notAnArray = new model({ ...fields, budgetVersion: 1, requests: {} });
     await expect(notAnArray.validate()).rejects.toThrow();
   });
+
+  it('enforces v1 counter and unique reservation boundaries in the Schema', async () => {
+    const model = new Mongoose().model(AiFeedbackJob.name, AiFeedbackJobSchema);
+    const request = {
+      claimNo: 1,
+      provider: 'bailian',
+      model: 'unit-model',
+      inputBytes: 10,
+      maxOutputTokens: 10,
+      reservedAt: new Date(),
+      usage: null,
+    };
+    const fields = {
+      status: 'FAILED',
+      submissionId: new Types.ObjectId(),
+      studentId: new Types.ObjectId(),
+      taskId: new Types.ObjectId(),
+      budgetVersion: 1,
+      attempts: 3,
+      maxAttempts: 3,
+      requests: [request, { ...request, claimNo: 3 }],
+    };
+    await expect(new model(fields).validate()).resolves.toBeUndefined();
+    for (const [field, value] of [
+      ['attempts', 4],
+      ['maxAttempts', 4],
+      ['requests', [request, { ...request }]],
+      ['requests', [{ ...request, claimNo: 1.5 }]],
+      ['requests', [{ ...request, claimNo: '1' }]],
+    ] as const) {
+      await expect(
+        new model({ ...fields, [field]: value }).validate(),
+      ).rejects.toThrow(field);
+    }
+  });
   it.each(['unmatched', 'database failure'])(
     'blocks fetch when reservation is %s and never schedules a paid replay',
     async (mode) => {
@@ -365,18 +400,16 @@ describe('claim and paid request persistence gates (no database)', () => {
         });
         expect(fetchMock).not.toHaveBeenCalled();
         const claim = h.jobModel.findOneAndUpdate.mock.calls[0];
+        const requiredConditions: unknown = expect.arrayContaining([
+          { $eq: ['$budgetVersion', 1] },
+          { $in: ['$status', ['PENDING', 'FAILED']] },
+          { $eq: ['$maxAttempts', 3] },
+          { $in: ['$attempts', [0, 1, 2]] },
+        ]);
         expect(claim[0]).toMatchObject({
           budgetVersion: 1,
           status: { $in: ['PENDING', 'FAILED'] },
-          $expr: {
-            $and: [
-              { $eq: ['$budgetVersion', 1] },
-              { $isArray: '$requests' },
-              { $in: ['$status', ['PENDING', 'FAILED']] },
-              { $eq: ['$maxAttempts', 3] },
-              { $in: ['$attempts', [0, 1, 2]] },
-            ],
-          },
+          $expr: { $and: requiredConditions },
         });
         expect(claim[1]).toMatchObject({
           $inc: { attempts: 1 },
@@ -1123,21 +1156,20 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
         failed: 0,
         dead: 0,
       });
+      const requiredConditions: unknown = expect.arrayContaining([
+        { $eq: ['$budgetVersion', 1] },
+        { $eq: ['$maxAttempts', 3] },
+        { $eq: ['$status', 'RUNNING'] },
+        { $eq: ['$attempts', h.job.attempts] },
+        { $eq: ['$lockOwner', h.job.lockOwner] },
+      ]);
       expect(h.transactionJob.updateOne).toHaveBeenCalledWith(
         {
           _id: h.job._id,
           status: 'RUNNING',
           attempts: h.job.attempts,
           lockOwner: h.job.lockOwner,
-          $expr: {
-            $and: [
-              { $eq: ['$budgetVersion', 1] },
-              { $isArray: '$requests' },
-              { $eq: ['$status', 'RUNNING'] },
-              { $eq: ['$attempts', h.job.attempts] },
-              { $eq: ['$lockOwner', h.job.lockOwner] },
-            ],
-          },
+          $expr: { $and: requiredConditions },
         },
         {
           $set: {

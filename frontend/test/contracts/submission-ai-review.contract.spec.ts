@@ -1,5 +1,6 @@
 import { SubmissionAiOperations } from "../../lib/learning-tasks/submission-ai-operations";
 import { test, expect } from "@playwright/test";
+import { createPageFetch } from "../../lib/api/browser-client";
 import {
   toSubmissionDetailResponse,
   toRequestAiFeedbackResponse,
@@ -10,6 +11,7 @@ import {
   normalizeAiStatus,
   toAiReview,
 } from "../../lib/learning-tasks/ai-review";
+import { readSubmissionForViewer } from "../../lib/learning-tasks/read-submission-with-feedback";
 import { getAiStatusHint, getAiStatusLabel } from "../../lib/ui/status";
 const firstSubmissionFacts = {
   submittedAt: "2026-10-28T00:00:00.000Z",
@@ -164,25 +166,31 @@ test("retains a complete historical unknown summary, real zeros and partial unkn
 });
 test("accepts only strict boolean eligibility and closes missing summary", () => {
   for (const canRequest of ["true", 1, null, undefined])
-    expect(toAiReview({ ...known, canRequest })?.canRequest).toBeNull();
+    expect(toAiReview({ ...known, canRequest })).toBeUndefined();
   expect(toAiReview({ ...known, canRequest: true })?.canRequest).toBe(true);
   expect(toAiReview({ ...known, canRequest: false })?.canRequest).toBe(false);
   expect(toSubmissionDetailResponse({ ...firstSubmissionFacts, taskTitle: "已发布任务", contentRevision: 0 }).aiReview).toBeUndefined();
 });
-test("invalid provider, coverage and date stay unavailable", () => {
-  expect(
-    toAiReview({
-      ...known,
-      provider: "other",
-      inputCoverage: "PARTIAL",
-      nextRetryAt: "bad",
-    }),
-  ).toMatchObject({
-    provider: null,
-    inputCoverage: null,
-    nextRetryAt: null,
-    usage: known.usage,
-  });
+test("rejects malformed raw metadata instead of presenting a null summary value", () => {
+  const badMetadata = [
+    { provider: "other" },
+    { inputCoverage: "PARTIAL" },
+    { nextRetryAt: "bad" },
+    { nextRetryAt: "2026-10-11" },
+    { nextRetryAt: "2026-02-30T01:00:00.000Z" },
+    { nextRetryAt: undefined },
+    { requestBlockReason: 42 },
+    { requestBlockReason: " " },
+    { requestBlockReason: undefined },
+    { failure: {} },
+    { failure: [] },
+    { failure: undefined },
+    { failure: { code: "PRIVATE_PROVIDER_DETAIL", message: "未知错误" } },
+    { failure: { code: "UPSTREAM_UNAVAILABLE", message: " " } },
+  ];
+  for (const metadata of badMetadata) {
+    expect(toAiReview({ ...known, ...metadata })).toBeUndefined();
+  }
 });
 test("preserves stub and budget rejection semantics", () => {
   expect(
@@ -370,7 +378,7 @@ test("an uncertain POST can only be recovered by a subsequent explicit successfu
   expect(operations.beginRequest()).not.toBeNull();
 });
 
-test("legacy five-field usage cannot confirm an uncertain POST even after an explicit read", () => {
+test("one uncertain POST stays locked through malformed detail reads until a formal explicit refresh", async () => {
   const legacyUsage = {
     reservedRequests: 0,
     reportedRequests: 0,
@@ -378,45 +386,95 @@ test("legacy five-field usage cannot confirm an uncertain POST even after an exp
     completionTokens: 0,
     totalTokens: 0,
   };
-  const detail = toSubmissionDetailResponse({
-    id: "s",
+  const submissionId = "100000000000000000000001";
+  const viewer = { id: "100000000000000000000002", role: "STUDENT" } as const;
+  const path = `learning-tasks/submissions/${submissionId}`;
+  const detail = {
+    id: submissionId,
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
-    aiFeedbackStatus: "NOT_REQUESTED",
-    aiReview: { ...requestable, usage: legacyUsage },
-  });
-  expect(detail.aiReview).toBeUndefined();
-  const operations = makeOperations();
-  expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
-  expect(operations.view.needsConfirmation).toBe(true);
-  expect(operations.beginRead(false)).toBeNull();
-  expect(operations.beginRequest()).toBeNull();
-  expect(operations.finishRead(operations.beginRead(true)!, detail)).toBe(false);
-  expect(operations.view.needsConfirmation).toBe(true);
-  expect(operations.view.canRequest).toBe(false);
-  expect(operations.beginRequest()).toBeNull();
-  expect(operations.beginRead(false)).toBeNull();
-
-  const complete = toSubmissionDetailResponse({
-    ...detail.raw,
+    content: { codeText: "let score = 1;", language: "javascript" },
+    editing: { canEdit: false, reason: null, message: null },
     aiFeedbackStatus: "SUCCEEDED",
-    aiReview: {
-      ...requestable,
-      canRequest: false,
-      requestBlockReason: "已有任务",
-      inputCoverage: "UNKNOWN",
-      usage: unknownUsage,
-    },
-  });
-  expect(operations.finishRead(operations.beginRead(true)!, complete)).toBe(true);
-  expect(operations.view).toMatchObject({
-    status: "SUCCEEDED",
-    needsConfirmation: false,
+  };
+  const complete = {
+    ...requestable,
     canRequest: false,
-    busy: null,
-    review: { usage: unknownUsage },
+    requestBlockReason: "已有任务",
+    inputCoverage: "UNKNOWN",
+    usage: unknownUsage,
+  };
+  const badSummaries = [
+    { ...complete, usage: legacyUsage },
+    { ...complete, failure: {} },
+    { ...complete, nextRetryAt: "invalid timestamp" },
+    { ...complete, requestBlockReason: { text: "已有任务" } },
+  ];
+  let summary: unknown = requestable;
+  const sent: Array<{ path: string; method: string }> = [];
+  const previousFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    const target = String(url);
+    const method = options?.method ?? "GET";
+    sent.push({ path: target, method });
+    if (target === `/api/proxy/${path}/ai-feedback/request` && method === "POST") {
+      expect(options?.body).toBe(JSON.stringify({ expectedRevision: 0 }));
+      return Response.json({}, { status: 503 });
+    }
+    if (target === `/api/proxy/${path}/with-feedback`) {
+      return Response.json({ detail: { ...detail, aiReview: summary }, feedback: [] });
+    }
+    if (target === "/api/proxy/users/me") {
+      return Response.json({ id: viewer.id, roles: ["student"] });
+    }
+    throw new Error(`Unexpected request ${method} ${target}`);
+  };
+  const readJson = createPageFetch({
+    expectedUserId: viewer.id,
+    capture: () => () => true,
+    capturePage: () => () => true,
+    canWrite: () => true,
+    onMismatch: () => { throw new Error("Unexpected account change"); },
+    onUnconfirmedSuccess: () => { throw new Error("Unexpected successful POST"); },
   });
+  const operations = new SubmissionAiOperations(submissionId, "NOT_REQUESTED", toAiReview(requestable), 0);
+  try {
+    const request = operations.beginRequest()!;
+    await expect(readJson(`${path}/ai-feedback/request`, {
+      method: "POST",
+      body: JSON.stringify({ expectedRevision: request.expectedRevision }),
+    })).rejects.toMatchObject({ status: 503 });
+    expect(operations.finishRequest(request)).toBe(false);
+
+    for (const malformed of badSummaries) {
+      summary = malformed;
+      const refresh = operations.beginRead(true)!;
+      await expect(readSubmissionForViewer(submissionId, viewer, readJson))
+        .rejects.toThrow("Submission and feedback are inconsistent");
+      expect(operations.finishRead(refresh)).toBe(false);
+      expect(operations.view).toMatchObject({ needsConfirmation: true, canRequest: false });
+      expect(operations.beginRead(false)).toBeNull();
+      expect(operations.beginRequest()).toBeNull();
+    }
+
+    summary = complete;
+    const refresh = operations.beginRead(true)!;
+    const refreshed = await readSubmissionForViewer(submissionId, viewer, readJson);
+    expect(operations.finishRead(refresh, refreshed.detail)).toBe(true);
+    expect(operations.view).toMatchObject({
+      status: "SUCCEEDED",
+      needsConfirmation: false,
+      canRequest: false,
+      busy: null,
+      review: { usage: unknownUsage, failure: null, nextRetryAt: null },
+    });
+    expect(sent.filter(({ method }) => method === "POST")).toEqual([
+      { path: `/api/proxy/${path}/ai-feedback/request`, method: "POST" },
+    ]);
+  } finally {
+    globalThis.fetch = previousFetch;
+  }
 });
 test("failed, incomplete or non-true confirmation cannot unlock an uncertain request", () => {
   for (const detail of [

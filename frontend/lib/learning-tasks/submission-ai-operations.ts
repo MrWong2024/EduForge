@@ -3,8 +3,8 @@ import type {
   SubmissionDetailResponse,
 } from "../api/types-student";
 import {
-  hasCompleteAiUsage,
   normalizeAiStatus,
+  toAiReview,
   type AiReview,
   type AiStatus,
 } from "./ai-review";
@@ -214,30 +214,10 @@ export class SubmissionAiOperations {
   }
 }
 
-const record = (value: unknown): Record<string, unknown> =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : {};
 export function hasCompleteAiReview(detail: SubmissionDetailResponse): boolean {
-  const summary = record(detail.raw.aiReview);
   return (
     normalizeAiStatus(detail.aiFeedbackStatus) !== undefined &&
-    typeof detail.aiReview?.canRequest === "boolean" &&
-    typeof detail.aiReview.retryScheduled === "boolean" &&
-    detail.aiReview.inputCoverage !== null &&
-    (summary.provider === null ||
-      summary.provider === "stub" ||
-      summary.provider === "bailian") &&
-    [
-      "provider",
-      "canRequest",
-      "requestBlockReason",
-      "failure",
-      "retryScheduled",
-      "nextRetryAt",
-      "inputCoverage",
-      "usage",
-    ].every((key) => Object.hasOwn(summary, key)) &&
-    hasCompleteAiUsage(summary.usage)
+    detail.aiReview !== undefined &&
+    toAiReview(detail.raw.aiReview) !== undefined
   );
 }

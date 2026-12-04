@@ -10,6 +10,7 @@ import {
 import {
   readAiJobErrorCode,
   requireAiJobAttempts,
+  requireAiJobBudgetVersion,
   requireAiJobStatus,
 } from '../../../learning-tasks/ai-feedback/lib/ai-job-persistence';
 import {
@@ -22,6 +23,7 @@ type AiJobMetricsBucket = {
     classroomTaskId: Types.ObjectId;
     status: unknown;
     attempts?: unknown;
+    budgetVersion?: unknown;
     lastErrorType: unknown;
     lastError?: unknown;
   };
@@ -149,7 +151,12 @@ export class AiFeedbackMetricsAggregator {
             classroomTaskId: '$classroomTaskId',
             status: '$status',
             ...(includeAvgAttempts
-              ? { attempts: '$attempts', attemptsType: { $type: '$attempts' } }
+              ? {
+                  attempts: '$attempts',
+                  attemptsType: { $type: '$attempts' },
+                  budgetVersion: '$budgetVersion',
+                  budgetVersionType: { $type: '$budgetVersion' },
+                }
               : {}),
             lastError: '$lastError',
             lastErrorType: { $type: '$lastError' },
@@ -189,7 +196,11 @@ export class AiFeedbackMetricsAggregator {
       current.jobs[STATUS_BUCKET[status]] += count;
       result.set(taskId, current);
       if (includeAvgAttempts) {
-        const attempts = requireAiJobAttempts(_id.attempts);
+        const budgetVersion = requireAiJobBudgetVersion(
+          status,
+          _id.budgetVersion,
+        );
+        const attempts = requireAiJobAttempts(_id.attempts, budgetVersion);
         taskAttemptTotals.set(
           taskId,
           (taskAttemptTotals.get(taskId) ?? 0) + attempts * count,

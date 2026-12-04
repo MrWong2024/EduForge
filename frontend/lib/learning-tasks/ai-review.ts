@@ -26,62 +26,102 @@ const aiUsageFields = [
 ] as const;
 type AiUsage = Record<(typeof aiUsageFields)[number], number | null>;
 
+const aiFailureCodes = [
+  "AI_CONTEXT_UNAVAILABLE",
+  "AI_CONTEXT_LIMIT_EXCEEDED",
+  "INPUT_BUDGET_EXCEEDED",
+  "OUTPUT_LIMIT_REACHED",
+  "PROVIDER_CONFIGURATION",
+  "RATE_LIMITED",
+  "UPSTREAM_UNAVAILABLE",
+  "INVALID_RESPONSE",
+  "TASK_INELIGIBLE",
+  "LEGACY_JOB_UNSUPPORTED",
+  "INTERNAL_ERROR",
+] as const;
+
 export type AiReview = {
   provider: "bailian" | "stub" | null;
-  canRequest: boolean | null;
+  canRequest: boolean;
   requestBlockReason: string | null;
-  failure: { code: string; message: string } | null;
-  retryScheduled: boolean | null;
+  failure: { code: (typeof aiFailureCodes)[number]; message: string } | null;
+  retryScheduled: boolean;
   nextRetryAt: string | null;
-  inputCoverage: "FULL" | "NOT_SENT" | "UNKNOWN" | null;
+  inputCoverage: "FULL" | "NOT_SENT" | "UNKNOWN";
   usage: AiUsage;
 };
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
     : {};
-const stringOrNull = (value: unknown): string | null =>
-  typeof value === "string" && value.trim() ? value : null;
+const isNonBlankString = (value: unknown): value is string =>
+  typeof value === "string" && value.trim().length > 0;
 const isUsageValue = (value: unknown): value is number | null =>
   value === null ||
   (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
 
-export function hasCompleteAiUsage(value: unknown): value is AiUsage {
+function hasCompleteAiUsage(value: unknown): value is AiUsage {
   const usage = asRecord(value);
   return aiUsageFields.every(
     (field) => Object.hasOwn(usage, field) && isUsageValue(usage[field]),
   );
 }
 
+function readFailure(value: unknown): AiReview["failure"] | undefined {
+  if (value === null) return null;
+  const failure = asRecord(value);
+  const code = aiFailureCodes.find((candidate) => candidate === failure.code);
+  return code && isNonBlankString(failure.message)
+    ? { code, message: failure.message }
+    : undefined;
+}
+
+function isRetryTimestamp(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const date = /^(\d{4}-\d{2}-\d{2}|[+-]\d{6}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value)?.[1];
+  if (!date || !Number.isFinite(Date.parse(value))) return false;
+  const midnight = Date.parse(`${date}T00:00:00.000Z`);
+  return (
+    Number.isFinite(midnight) && new Date(midnight).toISOString().startsWith(`${date}T`)
+  );
+}
+
 export function toAiReview(value: unknown): AiReview | undefined {
   const record = asRecord(value);
-  const usage = record.usage;
-  if (!hasCompleteAiUsage(usage)) return undefined;
-  const failure = asRecord(record.failure);
-  const code = stringOrNull(failure.code),
-    message = stringOrNull(failure.message);
-  const nextRetryAt = stringOrNull(record.nextRetryAt);
+  const {
+    provider,
+    canRequest,
+    requestBlockReason,
+    retryScheduled,
+    nextRetryAt,
+    inputCoverage,
+    usage,
+  } = record;
+  const failure = readFailure(record.failure);
+  if (
+    ![
+      "provider", "canRequest", "requestBlockReason", "failure", "retryScheduled",
+      "nextRetryAt", "inputCoverage", "usage",
+    ].every((key) => Object.hasOwn(record, key)) ||
+    (provider !== null && provider !== "bailian" && provider !== "stub") ||
+    typeof canRequest !== "boolean" ||
+    (requestBlockReason !== null && !isNonBlankString(requestBlockReason)) ||
+    failure === undefined ||
+    typeof retryScheduled !== "boolean" ||
+    (nextRetryAt !== null && !isRetryTimestamp(nextRetryAt)) ||
+    (inputCoverage !== "FULL" && inputCoverage !== "NOT_SENT" && inputCoverage !== "UNKNOWN") ||
+    !hasCompleteAiUsage(usage)
+  ) {
+    return undefined;
+  }
   return {
-    provider:
-      record.provider === "bailian" || record.provider === "stub"
-        ? record.provider
-        : null,
-    canRequest:
-      typeof record.canRequest === "boolean" ? record.canRequest : null,
-    requestBlockReason: stringOrNull(record.requestBlockReason),
-    failure: code && message ? { code, message } : null,
-    retryScheduled:
-      typeof record.retryScheduled === "boolean" ? record.retryScheduled : null,
-    nextRetryAt:
-      nextRetryAt && Number.isFinite(Date.parse(nextRetryAt))
-        ? nextRetryAt
-        : null,
-    inputCoverage:
-      record.inputCoverage === "FULL" ||
-      record.inputCoverage === "NOT_SENT" ||
-      record.inputCoverage === "UNKNOWN"
-        ? record.inputCoverage
-        : null,
+    provider,
+    canRequest,
+    requestBlockReason,
+    failure,
+    retryScheduled,
+    nextRetryAt,
+    inputCoverage,
     usage,
   };
 }

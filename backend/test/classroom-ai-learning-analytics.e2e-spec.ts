@@ -2459,6 +2459,114 @@ describe('Classroom AI learning analytics (e2e)', () => {
     );
   });
 
+  it('rejects duplicate claim evidence instead of double-counting usage or hiding the bad model ledger', async () => {
+    const fixture = await createReadRaceFixture('Unique model reservation');
+    const submission = await fixture.joinAndSubmit();
+    const completed = await completeFirstReview(fixture, submission);
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent analytics connection');
+    const jobs = db.collection<AiFeedbackJob & { _id: Types.ObjectId }>(
+      aiFeedbackJobModel.collection.name,
+    );
+    const scope = {
+      _id: new Types.ObjectId(completed.jobId),
+      submissionId: new Types.ObjectId(submission.id),
+    };
+    const original = await jobs.findOne(scope);
+    const existingRequest = original?.requests?.[0];
+    if (!original || !existingRequest)
+      throw new Error('Missing formally admitted review fixture');
+    const usage = {
+      promptTokens: 8,
+      completionTokens: 2,
+      totalTokens: 10,
+      inputTextTokens: 8,
+      cachedInputTokens: 0,
+      outputTextTokens: 2,
+      reasoningTokens: 0,
+    };
+    const reserve = (claimNo: number) => ({
+      ...existingRequest,
+      claimNo,
+      usage,
+    });
+    const detailPath = `/api/learning-tasks/submissions/${submission.id}`;
+    const analysisPath = `${fixture.base}/students/${activeStudentId.toString()}`;
+    const getAnalysisPoint = async () => {
+      const response = await teacherAgent.get(analysisPath).expect(200);
+      const detail = response.body as AnalyticsStudentDetail;
+      return detail.taskPoints[0];
+    };
+    try {
+      await jobs.updateOne(scope, {
+        $set: { attempts: 2, requests: [reserve(2), reserve(2)] },
+      });
+      const poisoned = await jobs.findOne(scope);
+      expect(
+        poisoned?.requests?.map(({ claimNo, usage }) => [
+          claimNo,
+          usage?.totalTokens,
+        ]),
+      ).toEqual([
+        [2, 10],
+        [2, 10],
+      ]);
+      for (const [agent, path] of [
+        [activeStudentAgent, detailPath],
+        [teacherAgent, analysisPath],
+      ] as const) {
+        const rejected = await agent.get(path).expect(500);
+        expect(rejected.body).toMatchObject({ statusCode: 500 });
+        expect((rejected.body as { message: unknown }).message).toMatch(
+          /^Internal Server Error$/i,
+        );
+      }
+      expect(await jobs.findOne(scope)).toEqual(poisoned);
+
+      await jobs.updateOne(scope, {
+        $set: { requests: [reserve(1), reserve(2)] },
+      });
+      const valid = await activeStudentAgent.get(detailPath).expect(200);
+      expect(valid.body).toMatchObject({
+        aiReview: {
+          usage: { totalTokens: 20, reservedRequests: 2, reportedRequests: 2 },
+        },
+      });
+      expect((await getAnalysisPoint()).baselineReview?.model).toBe(
+        completed.model,
+      );
+
+      await jobs.updateOne(scope, { $set: { attempts: 3 } });
+      const noFinalClaim = await getAnalysisPoint();
+      expect(noFinalClaim.baselineReview).toMatchObject({
+        submissionId: submission.id,
+        model: null,
+      });
+      expect(noFinalClaim.comparisonWarnings).toContain('MODEL_UNKNOWN');
+
+      await jobs.updateOne(scope, {
+        $set: { budgetVersion: null, requests: null, attempts: 0 },
+      });
+      const historical = await getAnalysisPoint();
+      expect(historical.baselineReview).toMatchObject({
+        submissionId: submission.id,
+        model: null,
+      });
+      expect(historical.comparisonWarnings).toContain('MODEL_UNKNOWN');
+      const historicalDetail = await activeStudentAgent
+        .get(detailPath)
+        .expect(200);
+      expect(historicalDetail.body).toMatchObject({
+        aiReview: {
+          inputCoverage: 'UNKNOWN',
+          usage: { reservedRequests: null, totalTokens: null },
+        },
+      });
+    } finally {
+      await jobs.replaceOne(scope, original);
+    }
+  });
+
   it.each([
     { field: 'contentRevision', mutation: { $unset: { contentRevision: '' } } },
     { field: 'submittedAt', mutation: { $unset: { submittedAt: '' } } },

@@ -3,7 +3,10 @@ import { HydratedDocument, Types } from 'mongoose';
 import type { AiTokenUsage } from '../interfaces/ai-feedback-provider.interface';
 import { AiFeedbackJobStatus } from '../interfaces/ai-feedback-status.enum';
 import {
-  AI_JOB_MAX_ATTEMPTS,
+  isAiJobAttempts,
+  isAiJobClaimNo,
+  isAiJobMaxAttempts,
+  isAiJobRequestLedger,
   isStoredAiJobUsage,
   isTerminalAiJobStatus,
 } from '../lib/ai-job-persistence';
@@ -19,7 +22,7 @@ export { AiFeedbackJobStatus } from '../interfaces/ai-feedback-status.enum';
 
 @Schema({ _id: false })
 export class AiRequestRecord {
-  @Prop({ type: Number, required: true, min: 1, max: 3 })
+  @Prop({ type: Number, cast: false, required: true, validate: isAiJobClaimNo })
   claimNo!: number;
   @Prop({ type: String, enum: ['bailian'], required: true })
   provider!: 'bailian';
@@ -52,8 +55,8 @@ export class AiFeedbackJob {
     type: [AiRequestRecordSchema],
     default: undefined,
     castNonArrays: false,
-    validate: (records: AiRequestRecord[] | null) =>
-      records === null || records.length <= AI_JOB_MAX_ATTEMPTS,
+    validate: (records: unknown) =>
+      records === null || isAiJobRequestLedger(records),
   })
   requests!: AiRequestRecord[] | null;
   @Prop({ type: Types.ObjectId, ref: Submission.name, required: true })
@@ -80,8 +83,9 @@ export class AiFeedbackJob {
     type: Number,
     cast: false,
     required: true,
-    min: 0,
-    validate: Number.isSafeInteger,
+    validate(this: AiFeedbackJob, value: unknown) {
+      return isAiJobAttempts(value, this.budgetVersion);
+    },
   })
   attempts!: number;
 
@@ -89,8 +93,9 @@ export class AiFeedbackJob {
     type: Number,
     cast: false,
     required: true,
-    min: 1,
-    validate: Number.isSafeInteger,
+    validate(this: AiFeedbackJob, value: unknown) {
+      return isAiJobMaxAttempts(value, this.budgetVersion);
+    },
   })
   maxAttempts!: number;
 

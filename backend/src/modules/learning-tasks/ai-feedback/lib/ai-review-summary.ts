@@ -90,21 +90,20 @@ export function buildAiReviewSummary(
     return total;
   };
 
-  const retryDate =
-    job &&
-    current &&
-    status === AiFeedbackJobStatus.Failed &&
-    workerEnabled &&
-    requireAiJobAttempts(job.attempts) <
-      requireAiJobMaxAttempts(job.maxAttempts)
-      ? requirePersistedField(
-          'AiJob.notBefore',
-          job.notBefore ?? null,
-          (value): value is Date | null =>
-            value === null ||
-            (value instanceof Date && Number.isFinite(value.getTime())),
-        )
-      : null;
+  let retryDate: Date | null = null;
+  if (job && current && status === AiFeedbackJobStatus.Failed) {
+    const attempts = requireAiJobAttempts(job.attempts, 1);
+    const maxAttempts = requireAiJobMaxAttempts(job.maxAttempts, 1);
+    if (workerEnabled && attempts < maxAttempts) {
+      retryDate = requirePersistedField(
+        'AiJob.notBefore',
+        job.notBefore ?? null,
+        (value): value is Date | null =>
+          value === null ||
+          (value instanceof Date && Number.isFinite(value.getTime())),
+      );
+    }
+  }
   const failureCode = requirePersistedField(
     'AiJob.failureCode',
     job?.failureCode ?? null,

@@ -26,6 +26,7 @@ import type {
 import { AiFeedbackProviderError } from '../interfaces/ai-feedback-provider.error';
 import { AI_FEEDBACK_ERROR_CODES } from '../interfaces/ai-feedback-provider.error-codes';
 import {
+  AI_JOB_CLAIM_NUMBERS,
   AI_JOB_MAX_ATTEMPTS,
   requireAiJobUsage,
 } from '../lib/ai-job-persistence';
@@ -71,9 +72,58 @@ const claimableStatuses = [
   AiFeedbackJobStatus.Pending,
   AiFeedbackJobStatus.Failed,
 ];
+const isWorkerNumeric = (field: string) => ({
+  $in: [{ $type: field }, ['int', 'long', 'double']],
+});
 const currentLedger = [
+  isWorkerNumeric('$budgetVersion'),
   { $eq: ['$budgetVersion', 1] },
-  { $isArray: '$requests' },
+  {
+    $cond: [
+      { $isArray: '$requests' },
+      {
+        $let: {
+          vars: {
+            claimNumbers: {
+              $map: {
+                input: '$requests',
+                in: {
+                  $cond: [
+                    {
+                      $and: [
+                        { $eq: [{ $type: '$$this' }, 'object'] },
+                        isWorkerNumeric('$$this.claimNo'),
+                      ],
+                    },
+                    '$$this.claimNo',
+                    null,
+                  ],
+                },
+              },
+            },
+          },
+          in: {
+            $and: [
+              { $lte: [{ $size: '$requests' }, AI_JOB_MAX_ATTEMPTS] },
+              { $setIsSubset: ['$$claimNumbers', AI_JOB_CLAIM_NUMBERS] },
+              {
+                $eq: [
+                  { $size: '$requests' },
+                  { $size: { $setUnion: ['$$claimNumbers', []] } },
+                ],
+              },
+            ],
+          },
+        },
+      },
+      false,
+    ],
+  },
+];
+const currentAttemptBudget = [
+  isWorkerNumeric('$maxAttempts'),
+  { $eq: ['$maxAttempts', AI_JOB_MAX_ATTEMPTS] },
+  isWorkerNumeric('$attempts'),
 ];
 
 @Injectable()
@@ -332,8 +382,8 @@ export class AiFeedbackProcessor {
           $expr: {
             $and: [
               ...currentLedger,
+              ...currentAttemptBudget,
               { $in: ['$status', claimableStatuses] },
-              { $eq: ['$maxAttempts', AI_JOB_MAX_ATTEMPTS] },
               { $in: ['$attempts', [0, 1, 2]] },
             ],
           },
@@ -489,6 +539,7 @@ export class AiFeedbackProcessor {
       $expr: {
         $and: [
           ...currentLedger,
+          ...currentAttemptBudget,
           { $eq: ['$status', AiFeedbackJobStatus.Running] },
           { $eq: ['$attempts', job.attempts] },
           { $eq: ['$lockOwner', job.lockOwner] },

@@ -784,10 +784,10 @@ describe('V1.2 independently specified timelines (no database)', () => {
       [
         {
           ...firstClaim,
-          attempts: 2,
+          attempts: 3,
           requests: [
             { claimNo: 1, provider: 'bailian', model: 'stale' },
-            { claimNo: 2, provider: 'bailian', model: 'model-a' },
+            { claimNo: 3, provider: 'bailian', model: 'model-a' },
           ],
         },
         known,
@@ -796,21 +796,6 @@ describe('V1.2 independently specified timelines (no database)', () => {
     );
     expect(matched.baselineReview?.model).toBe('model-a');
     expect(matched.comparisonWarnings).toContain('MODEL_CHANGED');
-    const [ambiguous] = buildAiLearningAnalyticsStandardSamples(
-      [a, b],
-      [
-        {
-          ...firstClaim,
-          requests: [
-            { claimNo: 1, provider: 'bailian', model: 'a' },
-            { claimNo: 1, provider: 'bailian', model: 'b' },
-          ],
-        },
-        known,
-      ],
-      [t.item(a), t.item(b)],
-    );
-    expect(ambiguous.baselineReview?.model).toBeNull();
     const [invalidAttempt] = buildAiLearningAnalyticsStandardSamples(
       [{ ...a, attemptNo: Number.NaN }],
       [t.reviewed(a, 1)],
@@ -830,6 +815,23 @@ describe('V1.2 independently specified timelines (no database)', () => {
       { ...reviewed, budgetVersion: [1] },
       { ...reviewed, requests: null },
       { ...reviewed, budgetVersion: undefined, requests: undefined },
+      { ...reviewed, attempts: 4 },
+      {
+        ...reviewed,
+        requests: [
+          { claimNo: 1, provider: 'bailian', model: 'a' },
+          { claimNo: 1, provider: 'bailian', model: 'b' },
+        ],
+      },
+      {
+        ...reviewed,
+        attempts: 2,
+        requests: [
+          { claimNo: 1, provider: 'bailian', model: 'stale' },
+          { claimNo: 1, provider: 'bailian', model: 'also stale' },
+          { claimNo: 2, provider: 'bailian', model: 'selected' },
+        ],
+      },
       {
         ...reviewed,
         requests: [{ claimNo: 1, provider: 'bailian', model: ' ' }],

@@ -663,6 +663,8 @@ describe('Classrooms AI Metrics (e2e)', () => {
       status: AiFeedbackJobStatus.Succeeded,
       attempts: 2,
       maxAttempts: 3,
+      budgetVersion: null,
+      requests: null,
       lastError: null,
       createdAt: outsideWindow,
       updatedAt: now,
@@ -1099,6 +1101,23 @@ describe('Classrooms AI Metrics (e2e)', () => {
       await readInvalid();
       await jobs.updateOne(filter, { $set: { updatedAt: new Date(0) } });
       expect((await readMetrics()).summary.jobs.total).toBe(9);
+      await jobs.updateOne(filter, {
+        $set: {
+          updatedAt: new Date(),
+          budgetVersion: 1,
+          requests: [],
+          status: 'FAILED',
+          attempts: 4,
+          maxAttempts: 3,
+        },
+      });
+      const poisoned = await jobs.findOne(filter);
+      await readInvalid();
+      await teacherAgent
+        .get(`/api/classrooms/${classroomSyntheticId}/weekly-report`)
+        .query({ window: '7d' })
+        .expect(200);
+      expect(await jobs.findOne(filter)).toEqual(poisoned);
     } finally {
       if (stored) await jobs.replaceOne(filter, stored);
     }
