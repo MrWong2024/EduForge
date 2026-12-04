@@ -231,3 +231,52 @@ test("review examples preserve an optional suggestion and the exact formal attem
     expect(() => readExamples([{ ...example, attemptNo }])).toThrow("Invalid submission attempt number");
   }
 });
+
+const feedbackExample = {
+  feedbackId: "661000000000000000000011",
+  submissionId: "661000000000000000000012",
+  attemptNo: 1,
+  severity: "WARN",
+  type: "BUG",
+  source: "TEACHER",
+  primaryTag: "performance",
+  matchedTags: ["performance"],
+  tags: ["performance", "security"],
+};
+
+test("review examples preserve valid teacher feedback bodies verbatim", () => {
+  const multiline = "  第一句\n    第二句  ";
+  const result = toReviewPackResponse({
+    ...emptyReviewPack,
+    examples: [
+      { ...feedbackExample, message: "   " },
+      {
+        ...feedbackExample,
+        feedbackId: "661000000000000000000013",
+        message: multiline,
+        matchedTags: ["performance", "security"],
+      },
+    ],
+  });
+
+  expect(result.examples.map(({ message }) => message)).toEqual(["   ", multiline]);
+  expect(result.examples.map(({ matchedTags }) => matchedTags)).toEqual([
+    ["performance"], ["performance", "security"],
+  ]);
+  expect(result.examples[0]).toMatchObject({ tags: ["performance", "security"], suggestion: undefined });
+});
+
+test("review examples reject invalid bodies and do not replace malformed matched tags", () => {
+  for (const message of [undefined, null, "", 1, ["正文"]]) {
+    expect(() => toReviewPackResponse({
+      ...emptyReviewPack,
+      examples: [{ ...feedbackExample, message }],
+    })).toThrow("Invalid class review pack response");
+  }
+  for (const matchedTags of [undefined, null, "performance", ["performance", 1]]) {
+    expect(() => toReviewPackResponse({
+      ...emptyReviewPack,
+      examples: [{ ...feedbackExample, message: "正式反馈", matchedTags }],
+    })).toThrow("Invalid class review pack response");
+  }
+});

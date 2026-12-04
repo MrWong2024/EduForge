@@ -116,22 +116,6 @@ const buildSubmissionDetailHref = (
   return `${paths.teacher.submissionDetail(submissionId)}?${query}`;
 };
 
-const dedupeTexts = (texts: string[]): string[] => {
-  const seen = new Set<string>();
-  const result: string[] = [];
-
-  for (const text of texts) {
-    const normalized = text.trim().toLowerCase();
-    if (!normalized || seen.has(normalized)) {
-      continue;
-    }
-    seen.add(normalized);
-    result.push(text.trim());
-  }
-
-  return result;
-};
-
 const truncateText = (text: string, maxLength = 180): string => {
   const compact = text.replace(/\s+/g, " ").trim();
   if (compact.length <= maxLength) {
@@ -143,7 +127,7 @@ const truncateText = (text: string, maxLength = 180): string => {
 const toExampleCards = (examples: ReviewPackExampleItem[]) =>
   examples.map((item) => ({
     ...item,
-    matchedTags: dedupeTexts([...item.matchedTags, ...item.tags]).filter((tag) => tag !== item.primaryTag),
+    matchedTags: item.matchedTags.filter((tag) => tag !== item.primaryTag),
     message: truncateText(item.message),
     suggestion: item.suggestion ? truncateText(item.suggestion) : undefined,
   }));
@@ -523,7 +507,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                       </p>
                       <p className="mt-2">
                         <span className="font-medium text-zinc-900">反馈内容：</span>
-                        {item.message}
+                        {item.message || "正文仅含空白字符"}
                       </p>
                       {item.suggestion ? (
                         <p className="mt-1">

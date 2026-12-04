@@ -175,6 +175,7 @@
   - 对应后端：三个课堂任务聚合接口。
   - 学习轨迹使用顶层课堂与实例 ID、`window/generatedAt/items/page/limit/total`。每行核对正式 `studentId` 与 `student.id` 的 ObjectId 身份，页面按正式 `student` 资料展示。正式 `studentName` 投影仍保留。无提交、空尝试明细和可空有符号趋势保留。尝试的全来源 `feedbackCount` 与 AI 专属 `feedbackSummary` 分开读取。
   - 课堂复盘和讲评摘要共用正式 `overview/commonIssues/examples/studentTiers`。复盘分布读取 `0/1/2/3plus`，提交率与 `overview.ai.successRate` 取 0～1 的数值。保留零值、空组、正式未知学生和可省略的样例建议。
+  - 复盘样例的 `message` 按原值读取，长度至少为 1，允许纯空白。卡片压缩和截断正文，处理后没有可见文字时在正文处显示「正文仅含空白字符」。`primaryTag` 是主标签，其他命中标签按 `matchedTags` 原序排除主标签后展示。`tags` 保留原反馈的全部标签。
   - 学习轨迹的尝试明细与课堂复盘的反馈示例均展示正式作品编号，已有条目的编号非法时进入加载失败。
   - AI 指标状态分布只使用 `summary.jobs` 的五项状态，`total` 用于总数。标签和错误分别来自 `feedback.topTags` 与 `errors`。保留零作业、`avgLatencyMs: null`、小数均值与空标签。反馈总数大于零时仍展示指标。
 - 过程性评价 JSON：`process-assessment/page.tsx` -> `/api/proxy/classrooms/:id/process-assessment`。

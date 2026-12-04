@@ -1614,8 +1614,9 @@ const readReviewPackList = <Item>(
 
 const toReviewPackExampleItem = (value: unknown, error: Error): ReviewPackExampleItem => {
   const record = asRecord(value);
-  const { feedbackId, submissionId, suggestion } = record;
+  const { feedbackId, submissionId, message, suggestion } = record;
   if (!isObjectIdString(feedbackId) || !isObjectIdString(submissionId) ||
+      typeof message !== "string" || message.length === 0 ||
       (suggestion !== undefined && typeof suggestion !== "string")) {
     throw error;
   }
@@ -1625,7 +1626,7 @@ const toReviewPackExampleItem = (value: unknown, error: Error): ReviewPackExampl
     attemptNo: requireSubmissionAttemptNo(record.attemptNo),
     severity: requireReviewPackText(record.severity, error),
     type: requireReviewPackText(record.type, error),
-    message: requireReviewPackText(record.message, error),
+    message,
     suggestion: asString(suggestion),
     source: requireReviewPackText(record.source, error),
     primaryTag: requireReviewPackText(record.primaryTag, error),
