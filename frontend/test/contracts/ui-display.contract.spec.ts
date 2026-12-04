@@ -248,69 +248,71 @@ test("AI error distribution labels explain known reasons while hiding unknown in
   }
 });
 
-const noAiJobs = {
-  total: 0,
-  pending: 0,
-  running: 0,
-  succeeded: 0,
-  failed: 0,
-  dead: 0,
+const noAiJobs = { total: 0, pending: 0, running: 0, succeeded: 0, failed: 0, dead: 0 };
+const emptyAiMetrics = {
+  summary: { jobs: noAiJobs, successRate: 0, avgAttempts: 0, avgLatencyMs: null },
+  feedback: { totalItems: 0, avgItemsPerSubmission: 0, topTags: [] },
+  errors: [],
 };
 
-test("the AI metrics page can show one successful job without treating its total as a state", () => {
+test("AI metrics displays one formal successful job without treating total as a state", () => {
   const data = toAiMetricsResponse({
-    summary: { jobs: { ...noAiJobs, total: 1, succeeded: 1 }, avgAttempts: 1 },
-    feedback: { totalItems: 0, topTags: [] },
-    errors: [],
+    ...emptyAiMetrics,
+    summary: { ...emptyAiMetrics.summary, jobs: { ...noAiJobs, total: 1, succeeded: 1 }, successRate: 1, avgAttempts: 1 },
   });
-
-  expect(data.statusBreakdown).toEqual({
-    pending: 0,
-    running: 0,
-    succeeded: 1,
-    failed: 0,
-    dead: 0,
-  });
-  expect(Object.entries(data.statusBreakdown).map(([status, count]) => [
-    getAiStatusLabel(status), count,
-  ])).toContainEqual(["处理完成", 1]);
-  expect(data.summary).toMatchObject({ jobs: { total: 1 }, avgAttempts: 1 });
+  const { total, ...counts } = data.summary.jobs;
+  expect(total).toBe(1);
+  expect(counts).toEqual({ pending: 0, running: 0, succeeded: 1, failed: 0, dead: 0 });
+  expect(Object.entries(counts).map(([status, count]) => [getAiStatusLabel(status), count]))
+    .toContainEqual(["处理完成", 1]);
   expect(data.hasCoreData).toBe(true);
 });
 
-test("AI metrics preserve explicit state counts from either supported status breakdown", () => {
-  const summary = {
-    jobs: { ...noAiJobs, total: 3, succeeded: 3 },
-    statusBreakdown: { running: 3 },
-  };
-
-  expect(toAiMetricsResponse({
-    summary,
-    statusBreakdown: { SUCCEEDED: 2, FAILED: 1, NOT_REQUESTED: 1, total: 3 },
-  }).statusBreakdown).toEqual({ SUCCEEDED: 2, FAILED: 1, NOT_REQUESTED: 1 });
-  expect(toAiMetricsResponse({ summary, statusBreakdown: { total: 3 } }).statusBreakdown)
-    .toEqual({ running: 3 });
+test("AI metrics ignores conflicting old states and tags", () => {
+  const data = toAiMetricsResponse({
+    ...emptyAiMetrics,
+    statusBreakdown: { dead: 9, NOT_REQUESTED: 1 },
+    tags: [{ tag: "legacy", count: 9 }],
+    summary: { ...emptyAiMetrics.summary, statusBreakdown: { running: 3 } },
+  });
+  expect(data.hasCoreData).toBe(false);
+  expect(data.summary.jobs).toEqual(noAiJobs);
+  expect(data.feedback.topTags).toEqual([]);
 });
 
-test("the AI metrics empty state distinguishes all-zero data from untagged feedback", () => {
-  const base = { summary: { jobs: noAiJobs, avgAttempts: 0 }, errors: [] };
-
-  const empty = toAiMetricsResponse({
-    ...base, feedback: { totalItems: 0, topTags: [] },
-  });
-  expect(empty.summary.avgAttempts).toBe(0);
+test("AI metrics distinguishes all-zero data from untagged feedback and keeps fractional averages", () => {
+  const empty = toAiMetricsResponse(emptyAiMetrics);
+  expect(empty.summary).toMatchObject({ avgAttempts: 0, successRate: 0, avgLatencyMs: null });
   expect(empty.hasCoreData).toBe(false);
-
-  // With includeTags=false the feedback count is still present, but the tag list is empty.
   const feedbackOnly = toAiMetricsResponse({
-    ...base, feedback: { totalItems: 1, topTags: [] },
+    ...emptyAiMetrics, feedback: { totalItems: 3, avgItemsPerSubmission: 1.5, topTags: [] },
   });
-  expect(feedbackOnly.tags).toEqual([]);
+  expect(feedbackOnly.feedback).toEqual({ totalItems: 3, avgItemsPerSubmission: 1.5, topTags: [] });
   expect(feedbackOnly.hasCoreData).toBe(true);
+  expect(toAiMetricsResponse({
+    ...emptyAiMetrics,
+    summary: { ...emptyAiMetrics.summary, jobs: { ...noAiJobs, total: 2, succeeded: 1, failed: 1 }, successRate: 0.5, avgAttempts: 1.5 },
+    errors: [{ code: "INTERNAL_ERROR", count: 1 }],
+    feedback: { totalItems: 1, avgItemsPerSubmission: 1, topTags: [{ tag: "readability", count: 1 }] },
+  })).toMatchObject({
+    summary: { avgAttempts: 1.5, successRate: 0.5 },
+    feedback: { topTags: [{ tag: "readability", count: 1 }] },
+    errors: [{ code: "INTERNAL_ERROR", count: 1 }],
+  });
+});
 
-  expect(toAiMetricsResponse({ statusBreakdown: { RUNNING: 1 } }).hasCoreData).toBe(true);
-  expect(toAiMetricsResponse({ tags: [{ tag: "readability", count: 1 }] }).hasCoreData).toBe(true);
-  expect(toAiMetricsResponse({ errors: [{ code: "INTERNAL_ERROR", count: 1 }] }).hasCoreData).toBe(true);
+test("AI metrics rejects old-only and malformed formal statistics", () => {
+  for (const payload of [
+    { data: emptyAiMetrics },
+    { statusBreakdown: { running: 1 }, tags: [{ tag: "readability", count: 1 }] },
+    { ...emptyAiMetrics, summary: { ...emptyAiMetrics.summary, jobs: { ...noAiJobs, dead: undefined }, statusBreakdown: { dead: 1 } } },
+    { ...emptyAiMetrics, summary: { ...emptyAiMetrics.summary, successRate: 75 } },
+    { ...emptyAiMetrics, summary: { ...emptyAiMetrics.summary, avgLatencyMs: undefined } },
+    { ...emptyAiMetrics, feedback: { ...emptyAiMetrics.feedback, topTags: {} }, tags: [] },
+    { ...emptyAiMetrics, errors: [{ code: "INTERNAL_ERROR", count: "1" }] },
+  ]) {
+    expect(() => toAiMetricsResponse(payload)).toThrow("Invalid AI metrics response");
+  }
 });
 
 test("internal error details remain extractable but cannot be appended to the business summary", () => {

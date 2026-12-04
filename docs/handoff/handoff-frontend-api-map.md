@@ -116,7 +116,7 @@
 - 班级任务实例：`/teacher/classrooms/:id/tasks/page.tsx` + 发布/生命周期/编辑组件 -> `/api/proxy/classrooms/:id/tasks*`。
   - 对应后端：`GET/POST /api/classrooms/:classroomId/tasks`、`GET/PATCH/DELETE /api/classrooms/:classroomId/tasks/:classroomTaskId` 及 `PATCH /api/classrooms/:classroomId/tasks/:classroomTaskId/status`。
   - 发布表单只发送既有截止与迟交设置。列表各项、详情和写回执使用正式实例 `id`、模板关联 `taskId`、模板状态 `task.status` 和可按合同省略的 `settings.allowLate`。教学内容取嵌套发布快照。详情核对班级和实例身份。修改截止时，设置回执须回显同一时刻或确认清空，无法确认时沿用核对流程。实例配置与状态动作分开发送。学生或教师可在提交详情主动申请 AI 反馈。
-  - 发布回执核对班级、实例、模板与开放状态，并核对本次发送的迟交布尔值和截止时刻。矛盾回执保留选择并提示核对课堂任务列表，刷新只读取。
+  - 发布回执核对班级、实例、模板、实例 `ACTIVE` 和快照 `task.status=PUBLISHED`，并核对本次发送的迟交布尔值。请求省略截止时，回执须表示无截止。显式截止按同一时刻核对。矛盾时保留选择并提示核对课堂任务列表，刷新只读取。普通任务详情仍展示归档模板状态。
   - 开放实例的迟交缺省和显式 `true` 同样允许迟交，显式 `false` 保留截止限制。教师窗口和学生表单使用同一规则，课堂、实例状态和参与资格优先。非法设置走已有读取失败。
   - `ClassroomTaskLifecycleActions` 用实例的 `classroomTaskId` 发起状态 PATCH 或实例 DELETE；源模板 `taskId` 用于发布。删除仅凭 `409` 且 `code=CLASSROOM_TASK_NOT_EMPTY` 展示非空拒绝，空实例资格由后端判定。删除请求失败或结果不明时，后续写入须由教师重新确认；状态、删除与历史读取合同见 [Backend API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 删除成功后以服务端返回的列表和总数刷新当前筛选视图，进行中班级同时刷新候选；当前已发布列表页超出有效范围时按服务端总数回到有效页。撤回成功后以服务端状态更新保留的实例行。
@@ -173,7 +173,10 @@
   - 对应后端：`GET /api/courses/:courseId/overview`。
 - 学习轨迹 / 课堂复盘 / AI 指标：三件套 Server pages -> `/api/proxy/classrooms/:cid/tasks/:ctid/{learning-trajectory,review-pack,ai-metrics}`。
   - 对应后端：三个课堂任务聚合接口。
-  - 学习轨迹的尝试明细、课堂复盘的反馈示例均展示响应中的正式作品编号，已有条目的编号非法进入加载失败流程。
+  - 学习轨迹使用顶层课堂与实例 ID、`window/generatedAt/items/page/limit/total`。每行核对正式 `studentId` 与 `student.id` 的 ObjectId 身份，页面按正式 `student` 资料展示。正式 `studentName` 投影仍保留。无提交、空尝试明细和可空有符号趋势保留。尝试的全来源 `feedbackCount` 与 AI 专属 `feedbackSummary` 分开读取。
+  - 课堂复盘和讲评摘要共用正式 `overview/commonIssues/examples/studentTiers`。复盘分布读取 `0/1/2/3plus`，提交率与 `overview.ai.successRate` 取 0～1 的数值。保留零值、空组、正式未知学生和可省略的样例建议。
+  - 学习轨迹的尝试明细与课堂复盘的反馈示例均展示正式作品编号，已有条目的编号非法时进入加载失败。
+  - AI 指标状态分布只使用 `summary.jobs` 的五项状态，`total` 用于总数。标签和错误分别来自 `feedback.topTags` 与 `errors`。保留零作业、`avgLatencyMs: null`、小数均值与空标签。反馈总数大于零时仍展示指标。
 - 过程性评价 JSON：`process-assessment/page.tsx` -> `/api/proxy/classrooms/:id/process-assessment`。
   - 对应后端：`GET /api/classrooms/:classroomId/process-assessment`。
   - 学生行和分页从顶层 `items/page/limit/total` 读取。合法空页与零分原样展示，越界继续按正式分页返回有效页。
@@ -194,6 +197,7 @@
 - 上述正式请求由 `fetchJson` 经 `/api/proxy/**` 发出。前端直接消费后端分析结果，nullable 比率及均值保持 null，真实零保留为 0。
 - 教学快照预检：`export/snapshot/page.tsx` -> `/api/proxy/classrooms/:id/export/snapshot`。
   - 对应后端：`GET /api/classrooms/:classroomId/export/snapshot`。
+  - 身份取正式 `classroom.id`，窗口及字符串数组说明取顶层 `meta`，四组卡片读取顶层 `summary`。保留 `term` 对应 `effectiveWindow=30d`、空说明、关闭任务明细对应的空数组与原始快照 JSON。仅旧包装或损坏的必需响应进入预检加载失败。摘要内缺指标、真实零和空排行按各自语义显示。
 
 ## 4) 高风险调用边界
 

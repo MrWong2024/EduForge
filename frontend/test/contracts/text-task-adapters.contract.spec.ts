@@ -17,7 +17,6 @@ import {
   toLearningTaskOption,
   toLearningTrajectoryResponse,
   toPublishableTaskTemplateListResponse,
-  toReviewPackResponse,
   toSubmissionDetailResponse as toTeacherDetail,
   toTeacherFeedbackListResponse,
   toSubmitTaskResponse,
@@ -463,28 +462,144 @@ test("complete submission projections preserve stored dates and reject invented 
   }
 });
 
+const trajectoryClassroomId = "aa221100bb22cc33dd44ee55";
+const trajectoryTaskId = "aa221100bb22cc33dd44ee56";
+const trajectoryStudentId = "aa221100bb22cc33dd44ee57";
+const trajectoryGeneratedAt = "2026-11-01T00:00:00.000Z";
+const trajectoryPage = {
+  classroomId: trajectoryClassroomId,
+  classroomTaskId: trajectoryTaskId,
+  window: "24h",
+  generatedAt: trajectoryGeneratedAt,
+  page: 2,
+  limit: 20,
+  total: 24,
+};
+const trajectoryStudent = {
+  studentId: trajectoryStudentId,
+  studentName: null,
+  student: { id: trajectoryStudentId.toUpperCase(), name: null, studentNo: null, email: null },
+  attemptsCount: 0,
+  latestAttemptAt: null,
+  latestAiFeedbackStatus: null,
+  trend: { errorCountFirst: null, errorCountLatest: null, errorDelta: null, topTagsFirst: [], topTagsLatest: [] },
+  attempts: [],
+};
+const trajectoryAttempt = {
+  submissionId: "aa221100bb22cc33dd44ee58",
+  attemptNo: 1,
+  createdAt: "2026-10-28T02:34:00.000Z",
+  isLate: true,
+  lateBySeconds: 0,
+  aiFeedbackStatus: "NOT_REQUESTED",
+  feedbackCount: 2,
+  feedbackSummary: { totalItems: 0, topTags: [], severityBreakdown: { INFO: 0, WARN: 0, ERROR: 0 } },
+};
+
+const readTrajectoryAttempt = (attempt: unknown) =>
+  toLearningTrajectoryResponse({
+    ...trajectoryPage,
+    items: [{
+      ...trajectoryStudent,
+      attemptsCount: 1,
+      latestAttemptAt: trajectoryAttempt.createdAt,
+      latestAiFeedbackStatus: trajectoryAttempt.aiFeedbackStatus,
+      attempts: [attempt],
+    }],
+  }).items[0].attempts[0];
+
+test("learning trajectory rejects old wrappers and incomplete or conflicting student identities", () => {
+  expect(() => toLearningTrajectoryResponse({ data: { ...trajectoryPage, items: [trajectoryStudent] } }))
+    .toThrow("Invalid learning trajectory response");
+  for (const item of [
+    { ...trajectoryStudent, student: undefined, name: "旧名称", studentNo: "旧学号", email: "legacy@example.invalid" },
+    { ...trajectoryStudent, student: { ...trajectoryStudent.student, id: trajectoryTaskId } },
+    { ...trajectoryStudent, studentId: undefined },
+  ]) {
+    expect(() => toLearningTrajectoryResponse({ ...trajectoryPage, items: [item] }))
+      .toThrow("Invalid learning trajectory response");
+  }
+  expect(() => toLearningTrajectoryResponse({ ...trajectoryPage, items: null }))
+    .toThrow("Invalid learning trajectory response");
+  expect(() => toLearningTrajectoryResponse(
+    { ...trajectoryPage, items: [] },
+    { classroomId: trajectoryClassroomId, classroomTaskId: trajectoryStudentId },
+  )).toThrow("Invalid learning trajectory response");
+  expect(() => toLearningTrajectoryResponse({ ...trajectoryPage, total: "24", items: [] }))
+    .toThrow("Invalid learning trajectory response");
+  expect(() => toLearningTrajectoryResponse({ ...trajectoryPage, generatedAt: undefined, items: [] }))
+    .toThrow("Invalid submission timestamp");
+});
+
+test("learning trajectory keeps the formal pagination and student projection despite legacy fields", () => {
+  const response = toLearningTrajectoryResponse({
+    ...trajectoryPage,
+    data: { window: "7d", page: 1, limit: 1, total: 0, items: [] },
+    items: [{
+      ...trajectoryStudent,
+      studentName: "同名投影",
+      name: "旧姓名",
+      studentNo: "旧学号",
+      email: "legacy@example.invalid",
+    }],
+  }, { classroomId: trajectoryClassroomId.toUpperCase(), classroomTaskId: trajectoryTaskId });
+
+  expect(response).toEqual({
+    ...trajectoryPage,
+    items: [{ ...trajectoryStudent, studentName: "同名投影" }],
+  });
+  expect(toLearningTrajectoryResponse({ ...trajectoryPage, page: 1, total: 0, items: [] }))
+    .toMatchObject({ total: 0, items: [] });
+});
+
+test("learning trajectory preserves signed and null AI error trends when attempts are hidden", () => {
+  for (const [errorCountFirst, errorCountLatest, errorDelta] of [
+    [2, 0, -2],
+    [0, 3, 3],
+    [1, 1, 0],
+    [null, 0, null],
+  ]) {
+    const trend = {
+      errorCountFirst, errorCountLatest, errorDelta,
+      topTagsFirst: [{ tag: "readability", count: 1 }],
+      topTagsLatest: [],
+    };
+    const response = toLearningTrajectoryResponse({
+      ...trajectoryPage,
+      items: [{
+        ...trajectoryStudent,
+        attemptsCount: 2,
+        latestAttemptAt: trajectoryGeneratedAt,
+        latestAiFeedbackStatus: "SUCCEEDED",
+        trend,
+      }],
+    });
+    expect(response.items[0]).toMatchObject({ attemptsCount: 2, attempts: [], trend });
+  }
+});
+
 test("learning trajectory attempts use their own createdAt and require coherent lateness", () => {
-  const readAttempt = (attempt: unknown) =>
-    toLearningTrajectoryResponse({ items: [{ attempts: [attempt] }] }).items[0].attempts[0];
-  const attempt = {
-    attemptNo: 1,
-    createdAt: "2026-10-28T02:34:00.000Z",
-    isLate: true,
-    lateBySeconds: 0,
-  };
-  expect(readAttempt(attempt)).toEqual(attempt);
-  expect(() => readAttempt({
-    ...attempt,
+  expect(readTrajectoryAttempt({ ...trajectoryAttempt, count: 9, ai: { totalItems: 9 } }))
+    .toMatchObject({
+      attemptNo: 1,
+      createdAt: trajectoryAttempt.createdAt,
+      isLate: true,
+      lateBySeconds: 0,
+      feedbackCount: 2,
+      feedbackSummary: { totalItems: 0, severityBreakdown: { ERROR: 0 } },
+    });
+  expect(() => readTrajectoryAttempt({
+    ...trajectoryAttempt,
     createdAt: undefined,
     submittedAt: firstSubmissionFacts.submittedAt,
   })).toThrow("Invalid submission timestamp");
   for (const isLate of [undefined, null, "true", [true]]) {
-    expect(() => readAttempt({ ...attempt, isLate })).toThrow("Invalid submission lateness");
+    expect(() => readTrajectoryAttempt({ ...trajectoryAttempt, isLate })).toThrow("Invalid submission lateness");
   }
-  expect(() => readAttempt({ ...attempt, isLate: false, lateBySeconds: 1 }))
+  expect(() => readTrajectoryAttempt({ ...trajectoryAttempt, isLate: false, lateBySeconds: 1 }))
     .toThrow("Invalid submission lateness");
-  expect(toLearningTrajectoryResponse({ items: [{ attempts: [] }] }).items[0].attempts)
-    .toEqual([]);
+  expect(() => readTrajectoryAttempt({ ...trajectoryAttempt, feedbackCount: undefined, count: 9 }))
+    .toThrow("Invalid learning trajectory response");
 });
 
 test("compact submission projections require real attempt numbers while empty results remain valid", () => {
@@ -516,8 +631,7 @@ test("compact submission projections require real attempt numbers while empty re
       ...classroomSubmissionPage,
       items: [{ ...classroomSubmission, attemptNo: item.attemptNo }],
     }).items[0],
-    (item: unknown) => toLearningTrajectoryResponse({ items: [{ attempts: [item] }] }).items[0].attempts[0],
-    (item: unknown) => toReviewPackResponse({ examples: [item] }).examples[0],
+    (item: { attemptNo?: unknown }) => readTrajectoryAttempt({ ...trajectoryAttempt, attemptNo: item.attemptNo }),
   ];
   for (const read of project) {
     expect(read({ ...compact, attemptNo: Number.MAX_SAFE_INTEGER }))
@@ -527,7 +641,6 @@ test("compact submission projections require real attempt numbers while empty re
     }
   }
   expect(readLatest(null)).toMatchObject({ myLatestSubmission: null, mySubmissionsCount: 0 });
-  expect(toReviewPackResponse({ examples: [] }).examples).toEqual([]);
 });
 
 test("teacher feedback groups keep teacher and AI records in descending creation time without mutating input", () => {

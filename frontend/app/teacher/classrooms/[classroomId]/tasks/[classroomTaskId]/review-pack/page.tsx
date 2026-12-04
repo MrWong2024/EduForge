@@ -4,7 +4,13 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
-import { toReviewPackResponse } from "@/lib/api/types-teacher";
+import {
+  toReviewPackResponse,
+  type ReviewPackExampleItem,
+  type ReviewPackIssueCount,
+  type ReviewPackOverview,
+  type ReviewPackResponse,
+} from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
@@ -15,11 +21,10 @@ import {
 } from "@/lib/ui/feedback-options";
 import {
   buildQueryString,
+  formatDisplayRatio,
   getSingleSearchParam,
   parseEnum,
   parsePositiveInt,
-  safeGet,
-  toDisplayText,
 } from "@/lib/ui/format";
 import {
   buildReviewPackStudentGroups,
@@ -57,7 +62,7 @@ type ReviewQueryState = {
 type AttemptDistributionItem = {
   key: string;
   label: string;
-  count?: number;
+  count: number;
 };
 
 type OverviewMetricCard = {
@@ -66,26 +71,6 @@ type OverviewMetricCard = {
   value?: string;
   detail?: string;
   distributionItems?: AttemptDistributionItem[];
-};
-
-type IssueDistributionItem = {
-  key: string;
-  label: string;
-  count?: number;
-};
-
-type ExampleCardView = {
-  key: string;
-  feedbackId?: string;
-  submissionId?: string;
-  primaryTag: string;
-  matchedTags: string[];
-  severity?: string;
-  issueType?: string;
-  message: string;
-  suggestion?: string;
-  source?: string;
-  attemptNo: number;
 };
 
 const resolveQueryState = (
@@ -123,57 +108,12 @@ const buildHref = (
 };
 
 const buildSubmissionDetailHref = (
-  submissionId: string | undefined,
+  submissionId: string,
   classroomId: string,
   classroomTaskId: string
-): string | undefined => {
-  if (!submissionId) {
-    return undefined;
-  }
+): string => {
   const query = buildQueryString({ classroomId, classroomTaskId });
   return `${paths.teacher.submissionDetail(submissionId)}?${query}`;
-};
-
-const toOptionalText = (value: unknown): string | undefined => {
-  const text = toDisplayText(value, "").trim();
-  return text ? text : undefined;
-};
-
-const pickText = (source: unknown, paths: readonly string[]): string | undefined => {
-  for (const path of paths) {
-    const text = toOptionalText(safeGet(source, path, undefined));
-    if (text) {
-      return text;
-    }
-  }
-  return undefined;
-};
-
-const pickNumber = (source: unknown, paths: readonly string[]): number | undefined => {
-  const candidateValues: unknown[] = paths.map((path) => safeGet<unknown>(source, path, undefined));
-
-  for (const value of candidateValues) {
-    if (typeof value === "number" && Number.isFinite(value)) {
-      return value;
-    }
-    if (typeof value === "string" && value.trim()) {
-      const parsed = Number(value);
-      if (Number.isFinite(parsed)) {
-        return parsed;
-      }
-    }
-  }
-  return undefined;
-};
-
-const toTextList = (value: unknown): string[] => {
-  if (Array.isArray(value)) {
-    return value
-      .map((item) => toOptionalText(item))
-      .filter((item): item is string => Boolean(item));
-  }
-  const single = toOptionalText(value);
-  return single ? [single] : [];
 };
 
 const dedupeTexts = (texts: string[]): string[] => {
@@ -200,132 +140,47 @@ const truncateText = (text: string, maxLength = 180): string => {
   return `${compact.slice(0, maxLength - 3)}...`;
 };
 
-const toPercentNumber = (value: number | undefined): number | undefined => {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
-    return undefined;
-  }
-  return value <= 1 ? value * 100 : value;
-};
-
-const toPercentText = (value: number | undefined): string => {
-  const percent = toPercentNumber(value);
-  if (typeof percent !== "number") {
-    return "—";
-  }
-  const digits = percent > 0 && percent < 10 ? 1 : 0;
-  return `${percent.toFixed(digits)}%`;
-};
-
-const toIssueDistributionItems = (
-  source: unknown[],
-  labelPaths: readonly string[]
-): IssueDistributionItem[] =>
-  source
-    .map((item, index) => {
-      const label = pickText(item, labelPaths) ?? `未命名项 ${index + 1}`;
-      const count = pickNumber(item, ["count", "total", "value"]);
-      return {
-        key: `${label}-${index}`,
-        label,
-        count,
-      };
-    })
-    .filter((item) => item.label);
-
-const toExampleCards = (
-  source: ReturnType<typeof toReviewPackResponse>["examples"]
-): ExampleCardView[] =>
-  source.map((item, index) => {
-    const primaryTag = toOptionalText(item.primaryTag) ?? "未分类";
-    const matchedTags = dedupeTexts([...toTextList(item.matchedTags), ...toTextList(item.tags)]).filter(
-      (tag) => tag !== primaryTag
-    );
-    const feedbackId = toOptionalText(item.feedbackId);
-    const submissionId = toOptionalText(item.submissionId);
-    const suggestion = toOptionalText(item.suggestion);
-    const key = feedbackId ?? submissionId ?? `example-${index + 1}`;
-
-    return {
-      key,
-      feedbackId,
-      submissionId,
-      primaryTag,
-      matchedTags,
-      severity: toOptionalText(item.severity),
-      issueType: toOptionalText(item.type),
-      message: truncateText(toOptionalText(item.message) ?? "该样例未返回完整反馈文本。"),
-      suggestion: suggestion ? truncateText(suggestion) : undefined,
-      source: toOptionalText(item.source),
-      attemptNo: item.attemptNo,
-    };
-  });
+const toExampleCards = (examples: ReviewPackExampleItem[]) =>
+  examples.map((item) => ({
+    ...item,
+    matchedTags: dedupeTexts([...item.matchedTags, ...item.tags]).filter((tag) => tag !== item.primaryTag),
+    message: truncateText(item.message),
+    suggestion: item.suggestion ? truncateText(item.suggestion) : undefined,
+  }));
 
 const buildOverviewMetricCards = (
-  overview: unknown,
+  overview: ReviewPackOverview,
   window: ReviewWindow,
   examplesCount: number
 ): OverviewMetricCard[] => {
-  const studentsCount = pickNumber(overview, ["studentsCount", "studentCount", "totalStudents"]);
-  const submittedStudentsCount = pickNumber(overview, [
-    "submittedStudentsCount",
-    "submittedCount",
-    "submissionsCount",
-  ]);
-  const submissionRateRaw = pickNumber(overview, ["submissionRate", "submitRate"]);
-  const submissionRateComputed =
-    submissionRateRaw ??
-    (typeof studentsCount === "number" && studentsCount > 0 && typeof submittedStudentsCount === "number"
-      ? submittedStudentsCount / studentsCount
-      : undefined);
-
-  const ai = safeGet<unknown>(overview, "ai", {});
-  const aiJobsTotal = pickNumber(ai, ["jobsTotal", "totalJobs", "jobs"]);
-  const aiSuccessRateRaw = pickNumber(ai, ["successRate", "aiSuccessRate"]);
-  const aiSuccessPercent = toPercentNumber(aiSuccessRateRaw);
-  const aiSucceededEstimate =
-    typeof aiSuccessPercent === "number" && typeof aiJobsTotal === "number"
-      ? Math.round((aiSuccessPercent / 100) * aiJobsTotal)
-      : undefined;
-
-  const lateSubmissionsCount = pickNumber(overview, ["lateSubmissionsCount", "lateCount"]);
-  const lateStudentsCount = pickNumber(overview, ["lateStudentsCount", "lateStudentCount"]);
-
-  const attemptZero = pickNumber(overview, ["attemptsDistribution.0"]);
-  const attemptOne = pickNumber(overview, ["attemptsDistribution.1"]);
-  const attemptTwo = pickNumber(overview, ["attemptsDistribution.2"]);
-  const attemptThreePlus = pickNumber(overview, ["attemptsDistribution.3plus", "attemptsDistribution.3+"]);
+  const { studentsCount, submittedStudentsCount, submissionRate, ai, lateSubmissionsCount,
+    lateStudentsCount, attemptsDistribution } = overview;
+  const aiSucceededEstimate = Math.round(ai.successRate * ai.jobsTotal);
   const attemptDistributionItems: AttemptDistributionItem[] = [
-    { key: "0", label: "0次", count: attemptZero },
-    { key: "1", label: "1次", count: attemptOne },
-    { key: "2", label: "2次", count: attemptTwo },
-    { key: "3plus", label: "3+次", count: attemptThreePlus },
+    { key: "0", label: "0次", count: attemptsDistribution["0"] },
+    { key: "1", label: "1次", count: attemptsDistribution["1"] },
+    { key: "2", label: "2次", count: attemptsDistribution["2"] },
+    { key: "3plus", label: "3+次", count: attemptsDistribution["3plus"] },
   ];
-  const hasAttemptDistribution = attemptDistributionItems.some((item) => typeof item.count === "number");
 
   return [
     {
       key: "coverage",
       title: "提交覆盖",
-      value: `${typeof submittedStudentsCount === "number" ? submittedStudentsCount : "—"} / ${typeof studentsCount === "number" ? studentsCount : "—"}`,
-      detail:
-        typeof submissionRateComputed === "number"
-          ? `提交率 ${toPercentText(submissionRateComputed)}（${WINDOW_LABELS[window]}）`
-          : `提交率 —（${WINDOW_LABELS[window]}）`,
+      value: `${submittedStudentsCount} / ${studentsCount}`,
+      detail: `提交率 ${formatDisplayRatio(submissionRate)}（${WINDOW_LABELS[window]}）`,
     },
     {
       key: "ai",
       title: "AI 反馈成功率",
-      value: toPercentText(aiSuccessRateRaw),
-      detail:
-        typeof aiJobsTotal === "number"
-          ? `成功约 ${typeof aiSucceededEstimate === "number" ? aiSucceededEstimate : "—"} / 总处理任务 ${aiJobsTotal}`
-          : "总处理任务：—",
+      value: formatDisplayRatio(ai.successRate),
+      detail: `成功约 ${aiSucceededEstimate} / 总处理任务 ${ai.jobsTotal}`,
     },
     {
       key: "late",
       title: "逾期情况",
-      value: `${typeof lateSubmissionsCount === "number" ? lateSubmissionsCount : "—"} 次逾期提交`,
-      detail: `涉及 ${typeof lateStudentsCount === "number" ? lateStudentsCount : "—"} 名学生`,
+      value: `${lateSubmissionsCount} 次逾期提交`,
+      detail: `涉及 ${lateStudentsCount} 名学生`,
     },
     {
       key: "examples",
@@ -337,43 +192,25 @@ const buildOverviewMetricCards = (
       key: "attempts",
       title: "尝试分布",
       distributionItems: attemptDistributionItems,
-      detail: hasAttemptDistribution ? undefined : "暂无尝试分布数据",
     },
   ];
 };
 
 const buildSummaryHighlights = (
-  overview: unknown,
+  overview: ReviewPackOverview,
   window: ReviewWindow,
-  topTagItems: IssueDistributionItem[],
+  topTagItems: ReviewPackIssueCount[],
   examplesCount: number,
   studentGroups: ReturnType<typeof buildReviewPackStudentGroups>
 ): string[] => {
-  const studentsCount = pickNumber(overview, ["studentsCount", "studentCount", "totalStudents"]);
-  const submittedStudentsCount = pickNumber(overview, [
-    "submittedStudentsCount",
-    "submittedCount",
-    "submissionsCount",
-  ]);
-  const submissionRateRaw = pickNumber(overview, ["submissionRate", "submitRate"]);
-  const submissionRateComputed =
-    submissionRateRaw ??
-    (typeof studentsCount === "number" && studentsCount > 0 && typeof submittedStudentsCount === "number"
-      ? submittedStudentsCount / studentsCount
-      : undefined);
-  const attemptThreePlus = pickNumber(overview, ["attemptsDistribution.3plus", "attemptsDistribution.3+"]);
-  const attemptTwo = pickNumber(overview, ["attemptsDistribution.2"]);
-
+  const { studentsCount, submittedStudentsCount, submissionRate, attemptsDistribution } = overview;
   const coverageBase =
-    typeof studentsCount === "number" && typeof submittedStudentsCount === "number"
-      ? `当前窗口（${WINDOW_LABELS[window]}）提交覆盖 ${submittedStudentsCount}/${studentsCount}（提交率 ${toPercentText(submissionRateComputed)}）。`
-      : `当前窗口（${WINDOW_LABELS[window]}）提交覆盖数据暂不完整。`;
-
-  const repeatedSubmissions = describeRepeatSubmissions(attemptTwo, attemptThreePlus);
+    `当前窗口（${WINDOW_LABELS[window]}）提交覆盖 ${submittedStudentsCount}/${studentsCount}（提交率 ${formatDisplayRatio(submissionRate)}）。`;
+  const repeatedSubmissions = describeRepeatSubmissions(attemptsDistribution["2"], attemptsDistribution["3plus"]);
 
   const topTag = topTagItems[0];
   const issueFocus = topTag
-    ? `当前最值得优先讲评的方向是「${getFeedbackTagLabel(topTag.label)}」${typeof topTag.count === "number" ? `（${topTag.count} 次）` : ""}，可直接结合 ${examplesCount} 条去重样例展开。`
+    ? `当前最值得优先讲评的方向是「${getFeedbackTagLabel(topTag.label)}」（${topTag.count} 次），可直接结合 ${examplesCount} 条去重样例展开。`
     : examplesCount > 0
       ? `当前未形成明显的单一高频标签，可从 ${examplesCount} 条去重样例中挑选共性问题组织讲评。`
       : "当前未返回高频标签与典型样例，建议先结合提交管理页核查主要问题。";
@@ -388,7 +225,7 @@ const buildSummaryHighlights = (
 type ReviewPackViewModel =
   | {
       mode: "ready";
-      data: ReturnType<typeof toReviewPackResponse>;
+      data: ReviewPackResponse;
       query: ReviewQueryState;
     }
   | { mode: "error"; status: number; description: string };
@@ -440,12 +277,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
 
   const routePath = paths.teacher.classroomTaskReviewPack(classroomId, classroomTaskId);
   const queryRecord = toQueryRecord(viewModel.query);
-  const topTags = safeGet<unknown[]>(viewModel.data.commonIssues, "topTags", []);
-  const topTypes = safeGet<unknown[]>(viewModel.data.commonIssues, "topTypes", []);
-  const topSeverities = safeGet<unknown[]>(viewModel.data.commonIssues, "topSeverities", []);
-  const topTagItems = toIssueDistributionItems(topTags, ["tag", "name", "label", "value"]);
-  const topTypeItems = toIssueDistributionItems(topTypes, ["type", "name", "label", "value"]);
-  const topSeverityItems = toIssueDistributionItems(topSeverities, ["severity", "level", "name", "value"]);
+  const { topTags: topTagItems, topTypes: topTypeItems, topSeverities: topSeverityItems } = viewModel.data.commonIssues;
   const exampleCards = toExampleCards(viewModel.data.examples);
   const studentGroups = buildReviewPackStudentGroups(viewModel.data.studentTiers);
   const hasStudentTierData = studentGroups.some((group) => group.students.length > 0);
@@ -559,18 +391,13 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                 <>
                   <div className="mt-2 space-y-1.5">
                     {(() => {
-                      const maxCount = card.distributionItems.reduce((max, item) => {
-                        const count = typeof item.count === "number" && Number.isFinite(item.count) ? item.count : 0;
-                        return count > max ? count : max;
-                      }, 0);
-
-                      return card.distributionItems.map((item) => {
-                        const count = typeof item.count === "number" && Number.isFinite(item.count) ? item.count : 0;
+                      const maxCount = Math.max(...card.distributionItems.map(({ count }) => count));
+                      return card.distributionItems.map(({ key, label, count }) => {
                         const fillPercent = count > 0 ? Math.max((count / maxCount) * 100, 6) : 0;
 
                         return (
-                          <div key={item.key} className="grid grid-cols-[2.5rem_1fr_3rem] items-center gap-2 text-xs">
-                            <span className="text-zinc-600">{item.label}</span>
+                          <div key={key} className="grid grid-cols-[2.5rem_1fr_3rem] items-center gap-2 text-xs">
+                            <span className="text-zinc-600">{label}</span>
                             <div className="h-1.5 overflow-hidden rounded-full bg-zinc-200">
                               <div
                                 className="h-full rounded-full bg-zinc-500"
@@ -579,14 +406,13 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                               />
                             </div>
                             <span className="text-right font-medium text-zinc-700">
-                              {typeof item.count === "number" ? `${item.count}人` : "—"}
+                              {count}人
                             </span>
                           </div>
                         );
                       });
                     })()}
                   </div>
-                  {card.detail ? <p className="mt-1 text-xs text-zinc-500">{card.detail}</p> : null}
                 </>
               ) : (
                 <>
@@ -624,9 +450,9 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                 {topTagItems.length > 0 ? (
                   <ul className="mt-2 space-y-1 text-sm text-zinc-700">
                     {topTagItems.slice(0, viewModel.query.topK).map((item) => (
-                      <li key={item.key} className="flex items-center justify-between gap-2">
+                      <li key={item.label} className="flex items-center justify-between gap-2">
                         <span className="truncate">{getFeedbackTagLabel(item.label)}</span>
-                        <span className="shrink-0 text-zinc-500">{typeof item.count === "number" ? item.count : "—"}</span>
+                        <span className="shrink-0 text-zinc-500">{item.count}</span>
                       </li>
                     ))}
                   </ul>
@@ -640,9 +466,9 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                 {topTypeItems.length > 0 ? (
                   <ul className="mt-2 space-y-1 text-sm text-zinc-700">
                     {topTypeItems.slice(0, viewModel.query.topK).map((item) => (
-                      <li key={item.key} className="flex items-center justify-between gap-2">
+                      <li key={item.label} className="flex items-center justify-between gap-2">
                         <span className="truncate">{getFeedbackTypeLabel(item.label)}</span>
-                        <span className="shrink-0 text-zinc-500">{typeof item.count === "number" ? item.count : "—"}</span>
+                        <span className="shrink-0 text-zinc-500">{item.count}</span>
                       </li>
                     ))}
                   </ul>
@@ -656,9 +482,9 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                 {topSeverityItems.length > 0 ? (
                   <ul className="mt-2 space-y-1 text-sm text-zinc-700">
                     {topSeverityItems.slice(0, viewModel.query.topK).map((item) => (
-                      <li key={item.key} className="flex items-center justify-between gap-2">
+                      <li key={item.label} className="flex items-center justify-between gap-2">
                         <span className="truncate">{getFeedbackSeverityLabel(item.label)}</span>
-                        <span className="shrink-0 text-zinc-500">{typeof item.count === "number" ? item.count : "—"}</span>
+                        <span className="shrink-0 text-zinc-500">{item.count}</span>
                       </li>
                     ))}
                   </ul>
@@ -680,7 +506,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                     classroomTaskId
                   );
                   return (
-                    <article key={item.key} className="rounded-md border border-zinc-200 p-3 text-sm text-zinc-700">
+                    <article key={item.feedbackId} className="rounded-md border border-zinc-200 p-3 text-sm text-zinc-700">
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="font-medium text-zinc-900">样例 {index + 1}</p>
                         <p className="text-xs text-zinc-500">
@@ -692,8 +518,8 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                         <p className="mt-1 text-xs text-zinc-500">其他命中标签：{item.matchedTags.map(getFeedbackTagLabel).join(" / ")}</p>
                       ) : null}
                       <p className="mt-1 text-xs text-zinc-500">
-                        严重程度：{getFeedbackSeverityLabel(item.severity)} · 类型：{getFeedbackTypeLabel(item.issueType)}
-                        {item.source ? ` · 来源：${getFeedbackSourceLabel(item.source)}` : ""}
+                        严重程度：{getFeedbackSeverityLabel(item.severity)} · 类型：{getFeedbackTypeLabel(item.type)}
+                        { ` · 来源：${getFeedbackSourceLabel(item.source)}` }
                       </p>
                       <p className="mt-2">
                         <span className="font-medium text-zinc-900">反馈内容：</span>
@@ -705,11 +531,9 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                           {item.suggestion}
                         </p>
                       ) : null}
-                      {submissionHref ? (
-                        <Link href={submissionHref} className="mt-2 inline-block text-xs text-blue-700 hover:underline">
-                          查看对应提交
-                        </Link>
-                      ) : null}
+                      <Link href={submissionHref} className="mt-2 inline-block text-xs text-blue-700 hover:underline">
+                        查看对应提交
+                      </Link>
                     </article>
                   );
                 })}

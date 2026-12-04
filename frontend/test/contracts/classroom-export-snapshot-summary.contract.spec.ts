@@ -2,8 +2,91 @@ import { expect, test } from "@playwright/test";
 import { toExportSnapshotResponse } from "../../lib/api/types-teacher";
 import { buildClassroomExportSnapshotSummary } from "../../lib/classroom-export-snapshot-summary";
 
+const classroomId = "64a001122334455667788990";
+const otherClassroomId = "65a001122334455667788990";
+const courseId = "64a001122334455667788991";
+const snapshot = {
+  meta: {
+    generatedAt: "2026-12-04T00:00:00.000Z",
+    window: "term",
+    effectiveWindow: "30d",
+    notes: [],
+  },
+  course: { id: courseId, code: "B14", name: "快照课程", term: "2026", status: "ACTIVE" },
+  classroom: { id: classroomId, name: "快照班级", courseId, status: "ACTIVE" },
+  students: { total: 0, exported: 0 },
+  classroomTasks: [],
+  statsByClassroomTask: [],
+  statsByStudent: [],
+  processAssessment: { rubric: {}, items: [] },
+  summary: {},
+};
+
+test("snapshot envelope rejects a legacy-wrapped 200", () => {
+  expect(() => toExportSnapshotResponse({
+    classroomId,
+    window: "term",
+    data: snapshot,
+  })).toThrow("Invalid classroom export snapshot response");
+});
+
+test("snapshot envelope reads official term, classroom and notes even when legacy fields conflict", () => {
+  const payload = {
+    ...snapshot,
+    summary: { progress: { studentsCount: 0 } },
+    classroomId: otherClassroomId,
+    window: "7d",
+    data: {
+      meta: { window: "7d", notes: ["旧的截断提示"] },
+      summary: { progress: { studentsCount: 100 } },
+    },
+  };
+  const result = toExportSnapshotResponse(payload, classroomId.toUpperCase());
+  expect(result).toMatchObject({
+    classroomId,
+    window: "term",
+    meta: { effectiveWindow: "30d", notes: [] },
+    notes: [],
+    summary: { progress: { studentsCount: 0 } },
+  });
+  expect(result.raw).toBe(payload);
+  expect(result.raw.statsByClassroomTask).toEqual([]);
+  expect(() => toExportSnapshotResponse(payload, otherClassroomId))
+    .toThrow("Invalid classroom export snapshot response");
+
+  const note = "statsByStudent truncated: original=2, exported=1";
+  const truncated = toExportSnapshotResponse({
+    ...snapshot,
+    meta: { ...snapshot.meta, notes: [note] },
+  });
+  expect(truncated.notes).toEqual([note]);
+});
+
+test("snapshot envelope rejects corrupt official fields in the presence of successful legacy values", () => {
+  const payload = {
+    ...snapshot,
+    classroomId,
+    window: "term",
+    data: snapshot,
+  };
+  for (const invalid of [
+    { classroom: {} },
+    { meta: undefined },
+    { meta: { ...snapshot.meta, notes: "旧的截断提示" } },
+    { meta: { ...snapshot.meta, notes: ["有效文本", 1] } },
+    { meta: { ...snapshot.meta, window: "all" } },
+    { meta: { ...snapshot.meta, effectiveWindow: "7d" } },
+    { summary: [] },
+    { summary: undefined },
+  ]) {
+    expect(() => toExportSnapshotResponse({ ...payload, ...invalid }))
+      .toThrow("Invalid classroom export snapshot response");
+  }
+});
+
 test("snapshot preview displays the nested progress, AI, issues and late summaries", () => {
   const { summary } = toExportSnapshotResponse({
+    ...snapshot,
     summary: {
       progress: { studentsCount: 8, distinctStudentsSubmitted: 4, submissionRate: 0.5 },
       aiHealth: { jobs: { total: 6, succeeded: 3 }, successRate: 0.5 },
@@ -30,6 +113,7 @@ test("snapshot preview displays the nested progress, AI, issues and late summari
 
 test("snapshot preview displays numeric zeros and describes explicitly empty issue lists", () => {
   const { summary } = toExportSnapshotResponse({
+    ...snapshot,
     summary: {
       progress: { studentsCount: 0, distinctStudentsSubmitted: 0, submissionRate: 0 },
       aiHealth: { jobs: { total: 0, succeeded: 0 }, successRate: 0 },
@@ -52,6 +136,7 @@ test("snapshot preview displays numeric zeros and describes explicitly empty iss
 
 test("snapshot preview distinguishes missing fields from measured zeros or empty lists", () => {
   const { summary } = toExportSnapshotResponse({
+    ...snapshot,
     summary: {
       progress: { studentsCount: 0, submissionRate: null },
       aiHealth: { jobs: { total: 0 } },

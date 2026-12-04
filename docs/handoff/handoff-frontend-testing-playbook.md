@@ -64,7 +64,8 @@ npm run build
 - `eslint-config.contract.spec.ts` 通过 ESLint 公共 API 加载真实最终配置，以固定正反例断言代表性规则的 ruleId/severity，并检查 TS/TSX/MJS 覆盖与生成目录忽略；测试支持 MJS 只读取源码做静态 lint，不导入执行。
 - 纯展示映射、序列化、资格判断等逻辑如果可以脱离 React/Browser 独立证明，应优先复用现有 contracts runner，不因假设未来需求新增依赖或并行 runner。
 - 课程总览的 `course-overview.contract.spec.ts` 核对第 101 页等合法页码与每页最多 100 条的独立解析，也覆盖当前页百分比摘要。
-- 教学快照预检的 `classroom-export-snapshot-query.contract.spec.ts` 核对正式页面使用的查询默认值、合法上限、明细开关和链接参数保留。`classroom-export-snapshot-summary.contract.spec.ts` 核对响应适配后的四组摘要及零值、缺失值和空榜。真实页面控件、导航及可见结果由第 8 节 Agent-assisted smoke 验证。
+- 教学快照预检的 `classroom-export-snapshot-query.contract.spec.ts` 核对正式页面使用的查询默认值、合法上限、明细开关和链接参数保留。`classroom-export-snapshot-summary.contract.spec.ts` 核对正式根响应、错层与旧包装拒绝，以及四组摘要的零值、缺失值和空榜。真实页面控件、导航及可见结果由第 8 节 Agent-assisted smoke 验证。
+- 教师三件套的正式响应合约使用 `text-task-adapters`、`review-pack-student-groups` 和 `ui-display`。轨迹核对正式学生身份、趋势和反馈口径。复盘核对正式比率、分布、分组与建议。AI 指标核对正式状态、标签冲突和有反馈无标签的显示语义。课堂发布回执由 `classroom-task-settings` 核对快照状态、无截止和等价时区截止。
 - `ui-display.contract.spec.ts` 负责按领域划分的中文状态、问题类型/严重程度/预设反馈标签的“英文 value - 中文”双语及来源中文显示、空缺/非法/未知值、选项 value/顺序和输入不变、标签 helper 与 label 一致且无重复前缀，以及原始错误内部提取与最终业务 summary 的边界；复用公开消息适配验证版本冲突、迟交与冷却等提示保留，不证明 Browser 页面流程。
 - `text-task-adapters.contract.spec.ts` 负责同次提交的严格详情/资格解析、首次提交时间和迟交组合以及精简创建回执、language 原文、多行比较下的净变化及无变化不请求、真实保存完整 content 的逐字段原文来源和白名单，以及显式核对后内容基准与 revision 同步推进且草稿不变；expected 使用独立写定的样例。该 spec 同时保留教师/AI 反馈分类、各组时间倒序与输入不变、未知/缺失来源保留和空集合区分；AI 展示版本与未知结果资格由 `submission-ai-review.contract.spec.ts` 负责。真实页面的无变化零 PATCH、完整内容保真、显式核对后继续保存及师生草稿在刷新/冲突中的保护，由第 8 节 Agent-assisted smoke 负责；权限、真实竞争与持久终态引用后端 `submission-edit.e2e-spec.ts`，不新增 scripted UI 回归或组件快照。
 - 作品组合读取可用 `npm.cmd run test:contracts:list -- text-task-adapters.contract.spec.ts submission-ai-review.contract.spec.ts teacher-feedback-edit.contract.spec.ts task-submission-feedback-preview.contract.spec.ts` 发现范围，再用 `test:contracts` 执行相同四个文件。合同覆盖组合载荷、读后身份校验、较新操作优先、结果未知门禁、历史编辑回执与课堂预览。第 8 节 Agent-assisted smoke 核对真实页面和原标签恢复。
@@ -167,6 +168,8 @@ npm run test:browser
 目标是证明当前真实产品流程在真实 Browser 中可操作。它使用预先冻结的业务目标，允许 Agent 适应不改变合同的布局或普通文案变化；结果只能记录为 `Agent-assisted Browser smoke`，不能写成 deterministic CI regression。
 
 正式响应冒烟可用真实 Next 与本机内存上游串联师生页面。核对成员请求的实际目标、写回执待核对期间的请求次数、空看板、周报学生数、空评价和学生看板显式恢复。记录合成输入与实际页面结果，完成后关闭验收会话、标签和自有服务。该场景数据库用途为 `none`。
+
+教师报表冒烟核对 AI 指标中的正式成功计数和空标签、快照拒绝旧包装后显式刷新恢复。矛盾发布回执保留原选择和待核对状态，记录刷新前后的实际 POST 次数。其他回执组合由无库合约覆盖。
 
 收尾冒烟集中查看混合大小写路由及一次写后确认、师生逾期缺省下的提示和提交门禁、发布矛盾回执后的原选择和实际 POST 次数。记录合法输入与受控异常响应各自的页面表现，并将合约用例用于其余状态组合。
 

@@ -47,6 +47,31 @@ test("publish receipt confirms the target and each explicitly sent setting", () 
   )).toEqual({ id, dueAt: undefined, allowLate: false });
 });
 
+test("publishing without a deadline requires a published template and a receipt without a deadline", () => {
+  const classroomId = "64aa0011bb22cc33dd44ee51";
+  const taskId = "64aa0011bb22cc33dd44ee52";
+  const id = "64aa0011bb22cc33dd44ee53";
+  const request = { taskId, settings: { allowLate: true } };
+  const receipt = {
+    id, classroomId, taskId, status: "ACTIVE", settings: { allowLate: true },
+    task: { title: "新任务", description: "提交答复", knowledgeModule: "数组", status: "PUBLISHED" },
+  };
+  expect(() => readPublishedClassroomTask(
+    { ...receipt, dueAt: "2026-11-22T01:43:00.000Z" }, classroomId, request,
+  )).toThrow("Unexpected classroom task publish response");
+  for (const status of ["DRAFT", "ARCHIVED"]) {
+    expect(() => readPublishedClassroomTask(
+      { ...receipt, task: { ...receipt.task, status } }, classroomId, request,
+    )).toThrow("Unexpected classroom task publish response");
+  }
+  for (const dueAt of [undefined, null]) {
+    expect(readPublishedClassroomTask({ ...receipt, dueAt }, classroomId, request))
+      .toEqual({ id, dueAt: undefined, allowLate: true });
+  }
+  expect(toClassroomTask({ ...receipt, task: { ...receipt.task, status: "ARCHIVED" } }).taskStatus)
+    .toBe("ARCHIVED");
+});
+
 const originalTimeZone = process.env.TZ;
 const baseline: ClassroomTaskSettingsDraft = {
   dueAtLocal: "2026-11-21T18:11",

@@ -78,17 +78,6 @@ const asStringArray = (value: unknown): string[] =>
     ? value.filter((item): item is string => typeof item === "string")
     : [];
 
-const pickFirstNonEmptyRecord = (...candidates: unknown[]): UnknownRecord => {
-  for (const candidate of candidates) {
-    const record = asRecord(candidate);
-    if (Object.keys(record).length > 0) {
-      return record;
-    }
-  }
-
-  return {};
-};
-
 const toPublisherSummary = (value: unknown): PublisherSummary | null => {
   const record = asRecord(value);
   const id = asString(record.id);
@@ -491,97 +480,131 @@ export type GroupedTeacherFeedbackItems = {
   other: TeacherFeedbackItem[];
 };
 
+export const LEARNING_TRAJECTORY_WINDOWS = ["24h", "7d", "30d", "all"] as const;
+
 export type LearningTrajectoryResponse = {
-  classroomId?: string;
-  classroomTaskId?: string;
-  window?: string;
-  page?: number;
-  limit?: number;
-  total?: number;
+  classroomId: string;
+  classroomTaskId: string;
+  window: (typeof LEARNING_TRAJECTORY_WINDOWS)[number];
+  generatedAt: string;
+  page: number;
+  limit: number;
+  total: number;
   items: LearningTrajectoryItem[];
-  raw: UnknownRecord;
 };
 
-export type LearningTrajectoryStudentPublic = {
-  id?: string;
-  name?: string | null;
-  studentNo?: string | null;
-  email?: string | null;
-  raw: UnknownRecord;
+type LearningTrajectoryStudentPublic = {
+  id: string;
+  name: string | null;
+  studentNo: string | null;
+  email: string | null;
 };
 
-type LearningTrajectoryAttempt = UnknownRecord & {
+type LearningTrajectoryTag = { tag: string; count: number };
+
+type LearningTrajectoryTrend = {
+  errorCountFirst?: number | null;
+  errorCountLatest?: number | null;
+  errorDelta: number | null;
+  topTagsFirst: LearningTrajectoryTag[];
+  topTagsLatest: LearningTrajectoryTag[];
+};
+
+type LearningTrajectoryAttempt = {
+  submissionId: string;
   attemptNo: number;
   createdAt: string;
   isLate: boolean;
   lateBySeconds: number;
+  aiFeedbackStatus: AiStatus;
+  feedbackCount: number;
+  feedbackSummary: {
+    totalItems: number;
+    severityBreakdown: { ERROR: number };
+  };
 };
 
-export type LearningTrajectoryItem = {
-  studentId?: string;
-  studentName?: string | null;
-  student?: LearningTrajectoryStudentPublic;
-  attemptsCount?: number;
-  latestAttemptAt?: string | null;
-  latestAiFeedbackStatus?: string | null;
-  trend: UnknownRecord;
+type LearningTrajectoryItem = {
+  studentId: string;
+  studentName: string | null;
+  student: LearningTrajectoryStudentPublic;
+  attemptsCount: number;
+  latestAttemptAt: string | null;
+  latestAiFeedbackStatus: AiStatus | null;
+  trend: LearningTrajectoryTrend;
   attempts: LearningTrajectoryAttempt[];
-  raw: UnknownRecord;
 };
 
 export type ReviewPackResponse = {
-  classroomId?: string;
-  classroomTaskId?: string;
-  window?: string;
-  overview: UnknownRecord;
-  commonIssues: UnknownRecord;
+  overview: ReviewPackOverview;
+  commonIssues: {
+    topTags: ReviewPackIssueCount[];
+    topTypes: ReviewPackIssueCount[];
+    topSeverities: ReviewPackIssueCount[];
+  };
   examples: ReviewPackExampleItem[];
   studentTiers: ReviewPackStudentTiers;
-  raw: UnknownRecord;
 };
+
+export type ReviewPackOverview = {
+  studentsCount: number;
+  submittedStudentsCount: number;
+  submissionRate: number;
+  attemptsDistribution: Record<"0" | "1" | "2" | "3plus", number>;
+  lateSubmissionsCount: number;
+  lateStudentsCount: number;
+  ai: { jobsTotal: number; successRate: number };
+};
+
+export type ReviewPackIssueCount = { label: string; count: number };
 
 export type ReviewPackExampleItem = {
-  feedbackId?: string;
-  submissionId?: string;
+  feedbackId: string;
+  submissionId: string;
   attemptNo: number;
-  severity?: string;
-  type?: string;
-  message?: string;
+  severity: string;
+  type: string;
+  message: string;
   suggestion?: string;
-  source?: string;
-  primaryTag?: string;
+  source: string;
+  primaryTag: string;
   matchedTags: string[];
   tags: string[];
-  raw: UnknownRecord;
 };
 
-export type ReviewPackTierStudentItem = {
-  studentId?: string;
-  studentName?: string;
-  studentNo?: string | null;
-  attemptsCount?: number;
-  latestErrorCount?: number;
-  latestAiFeedbackStatus?: string | null;
-  raw: UnknownRecord;
+export type ReviewPackStudentIdentity = {
+  studentId: string;
+  studentName: string;
+  studentNo: string | null;
+};
+
+export type ReviewPackTierStudentItem = ReviewPackStudentIdentity & {
+  attemptsCount: number;
+  latestErrorCount: number;
 };
 
 export type ReviewPackStudentTiers = {
   good: ReviewPackTierStudentItem[];
   watch: ReviewPackTierStudentItem[];
-  notSubmitted: ReviewPackTierStudentItem[];
-  raw: UnknownRecord;
+  notSubmitted: ReviewPackStudentIdentity[];
 };
 
+const AI_METRICS_JOB_KEYS = ["total", "pending", "running", "succeeded", "failed", "dead"] as const;
+
 export type AiMetricsResponse = {
-  classroomId?: string;
-  classroomTaskId?: string;
-  window?: string;
-  summary: UnknownRecord;
-  statusBreakdown: UnknownRecord;
-  tags: UnknownRecord[];
-  errors: UnknownRecord[];
+  summary: {
+    jobs: Record<(typeof AI_METRICS_JOB_KEYS)[number], number>;
+    successRate: number;
+    avgAttempts: number;
+    avgLatencyMs: number | null;
+  };
+  feedback: {
+    avgItemsPerSubmission: number;
+    totalItems: number;
+    topTags: ReportCount<"tag">[];
+  };
+  errors: ReportCount<"code">[];
   hasCoreData: boolean;
-  raw: UnknownRecord;
 };
 
 const WEEKLY_REPORT_WINDOWS = ["1h", "24h", "7d", "30d", "all"] as const;
@@ -902,8 +925,8 @@ export type AiLearningAnalyticsStudentDetailResponse = {
 };
 
 export type ExportSnapshotResponse = {
-  classroomId?: string;
-  window?: string;
+  classroomId: string;
+  window: "7d" | "30d" | "term";
   meta: UnknownRecord;
   notes: string[];
   summary: UnknownRecord;
@@ -1199,14 +1222,17 @@ export const readPublishedClassroomTask = (
 ): { id: string; dueAt?: string; allowLate: boolean } => {
   const task = toSubmitTaskResponse(payload);
   const requestedAllowLate = request.settings?.allowLate;
+  const matchesDeadline = request.dueAt === undefined
+    ? task.dueAt === undefined
+    : task.dueAt !== undefined && Date.parse(task.dueAt) === Date.parse(request.dueAt);
   if (
     !isSameObjectId(task.classroomId, classroomId) ||
     !isSameObjectId(task.taskId, request.taskId) ||
     task.status !== "ACTIVE" ||
+    task.taskStatus !== "PUBLISHED" ||
     typeof task.allowLate !== "boolean" ||
     (requestedAllowLate !== undefined && task.allowLate !== requestedAllowLate) ||
-    (request.dueAt !== undefined &&
-      (task.dueAt === undefined || Date.parse(task.dueAt) !== Date.parse(request.dueAt)))
+    !matchesDeadline
   ) {
     throw new Error("Unexpected classroom task publish response");
   }
@@ -1440,205 +1466,249 @@ export const toDashboardResponse = (payload: unknown): DashboardResponse => {
   };
 };
 
-const toLearningTrajectoryStudentPublic = (
-  value: unknown,
-): LearningTrajectoryStudentPublic | undefined => {
-  const record = asRecord(value);
-  if (Object.keys(record).length === 0) {
-    return undefined;
+const requireTrajectoryCount = (value: unknown): number => {
+  if (!isClassroomSubmissionCount(value)) {
+    throw new Error("Invalid learning trajectory response");
   }
+  return value;
+};
+
+const requireTrajectoryText = (value: unknown): string | null => {
+  if (value !== null && (typeof value !== "string" || !value.trim())) {
+    throw new Error("Invalid learning trajectory response");
+  }
+  return value;
+};
+
+const toLearningTrajectoryTags = (value: unknown): LearningTrajectoryTag[] => {
+  if (!Array.isArray(value)) {
+    throw new Error("Invalid learning trajectory response");
+  }
+  return value.map((item) => {
+    const { tag, count } = asRecord(item);
+    if (typeof tag !== "string" || !tag.trim()) {
+      throw new Error("Invalid learning trajectory response");
+    }
+    return { tag, count: requireTrajectoryCount(count) };
+  });
+};
+
+const toLearningTrajectoryTrend = (value: unknown): LearningTrajectoryTrend => {
+  const { errorCountFirst, errorCountLatest, errorDelta, topTagsFirst, topTagsLatest } = asRecord(value);
+  if (errorDelta !== null && (typeof errorDelta !== "number" || !Number.isSafeInteger(errorDelta))) {
+    throw new Error("Invalid learning trajectory response");
+  }
+  return {
+    errorCountFirst: asNullableNumber(errorCountFirst),
+    errorCountLatest: asNullableNumber(errorCountLatest),
+    errorDelta,
+    topTagsFirst: toLearningTrajectoryTags(topTagsFirst),
+    topTagsLatest: toLearningTrajectoryTags(topTagsLatest),
+  };
+};
+
+const toLearningTrajectoryAttempt = (value: unknown): LearningTrajectoryAttempt => {
+  const record = asRecord(value);
+  const { submissionId } = record;
+  const aiFeedbackStatus = normalizeAiStatus(record.aiFeedbackStatus);
+  if (!isObjectIdString(submissionId) || !aiFeedbackStatus) {
+    throw new Error("Invalid learning trajectory response");
+  }
+  const feedbackSummary = asRecord(record.feedbackSummary);
 
   return {
-    id: asString(record.id),
-    name: asNullableString(record.name),
-    studentNo: asNullableString(record.studentNo),
-    email: asNullableString(record.email),
-    raw: record,
+    submissionId,
+    attemptNo: requireSubmissionAttemptNo(record.attemptNo),
+    createdAt: requireSubmissionTimestamp(record.createdAt),
+    ...requireSubmissionFirstLateness(record),
+    aiFeedbackStatus,
+    feedbackCount: requireTrajectoryCount(record.feedbackCount),
+    feedbackSummary: {
+      totalItems: requireTrajectoryCount(feedbackSummary.totalItems),
+      severityBreakdown: {
+        ERROR: requireTrajectoryCount(asRecord(feedbackSummary.severityBreakdown).ERROR),
+      },
+    },
   };
 };
 
 const toLearningTrajectoryItem = (value: unknown): LearningTrajectoryItem => {
   const record = asRecord(value);
-  const studentRecord = asRecord(safeGet(record, "student", undefined));
-  const student = toLearningTrajectoryStudentPublic(studentRecord);
-  const studentId = asString(record.studentId) ?? student?.id;
+  const student = asRecord(record.student);
+  const { studentId, latestAttemptAt, attempts } = record;
+  const latestAiFeedbackStatus = record.latestAiFeedbackStatus === null
+    ? null
+    : normalizeAiStatus(record.latestAiFeedbackStatus);
+  if (
+    !isObjectIdString(studentId) ||
+    !isObjectIdString(student.id) ||
+    !isSameObjectId(studentId, student.id) ||
+    latestAiFeedbackStatus === undefined ||
+    !Array.isArray(attempts)
+  ) {
+    throw new Error("Invalid learning trajectory response");
+  }
 
   return {
     studentId,
-    studentName:
-      asNullableString(record.studentName) ??
-      asNullableString(student?.name) ??
-      asNullableString(record.name),
-    student:
-      student ??
-      (studentId
-        ? {
-            id: studentId,
-            raw: {},
-          }
-        : undefined),
-    attemptsCount: asNumber(record.attemptsCount),
-    latestAttemptAt: asNullableString(record.latestAttemptAt),
-    latestAiFeedbackStatus: asNullableString(record.latestAiFeedbackStatus),
-    trend: asRecord(safeGet(record, "trend", undefined)),
-    attempts: asRecordArray(record.attempts).map((attempt) => ({
-      ...attempt,
-      attemptNo: requireSubmissionAttemptNo(attempt.attemptNo),
-      createdAt: requireSubmissionTimestamp(attempt.createdAt),
-      ...requireSubmissionFirstLateness(attempt),
-    })),
-    raw: record,
+    studentName: requireTrajectoryText(record.studentName),
+    student: {
+      id: student.id,
+      name: requireTrajectoryText(student.name),
+      studentNo: requireTrajectoryText(student.studentNo),
+      email: requireTrajectoryText(student.email),
+    },
+    attemptsCount: requireTrajectoryCount(record.attemptsCount),
+    latestAttemptAt: latestAttemptAt === null ? null : requireSubmissionTimestamp(latestAttemptAt),
+    latestAiFeedbackStatus,
+    trend: toLearningTrajectoryTrend(record.trend),
+    attempts: attempts.map(toLearningTrajectoryAttempt),
   };
 };
 
 export const toLearningTrajectoryResponse = (
   payload: unknown,
+  expected?: Pick<LearningTrajectoryResponse, "classroomId" | "classroomTaskId">,
 ): LearningTrajectoryResponse => {
   const record = asRecord(payload);
+  const { classroomId, classroomTaskId, generatedAt, items, window: windowValue } = record;
+  const window = LEARNING_TRAJECTORY_WINDOWS.find((value) => value === windowValue);
+  const page = requireTrajectoryCount(record.page);
+  const limit = requireTrajectoryCount(record.limit);
+
+  if (
+    !isObjectIdString(classroomId) || !isObjectIdString(classroomTaskId) ||
+    (expected && (!isSameObjectId(expected.classroomId, classroomId) ||
+      !isSameObjectId(expected.classroomTaskId, classroomTaskId))) ||
+    !window || !Array.isArray(items) || page < 1 || limit < 1 || limit > 100
+  ) {
+    throw new Error("Invalid learning trajectory response");
+  }
 
   return {
-    classroomId: asString(record.classroomId),
-    classroomTaskId: asString(record.classroomTaskId),
-    window: asString(record.window),
-    page: asNumber(record.page),
-    limit: asNumber(record.limit),
-    total: asNumber(record.total),
-    items: asRecordArray(safeGet(record, "items", undefined)).map((item) =>
-      toLearningTrajectoryItem(item),
-    ),
-    raw: record,
+    classroomId,
+    classroomTaskId,
+    window,
+    generatedAt: requireSubmissionTimestamp(generatedAt),
+    page,
+    limit,
+    total: requireTrajectoryCount(record.total),
+    items: items.map(toLearningTrajectoryItem),
   };
 };
 
-const toReviewPackExampleItem = (value: unknown): ReviewPackExampleItem => {
-  const record = asRecord(value);
-  return {
-    feedbackId: asString(record.feedbackId),
-    submissionId: asString(record.submissionId),
-    attemptNo: requireSubmissionAttemptNo(record.attemptNo),
-    severity: asString(record.severity),
-    type: asString(record.type),
-    message: asString(record.message),
-    suggestion: asString(record.suggestion),
-    source: asString(record.source),
-    primaryTag: asString(record.primaryTag),
-    matchedTags: asStringArray(safeGet(record, "matchedTags", undefined)),
-    tags: asStringArray(safeGet(record, "tags", undefined)),
-    raw: record,
-  };
+const requireReviewPackText = (value: unknown, error: Error): string => {
+  const text = asString(value);
+  if (text === undefined) throw error;
+  return text;
 };
 
-const toReviewPackTierStudentItem = (
+const readReviewPackList = <Item>(
   value: unknown,
-): ReviewPackTierStudentItem => {
-  const record = asRecord(value);
-  const studentNameCandidate =
-    asString(record.studentName) ??
-    asString(record.name) ??
-    asString(safeGet(record, "student.name", undefined));
-  const studentName =
-    studentNameCandidate && studentNameCandidate.trim()
-      ? studentNameCandidate.trim()
-      : "未知学生";
+  error: Error,
+  readItem: (item: unknown, error: Error) => Item,
+): Item[] => {
+  if (!Array.isArray(value)) throw error;
+  return value.map((item) => readItem(item, error));
+};
 
+const toReviewPackExampleItem = (value: unknown, error: Error): ReviewPackExampleItem => {
+  const record = asRecord(value);
+  const { feedbackId, submissionId, suggestion } = record;
+  if (!isObjectIdString(feedbackId) || !isObjectIdString(submissionId) ||
+      (suggestion !== undefined && typeof suggestion !== "string")) {
+    throw error;
+  }
   return {
-    studentId:
-      asString(record.studentId) ??
-      asString(record.id) ??
-      asString(record.userId),
-    studentName,
-    studentNo: asNullableString(record.studentNo),
-    attemptsCount: asNumber(record.attemptsCount),
-    latestErrorCount: asNumber(record.latestErrorCount),
-    latestAiFeedbackStatus: asNullableString(record.latestAiFeedbackStatus),
-    raw: record,
+    feedbackId,
+    submissionId,
+    attemptNo: requireSubmissionAttemptNo(record.attemptNo),
+    severity: requireReviewPackText(record.severity, error),
+    type: requireReviewPackText(record.type, error),
+    message: requireReviewPackText(record.message, error),
+    suggestion: asString(suggestion),
+    source: requireReviewPackText(record.source, error),
+    primaryTag: requireReviewPackText(record.primaryTag, error),
+    matchedTags: readReviewPackList(record.matchedTags, error, requireReviewPackText),
+    tags: readReviewPackList(record.tags, error, requireReviewPackText),
   };
 };
 
-const toReviewPackStudentTiers = (value: unknown): ReviewPackStudentTiers => {
-  const record = asRecord(value);
+const toReviewPackStudentIdentity = (value: unknown, error: Error): ReviewPackStudentIdentity => {
+  const { studentId, studentName, studentNo } = asRecord(value);
+  if (!isObjectIdString(studentId)) throw error;
   return {
-    good: asRecordArray(safeGet(record, "good", undefined)).map((item) =>
-      toReviewPackTierStudentItem(item),
-    ),
-    watch: asRecordArray(safeGet(record, "watch", undefined)).map((item) =>
-      toReviewPackTierStudentItem(item),
-    ),
-    notSubmitted: asRecordArray(safeGet(record, "notSubmitted", undefined)).map(
-      (item) => toReviewPackTierStudentItem(item),
-    ),
-    raw: record,
+    studentId,
+    studentName: requireReviewPackText(studentName, error),
+    studentNo: studentNo === null ? null : requireReviewPackText(studentNo, error),
   };
 };
+
+const toReviewPackTierStudentItem = (value: unknown, error: Error): ReviewPackTierStudentItem => ({
+  ...toReviewPackStudentIdentity(value, error),
+  ...readReportNumbers(value, ["attemptsCount", "latestErrorCount"], error, Number.isSafeInteger),
+});
 
 export const toReviewPackResponse = (payload: unknown): ReviewPackResponse => {
   const record = asRecord(payload);
+  const error = new Error("Invalid class review pack response");
+  const overview = asRecord(record.overview);
+  const commonIssues = asRecord(record.commonIssues);
+  const studentTiers = asRecord(record.studentTiers);
 
   return {
-    classroomId: asString(record.classroomId),
-    classroomTaskId: asString(record.classroomTaskId),
-    window: asString(record.window),
-    overview: asRecord(safeGet(record, "overview", undefined)),
-    commonIssues: asRecord(safeGet(record, "commonIssues", undefined)),
-    examples: asRecordArray(safeGet(record, "examples", undefined)).map(
-      (item) => toReviewPackExampleItem(item),
-    ),
-    studentTiers: toReviewPackStudentTiers(
-      safeGet(record, "studentTiers", undefined),
-    ),
-    raw: record,
+    overview: {
+      ...readReportNumbers(overview, [
+        "studentsCount", "submittedStudentsCount", "lateSubmissionsCount", "lateStudentsCount",
+      ], error, Number.isSafeInteger),
+      ...readReportNumbers(overview, ["submissionRate"], error, isUnitRatio),
+      attemptsDistribution: readReportNumbers(
+        overview.attemptsDistribution, ["0", "1", "2", "3plus"], error, Number.isSafeInteger,
+      ),
+      ai: {
+        ...readReportNumbers(overview.ai, ["jobsTotal"], error, Number.isSafeInteger),
+        ...readReportNumbers(overview.ai, ["successRate"], error, isUnitRatio),
+      },
+    },
+    commonIssues: {
+      topTags: readReportCounts(commonIssues.topTags, "tag", error),
+      topTypes: readReportCounts(commonIssues.topTypes, "type", error),
+      topSeverities: readReportCounts(commonIssues.topSeverities, "severity", error),
+    },
+    examples: readReviewPackList(record.examples, error, toReviewPackExampleItem),
+    studentTiers: {
+      good: readReviewPackList(studentTiers.good, error, toReviewPackTierStudentItem),
+      watch: readReviewPackList(studentTiers.watch, error, toReviewPackTierStudentItem),
+      notSubmitted: readReviewPackList(studentTiers.notSubmitted, error, toReviewPackStudentIdentity),
+    },
   };
 };
 
-const AI_METRICS_JOB_STATES = new Set([
-  "pending", "running", "succeeded", "failed", "dead",
-]);
-const AI_METRICS_BREAKDOWN_STATES = new Set([...AI_METRICS_JOB_STATES, "not_requested"]);
-
-const toAiMetricsStatusBreakdown = (
-  value: unknown,
-  allowedStates: ReadonlySet<string>,
-): UnknownRecord =>
-  Object.fromEntries(
-    Object.entries(asRecord(value)).filter(([state, count]) =>
-      allowedStates.has(state.trim().toLowerCase()) && (asNumber(count) ?? -1) >= 0,
-    ),
-  );
-
-const hasPositiveCount = (value: unknown): boolean => (asNumber(value) ?? 0) > 0;
-
 export const toAiMetricsResponse = (payload: unknown): AiMetricsResponse => {
   const record = asRecord(payload);
-  const summary = asRecord(safeGet(record, "summary", undefined));
-  const jobsBreakdown = asRecord(safeGet(summary, "jobs", undefined));
-  const statusBreakdown = pickFirstNonEmptyRecord(
-    toAiMetricsStatusBreakdown(record.statusBreakdown, AI_METRICS_BREAKDOWN_STATES),
-    toAiMetricsStatusBreakdown(summary.statusBreakdown, AI_METRICS_BREAKDOWN_STATES),
-    toAiMetricsStatusBreakdown(jobsBreakdown, AI_METRICS_JOB_STATES),
-  );
-  const topLevelTags = asRecordArray(record.tags);
-  const tags =
-    topLevelTags.length > 0
-      ? topLevelTags
-      : asRecordArray(safeGet(record, "feedback.topTags", undefined));
-  const errors = asRecordArray(record.errors);
-  const hasCoreData =
-    hasPositiveCount(jobsBreakdown.total) ||
-    Object.values(statusBreakdown).some(hasPositiveCount) ||
-    hasPositiveCount(safeGet(record, "feedback.totalItems", undefined)) ||
-    tags.some((item) => hasPositiveCount(item.count)) ||
-    errors.some((item) => hasPositiveCount(item.count));
-
+  const error = new Error("Invalid AI metrics response");
+  const summary = asRecord(record.summary);
+  const feedback = asRecord(record.feedback);
+  const { avgLatencyMs } = summary;
+  if (avgLatencyMs !== null &&
+      (typeof avgLatencyMs !== "number" || !Number.isFinite(avgLatencyMs) || avgLatencyMs < 0)) {
+    throw error;
+  }
+  const jobs = readReportNumbers(summary.jobs, AI_METRICS_JOB_KEYS, error, Number.isSafeInteger);
+  const { avgAttempts } = readReportNumbers(summary, ["avgAttempts"], error);
+  const { successRate } = readReportNumbers(summary, ["successRate"], error, isUnitRatio);
+  const { avgItemsPerSubmission } = readReportNumbers(feedback, ["avgItemsPerSubmission"], error);
+  const { totalItems } = readReportNumbers(feedback, ["totalItems"], error, Number.isSafeInteger);
+  const topTags = readReportCounts(feedback.topTags, "tag", error)
+    .map(({ label, count }) => ({ tag: label, count }));
+  const errors = readReportCounts(record.errors, "code", error)
+    .map(({ label, count }) => ({ code: label, count }));
   return {
-    classroomId: asString(record.classroomId),
-    classroomTaskId: asString(record.classroomTaskId),
-    window: asString(record.window),
-    summary,
-    statusBreakdown,
-    tags,
+    summary: { jobs, avgAttempts, successRate, avgLatencyMs },
+    feedback: { avgItemsPerSubmission, totalItems, topTags },
     errors,
-    hasCoreData,
-    raw: record,
+    hasCoreData: totalItems > 0 || Object.values(jobs).some((count) => count > 0) ||
+      topTags.some(({ count }) => count > 0) || errors.some(({ count }) => count > 0),
   };
 };
 
@@ -1665,7 +1735,7 @@ const isReportTimestamp = (value: unknown): value is string =>
 
 const readReportCounts = (
   value: unknown,
-  key: "tag" | "code",
+  key: "tag" | "code" | "type" | "severity",
   error: Error,
 ) => {
   if (!Array.isArray(value)) throw error;
@@ -2341,25 +2411,34 @@ export const toAiLearningAnalyticsStudentDetailResponse = (
 
 export const toExportSnapshotResponse = (
   payload: unknown,
+  expectedClassroomId?: string,
 ): ExportSnapshotResponse => {
   const record = asRecord(payload);
-  const meta = pickFirstNonEmptyRecord(
-    safeGet(record, "meta", undefined),
-    safeGet(record, "data.meta", undefined),
+  const errorMessage = "Invalid classroom export snapshot response";
+  const classroomId = requireTeacherEntityId(
+    asRecord(record.classroom).id,
+    errorMessage,
+    expectedClassroomId,
   );
-  const notesRaw = safeGet<unknown>(meta, "notes", undefined);
-  const notes = asStringArray(notesRaw);
-  const summary = pickFirstNonEmptyRecord(
-    safeGet(record, "summary", undefined),
-    safeGet(record, "data.summary", undefined),
-  );
-  const singleNote = asString(notesRaw);
+  const { generatedAt, window, effectiveWindow, notes } = asRecord(record.meta);
+  const summary = asRecord(record.summary);
+
+  if (
+    !isReportTimestamp(generatedAt) ||
+    (window !== "7d" && window !== "30d" && window !== "term") ||
+    effectiveWindow !== (window === "7d" ? "7d" : "30d") ||
+    !Array.isArray(notes) ||
+    !notes.every((note) => typeof note === "string") ||
+    summary !== record.summary
+  ) {
+    throw new Error(errorMessage);
+  }
 
   return {
-    classroomId: asString(record.classroomId),
-    window: asString(record.window),
-    meta,
-    notes: notes.length > 0 ? notes : singleNote ? [singleNote] : [],
+    classroomId,
+    window,
+    meta: { generatedAt, window, effectiveWindow, notes },
+    notes,
     summary,
     raw: record,
   };

@@ -13,8 +13,6 @@ import {
   getSingleSearchParam,
   parseBool01,
   parseEnum,
-  safeGet,
-  toDisplayText,
 } from "@/lib/ui/format";
 
 type AiMetricsPageProps = {
@@ -65,13 +63,6 @@ const buildHref = (
   }
   const query = merged.toString();
   return query ? `${basePath}?${query}` : basePath;
-};
-
-const toPercent = (value: unknown): string => {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return "—";
-  }
-  return `${(value * 100).toFixed(1)}%`;
 };
 
 type AiMetricsViewModel =
@@ -129,11 +120,9 @@ export default async function AiMetricsPage({ params, searchParams }: AiMetricsP
 
   const routePath = paths.teacher.classroomTaskAiMetrics(classroomId, classroomTaskId);
   const queryRecord = toQueryRecord(viewModel.query);
-  const summary = viewModel.data.summary;
-  const statusEntries = Object.entries(viewModel.data.statusBreakdown);
-  const tags = viewModel.data.tags;
-  const avgLatencyMs = safeGet<unknown>(summary, "avgLatencyMs", null);
-  const hasAvgLatency = typeof avgLatencyMs === "number" && Number.isFinite(avgLatencyMs);
+  const { summary, feedback, errors, hasCoreData } = viewModel.data;
+  const { total, ...stateCounts } = summary.jobs;
+  const { avgLatencyMs } = summary;
 
   return (
     <section className="mt-4 space-y-4">
@@ -192,55 +181,51 @@ export default async function AiMetricsPage({ params, searchParams }: AiMetricsP
         </div>
       </section>
 
-      {!viewModel.data.hasCoreData ? (
+      {!hasCoreData ? (
         <EmptyState title="暂无 AI 指标数据" description="当前窗口下尚未返回可展示的 AI 指标。" />
       ) : null}
 
       <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
         <div className="rounded-lg border border-zinc-200 bg-white p-4">
           <p className="text-xs text-zinc-500">总任务数</p>
-          <p className="mt-1 text-lg font-semibold text-zinc-900">{toDisplayText(safeGet(summary, "jobs.total", undefined))}</p>
+          <p className="mt-1 text-lg font-semibold text-zinc-900">{total}</p>
         </div>
         <div className="rounded-lg border border-zinc-200 bg-white p-4">
           <p className="text-xs text-zinc-500">成功率</p>
-          <p className="mt-1 text-lg font-semibold text-zinc-900">{toPercent(safeGet(summary, "successRate", undefined))}</p>
+          <p className="mt-1 text-lg font-semibold text-zinc-900">{(summary.successRate * 100).toFixed(1)}%</p>
         </div>
         <div className="rounded-lg border border-zinc-200 bg-white p-4">
           <p className="text-xs text-zinc-500">平均处理尝试次数（含首次）</p>
-          <p className="mt-1 text-lg font-semibold text-zinc-900">{toDisplayText(safeGet(summary, "avgAttempts", undefined))}</p>
+          <p className="mt-1 text-lg font-semibold text-zinc-900">{summary.avgAttempts}</p>
         </div>
-        {hasAvgLatency ? (
+        {avgLatencyMs !== null ? (
           <div className="rounded-lg border border-zinc-200 bg-white p-4">
             <p className="text-xs text-zinc-500">平均耗时 (ms)</p>
-            <p className="mt-1 text-lg font-semibold text-zinc-900">{toDisplayText(avgLatencyMs)}</p>
+            <p className="mt-1 text-lg font-semibold text-zinc-900">{avgLatencyMs}</p>
           </div>
         ) : null}
       </div>
-      {!hasAvgLatency ? <p className="text-xs text-zinc-500">平均耗时指标当前暂未采集。</p> : null}
+      {avgLatencyMs === null ? <p className="text-xs text-zinc-500">平均耗时指标当前暂未采集。</p> : null}
 
       <section className="rounded-lg border border-zinc-200 bg-white p-4">
         <h2 className="text-sm font-semibold text-zinc-900">状态分布</h2>
-        {statusEntries.length > 0 ? (
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-zinc-700">
-            {statusEntries.map(([status, value]) => (
-              <li key={status}>
-                {getAiStatusLabel(status)}: {toDisplayText(value)}
-              </li>
-            ))}
-          </ul>
-        ) : (
-          <p className="mt-2 text-sm text-zinc-600">暂无状态分布数据。</p>
-        )}
+        <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-zinc-700">
+          {Object.entries(stateCounts).map(([status, count]) => (
+            <li key={status}>
+              {getAiStatusLabel(status)}: {count}
+            </li>
+          ))}
+        </ul>
       </section>
 
       {viewModel.query.includeTags ? (
         <section className="rounded-lg border border-zinc-200 bg-white p-4">
           <h2 className="text-sm font-semibold text-zinc-900">高频问题标签</h2>
-          {tags.length > 0 ? (
+          {feedback.topTags.length > 0 ? (
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-zinc-700">
-              {tags.map((item, index) => (
-                <li key={String(safeGet(item, "tag", `tag-${index}`))}>
-                  {getFeedbackTagLabel(safeGet(item, "tag", undefined))}: {toDisplayText(safeGet(item, "count", undefined))}
+              {feedback.topTags.map(({ tag, count }) => (
+                <li key={tag}>
+                  {getFeedbackTagLabel(tag)}: {count}
                 </li>
               ))}
             </ul>
@@ -250,13 +235,13 @@ export default async function AiMetricsPage({ params, searchParams }: AiMetricsP
         </section>
       ) : null}
 
-      {viewModel.data.errors.length > 0 ? (
+      {errors.length > 0 ? (
         <section className="rounded-lg border border-zinc-200 bg-white p-4">
           <h2 className="text-sm font-semibold text-zinc-900">错误分布</h2>
           <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-zinc-700">
-            {viewModel.data.errors.map((item, index) => (
-              <li key={String(safeGet(item, "code", `error-${index}`))}>
-                {getAiFailureReasonLabel(safeGet(item, "code", undefined))}: {toDisplayText(safeGet(item, "count", undefined))}
+            {errors.map(({ code, count }) => (
+              <li key={code}>
+                {getAiFailureReasonLabel(code)}: {count}
               </li>
             ))}
           </ul>

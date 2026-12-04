@@ -5,7 +5,7 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
-import { toLearningTrajectoryResponse } from "@/lib/api/types-teacher";
+import { LEARNING_TRAJECTORY_WINDOWS, toLearningTrajectoryResponse } from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
 import { findLastPageForOutOfRangeRequest } from "@/lib/routes/teacher-list-pagination";
 import { getAiStatusLabel, getCommonErrorSummary } from "@/lib/ui/status";
@@ -16,9 +16,7 @@ import {
   parseBool01,
   parseEnum,
   parsePositiveInt,
-  safeGet,
   toDisplayDate,
-  toDisplayText,
 } from "@/lib/ui/format";
 
 type LearningTrajectoryPageProps = {
@@ -34,13 +32,12 @@ type LearningTrajectoryPageProps = {
   }>;
 };
 
-const TRAJECTORY_WINDOWS = ["24h", "7d", "30d", "all"] as const;
 const TRAJECTORY_DISPLAY_WINDOWS = ["all", "7d"] as const;
 const TRAJECTORY_SORT_FIELDS = ["latestAttemptAt", "attemptsCount", "errorRate", "notSubmitted"] as const;
 const TRAJECTORY_SORT_ORDERS = ["asc", "desc"] as const;
 const LEARNING_TRAJECTORY_PAGE_SIZE = 100;
 
-type TrajectoryWindow = (typeof TRAJECTORY_WINDOWS)[number];
+type TrajectoryWindow = (typeof LEARNING_TRAJECTORY_WINDOWS)[number];
 type TrajectoryDisplayWindow = (typeof TRAJECTORY_DISPLAY_WINDOWS)[number];
 type TrajectorySortField = (typeof TRAJECTORY_SORT_FIELDS)[number];
 type TrajectorySortOrder = (typeof TRAJECTORY_SORT_ORDERS)[number];
@@ -76,7 +73,7 @@ type TrajectoryQueryState = {
 const resolveQueryState = (
   query: Awaited<LearningTrajectoryPageProps["searchParams"]>
 ): TrajectoryQueryState => ({
-  window: parseEnum(getSingleSearchParam(query.window), TRAJECTORY_WINDOWS, "all"),
+  window: parseEnum(getSingleSearchParam(query.window), LEARNING_TRAJECTORY_WINDOWS, "all"),
   page: parsePositiveInt(getSingleSearchParam(query.page), 1, { min: 1 }),
   limit: parsePositiveInt(getSingleSearchParam(query.limit), LEARNING_TRAJECTORY_PAGE_SIZE, {
     min: 1,
@@ -125,51 +122,17 @@ type TrajectoryViewModel =
 
 type TrajectoryItem = ReturnType<typeof toLearningTrajectoryResponse>["items"][number];
 
-const pickText = (...candidates: unknown[]): string | null => {
-  for (const candidate of candidates) {
-    if (typeof candidate === "string" && candidate.trim()) {
-      return candidate.trim();
-    }
-  }
-  return null;
-};
-
-const toStudentDisplayName = (item: TrajectoryItem): string => {
-  const name = pickText(item.student?.name, item.studentName, safeGet(item.raw, "name", undefined));
+const toStudentDisplayName = ({ name, studentNo, email }: TrajectoryItem["student"]): string => {
   if (name) {
     return name;
   }
-
-  const studentNo = pickText(
-    item.student?.studentNo,
-    safeGet(item.raw, "studentNo", undefined),
-    safeGet(item.raw, "student.studentNo", undefined)
-  );
   if (studentNo) {
     return `学号：${studentNo}`;
   }
-
-  const email = pickText(
-    item.student?.email,
-    safeGet(item.raw, "email", undefined),
-    safeGet(item.raw, "student.email", undefined)
-  );
-  if (email) {
-    return email;
-  }
-
-  return "未知学生";
+  return email ?? "未知学生";
 };
 
-const toFiniteNumber = (value: unknown): number | null => {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    return null;
-  }
-  return value;
-};
-
-const toErrorDeltaDisplay = (item: TrajectoryItem): string => {
-  const delta = toFiniteNumber(safeGet(item.trend, "errorDelta", undefined));
+const toErrorDeltaDisplay = (delta: number | null): string => {
   if (delta === null) {
     return "—";
   }
@@ -182,47 +145,19 @@ const toErrorDeltaDisplay = (item: TrajectoryItem): string => {
   return "0（无变化）";
 };
 
-const toTagSummary = (value: unknown): string => {
-  if (!Array.isArray(value)) {
-    return "无";
-  }
+const toTagSummary = (tags: TrajectoryItem["trend"]["topTagsFirst"]): string =>
+  tags.length > 0 ? tags.map(({ tag, count }) => `${getFeedbackTagLabel(tag)}(${count})`).join("、") : "无";
 
-  const parts = value
-    .map((item) => {
-      if (!item || typeof item !== "object") {
-        return null;
-      }
-      const record = item as Record<string, unknown>;
-      const tag = pickText(record.tag);
-      if (!tag) {
-        return null;
-      }
-      const count = toFiniteNumber(record.count);
-      return count === null ? getFeedbackTagLabel(tag) : `${getFeedbackTagLabel(tag)}(${count})`;
-    })
-    .filter((text): text is string => Boolean(text));
-
-  if (parts.length === 0) {
-    return "无";
+const toAttemptFeedbackSummary = ({
+  feedbackCount,
+  feedbackSummary: { totalItems, severityBreakdown },
+}: TrajectoryItem["attempts"][number]): string => {
+  const parts = [`总反馈 ${feedbackCount}`];
+  if (totalItems > 0) {
+    parts.push(`错误 ${severityBreakdown.ERROR}`);
   }
-  return parts.join("、");
-};
-
-const toAttemptFeedbackSummary = (attempt: Record<string, unknown>): string => {
-  const totalFeedbackCount = toFiniteNumber(safeGet(attempt, "feedbackCount", undefined)) ?? 0;
-  const errorCount = toFiniteNumber(
-    safeGet(attempt, "feedbackSummary.severityBreakdown.ERROR", undefined)
-  );
-  const aiSummaryCount = toFiniteNumber(safeGet(attempt, "feedbackSummary.totalItems", undefined));
-  const pieces: string[] = [];
-  pieces.push(`总反馈 ${totalFeedbackCount}`);
-  if (aiSummaryCount !== null && aiSummaryCount > 0 && errorCount !== null) {
-    pieces.push(`错误 ${errorCount}`);
-  }
-  if (aiSummaryCount !== null) {
-    pieces.push(`AI摘要 ${aiSummaryCount}`);
-  }
-  return pieces.join("，");
+  parts.push(`AI摘要 ${totalItems}`);
+  return parts.join("，");
 };
 
 export default async function LearningTrajectoryPage({
@@ -248,12 +183,12 @@ export default async function LearningTrajectoryPage({
       }
     );
 
-    const data = toLearningTrajectoryResponse(payload);
+    const data = toLearningTrajectoryResponse(payload, { classroomId, classroomTaskId });
 
     viewModel = {
       mode: "ready",
       data,
-      query: queryState,
+      query: { ...queryState, window: data.window, page: data.page, limit: data.limit },
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {
@@ -277,32 +212,27 @@ export default async function LearningTrajectoryPage({
     );
   }
 
-  const routePath = paths.teacher.classroomTaskTrajectory(classroomId, classroomTaskId);
+  const {
+    classroomId: responseClassroomId,
+    classroomTaskId: responseTaskId,
+    page: currentPage,
+    limit: currentLimit,
+    total: totalStudentsCount,
+  } = viewModel.data;
+  const routePath = paths.teacher.classroomTaskTrajectory(responseClassroomId, responseTaskId);
   const queryRecord = toQueryRecord(viewModel.query);
-  const currentLimit =
-    typeof viewModel.data.limit === "number" &&
-    Number.isSafeInteger(viewModel.data.limit) &&
-    viewModel.data.limit > 0 &&
-    viewModel.data.limit <= LEARNING_TRAJECTORY_PAGE_SIZE
-      ? viewModel.data.limit
-      : viewModel.query.limit;
-  const currentPage = viewModel.query.page;
   const lastValidPage = findLastPageForOutOfRangeRequest(
     currentPage,
     currentLimit,
-    viewModel.data.total,
+    totalStudentsCount,
   );
   if (lastValidPage !== undefined) {
     redirect(buildHref(routePath, queryRecord, { page: String(lastValidPage) }));
   }
 
   const displayedStudentsCount = viewModel.data.items.length;
-  const responseTotal = viewModel.data.total;
-  const hasTrustedTotal =
-    typeof responseTotal === "number" && Number.isSafeInteger(responseTotal) && responseTotal >= 0;
-  const totalStudentsCount = hasTrustedTotal ? responseTotal : displayedStudentsCount;
   const totalPages = Math.max(1, Math.ceil(totalStudentsCount / currentLimit));
-  const showPagination = hasTrustedTotal && totalStudentsCount > currentLimit;
+  const showPagination = totalStudentsCount > currentLimit;
   const hasPrev = currentPage > 1;
   const hasNext = currentPage < totalPages;
 
@@ -314,16 +244,16 @@ export default async function LearningTrajectoryPage({
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <Link
-              href={paths.teacher.classroomDashboard(classroomId)}
+              href={paths.teacher.classroomDashboard(responseClassroomId)}
               className="text-blue-700 hover:underline"
             >
               班级看板
             </Link>
-            <Link href={paths.teacher.classroomTasks(classroomId)} className="text-blue-700 hover:underline">
+            <Link href={paths.teacher.classroomTasks(responseClassroomId)} className="text-blue-700 hover:underline">
               返回任务列表
             </Link>
             <Link
-              href={paths.teacher.classroomTaskSubmissions(classroomId, classroomTaskId)}
+              href={paths.teacher.classroomTaskSubmissions(responseClassroomId, responseTaskId)}
               className="text-blue-700 hover:underline"
             >
               提交管理
@@ -435,28 +365,28 @@ export default async function LearningTrajectoryPage({
               </tr>
             </thead>
             <tbody>
-              {viewModel.data.items.map((item, index) => {
+              {viewModel.data.items.map((item) => {
                 const status = item.latestAiFeedbackStatus;
                 const displayStatus = getAiStatusLabel(status);
-                const studentDisplayName = toStudentDisplayName(item);
-                const studentKey = item.studentId ?? item.student?.id ?? `student-${index}`;
+                const studentDisplayName = toStudentDisplayName(item.student);
+                const studentKey = item.studentId;
                 const showExpandedDetail =
                   viewModel.query.includeAttempts || viewModel.query.includeTagDetails;
                 const attempts = item.attempts;
-                const firstTagsSummary = toTagSummary(safeGet(item.trend, "topTagsFirst", undefined));
-                const latestTagsSummary = toTagSummary(safeGet(item.trend, "topTagsLatest", undefined));
+                const firstTagsSummary = toTagSummary(item.trend.topTagsFirst);
+                const latestTagsSummary = toTagSummary(item.trend.topTagsLatest);
 
                 return (
                   [
-                    <tr key={`${String(studentKey)}-summary`} className="border-t border-zinc-100">
+                    <tr key={`${studentKey}-summary`} className="border-t border-zinc-100">
                       <td className="px-4 py-3">{studentDisplayName}</td>
-                      <td className="px-4 py-3">{toDisplayText(item.attemptsCount)}</td>
-                      <td className="px-4 py-3">{toDisplayDate(item.latestAttemptAt ?? null)}</td>
+                      <td className="px-4 py-3">{item.attemptsCount}</td>
+                      <td className="px-4 py-3">{toDisplayDate(item.latestAttemptAt)}</td>
                       <td className="px-4 py-3">{displayStatus}</td>
-                      <td className="px-4 py-3">{toErrorDeltaDisplay(item)}</td>
+                      <td className="px-4 py-3">{toErrorDeltaDisplay(item.trend.errorDelta)}</td>
                     </tr>,
                     showExpandedDetail ? (
-                      <tr key={`${String(studentKey)}-details`} className="border-t border-zinc-100 bg-zinc-50/40">
+                      <tr key={`${studentKey}-details`} className="border-t border-zinc-100 bg-zinc-50/40">
                         <td colSpan={5} className="px-4 pb-3 pt-2">
                           <div className="space-y-2 rounded-md border border-zinc-200 bg-white p-3 text-xs text-zinc-700">
                             {viewModel.query.includeAttempts ? (
@@ -466,11 +396,11 @@ export default async function LearningTrajectoryPage({
                                   <p>当前无尝试详情数据。</p>
                                 ) : (
                                   <ul className="space-y-1">
-                                    {attempts.map((attempt, attemptIndex) => {
+                                    {attempts.map((attempt) => {
                                       const attemptStatus = getAiStatusLabel(attempt.aiFeedbackStatus);
 
                                       return (
-                                        <li key={`${String(studentKey)}-attempt-${attemptIndex}`}>
+                                        <li key={attempt.submissionId}>
                                           第 {attempt.attemptNo} 次 · 提交时间{" "}
                                           {toDisplayDate(attempt.createdAt)} · AI{" "}
                                           {attemptStatus} · {attempt.isLate ? "迟交" : "按时"} ·{" "}

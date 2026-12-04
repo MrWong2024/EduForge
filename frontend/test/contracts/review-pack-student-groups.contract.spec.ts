@@ -8,14 +8,41 @@ import {
   summarizeReviewPackStudentGroups,
 } from "../../app/teacher/classrooms/[classroomId]/tasks/[classroomTaskId]/review-pack/review-pack-student-groups";
 import { toReviewPackResponse } from "../../lib/api/types-teacher";
+import { formatDisplayRatio } from "../../lib/ui/format";
 
 const groupTitles = ["AI 评阅未报错误", "已提交，需核对", "窗口内未提交"];
 const unsupportedConclusions = /较多错误|错误较多|返工|稳定|已合格|未稳定通过/;
 
 const textOf = (html: string): string => html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
 
+const emptyTiers = { good: [], watch: [], notSubmitted: [] };
+const emptyReviewPack = {
+  classroomId: "661000000000000000000001",
+  classroomTaskId: "661000000000000000000002",
+  window: "all",
+  generatedAt: "2026-12-04T00:00:00.000Z",
+  overview: {
+    studentsCount: 0,
+    submittedStudentsCount: 0,
+    submissionRate: 0,
+    attemptsDistribution: { "0": 0, "1": 0, "2": 0, "3plus": 0 },
+    lateSubmissionsCount: 0,
+    lateStudentsCount: 0,
+    ai: { jobsTotal: 0, successRate: 0, errorsTop: [] },
+  },
+  commonIssues: { topTags: [], topTypes: [], topSeverities: [] },
+  examples: [],
+  studentTiers: emptyTiers,
+};
+
+const student = (index: number, studentName: string, studentNo: string | null = null) => ({
+  studentId: `66100000000000000000000${index}`,
+  studentName,
+  studentNo,
+});
+
 function renderGroups(studentTiers: unknown): { cards: string[]; summary: string } {
-  const groups = buildReviewPackStudentGroups(toReviewPackResponse({ studentTiers }).studentTiers);
+  const groups = buildReviewPackStudentGroups(toReviewPackResponse({ ...emptyReviewPack, studentTiers }).studentTiers);
   const html = renderToStaticMarkup(createElement(ReviewPackStudentGroupCards, { groups }));
   return {
     cards: html.match(/<article\b[^>]*>[\s\S]*?<\/article>/g) ?? [],
@@ -44,12 +71,12 @@ function studentRow(card: string, name: string): string {
 
 test("uses the complete server grouping for the cards and summary, preserving both watch counts", () => {
   const mixed = renderGroups({
-    good: [{ studentId: "good", studentName: "学生甲", attemptsCount: 1, latestErrorCount: 0 }],
+    good: [{ ...student(3, "学生甲"), attemptsCount: 1, latestErrorCount: 0 }],
     watch: [
-      { studentId: "watch-zero", studentName: "学生乙", attemptsCount: 2, latestErrorCount: 0 },
-      { studentId: "watch-one", studentName: "学生丙", attemptsCount: 1, latestErrorCount: 1 },
+      { ...student(4, "学生乙"), attemptsCount: 2, latestErrorCount: 0 },
+      { ...student(5, "学生丙"), attemptsCount: 1, latestErrorCount: 1 },
     ],
-    notSubmitted: [{ studentId: "missing", studentName: "学生丁" }],
+    notSubmitted: [student(6, "学生丁")],
   });
 
   expectGroupCounts(mixed, [1, 2, 1]);
@@ -66,7 +93,7 @@ test("uses the complete server grouping for the cards and summary, preserving bo
 
 test("all-good students keep the same group names and a three-submission fact", () => {
   const allGood = renderGroups({
-    good: [{ studentId: "good", studentName: "学生甲", attemptsCount: 3, latestErrorCount: 0 }],
+    good: [{ ...student(3, "学生甲"), attemptsCount: 3, latestErrorCount: 0 }],
     watch: [],
     notSubmitted: [],
   });
@@ -83,8 +110,8 @@ test("distinguishes no submissions in the window from absent grouping data", () 
     good: [],
     watch: [],
     notSubmitted: [
-      { studentId: "one", studentName: "学生甲" },
-      { studentId: "two", studentName: "学生乙" },
+      student(3, "学生甲"),
+      student(4, "学生乙"),
     ],
   });
   expectGroupCounts(allWaiting, [0, 0, 2]);
@@ -95,21 +122,26 @@ test("distinguishes no submissions in the window from absent grouping data", () 
   expect(empty.summary).not.toMatch(unsupportedConclusions);
 });
 
-test("renders missing counts as a dash without inferring a job status", () => {
-  const missing = renderGroups({
-    good: [],
-    watch: [{ studentId: "unknown-counts", studentName: "学生甲" }],
-    notSubmitted: [],
-  });
-  const row = studentRow(missing.cards[1], "学生甲");
-  expect(row).toMatch(/窗口内提交次数：\s*—/);
-  expect(row).toMatch(/最新提交的 AI 错误级反馈：\s*—/);
-  expect(row).not.toMatch(/未申请|排队|评阅失败|正在处理/);
+test("submitted groups require formal counts while notSubmitted is an identity-only projection", () => {
+  const unsubmitted = student(3, "未知学生");
+  const groups = toReviewPackResponse({
+    ...emptyReviewPack,
+    studentTiers: {
+      ...emptyTiers,
+      notSubmitted: [{ ...unsubmitted, attemptsCount: "unused" }],
+    },
+  }).studentTiers;
+  expect(groups.notSubmitted).toEqual([unsubmitted]);
+  for (const group of ["good", "watch"]) {
+    expect(() => toReviewPackResponse({
+      ...emptyReviewPack, studentTiers: { ...emptyTiers, [group]: [unsubmitted] },
+    })).toThrow("Invalid class review pack response");
+  }
 });
 
 test("describes each positive repeat-submission bucket as a headcount", () => {
   const twice = describeRepeatSubmissions(4, 0);
-  const threePlus = describeRepeatSubmissions(undefined, 2);
+  const threePlus = describeRepeatSubmissions(0, 2);
   const both = describeRepeatSubmissions(4, 2);
 
   const twiceFact = /4\s*名学生[^。]*提交\s*2\s*次/;
@@ -122,5 +154,80 @@ test("describes each positive repeat-submission bucket as a headcount", () => {
   expect(both).toMatch(threePlusFact);
   expect(`${twice}${threePlus}${both}`).not.toMatch(unsupportedConclusions);
   expect(describeRepeatSubmissions(0, 0)).toBe("");
-  expect(describeRepeatSubmissions()).toBe("");
+});
+
+test("uses only formal review-pack facts when old fields disagree", () => {
+  const formalStudent = student(3, "未知学生", "20260001");
+  const response = toReviewPackResponse({
+    ...emptyReviewPack,
+    overview: {
+      ...emptyReviewPack.overview,
+      studentsCount: 4,
+      submittedStudentsCount: 3,
+      submissionRate: 0.75,
+      attemptsDistribution: { "0": 1, "1": 1, "2": 0, "3plus": 2, "3+": 9 },
+      ai: { jobsTotal: 4, successRate: 0.75, aiSuccessRate: 99, totalJobs: 9 },
+      totalStudents: 99,
+      submitRate: "75",
+    },
+    commonIssues: {
+      topTags: [{ tag: "readability", name: "旧标签", count: 0, total: 9 }],
+      topTypes: [{ type: "BUG", label: "旧类型", count: 1 }],
+      topSeverities: [{ severity: "WARN", level: "ERROR", count: 2 }],
+    },
+    studentTiers: {
+      ...emptyTiers,
+      notSubmitted: [{ ...formalStudent, userId: "legacy", name: "旧姓名", student: { name: "嵌套旧姓名" } }],
+    },
+  });
+  expect(formatDisplayRatio(response.overview.submissionRate)).toBe("75%");
+  expect(formatDisplayRatio(response.overview.ai.successRate)).toBe("75%");
+  expect(response.overview).toMatchObject({
+    studentsCount: 4,
+    attemptsDistribution: { "0": 1, "1": 1, "2": 0, "3plus": 2 },
+    ai: { jobsTotal: 4, successRate: 0.75 },
+  });
+  expect(response.overview.attemptsDistribution).not.toHaveProperty("3+");
+  expect(response.commonIssues).toEqual({
+    topTags: [{ label: "readability", count: 0 }],
+    topTypes: [{ label: "BUG", count: 1 }],
+    topSeverities: [{ label: "WARN", count: 2 }],
+  });
+  expect(response.studentTiers.notSubmitted).toEqual([formalStudent]);
+  expect(formatDisplayRatio(toReviewPackResponse(emptyReviewPack).overview.submissionRate)).toBe("0%");
+});
+
+test("rejects wrapped responses and bad formal data even when legacy fields look usable", () => {
+  const overview = emptyReviewPack.overview;
+  for (const payload of [
+    { data: emptyReviewPack },
+    { ...emptyReviewPack, overview: { ...overview, studentsCount: undefined, totalStudents: 4 } },
+    { ...emptyReviewPack, overview: { ...overview, submissionRate: undefined, submitRate: 0.75 } },
+    { ...emptyReviewPack, overview: { ...overview, submissionRate: 75 } },
+    { ...emptyReviewPack, overview: { ...overview, submissionRate: "0.75" } },
+    { ...emptyReviewPack, overview: { ...overview, ai: { ...overview.ai, successRate: 75 } } },
+    { ...emptyReviewPack, overview: { ...overview, ai: { ...overview.ai, successRate: undefined, aiSuccessRate: 0.75 } } },
+    { ...emptyReviewPack, overview: { ...overview, attemptsDistribution: { "0": 0, "1": 0, "2": 0, "3+": 1 } } },
+    { ...emptyReviewPack, commonIssues: { ...emptyReviewPack.commonIssues, topTags: [{ tag: "readability", count: "1" }] } },
+    { ...emptyReviewPack, studentTiers: { ...emptyTiers, notSubmitted: [{ userId: student(3, "").studentId, name: "旧姓名", studentNo: null }] } },
+    { ...emptyReviewPack, studentTiers: { ...emptyTiers, watch: [{ ...student(3, "学生甲"), attemptsCount: "1", latestErrorCount: 0 }] } },
+    { ...emptyReviewPack, examples: {} },
+  ]) {
+    expect(() => toReviewPackResponse(payload)).toThrow("Invalid class review pack response");
+  }
+});
+
+test("review examples preserve an optional suggestion and the exact formal attempt number", () => {
+  const example = {
+    feedbackId: "661000000000000000000003", submissionId: "661000000000000000000004",
+    severity: "WARN", type: "BUG", message: "测试样例", source: "AI",
+    primaryTag: "readability", matchedTags: ["readability"], tags: ["readability"],
+  };
+  const readExamples = (examples: unknown) => toReviewPackResponse({ ...emptyReviewPack, examples }).examples;
+  expect(readExamples([{ ...example, attemptNo: Number.MAX_SAFE_INTEGER }]))
+    .toEqual([{ ...example, attemptNo: Number.MAX_SAFE_INTEGER, suggestion: undefined }]);
+  expect(readExamples([])).toEqual([]);
+  for (const attemptNo of [undefined, null, 0, [1]]) {
+    expect(() => readExamples([{ ...example, attemptNo }])).toThrow("Invalid submission attempt number");
+  }
 });

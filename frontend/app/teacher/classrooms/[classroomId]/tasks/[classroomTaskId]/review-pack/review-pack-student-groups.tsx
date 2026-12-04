@@ -1,4 +1,5 @@
 import type {
+  ReviewPackStudentIdentity,
   ReviewPackStudentTiers,
   ReviewPackTierStudentItem,
 } from "@/lib/api/types-teacher";
@@ -36,27 +37,26 @@ export function summarizeReviewPackStudentGroups(groups: StudentGroups): string 
   return `学生分层：${groups.map(({ title, students }) => `${title} ${students.length} 人`).join("、")}。`;
 }
 
-export function describeRepeatSubmissions(attemptTwo?: number, attemptThreePlus?: number): string {
+export function describeRepeatSubmissions(attemptTwo: number, attemptThreePlus: number): string {
   const facts: string[] = [];
-  if (typeof attemptTwo === "number" && attemptTwo > 0) {
+  if (attemptTwo > 0) {
     facts.push(`有 ${attemptTwo} 名学生在窗口内提交 2 次。`);
   }
-  if (typeof attemptThreePlus === "number" && attemptThreePlus > 0) {
+  if (attemptThreePlus > 0) {
     facts.push(`有 ${attemptThreePlus} 名学生在窗口内提交 3 次及以上。`);
   }
   return facts.join("");
 }
 
-function StudentRow({ student, submitted }: { student: ReviewPackTierStudentItem; submitted: boolean }) {
-  const { studentName, studentNo, attemptsCount, latestErrorCount } = student;
+function StudentRow({ student }: { student: ReviewPackStudentIdentity | ReviewPackTierStudentItem }) {
+  const { studentName, studentNo } = student;
   return (
     <li className="rounded border border-zinc-200 bg-white px-2 py-1 text-xs">
-      <p className="font-medium text-zinc-800">{studentName ?? "未知学生"}</p>
+      <p className="font-medium text-zinc-800">{studentName}</p>
       {studentNo ? <p className="text-zinc-500">学号：{studentNo}</p> : null}
-      {submitted ? (
+      {"attemptsCount" in student ? (
         <p className="text-zinc-500">
-          窗口内提交次数：{attemptsCount === undefined ? "—" : `${attemptsCount} 次`} · 最新提交的 AI 错误级反馈：
-          {latestErrorCount === undefined ? "—" : `${latestErrorCount} 条`}
+          窗口内提交次数：{student.attemptsCount} 次 · 最新提交的 AI 错误级反馈：{student.latestErrorCount} 条
         </p>
       ) : null}
     </li>
@@ -69,9 +69,8 @@ export function ReviewPackStudentGroupCards({ groups }: { groups: StudentGroups 
       <h2 className="text-sm font-semibold text-zinc-900">学生分层</h2>
       <div className="mt-3 grid gap-3 md:grid-cols-3">
         {groups.map(({ key, title, description, students }) => {
-          const submitted = key !== "notSubmitted";
-          const renderRow = (student: ReviewPackTierStudentItem, index: number) => (
-            <StudentRow key={`${student.studentId ?? "unknown"}-${index}`} student={student} submitted={submitted} />
+          const renderRow = (student: ReviewPackStudentIdentity | ReviewPackTierStudentItem) => (
+            <StudentRow key={student.studentId} student={student} />
           );
           return (
             <article key={key} className="rounded-md border border-zinc-200 bg-zinc-50 p-3 text-sm text-zinc-700">

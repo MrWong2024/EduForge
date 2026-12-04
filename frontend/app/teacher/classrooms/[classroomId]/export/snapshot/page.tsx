@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
@@ -39,7 +38,7 @@ export default async function SnapshotExportPage({
   params,
   searchParams,
 }: SnapshotExportPageProps) {
-  const { classroomId } = await params;
+  const { classroomId: requestedClassroomId } = await params;
   const queryState = resolveSnapshotQuery(await searchParams);
 
   let viewModel: SnapshotViewModel = {
@@ -50,7 +49,7 @@ export default async function SnapshotExportPage({
 
   try {
     const payload = await fetchJson<unknown>(
-      buildSnapshotApiPath(classroomId, queryState),
+      buildSnapshotApiPath(requestedClassroomId, queryState),
       {
         cache: "no-store",
       }
@@ -58,7 +57,7 @@ export default async function SnapshotExportPage({
 
     viewModel = {
       mode: "ready",
-      data: toExportSnapshotResponse(payload),
+      data: toExportSnapshotResponse(payload, requestedClassroomId),
       query: queryState,
     };
   } catch (error) {
@@ -87,9 +86,9 @@ export default async function SnapshotExportPage({
     );
   }
 
-  const query = viewModel.query;
+  const { classroomId, window } = viewModel.data;
+  const query = { ...viewModel.query, window };
   const metaEntries = Object.entries(viewModel.data.meta).filter(([key]) => key !== "notes");
-  const hasData = Object.keys(viewModel.data.raw).length > 0;
   const { progress, aiHealth, commonIssues, late } =
     buildClassroomExportSnapshotSummary(viewModel.data.summary);
   const summaryCards = [
@@ -223,44 +222,36 @@ export default async function SnapshotExportPage({
         </section>
       ) : null}
 
-      {!hasData ? (
-        <EmptyState title="暂无快照预检数据" description="当前参数下未返回可展示快照内容。" />
-      ) : (
-        <>
-          {metaEntries.length > 0 ? (
-            <section className="rounded-lg border border-zinc-200 bg-white p-4">
-              <h2 className="text-sm font-semibold text-zinc-900">快照元信息（预检）</h2>
-              <div className="mt-2 grid gap-3 md:grid-cols-2">
-                {metaEntries.map(([key, value]) => (
-                  <div key={key} className="rounded border border-zinc-200 p-3 text-sm">
-                    <p className="text-zinc-500">{key}</p>
-                    <p className="mt-1 font-medium text-zinc-900">{toDisplayText(value)}</p>
+      <section className="rounded-lg border border-zinc-200 bg-white p-4">
+        <h2 className="text-sm font-semibold text-zinc-900">快照元信息（预检）</h2>
+        <div className="mt-2 grid gap-3 md:grid-cols-2">
+          {metaEntries.map(([key, value]) => (
+            <div key={key} className="rounded border border-zinc-200 p-3 text-sm">
+              <p className="text-zinc-500">{key}</p>
+              <p className="mt-1 font-medium text-zinc-900">{toDisplayText(value)}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <section className="rounded-lg border border-zinc-200 bg-white p-4">
+        <h2 className="text-sm font-semibold text-zinc-900">快照预检摘要</h2>
+        <div className="mt-2 grid gap-3 md:grid-cols-2">
+          {summaryCards.map(({ title, metrics }) => (
+            <section key={title} className="rounded border border-zinc-200 p-3 text-sm">
+              <h3 className="font-semibold text-zinc-900">{title}</h3>
+              <dl className="mt-2 space-y-1">
+                {metrics.map(([label, value]) => (
+                  <div key={label} className="flex flex-wrap justify-between gap-x-3">
+                    <dt className="text-zinc-500">{label}</dt>
+                    <dd className="font-medium text-zinc-900">{value}</dd>
                   </div>
                 ))}
-              </div>
+              </dl>
             </section>
-          ) : null}
-
-          <section className="rounded-lg border border-zinc-200 bg-white p-4">
-            <h2 className="text-sm font-semibold text-zinc-900">快照预检摘要</h2>
-            <div className="mt-2 grid gap-3 md:grid-cols-2">
-              {summaryCards.map(({ title, metrics }) => (
-                <section key={title} className="rounded border border-zinc-200 p-3 text-sm">
-                  <h3 className="font-semibold text-zinc-900">{title}</h3>
-                  <dl className="mt-2 space-y-1">
-                    {metrics.map(([label, value]) => (
-                      <div key={label} className="flex flex-wrap justify-between gap-x-3">
-                        <dt className="text-zinc-500">{label}</dt>
-                        <dd className="font-medium text-zinc-900">{value}</dd>
-                      </div>
-                    ))}
-                  </dl>
-                </section>
-              ))}
-            </div>
-          </section>
-        </>
-      )}
+          ))}
+        </div>
+      </section>
 
       <details className="rounded-lg border border-zinc-200 bg-zinc-50 p-4">
         <summary className="cursor-pointer text-sm font-medium text-zinc-800">
