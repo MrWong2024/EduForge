@@ -9,15 +9,15 @@ export class SubmissionDetailResponseDto {
   studentId!: string;
   studentName!: string | null;
   taskTitle!: string;
-  language!: string | null;
+  language!: string;
   content!: {
-    language: string | null;
-    codeText: string | null;
+    language: string;
+    codeText: string;
     submissionNote: string;
   };
   meta?: { aiUsageDeclaration?: string };
   submittedAt!: Date;
-  attemptNo!: number | null;
+  attemptNo!: number;
   contentRevision!: number;
   lastEditedAt!: Date | null;
   lastEditIsLate!: boolean | null;

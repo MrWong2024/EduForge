@@ -72,12 +72,12 @@ type StoredFeedback = Feedback & {
   updatedAt: Date;
 };
 const original = {
-  language: 'javascript',
+  language: '  eclectic/code+😀  ',
   codeText: '  const A = "😀";\n\tA;\n',
   submissionNote: '  初次说明\n\t保留空白\n',
 };
 const changed = {
-  language: 'typescript',
+  language: 'unknown',
   codeText: '  const B: string = "😀";\n\tB;\n',
   submissionNote: '  修改说明\n\t保留原文\n',
 };
@@ -623,19 +623,25 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(before).not.toHaveProperty('lastEditedAt');
     expect(before).not.toHaveProperty('lastEditIsLate');
     expect(before).not.toHaveProperty('reviewStartedAt');
-    expect((await detail(student, created.id)).editing).toEqual({
-      canEdit: true,
-      reason: null,
-      message: null,
+    expect(created.content).toEqual(original);
+    expect(before?.content).toEqual(original);
+    expect(await detail(student, created.id)).toMatchObject({
+      attemptNo: 1,
+      language: original.language,
+      content: original,
+      editing: { canEdit: true, reason: null, message: null },
     });
-    await detail(teacher, created.id);
-    await detail(student, created.id);
+    expect(await detail(teacher, created.id)).toMatchObject({
+      language: original.language,
+      content: original,
+    });
     expect(await raw(created.id)).toEqual(before);
     const saved = (await edit(created.id).expect(200)).body as Detail;
     expect(saved.id).toBe(created.id);
     expect(saved.attemptNo).toBe(1);
     expect(saved.contentRevision).toBe(1);
     expect(saved.content).toEqual(changed);
+    expect(saved.language).toBe(changed.language);
     expect(saved.lastEditedAt).toEqual(expect.any(String));
     expect(saved.lastEditIsLate).toBe(false);
     expect(saved.reviewStartedAt).toBeNull();
@@ -2856,6 +2862,60 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     });
   });
 
+  it('accepts whitespace text and rejects empty strings on direct POST and PATCH', async () => {
+    const instance = await publish();
+    const blank = { codeText: '\n\t ', language: ' \t', submissionNote: '' };
+    const created = await submit(instance, blank);
+    expect(created.content).toEqual(blank);
+    for (const content of [
+      { ...blank, codeText: '' },
+      { ...blank, language: '' },
+    ]) {
+      await student
+        .post(instanceUrl(instance.id) + '/submissions')
+        .send({ content })
+        .expect(400);
+      await edit(created.id, 0, content).expect(400);
+    }
+    const saved = { ...blank, codeText: '\r\n  \t', language: '\n ' };
+    expect((await edit(created.id, 0, saved).expect(200)).body).toMatchObject({
+      language: saved.language,
+      content: saved,
+      contentRevision: 1,
+    });
+    expect(await detail(student, created.id)).toMatchObject({ content: saved });
+    expect(await detail(teacher, created.id)).toMatchObject({ content: saved });
+    expect(await readStoredSubmission(created.id)).toMatchObject({
+      content: saved,
+      contentRevision: 1,
+    });
+  });
+
+  it.each([
+    { label: 'missing source', update: { $unset: { 'content.codeText': '' } } },
+    {
+      label: 'non-string language',
+      update: { $set: { 'content.language': 3 } },
+    },
+    { label: 'bad attempt', update: { $set: { attemptNo: '1' } } },
+  ])('fails closed in authorized details with $label', async ({ update }) => {
+    const created = await submit(await publish());
+    expect(await writeFirstFactsFixture(created.id, update)).toMatchObject({
+      matchedCount: 1,
+      modifiedCount: 1,
+    });
+    for (const agent of [student, teacher]) {
+      expectPersistedDataError(await agent.get(submissionUrl(created.id)));
+      expectPersistedDataError(
+        await agent.get(submissionUrl(created.id) + '/with-feedback'),
+      );
+    }
+    await otherStudent.get(submissionUrl(created.id)).expect(403);
+    await student
+      .get(submissionUrl(new Types.ObjectId().toString()))
+      .expect(404);
+  });
+
   it.each([
     { label: 'missing submittedAt', update: { $unset: { submittedAt: '' } } },
     { label: 'null submittedAt', update: { $set: { submittedAt: null } } },
@@ -2900,7 +2960,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(stored).toMatchObject({ contentRevision: 0, content: original });
   });
 
-  it.each(['submittedAt', 'isLate', 'lateBySeconds'] as const)(
+  it.each(['submittedAt', 'isLate', 'lateBySeconds', 'attemptNo'] as const)(
     'rejects a scalar-to-array %s race before content, revision or edit time can change',
     async (field) => {
       const created = await submit(await publish());

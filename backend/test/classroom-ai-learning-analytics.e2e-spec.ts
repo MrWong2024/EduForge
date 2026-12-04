@@ -82,7 +82,7 @@ type EvidenceSummary = {
 };
 type ReviewEndpoint = {
   submissionId: string;
-  attemptNo: number | null;
+  attemptNo: number;
   contentRevision: number;
   submittedAt: string | null;
   lastEditedAt: string | null;
@@ -2448,6 +2448,44 @@ describe('Classroom AI learning analytics (e2e)', () => {
         simulatedExcludedSampleCount: 0,
       },
     });
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent analytics read connection');
+    const submissions = db.collection(submissionModel.collection.name);
+    const scope = {
+      _id: new Types.ObjectId(baseline.id),
+      classroomTaskId: new Types.ObjectId(instance.id),
+      studentId: activeStudentId,
+    };
+    const options = { timeoutMS: 5000 };
+    const original = await submissions.findOne(scope, options);
+    if (!original) throw new Error('Missing owned baseline submission');
+    try {
+      await submissions.updateOne(
+        scope,
+        { $set: { 'content.codeText': '' } },
+        options,
+      );
+      const query = {
+        excludedTaskIds: createdClassroomTaskIds
+          .filter((id) => id.toString() !== instance.id)
+          .map((id) => id.toString())
+          .join(','),
+      };
+      const response = await teacherAgent
+        .get(
+          `/api/classrooms/${classroomId.toString()}/ai-learning-analytics/students/${activeStudentId.toString()}`,
+        )
+        .query(query)
+        .timeout({ response: 9000, deadline: 12000 })
+        .expect(500);
+      expect(response.body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(response.body).not.toHaveProperty('code');
+    } finally {
+      await submissions.replaceOne(scope, original, options);
+    }
     console.info(
       JSON.stringify({
         stage: 'analytics-legal-content-revision-times',
@@ -2568,6 +2606,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
   });
 
   it.each([
+    { field: 'attemptNo', mutation: { $set: { attemptNo: [1] } } },
     { field: 'contentRevision', mutation: { $unset: { contentRevision: '' } } },
     { field: 'submittedAt', mutation: { $unset: { submittedAt: '' } } },
     {

@@ -159,6 +159,7 @@ async function harness() {
               attemptNo: 1,
               content: {
                 codeText: 'console.log("unit");',
+                language: 'javascript',
                 submissionNote: 'unit note',
               },
             }),

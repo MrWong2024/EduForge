@@ -796,13 +796,38 @@ describe('V1.2 independently specified timelines (no database)', () => {
     );
     expect(matched.baselineReview?.model).toBe('model-a');
     expect(matched.comparisonWarnings).toContain('MODEL_CHANGED');
-    const [invalidAttempt] = buildAiLearningAnalyticsStandardSamples(
-      [{ ...a, attemptNo: Number.NaN }],
-      [t.reviewed(a, 1)],
-      [t.item(a)],
+    expect(matched.baselineReview).not.toHaveProperty('requests');
+  });
+
+  it('requires positive safe attempt numbers and original source for compared versions', () => {
+    const t = timeline();
+    const baseline = t.draft(1, 0, '  a\r\n  b  ');
+    const latest = t.draft(Number.MAX_SAFE_INTEGER, 2, '  a\n  b  ');
+    const jobs = [t.reviewed(baseline, 1)];
+    const items = [t.item(baseline)];
+
+    const [sample] = buildAiLearningAnalyticsStandardSamples(
+      [baseline, latest],
+      jobs,
+      items,
     );
-    expect(invalidAttempt.baselineReview?.attemptNo).toBeNull();
-    expect(invalidAttempt.baselineReview).not.toHaveProperty('requests');
+    expect(sample.latestRevision?.attemptNo).toBe(Number.MAX_SAFE_INTEGER);
+    expect(sample.postFeedbackCodeChanged).toBe(false);
+
+    for (const invalid of [
+      { ...latest, attemptNo: Number.NaN },
+      { ...latest, content: undefined },
+      { ...latest, content: { codeText: '' } },
+      { ...latest, content: [{ codeText: 'a' }] },
+    ]) {
+      expect(() =>
+        buildAiLearningAnalyticsStandardSamples(
+          [baseline, invalid],
+          jobs,
+          items,
+        ),
+      ).toThrow(InternalServerErrorException);
+    }
   });
 
   it('rejects a corrupt ledger or matched model when deriving review evidence', () => {

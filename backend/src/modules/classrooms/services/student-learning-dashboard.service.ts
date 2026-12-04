@@ -13,6 +13,7 @@ import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { CLASSROOM_TASK_STATUS_ACTIVE } from '../classroom-tasks/classroom-task-status.constants';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
+import { requireSubmissionAttemptNo } from '../../learning-tasks/submission-persisted-fields';
 import {
   Feedback,
   FeedbackSource,
@@ -46,7 +47,7 @@ type SubmissionStats = {
   count: number;
   latest: {
     _id: Types.ObjectId;
-    attemptNo?: number | null;
+    attemptNo?: unknown;
     createdAt?: Date | null;
   };
 };
@@ -313,7 +314,24 @@ export class StudentLearningDashboardService {
                     classroomTaskId: 1,
                     attemptNo: 1,
                     createdAt: 1,
-                    attemptSort: { $ifNull: ['$attemptNo', 0] },
+                    validAttemptNo: {
+                      $cond: [
+                        {
+                          $in: [
+                            { $type: '$attemptNo' },
+                            ['int', 'long', 'double'],
+                          ],
+                        },
+                        {
+                          $and: [
+                            { $gte: ['$attemptNo', 1] },
+                            { $lte: ['$attemptNo', Number.MAX_SAFE_INTEGER] },
+                            { $eq: ['$attemptNo', { $trunc: '$attemptNo' }] },
+                          ],
+                        },
+                        false,
+                      ],
+                    },
                     createdAtSort: { $ifNull: ['$createdAt', new Date(0)] },
                   },
                 },
@@ -323,9 +341,10 @@ export class StudentLearningDashboardService {
                     count: { $sum: 1 },
                     latest: {
                       $top: {
-                        // For equal effective times, preserve the original date ordering.
+                        // A malformed candidate makes the latest-attempt selection invalid.
                         sortBy: {
-                          attemptSort: -1,
+                          validAttemptNo: 1,
+                          attemptNo: -1,
                           createdAtSort: -1,
                           createdAt: -1,
                         },
@@ -344,7 +363,16 @@ export class StudentLearningDashboardService {
             .exec();
 
     const submissionStatsMap = new Map(
-      submissionStatsRows.map((entry) => [entry._id.toString(), entry]),
+      submissionStatsRows.map((entry) => [
+        entry._id.toString(),
+        {
+          ...entry,
+          latest: {
+            ...entry.latest,
+            attemptNo: requireSubmissionAttemptNo(entry.latest.attemptNo),
+          },
+        },
+      ]),
     );
     const latestSubmissionIds = submissionStatsRows.map(
       (entry) => entry.latest._id,

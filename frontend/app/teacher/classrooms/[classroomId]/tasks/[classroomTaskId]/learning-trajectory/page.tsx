@@ -208,14 +208,6 @@ const toTagSummary = (value: unknown): string => {
   return parts.join("、");
 };
 
-const toAttemptLabel = (attempt: Record<string, unknown>, index: number): string => {
-  const attemptNo = toFiniteNumber(safeGet(attempt, "attemptNo", undefined));
-  if (attemptNo === null) {
-    return `尝试 ${index + 1}`;
-  }
-  return `第 ${attemptNo} 次`;
-};
-
 const toAttemptFeedbackSummary = (attempt: Record<string, unknown>): string => {
   const totalFeedbackCount = toFiniteNumber(safeGet(attempt, "feedbackCount", undefined)) ?? 0;
   const errorCount = toFiniteNumber(
@@ -479,7 +471,7 @@ export default async function LearningTrajectoryPage({
 
                                       return (
                                         <li key={`${String(studentKey)}-attempt-${attemptIndex}`}>
-                                          {toAttemptLabel(attempt, attemptIndex)} · 提交时间{" "}
+                                          第 {attempt.attemptNo} 次 · 提交时间{" "}
                                           {toDisplayDate(attempt.createdAt)} · AI{" "}
                                           {attemptStatus} · {attempt.isLate ? "迟交" : "按时"} ·{" "}
                                           {toAttemptFeedbackSummary(attempt)}

@@ -7,6 +7,10 @@ import {
   isSubmissionDate,
   isSubmissionLateBySeconds,
 } from '../submission-first-facts';
+import {
+  isSubmissionAttemptNo,
+  isSubmissionText,
+} from '../submission-persisted-fields';
 
 export type SubmissionDocument = HydratedDocument<Submission>;
 
@@ -20,10 +24,20 @@ export const isSubmissionContentRevision = (value: unknown): value is number =>
 
 @Schema({ _id: false })
 export class SubmissionContent {
-  @Prop({ required: true })
+  @Prop({
+    required: true,
+    type: String,
+    cast: false,
+    validate: isSubmissionText,
+  })
   codeText!: string;
 
-  @Prop({ required: true })
+  @Prop({
+    required: true,
+    type: String,
+    cast: false,
+    validate: isSubmissionText,
+  })
   language!: string;
 
   @Prop({ type: String, default: '' })
@@ -53,7 +67,12 @@ export class Submission {
   @Prop({ type: Types.ObjectId, ref: User.name, required: true })
   studentId!: Types.ObjectId;
 
-  @Prop({ required: true, min: 1 })
+  @Prop({
+    required: true,
+    type: Number,
+    cast: false,
+    validate: isSubmissionAttemptNo,
+  })
   attemptNo!: number;
 
   @Prop({ required: true, type: Date, cast: false, validate: isSubmissionDate })

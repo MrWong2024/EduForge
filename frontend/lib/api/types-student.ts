@@ -5,6 +5,7 @@ import {
 } from "@/lib/api/classroom-task-content";
 import { safeGet } from "@/lib/ui/format";
 import {
+  requireSubmissionAttemptNo,
   requireSubmissionFirstLateness,
   requireSubmissionTimestamp,
 } from "@/lib/api/submission-facts";
@@ -42,13 +43,6 @@ const asNullableString = (value: unknown): string | null | undefined => {
     return null;
   }
   return asString(value);
-};
-
-const asNullableNumber = (value: unknown): number | null | undefined => {
-  if (value === null) {
-    return null;
-  }
-  return asNumber(value);
 };
 
 const asNullableBoolean = (value: unknown): boolean | null | undefined => {
@@ -121,7 +115,7 @@ export type StudentTaskParticipationStatus = {
 
 export type StudentDashboardLatestSubmission = {
   submissionId?: string;
-  attemptNo?: number;
+  attemptNo: number;
   createdAt?: string;
   aiFeedbackStatus?: string;
   raw: UnknownRecord;
@@ -184,7 +178,7 @@ export type MyTaskDetailResponse = {
   };
   task: ClassroomTaskContent;
   me: UnknownRecord;
-  submissions: UnknownRecord[];
+  submissions: (UnknownRecord & { attemptNo: number })[];
   submissionsAvailable: boolean;
   latest: UnknownRecord | null;
   completionStatus?: StudentTaskCompletionStatus;
@@ -206,14 +200,14 @@ export type SubmissionDetailResponse = {
   studentId?: string;
   studentName?: string | null;
   taskTitle: string;
-  language?: string | null;
+  language: string;
   content: {
-    language?: string | null;
-    codeText?: string | null;
+    language: string;
+    codeText: string;
     submissionNote?: string | null;
   };
   submittedAt: string;
-  attemptNo?: number | null;
+  attemptNo: number;
   isLate: boolean;
   lateBySeconds: number;
   aiFeedbackStatus?: string;
@@ -336,13 +330,10 @@ const toStudentDashboardLatestSubmission = (
     return null;
   }
   const record = asRecord(value);
-  if (Object.keys(record).length === 0) {
-    return null;
-  }
 
   return {
     submissionId: asString(record.submissionId) ?? asString(record.id),
-    attemptNo: asNumber(record.attemptNo),
+    attemptNo: requireSubmissionAttemptNo(record.attemptNo),
     createdAt: asString(record.createdAt),
     aiFeedbackStatus: asString(record.aiFeedbackStatus),
     raw: record,
@@ -534,7 +525,10 @@ export const toMyTaskDetailResponse = (
       }
       return right.createdAtMs - left.createdAtMs;
     })
-    .map(({ submission }) => submission);
+    .map(({ submission }) => {
+      requireSubmissionAttemptNo(submission.attemptNo);
+      return submission as UnknownRecord & { attemptNo: number };
+    });
 
   return {
     classroom: { ...classroom, status: requireClassroomStatus(classroom.status) },
@@ -595,13 +589,14 @@ export const toSubmissionDetailResponse = (
       : typeof value === "string" && Number.isFinite(Date.parse(value))
         ? value
         : undefined;
-  const originalText = (value: unknown): string | null | undefined =>
-    value === null ? null : typeof value === "string" ? value : undefined;
-  const originalLanguage = (value: unknown) =>
-    value === "" ? undefined : originalText(value);
-  const language =
-    originalLanguage(source.language) ??
-    originalLanguage(contentRecord.language);
+  const { codeText, language, submissionNote } = contentRecord;
+  if (
+    typeof codeText !== "string" || codeText.length === 0 ||
+    typeof language !== "string" || language.length === 0 ||
+    language !== source.language
+  ) {
+    throw new Error("Invalid submission content");
+  }
 
   return {
     contentRevision: revision,
@@ -630,11 +625,14 @@ export const toSubmissionDetailResponse = (
     language,
     content: {
       language,
-      codeText: originalText(contentRecord.codeText),
-      submissionNote: originalText(contentRecord.submissionNote),
+      codeText,
+      submissionNote:
+        submissionNote === null || typeof submissionNote === "string"
+          ? submissionNote
+          : undefined,
     },
     submittedAt: requireSubmissionTimestamp(source.submittedAt),
-    attemptNo: asNullableNumber(source.attemptNo),
+    attemptNo: requireSubmissionAttemptNo(source.attemptNo),
     ...requireSubmissionFirstLateness(source),
     aiFeedbackStatus: asString(source.aiFeedbackStatus),
     raw: source,

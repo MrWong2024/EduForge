@@ -16,7 +16,7 @@ export class DefaultStubAiFeedbackProvider implements AiFeedbackProvider {
     context: AiSubmissionAnalysisContext,
   ): Promise<AiFeedbackItem[]> {
     await Promise.resolve();
-    const codeText = context.codeText ?? '';
+    const { codeText } = context;
     const items: RawFeedbackItem[] = [];
 
     if (codeText.trim().length === 0) {

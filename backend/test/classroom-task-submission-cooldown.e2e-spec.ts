@@ -1440,6 +1440,71 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     ).toEqual([[1], [1], [1]]);
     await noJobs();
   });
+
+  it.each([
+    { label: 'missing attempt', update: { $unset: { attemptNo: '' } } },
+    { label: 'array attempt', update: { $set: { attemptNo: [1] } } },
+    {
+      label: 'largest safe attempt',
+      update: { $set: { attemptNo: Number.MAX_SAFE_INTEGER } },
+    },
+  ])(
+    'rejects a new attempt after the $label without changing history',
+    async ({ label, update }) => {
+      config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
+      const instance = await freshInstance('highest-attempt');
+      const first = await submit(instance, 'const initialHighest = 1;');
+      const initial = await storedSubmissions(instance);
+      assertSuccess(first, 'const initialHighest = 1;', initial);
+      const owned = {
+        _id: initial[0]._id,
+        classroomTaskId: new Types.ObjectId(instance.classroomTaskId),
+        studentId,
+      };
+      const db = readbackConnection?.db;
+      if (!db) throw new Error('COOLDOWN_READBACK_CONNECTION_REQUIRED');
+      expect(
+        await runAuthTestWrite(
+          db,
+          {
+            update: 'submissions',
+            updates: [{ q: owned, u: update, multi: false }],
+          },
+          { collection: 'submissions', filter: owned },
+          5000,
+        ),
+      ).toMatchObject({ n: 1, nModified: 1 });
+      const readScope = () =>
+        db
+          .collection('submissions')
+          .find(
+            { classroomTaskId: owned.classroomTaskId, studentId },
+            { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+          )
+          .toArray();
+      const history = await readScope();
+      const classroomTaskBefore = await storedInstances(instance);
+      expect(history).toHaveLength(1);
+      if (label === 'largest safe attempt') {
+        const detail = await student
+          .get(`/api/learning-tasks/submissions/${owned._id.toString()}`)
+          .timeout(httpTimeout)
+          .expect(200);
+        expect(detail.body).toMatchObject({
+          attemptNo: Number.MAX_SAFE_INTEGER,
+        });
+      }
+      const rejected = await submit(instance, 'const cannotAllocate = 2;');
+      expect(rejected.status).toBe(500);
+      expect(rejected.body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(rejected.body).not.toHaveProperty('code');
+      expect(await readScope()).toEqual(history);
+      expect(await storedInstances(instance)).toEqual(classroomTaskBefore);
+    },
+  );
   it('returns the formal late-submission 403 and creates no submission for a past-due instance forbidding late work', async () => {
     config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', positiveCooldownMs);
     const instance = await publish(

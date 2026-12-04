@@ -1,6 +1,7 @@
 import { safeGet } from "@/lib/ui/format";
 import { requireClassroomTaskContent } from "@/lib/api/classroom-task-content";
 import {
+  requireSubmissionAttemptNo,
   requireSubmissionFirstLateness,
   requireSubmissionTimestamp,
 } from "@/lib/api/submission-facts";
@@ -444,7 +445,7 @@ export type ClassroomTaskSubmissionItem = {
   isLate: boolean;
   lateBySeconds: number;
   aiFeedbackStatus?: string;
-  attemptNo?: number;
+  attemptNo: number;
   feedbackCount?: number;
   raw: UnknownRecord;
 };
@@ -529,6 +530,7 @@ export type LearningTrajectoryStudentPublic = {
 };
 
 type LearningTrajectoryAttempt = UnknownRecord & {
+  attemptNo: number;
   createdAt: string;
   isLate: boolean;
   lateBySeconds: number;
@@ -560,7 +562,7 @@ export type ReviewPackResponse = {
 export type ReviewPackExampleItem = {
   feedbackId?: string;
   submissionId?: string;
-  attemptNo?: number;
+  attemptNo: number;
   severity?: string;
   type?: string;
   message?: string;
@@ -661,7 +663,7 @@ export type AiLearningAnalyticsComparisonWarning =
   (typeof AI_LEARNING_ANALYTICS_COMPARISON_WARNINGS)[number];
 export type AiLearningAnalyticsReviewEndpoint = {
   submissionId: string;
-  attemptNo: number | null;
+  attemptNo: number;
   contentRevision: number;
   submittedAt: string;
   lastEditedAt: string | null;
@@ -1516,6 +1518,7 @@ const toLearningTrajectoryItem = (value: unknown): LearningTrajectoryItem => {
     trend: asRecord(safeGet(record, "trend", undefined)),
     attempts: asRecordArray(record.attempts).map((attempt) => ({
       ...attempt,
+      attemptNo: requireSubmissionAttemptNo(attempt.attemptNo),
       createdAt: requireSubmissionTimestamp(attempt.createdAt),
       ...requireSubmissionFirstLateness(attempt),
     })),
@@ -1547,7 +1550,7 @@ const toReviewPackExampleItem = (value: unknown): ReviewPackExampleItem => {
   return {
     feedbackId: asString(record.feedbackId),
     submissionId: asString(record.submissionId),
-    attemptNo: asNumber(record.attemptNo),
+    attemptNo: requireSubmissionAttemptNo(record.attemptNo),
     severity: asString(record.severity),
     type: asString(record.type),
     message: asString(record.message),
@@ -1762,11 +1765,11 @@ const toAiLearningAnalyticsEvidenceSummary = (
 const toAiLearningAnalyticsReviewEndpoint = (
   value: unknown,
 ): AiLearningAnalyticsReviewEndpoint | null => {
+  if (value === undefined || value === null) return null;
   const record = asRecord(value);
   const submissionId = asString(record.submissionId);
-  if (!submissionId) return null;
   const revision = record.contentRevision;
-  if (!isValidContentRevision(revision))
+  if (!submissionId || !isValidContentRevision(revision))
     throw new Error("Invalid AI learning analytics response");
   const timestamp = (value: unknown): string | null =>
     typeof value === "string" && Number.isFinite(Date.parse(value))
@@ -1774,12 +1777,7 @@ const toAiLearningAnalyticsReviewEndpoint = (
       : null;
   return {
     submissionId,
-    attemptNo:
-      typeof record.attemptNo === "number" &&
-      Number.isSafeInteger(record.attemptNo) &&
-      record.attemptNo > 0
-        ? record.attemptNo
-        : null,
+    attemptNo: requireSubmissionAttemptNo(record.attemptNo),
     contentRevision: revision,
     submittedAt: requireSubmissionTimestamp(record.submittedAt),
     lastEditedAt: timestamp(record.lastEditedAt),
@@ -2468,7 +2466,7 @@ const toClassroomTaskSubmissionItem = (
     aiFeedbackStatus:
       asString(record.aiFeedbackStatus) ??
       asString(safeGet(record, "ai.feedbackStatus", undefined)),
-    attemptNo: asNumber(record.attemptNo),
+    attemptNo: requireSubmissionAttemptNo(record.attemptNo),
     feedbackCount:
       asNumber(record.feedbackCount) ??
       asNumber(safeGet(record, "feedback.count", undefined)) ??

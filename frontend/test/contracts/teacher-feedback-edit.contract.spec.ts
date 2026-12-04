@@ -112,6 +112,8 @@ const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) =>
     submittedAt: "2026-10-28T00:00:00.000Z",
     isLate: false,
     lateBySeconds: 0,
+    attemptNo: 1,
+    language: "javascript",
     content: { language: "javascript", codeText: "const answer = 1;", submissionNote: "原文" },
     aiFeedbackStatus: "NOT_REQUESTED",
     aiReview: {

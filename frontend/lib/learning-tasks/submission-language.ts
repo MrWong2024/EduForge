@@ -8,16 +8,3 @@ export const SUBMISSION_LANGUAGE_OPTIONS = [
   { value: "cpp", label: "C++" },
   { value: "other", label: "Other" },
 ] as const;
-
-export const toDisplaySubmissionLanguage = (value: unknown): string => {
-  if (typeof value !== "string" || !value.trim()) {
-    return "—";
-  }
-
-  const language = value.trim();
-  return (
-    SUBMISSION_LANGUAGE_OPTIONS.find(
-      (option) => option.value === language.toLowerCase(),
-    )?.label ?? language
-  );
-};

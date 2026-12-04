@@ -297,6 +297,8 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroo
 npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-task-submission-cooldown.e2e-spec.ts
 ```
 
+作品编号与正文契约复用 `submission-edit`、`classroom-task-submission-cooldown`、课堂作品/轨迹/复盘/看板/分析及受控 `learning-tasks.ai-feedback.bailian-context` 的 HTTP E2E。原生回读覆盖坏编号拒写、PATCH 写前标量交错，以及 Worker 终态、锁、Provider 调用、预留和反馈。按第 4 节发现并执行，沿用本手册的 `standard_test` 隔离及清理规则。
+
 ### import-users 定向离线回归
 
 `scripts/import-users.spec.ts` 与 `scripts/import-users-csv.spec.ts` 使用正式导入逻辑，数据库用途为 `none`：只允许合成输入、测试自有临时配置、fake connection/model 和隔离的无网络 CLI 子进程，不连接任何真实数据库，不加载机器真实 `.env` 或继承真实 Mongo、AI、SMTP 凭据，不启动 AppModule 或业务服务。连接替换必须在任何网络连接前生效；临时目录与子进程由创建它们的测试在 teardown/finally 中收口。

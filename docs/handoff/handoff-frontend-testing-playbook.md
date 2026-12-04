@@ -201,6 +201,8 @@ npm run test:browser
 
 该执行方式是 Agent-assisted interactive Browser smoke，不是 scripted UI golden path 或 CI 资产。实际命令、请求、截图、结果与资源收尾归当次报告；stub 不证明真实模型质量，教学可理解性与真实课堂效果仍由 Human/真实教学验证承担。
 
+学生提交详情的异常响应恢复使用可见学生会话、真实 Next 和无库受控上游。页面由合法详情切换到畸形 200 后显示加载失败，页内重试取得合法响应后恢复原文和编辑入口。详情及精简提交回执的判定由 `text-task-adapters.contract.spec.ts` 负责，真实存储及公开 HTTP 行为由后端验收负责。
+
 教师模板资料引用 UI 变更按实际影响选择 smoke：创建页无引用入口且请求省略引用；无引用模板编辑/只读栏目隐藏；有引用编辑会话在修改、非法输入、失败及清空保存/局部刷新后保持栏目，完整重载按持久值决定显示；未变更省略、正式 API 补引用后重新打开；只读仅显示完整分组文件列表；桌面/窄视口长文本滚动与编辑草稿保护。共享/归档权限、真实后端资源拒绝和学生公开页隐藏仅在对应边界受影响时复验。复用同一隔离基础及后端 §6.2 支持；不增加 scripted UI spec，不调用模型，不以历史后端通过代替当前页面证据。
 
 认证安全验收按职责分层：`auth-security.contract.spec.ts` 直接调用生产纯 helper，证明可信 frontend origin、safe-next、密码码点/UTF-8 字节边界及稳定错误分类；不以源码字符串或实现返回值生成 expected。真实 SSR HTTP 使用一次性内存 upstream / 攻击观察端与独立 Next，经 `/teacher/account` 的 layout → role gate → `getMe` 触发，证明恶意 Host/forwarded 输入不改变 BFF 目标、请求内 Cookie 到达可信上游且不到攻击端，以及 3xx 不自动跟随。入口被 Next 拒绝不构成该证明；观察端须有无 Cookie 连通性正控。该探针不连接数据库，与 `.next` 写入及真实 APP 验收串行，结束后精确回收，不建立长期 runner。

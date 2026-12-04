@@ -6,6 +6,10 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { type Connection, Model, Types } from 'mongoose';
 import { Feedback, FeedbackSource } from '../../schemas/feedback.schema';
 import { Submission } from '../../schemas/submission.schema';
+import {
+  requireSubmissionAttemptNo,
+  requireSubmissionText,
+} from '../../submission-persisted-fields';
 import { ClassroomTask } from '../../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
   requireClassroomTaskSnapshot,
@@ -355,9 +359,15 @@ export class AiFeedbackProcessor {
     return {
       submissionId: submission._id.toString(),
       classroomTaskId: submission.classroomTaskId?.toString?.(),
-      attemptNo: submission.attemptNo,
-      language: submission.content?.language ?? 'unknown',
-      codeText: submission.content?.codeText ?? '',
+      attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
+      language: requireSubmissionText(
+        submission.content?.language,
+        'content.language',
+      ),
+      codeText: requireSubmissionText(
+        submission.content?.codeText,
+        'content.codeText',
+      ),
       submissionNote: submission.content?.submissionNote ?? '',
       aiUsageDeclaration: submission.meta?.aiUsageDeclaration,
       taskId: submission.taskId.toString(),

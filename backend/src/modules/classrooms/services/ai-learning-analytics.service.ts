@@ -30,6 +30,10 @@ import {
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { requireSubmissionSubmittedAt } from '../../learning-tasks/submission-first-facts';
 import {
+  requireSubmissionAttemptNo,
+  requireSubmissionText,
+} from '../../learning-tasks/submission-persisted-fields';
+import {
   isSubmissionContentRevision,
   Submission,
 } from '../../learning-tasks/schemas/submission.schema';
@@ -102,17 +106,18 @@ type ClassroomTaskAnalyticsLean = Pick<
 type StudentPublicLean = Pick<User, 'name' | 'studentNo'> & WithId;
 type RawAnalyticsSubmissionLean = Pick<
   Submission,
-  'classroomTaskId' | 'studentId' | 'attemptNo' | 'lastEditedAt'
+  'classroomTaskId' | 'studentId' | 'lastEditedAt'
 > & {
-  content: { codeText: string };
+  attemptNo?: unknown;
+  content?: unknown;
   contentRevision?: unknown;
   submittedAt?: unknown;
 } & WithId;
 type AnalyticsSubmissionLean = Omit<
   RawAnalyticsSubmissionLean,
-  'contentRevision' | 'submittedAt'
+  'attemptNo' | 'contentRevision' | 'submittedAt'
 > &
-  Pick<Submission, 'contentRevision' | 'submittedAt'>;
+  Pick<Submission, 'attemptNo' | 'contentRevision' | 'submittedAt'>;
 type AnalyticsJobLean = Pick<AiFeedbackJob, 'submissionId'> &
   WithId & {
     updatedAt?: Date;
@@ -221,6 +226,19 @@ const toValidTimestamp = (value: Date | undefined): number | null => {
 
 export const normalizeAiLearningAnalyticsCode = (codeText: string) =>
   codeText.replace(/\r\n/g, '\n');
+
+const analyticsCode = (content: unknown) => {
+  const codeText =
+    typeof content === 'object' &&
+    content !== null &&
+    !Array.isArray(content) &&
+    'codeText' in content
+      ? content.codeText
+      : undefined;
+  return normalizeAiLearningAnalyticsCode(
+    requireSubmissionText(codeText, 'content.codeText'),
+  );
+};
 
 const compareAnalyticsSubmissions = (
   left: AnalyticsSubmissionLean,
@@ -396,10 +414,7 @@ const reviewProjection = (
   const provider = analyticsJobProvider(job?.provider);
   return {
     submissionId: submission._id.toString(),
-    attemptNo:
-      Number.isSafeInteger(submission.attemptNo) && submission.attemptNo > 0
-        ? submission.attemptNo
-        : null,
+    attemptNo: submission.attemptNo,
     contentRevision: submission.contentRevision,
     submittedAt: submission.submittedAt.toISOString(),
     lastEditedAt: timestampIso(toValidTimestamp(submission.lastEditedAt)),
@@ -448,13 +463,14 @@ export const buildAiLearningAnalyticsStandardSamples = (
       ':' +
       submission.classroomTaskId.toString();
     const bucket = grouped.get(key) ?? [];
+    const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
     const contentRevision = requirePersistedField(
       'Submission.contentRevision',
       submission.contentRevision,
       isSubmissionContentRevision,
     );
     const submittedAt = requireSubmissionSubmittedAt(submission.submittedAt);
-    bucket.push({ ...submission, contentRevision, submittedAt });
+    bucket.push({ ...submission, attemptNo, contentRevision, submittedAt });
     grouped.set(key, bucket);
   }
   const samples: AiLearningAnalyticsStandardSample[] = [];
@@ -528,10 +544,8 @@ export const buildAiLearningAnalyticsStandardSamples = (
       baseline !== undefined &&
       laterVersions.some(
         (submission) =>
-          normalizeAiLearningAnalyticsCode(submission.content.codeText) !==
-          normalizeAiLearningAnalyticsCode(
-            baseline.submission.content.codeText,
-          ),
+          analyticsCode(submission.content) !==
+          analyticsCode(baseline.submission.content),
       );
     const comparable = available.filter((entry) =>
       laterVersions.includes(entry.submission),

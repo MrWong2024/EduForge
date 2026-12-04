@@ -1,3 +1,10 @@
+export function requireSubmissionAttemptNo(value: unknown): number {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value > 0) {
+    return value;
+  }
+  throw new Error("Invalid submission attempt number");
+}
+
 export function requireSubmissionTimestamp(value: unknown): string {
   if (typeof value === "string") {
     const instant = Date.parse(value);

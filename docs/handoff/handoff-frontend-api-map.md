@@ -117,10 +117,10 @@
 - 课堂任务工作区名称：现有 Server `tasks/:classroomTaskId/layout.tsx` 经固定 SSR origin、请求内 Cookie/BFF 与 `no-store` 并行读取 `GET classrooms/:classroomId` 和 `GET classrooms/:classroomId/tasks/:classroomTaskId`，分别由 `toClassroomDetailResponse`、`toClassroomTask` 提取展示名称；任务标题沿用课堂实例正式投影，不另查当前模板。两项辅助读取各自有限超时、独立降级为明确占位，不替换 children 或子页主体错误处理。
 - 课堂任务提交列表：`submissions/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
-  - 注意：只按 `classroomTaskId` 读取，不用 `taskId` 兜底过滤。列表使用正式响应的 `submittedAt` 与迟交字段。
-- 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 保留完整源码、独立说明、已有声明原文与 AI 摘要。完整详情的 `taskTitle` 必须为非空白字符串，并要求有效的 `submittedAt`、布尔 `isLate` 和与该标志一致的非负安全整数 `lateBySeconds`。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
+  - 注意：只按 `classroomTaskId` 读取，不用 `taskId` 兜底过滤。列表使用正式响应的 `attemptNo`、`submittedAt` 与迟交字段。
+- 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 校验正式编号、源码及相等的顶层和内嵌语言，保留源码、语言、独立说明、已有声明原文与 AI 摘要。完整详情的 `taskTitle` 必须为非空白字符串，并要求有效的 `submittedAt`、布尔 `isLate` 和与该标志一致的非负安全整数 `lateBySeconds`。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - Server 首开与错误页重试在数据读取后核对页面角色。页内组合读取在数据读取后核对 `users/me` 返回的账号与角色，核对成功才交付结果。URL query 的班级和课堂任务上下文用于返回导航。
-  - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`。教师编辑历史反馈的原文核对沿用 `GET /api/learning-tasks/submissions/:id/feedback`。
+  - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`，与 PATCH 成功回执共用完整详情校验。教师编辑历史反馈的原文核对沿用 `GET /api/learning-tasks/submissions/:id/feedback`。
   - 新增教师反馈发送撰写时绑定的 `expectedRevision`；刷新 props 不重绑旧评语。409/结果不确定保留评语，显式读取权威作品及反馈列表，用户确认适用后再允许继续。固定、版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
   - 历史反馈 PATCH 提交净变化，真正编辑正文或建议时携带 `expected` 中对应字段的服务端原文。遇 `409 TEACHER_FEEDBACK_TEXT_CONFLICT` 后通过同一作品的反馈列表读取权威原文，保留草稿供核对。读取和确认均无 PATCH。教师确认后再主动保存才发送请求。
   - 历史反馈 PATCH 回执须匹配本页作品、所编辑的反馈及当前教师作者。回执缺作者或作者不符时保留草稿，沿用结果不明的核对流程。
@@ -130,12 +130,12 @@
 ### 3.4 Student 学习链路
 
 - 学生看板：`student/dashboard/page.tsx` -> `/api/proxy/classrooms/mine/dashboard` -> `GET /api/classrooms/mine/dashboard`。
-  - 注意：完成状态消费后端 `completionStatus`，不从 AI 状态或历史提交二次推断。
+  - 注意：完成状态消费后端 `completionStatus`，已有作品的 `myLatestSubmission` 须携带正式编号，无作品时 `myLatestSubmission` 可为 null。
 - 加入班级：`JoinClassroomForm` -> `/api/proxy/classrooms/join` -> `POST /api/classrooms/join`。
   - 注意：只提交 joinCode，入班权限与重复入班由后端判定。
 - 学生任务详情：`student/classrooms/:cid/tasks/:ctid/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/my-task-detail`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/my-task-detail`。
-  - 注意：完整响应要求 `task` 对象内有非空白的 `title`、`description` 和 `knowledgeModule`，保留原文。教学内容不合规时进入详情加载错误流程。合法响应消费 `participationStatus`；模板当前状态不作为前端阻断依据。前端历史展示按 `createdAt` 倒序，排序不改变后端 latest、完成状态及参与资格。
+  - 注意：完整响应要求 `task` 对象内有非空白的 `title`、`description` 和 `knowledgeModule`，保留原文。教学内容不合规时进入详情加载错误流程。合法响应消费 `participationStatus`；模板当前状态不作为前端阻断依据。前端历史展示按 `createdAt` 倒序，使用各作品的正式编号，排序不改变后端 latest、完成状态及参与资格。
   - AI 反馈预览沿用该 GET 的 `includeFeedbackItems`（默认 `true`）和 `feedbackLimit`（默认 `5`，页面档位为 `3`、`5`、`10`、`20`）。上限按每次提交计算，提交历史只按返回顺序展示各项自己的 `submissions[i].feedbackItems`。
   - 基础信息难度直接读取正式响应的 `viewModel.data.task.difficulty`，复用上述共享显示规则；沿用后端 task 投影，不查询实时模板补值。
 - 学生提交：`SubmissionForm` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
@@ -159,6 +159,7 @@
   - 对应后端：`GET /api/courses/:courseId/overview`。
 - 学习轨迹 / 课堂复盘 / AI 指标：三件套 Server pages -> `/api/proxy/classrooms/:cid/tasks/:ctid/{learning-trajectory,review-pack,ai-metrics}`。
   - 对应后端：三个课堂任务聚合接口。
+  - 学习轨迹的尝试明细、课堂复盘的反馈示例均展示响应中的正式作品编号，已有条目的编号非法进入加载失败流程。
 - 过程性评价 JSON：`process-assessment/page.tsx` -> `/api/proxy/classrooms/:id/process-assessment`。
   - 对应后端：`GET /api/classrooms/:classroomId/process-assessment`。
   - 页头名称辅助读取一次 `GET classrooms/:classroomId`，与现有加载并行，经 `toClassroomDetailResponse` 取名；独立有限超时及失败占位，不改变统计主体错误处理。
@@ -172,7 +173,7 @@
   - 组合读取暂不可用时可通过独立 overview GET 读取受权概览，仅传 `window` 和 `excludedTaskIds`，学生区显示错误。缺必需部分的成功响应进入页面错误。其他公开错误行为见 [Route Map](./handoff-frontend-route-map.md#2-teacher-路由)。
 - AI 反馈介入成效分析学生详情：`ai-learning-analytics/students/[studentId]/page.tsx` -> `/api/proxy/classrooms/:id/ai-learning-analytics/students/:studentId` -> `GET /api/classrooms/:classroomId/ai-learning-analytics/students/:studentId`。
   - 使用 `toAiLearningAnalyticsStudentDetailResponse`；后端请求只传 `window/excludedTaskIds`，URL 中的 `page/q/overallOutcome/engagementStatus` 仅用于返回班级分析时恢复列表状态，绝不传给详情接口。
-  - taskPoint 适配基线、比较端点、最新版本、较新未比较标记和稳定原因；null 与未知来源/模型保留，版本链接只使用后端对应 submissionId 及课堂上下文，不从 attemptNo 猜测提交。公开形状与值域见 [Backend DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
+  - taskPoint 适配基线、比较端点、最新版本、较新未比较标记和稳定原因。已有端点要求正式 `attemptNo`，缺少对应端点时保留 `null`，未知来源和模型仍按各自字段处理。版本链接使用对应 `submissionId` 及课堂上下文。公开形状与值域见 [Backend DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
 - 三个 mapper 直接消费 `detailedOutcome/overallOutcome/engagementStatus`；legacy `outcome/growthTrend/stable*Count` 继续映射并保留在 raw/兼容类型中。
 - 上述正式请求由 `fetchJson` 经 `/api/proxy/**` 发出。前端直接消费后端分析结果，nullable 比率及均值保持 null，真实零保留为 0。
 - 教学快照预检：`export/snapshot/page.tsx` -> `/api/proxy/classrooms/:id/export/snapshot`。

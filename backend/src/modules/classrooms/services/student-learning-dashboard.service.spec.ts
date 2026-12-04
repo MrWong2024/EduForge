@@ -1,3 +1,4 @@
+import { InternalServerErrorException } from '@nestjs/common';
 import { Model, PipelineStage, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
@@ -866,13 +867,12 @@ describe('StudentLearningDashboardService', () => {
     await getFirstTask(service, ids.studentId);
 
     const [, project, group] = submissionModel.aggregate.mock.calls[0][0];
-    expect(project).toEqual({
+    expect(project).toMatchObject({
       $project: {
         _id: 1,
         classroomTaskId: 1,
         attemptNo: 1,
         createdAt: 1,
-        attemptSort: { $ifNull: ['$attemptNo', 0] },
         createdAtSort: { $ifNull: ['$createdAt', new Date(0)] },
       },
     });
@@ -882,7 +882,12 @@ describe('StudentLearningDashboardService', () => {
         count: { $sum: 1 },
         latest: {
           $top: {
-            sortBy: { attemptSort: -1, createdAtSort: -1, createdAt: -1 },
+            sortBy: {
+              validAttemptNo: 1,
+              attemptNo: -1,
+              createdAtSort: -1,
+              createdAt: -1,
+            },
             output: {
               _id: '$_id',
               attemptNo: '$attemptNo',
@@ -900,43 +905,31 @@ describe('StudentLearningDashboardService', () => {
       throw new Error('Expected the latest submission accumulator');
     }
     expect(Object.keys(group.$group.latest.$top.sortBy)).toEqual([
-      'attemptSort',
+      'validAttemptNo',
+      'attemptNo',
       'createdAtSort',
       'createdAt',
     ]);
   });
 
   it.each([
-    ['missing', {}, {}],
-    [
-      'explicit null',
-      { attemptNo: null, createdAt: null },
-      { attemptNo: null },
-    ],
+    ['missing', {}],
+    ['explicit null', { attemptNo: null }],
   ])(
-    'preserves %s attemptNo in dashboard JSON and displays an epoch date',
-    async (_label, fields, expectedAttempt) => {
-      const submissionId = objectId();
+    'rejects %s attemptNo in the dashboard selection',
+    async (_label, fields) => {
       const { service, ids } = createHarness({
         submissionStats: [
           {
             _id: objectId(),
             count: 1,
-            latest: { _id: submissionId, ...fields },
+            latest: { _id: objectId(), ...fields },
           },
         ],
       });
 
-      const task = await getFirstTask(service, ids.studentId);
-      const expected = {
-        submissionId: submissionId.toString(),
-        ...expectedAttempt,
-        createdAt: '1970-01-01T00:00:00.000Z',
-        aiFeedbackStatus: AiFeedbackStatus.NotRequested,
-      };
-
-      expect(JSON.parse(JSON.stringify(task.myLatestSubmission))).toStrictEqual(
-        expected,
+      await expect(getFirstTask(service, ids.studentId)).rejects.toThrow(
+        InternalServerErrorException,
       );
     },
   );

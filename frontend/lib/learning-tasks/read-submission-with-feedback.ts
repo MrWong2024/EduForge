@@ -9,6 +9,7 @@ import { readPageAccountId } from "../api/page-account";
 import { hasRole, isRoleAwareMe } from "../auth/role-home";
 import type { UserRole } from "../routes/paths";
 import { hasCompleteAiReview } from "./submission-ai-operations";
+import { isSavedSubmissionRevision } from "./text-submission";
 
 export type ReadSubmissionJson = (
   path: string,
@@ -90,6 +91,26 @@ export async function readSubmissionDetailForViewer(
   }
   await confirmSubmissionReviewViewer(viewer, readJson, signal);
   return result;
+}
+
+export function readSubmissionEditReceipt(
+  payload: unknown,
+  submissionId: string,
+  expectedRevision: number,
+): SubmissionDetailResponse | null {
+  try {
+    const detail = toSubmissionDetailResponse(payload);
+    if (
+      detail.id === submissionId &&
+      hasCompleteAiReview(detail) &&
+      isSavedSubmissionRevision(expectedRevision, detail.contentRevision)
+    ) {
+      return detail;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 }
 
 export async function confirmSubmissionReviewViewer(

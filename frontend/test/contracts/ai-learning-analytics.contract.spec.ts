@@ -316,6 +316,7 @@ test("uncompared revision messaging distinguishes absence of a reference from un
         hasNewerUncomparedRevision: null,
         baselineReview: {
           submissionId: "baseline",
+          attemptNo: 1,
           contentRevision: 0,
           submittedAt: "2026-10-01T00:00:00.000Z",
         },
@@ -492,18 +493,17 @@ test("task comparison projects safe endpoint metadata and distinguishes unknown 
   expect(uncertain.baselineReview).toBeNull();
   expect(uncertain.comparisonReview).toBeNull();
   expect(uncertain.latestRevision).toBeNull();
-  for (const attemptNo of [undefined, null, 0, -1, 1.5, "2"]) {
-    const legacy = toAiLearningAnalyticsStudentDetailResponse({
+  for (const attemptNo of [undefined, null, 0, -1, 1.5, "2", [2], Number.MAX_SAFE_INTEGER + 1]) {
+    expect(() => toAiLearningAnalyticsStudentDetailResponse({
       taskPoints: [{
         baselineReview: {
-          submissionId: "legacy",
+          submissionId: "recorded",
           attemptNo,
           contentRevision: 0,
           submittedAt: "2026-10-01T00:00:00.000Z",
         },
       }],
-    }).taskPoints[0];
-    expect(legacy.baselineReview?.attemptNo).toBeNull();
+    })).toThrow("Invalid submission attempt number");
   }
   expect(
     toAiLearningAnalyticsStudentDetailResponse({
@@ -526,6 +526,7 @@ test("a review endpoint must have a valid revision while an absent endpoint stay
 test("a recorded review preserves its submission date even when comparison times remain unknown", () => {
   const review = {
     submissionId: "recorded",
+    attemptNo: Number.MAX_SAFE_INTEGER,
     contentRevision: 1,
     submittedAt: "1970-01-01T00:00:00.000Z",
     lastEditedAt: null,

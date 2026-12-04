@@ -118,8 +118,8 @@ export function captureSubmissionEditBaseline(
 
   return buildUpdateSubmissionRequest(
     revision,
-    detail.content.codeText ?? "",
-    detail.content.language ?? "auto",
+    detail.content.codeText,
+    detail.content.language,
     detail.content.submissionNote ?? "",
   );
 }

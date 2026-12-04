@@ -33,7 +33,6 @@ import {
 import { paths } from "@/lib/routes/paths";
 import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
-import { toDisplaySubmissionLanguage } from "@/lib/learning-tasks/submission-language";
 import type { SubmissionDetailResponse } from "@/lib/api/types-student";
 
 export type TeacherSubmissionReviewContext = SubmissionWithFeedback & {
@@ -387,8 +386,8 @@ function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
         </div>
         <div>
           <p className="text-zinc-500">语言</p>
-          <p className="font-medium text-zinc-900">
-            {toDisplaySubmissionLanguage(detail.language ?? detail.content.language)}
+          <p className="whitespace-pre-wrap font-medium text-zinc-900">
+            {detail.language}
           </p>
         </div>
         <div>
@@ -400,7 +399,7 @@ function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
         <div>
           <p className="text-zinc-500">尝试次数</p>
           <p className="font-medium text-zinc-900">
-            {toDisplayText(detail.attemptNo)}
+            {detail.attemptNo}
           </p>
         </div>
         <div>

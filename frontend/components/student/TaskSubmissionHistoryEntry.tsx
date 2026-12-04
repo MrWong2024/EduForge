@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import type { MyTaskDetailResponse } from "@/lib/api/types-student";
 import { getFeedbackSeverityLabel, getFeedbackTypeLabel } from "@/lib/ui/feedback-options";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
-import { safeGet, toDisplayDate, toDisplayText } from "@/lib/ui/format";
+import { safeGet, toDisplayDate } from "@/lib/ui/format";
 
 type AiFeedbackPreviewItem = {
   source: "AI";
@@ -40,7 +40,7 @@ export function TaskSubmissionHistoryEntry({
   return (
     <tbody>
       <tr className="border-t border-zinc-100">
-        <td className="px-4 py-3">{toDisplayText(attemptNo)}</td>
+        <td className="px-4 py-3">{attemptNo}</td>
         <td className="px-4 py-3">
           {toDisplayDate(typeof createdAt === "string" ? createdAt : null)}
         </td>
@@ -59,7 +59,7 @@ export function TaskSubmissionHistoryEntry({
         <tr>
           <td colSpan={4} className="bg-zinc-50 px-4 pb-4 pt-3 [overflow-wrap:anywhere]">
             <h3 className="font-medium text-zinc-900">
-              {typeof attemptNo === "number" ? `第 ${attemptNo} 次提交` : "本次提交"}的 AI 反馈预览
+              第 {attemptNo} 次提交的 AI 反馈预览
             </h3>
             {items.length === 0 ? (
               <p className="mt-2 text-zinc-600">本次暂无 AI 反馈预览</p>

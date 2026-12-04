@@ -85,7 +85,7 @@ type ExampleCardView = {
   message: string;
   suggestion?: string;
   source?: string;
-  attemptNo?: number;
+  attemptNo: number;
 };
 
 const resolveQueryState = (
@@ -256,7 +256,7 @@ const toExampleCards = (
       message: truncateText(toOptionalText(item.message) ?? "该样例未返回完整反馈文本。"),
       suggestion: suggestion ? truncateText(suggestion) : undefined,
       source: toOptionalText(item.source),
-      attemptNo: typeof item.attemptNo === "number" ? item.attemptNo : undefined,
+      attemptNo: item.attemptNo,
     };
   });
 
@@ -684,7 +684,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <p className="font-medium text-zinc-900">样例 {index + 1}</p>
                         <p className="text-xs text-zinc-500">
-                          {typeof item.attemptNo === "number" ? `尝试次数：${item.attemptNo}` : "尝试次数：—"}
+                          尝试次数：{item.attemptNo}
                         </p>
                       </div>
                       <p className="mt-1 text-xs text-zinc-500">主标签：{getFeedbackTagLabel(item.primaryTag)}</p>

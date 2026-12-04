@@ -254,7 +254,7 @@ function ReviewEndpoint({
   return (
     <details className="mt-2 min-w-0 text-xs leading-5 [overflow-wrap:anywhere]">
       <summary>
-        {label}：第 {review.attemptNo ?? "未知"} 次提交，作品版本{" "}
+        {label}：第 {review.attemptNo} 次提交，作品版本{" "}
         {review.contentRevision}
       </summary>
       <Link

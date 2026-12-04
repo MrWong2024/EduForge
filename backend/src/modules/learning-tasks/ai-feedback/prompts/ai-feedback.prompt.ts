@@ -126,9 +126,9 @@ export const buildSystemPrompt = () => {
 };
 
 export const buildUserPrompt = (params: BuildUserPromptParams) => {
-  const codeText = params.context.codeText ?? '';
+  const { codeText } = params.context;
   const rubricText = toRubricText(params.context.taskRubric);
-  const languageHintRaw = (params.context.language ?? '').trim();
+  const languageHintRaw = params.context.language.trim();
   const languageHint = languageHintRaw || 'auto';
 
   return [

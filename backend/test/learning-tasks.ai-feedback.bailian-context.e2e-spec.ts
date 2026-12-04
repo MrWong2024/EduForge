@@ -30,6 +30,10 @@ import {
   FeedbackSource,
   FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
+import {
+  AI_FEEDBACK_PROVIDER_TOKEN,
+  type AiFeedbackProvider,
+} from '../src/modules/learning-tasks/ai-feedback/interfaces/ai-feedback-provider.interface';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
 import { LearningTasksService } from '../src/modules/learning-tasks/services/learning-tasks.service';
 import {
@@ -1394,6 +1398,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
   });
   it('uses B snapshot and saved source in the actual mock request after the template is archived', async () => {
     clearCapturedPayloads();
+    const codeText = '  B_SAVED_SOURCE_ONLY\r\n\tsecond line\r\n  ';
+    const language = ' \t ';
     const created = await studentAgent
       .post(
         '/api/classrooms/' +
@@ -1404,8 +1410,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       )
       .send({
         content: {
-          codeText: 'B_SAVED_SOURCE_ONLY',
-          language: 'typescript',
+          codeText,
+          language,
           submissionNote: 'B_NOTE_FULL_A2',
         },
       })
@@ -1427,14 +1433,18 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     expect(prompt).toContain('TaskTitle: B revised context');
     expect(prompt).toContain('TaskDescription: B revised description');
     expect(prompt).toContain('B revised rubric');
-    expect(prompt).toContain('B_SAVED_SOURCE_ONLY');
+    expect(prompt).toContain('AttemptNo: 1\n');
+    expect(prompt).toContain('Language hint: auto\n');
+    expect(prompt).toContain(`Code:\n${codeText}\n=== 学生材料结束 ===`);
     expect(prompt).not.toContain('B_NOTE_EXCLUDED_A1');
     expect(prompt).not.toContain('必须处理边界条件');
-    const savedFeedback = await feedbackModel
-      .findOne({ submissionId: new Types.ObjectId(id) })
-      .lean()
-      .exec();
-    expect(savedFeedback?.source).toBe('AI');
+    expect((await readNativeJob(id))?.requests).toHaveLength(1);
+    expect(
+      await feedbackModel.countDocuments({
+        submissionId: new Types.ObjectId(id),
+        source: FeedbackSource.AI,
+      }),
+    ).toBe(1);
     const first = await studentAgent
       .get('/api/learning-tasks/submissions/' + submissionId)
       .expect(200);
@@ -1445,11 +1455,82 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       (first.body as { content: { submissionNote: string } }).content
         .submissionNote,
     ).toBe('NOTE_FULL_A2_MODEL_INPUT');
-    expect(
-      (second.body as { content: { submissionNote: string } }).content
-        .submissionNote,
-    ).toBe('B_NOTE_FULL_A2');
+    expect(second.body).toMatchObject({
+      attemptNo: 1,
+      language,
+      content: { codeText, language, submissionNote: 'B_NOTE_FULL_A2' },
+    });
   });
+
+  it.each([
+    ['missing source', { $unset: { 'content.codeText': 1 } }],
+    [
+      'an array-valued language',
+      { $set: { 'content.language': ['javascript'] } },
+    ],
+    ['a fractional attempt number', { $set: { attemptNo: 0.5 } }],
+  ] as const)(
+    'finishes a claimed Job with %s before calling the Provider',
+    async (_shape, corruption) => {
+      clearCapturedPayloads();
+      setResponses([]);
+      const id = await submitAndRequest();
+      const database = independentConnection.db;
+      if (!database) throw new Error('Independent test database unavailable');
+      const submissionId = new Types.ObjectId(id);
+      const submissions = database.collection<Submission>(
+        submissionModel.collection.name,
+      );
+      const feedback = database.collection(feedbackModel.collection.name);
+      const update = await submissions.updateOne(
+        { _id: submissionId },
+        corruption,
+      );
+      expect(update.modifiedCount).toBe(1);
+      const corrupted = await submissions.findOne({ _id: submissionId });
+      if (!corrupted) throw new Error('Missing corrupted submission fixture');
+      expect(await readNativeJob(id)).toMatchObject({
+        status: AiFeedbackJobStatus.Pending,
+        attempts: 0,
+        requests: [],
+        taskId: corrupted.taskId,
+        classroomTaskId: corrupted.classroomTaskId,
+        studentId: corrupted.studentId,
+      });
+      expect(await feedback.countDocuments({ submissionId })).toBe(0);
+
+      const provider = app.get<AiFeedbackProvider>(AI_FEEDBACK_PROVIDER_TOKEN);
+      const analyze = jest.spyOn(provider, 'analyzeSubmission');
+      try {
+        expect(await processOwned(1)).toEqual({
+          processed: 1,
+          succeeded: 0,
+          failed: 0,
+          dead: 1,
+        });
+        expect(analyze).not.toHaveBeenCalled();
+      } finally {
+        analyze.mockRestore();
+      }
+
+      expect(getCapturedPayloads()).toHaveLength(0);
+      expect(await readNativeJob(id)).toMatchObject({
+        status: AiFeedbackJobStatus.Dead,
+        attempts: 1,
+        failureCode: 'INTERNAL_ERROR',
+        lastError: 'AI_FEEDBACK: INTERNAL_ERROR',
+        requests: [],
+        lockedAt: null,
+        lockOwner: null,
+        notBefore: null,
+      });
+      expect(await feedback.countDocuments({ submissionId })).toBe(0);
+      expect(await submissions.findOne({ _id: submissionId })).toEqual(
+        corrupted,
+      );
+    },
+  );
+
   it.each(['source', 'note'])(
     'rejects complete input oversized by %s without losing saved work or calling HTTP',
     async (material) => {

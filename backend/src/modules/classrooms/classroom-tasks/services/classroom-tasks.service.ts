@@ -68,6 +68,7 @@ import {
   requireSubmissionFirstFacts,
   requireSubmissionFirstLateness,
 } from '../../../learning-tasks/submission-first-facts';
+import { requireSubmissionAttemptNo } from '../../../learning-tasks/submission-persisted-fields';
 import { User } from '../../../users/schemas/user.schema';
 import {
   ClassroomStatus,
@@ -117,20 +118,19 @@ type TaskWithMeta = Task & WithId & WithTimestamps;
 type PublishableTaskTemplateAgg = TaskWithMeta & {
   __courseLabelPriority?: number;
 };
-type SubmissionWithMeta = Submission & WithId & WithTimestamps;
+type StudentTaskSubmissionLean = WithId &
+  Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
 type ClassroomTaskSubmissionLean = Pick<
   Submission,
   | 'taskId'
   | 'classroomTaskId'
   | 'studentId'
-  | 'attemptNo'
   | 'submittedAt'
   | 'isLate'
   | 'lateBySeconds'
   | 'status'
 > &
-  WithId &
-  WithTimestamps;
+  WithId & { attemptNo?: unknown };
 type SubmissionStudentLean = Pick<
   User,
   'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'
@@ -203,10 +203,13 @@ type HistoricalSubmissionFeedback = {
 };
 type LearningTrajectorySubmissionRow = Pick<
   Submission,
-  'studentId' | 'attemptNo' | 'isLate' | 'lateBySeconds'
+  'studentId' | 'isLate' | 'lateBySeconds'
 > &
   WithId &
-  WithTimestamps;
+  Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
+type LearningTrajectorySubmission = LearningTrajectorySubmissionRow & {
+  attemptNo: number;
+};
 type LearningTrajectoryClassroomTaskLean = Pick<
   ClassroomTask,
   'classroomId' | 'dueAt'
@@ -1434,12 +1437,15 @@ export class ClassroomTasksService {
 
     const submissionsByStudentId = new Map<
       string,
-      LearningTrajectorySubmissionRow[]
+      LearningTrajectorySubmission[]
     >();
     for (const submission of submissions) {
       const studentId = submission.studentId.toString();
       const bucket = submissionsByStudentId.get(studentId) ?? [];
-      bucket.push(submission);
+      bucket.push({
+        ...submission,
+        attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
+      });
       submissionsByStudentId.set(studentId, bucket);
     }
 
@@ -1637,8 +1643,9 @@ export class ClassroomTasksService {
       })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
+      .select('_id attemptNo createdAt')
       .sort({ attemptNo: 1, createdAt: 1 })
-      .lean<SubmissionWithMeta[]>()
+      .lean<StudentTaskSubmissionLean[]>()
       .exec();
 
     const submissionIds = submissions.map((submission) => submission._id);
@@ -1675,7 +1682,7 @@ export class ClassroomTasksService {
       const isLatest = submission._id.equals(latestSubmissionId);
       const base: SubmissionDetailItem = {
         id: submissionId,
-        attemptNo: submission.attemptNo,
+        attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
         createdAt: submission.createdAt ?? new Date(0),
         aiFeedbackStatus:
           statusMap.get(submissionId) ?? AiFeedbackStatus.NotRequested,
@@ -2025,7 +2032,7 @@ export class ClassroomTasksService {
   }
 
   private findFirstAttemptSubmission(
-    submissions: LearningTrajectorySubmissionRow[],
+    submissions: LearningTrajectorySubmission[],
   ) {
     let first = submissions[0];
     for (const submission of submissions) {
@@ -2045,7 +2052,7 @@ export class ClassroomTasksService {
   }
 
   private findLatestAttemptSubmission(
-    submissions: LearningTrajectorySubmissionRow[],
+    submissions: LearningTrajectorySubmission[],
   ) {
     let latest = submissions[0];
     for (const submission of submissions) {
@@ -2181,7 +2188,7 @@ export class ClassroomTasksService {
         studentNo: student?.studentNo ?? null,
         employeeNo: student?.employeeNo ?? null,
       },
-      attemptNo: submission.attemptNo,
+      attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
       ...requireSubmissionFirstFacts(submission),
       status: submission.status,
       aiFeedbackStatus,

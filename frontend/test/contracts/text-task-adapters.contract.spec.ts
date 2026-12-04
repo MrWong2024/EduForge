@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { BrowserFetchJsonError } from "../../lib/api/browser-client";
+import { BrowserFetchJsonError, createPageFetch } from "../../lib/api/browser-client";
 import {
   readCreatedSubmissionId,
   toMyTaskDetailResponse,
@@ -17,6 +17,7 @@ import {
   toLearningTaskOption,
   toLearningTrajectoryResponse,
   toPublishableTaskTemplateListResponse,
+  toReviewPackResponse,
   toSubmissionDetailResponse as toTeacherDetail,
   toTeacherFeedbackListResponse,
   toSubmitTaskResponse,
@@ -42,6 +43,7 @@ import {
 } from "../../lib/learning-tasks/text-submission";
 import {
   readSubmissionDetailForViewer,
+  readSubmissionEditReceipt,
   readSubmissionForViewer,
   readSubmissionWithFeedback,
   SubmissionViewerUnavailableError,
@@ -51,10 +53,7 @@ import {
   getTaskSubmissionHistoryIds,
   readTaskSubmissionHistoryForViewer,
 } from "../../lib/learning-tasks/read-task-submission-history";
-import {
-  SUBMISSION_LANGUAGE_OPTIONS,
-  toDisplaySubmissionLanguage,
-} from "../../lib/learning-tasks/submission-language";
+import { SUBMISSION_LANGUAGE_OPTIONS } from "../../lib/learning-tasks/submission-language";
 import { toDisplayLateDuration } from "../../lib/ui/format";
 import {
   mergePublishableTemplates,
@@ -62,9 +61,14 @@ import {
 } from "../../lib/learning-tasks/publishable-template-pagination";
 
 const firstSubmissionFacts = {
+  attemptNo: 1,
   submittedAt: "2026-10-28T00:00:00.000Z",
   isLate: false,
   lateBySeconds: 0,
+};
+const storedContent = {
+  language: "typescript",
+  content: { language: "typescript", codeText: "const probe = 1;" },
 };
 
 test("publishable template pages advance through repeat rows and stop on an empty response", () => {
@@ -185,8 +189,8 @@ test("student difficulty preserves the formal task and server state without live
     classroom: activeStudentTask.classroom,
     classroomTask: Object.freeze({ status: "ACTIVE" }),
     submissions: Object.freeze([
-      Object.freeze({ id: "older", createdAt: "2026-11-01T00:00:00Z" }),
-      Object.freeze({ id: "newer", createdAt: "2026-11-01T01:00:00Z" }),
+      Object.freeze({ id: "older", attemptNo: 2, createdAt: "2026-11-01T00:00:00Z" }),
+      Object.freeze({ id: "newer", attemptNo: 3, createdAt: "2026-11-01T01:00:00Z" }),
     ]),
     latest,
     participationStatus: Object.freeze({
@@ -287,13 +291,15 @@ test("student task detail rejects faulty teaching content even with submit permi
 test("full student and teacher submission details require the published title but compact creation does not", () => {
   const receipt = { id: "saved-submission", contentRevision: 0 };
   const taskTitle = "  已布置任务\n标题原文  ";
+  const full = { ...receipt, ...firstSubmissionFacts, ...storedContent, taskTitle };
   for (const read of [toSubmissionDetailResponse, toTeacherDetail]) {
-    expect(read({ ...receipt, ...firstSubmissionFacts, taskTitle }).taskTitle).toBe(taskTitle);
+    expect(read(full).taskTitle).toBe(taskTitle);
     for (const invalidTitle of [undefined, null, "", "\t\n "]) {
-      expect(() => read({ ...receipt, ...firstSubmissionFacts, taskTitle: invalidTitle })).toThrow(
+      expect(() => read({ ...full, taskTitle: invalidTitle })).toThrow(
         "Invalid submission response",
       );
     }
+    expect(() => read(receipt)).toThrow("Invalid submission response");
   }
   expect(readCreatedSubmissionId(receipt)).toBe(receipt.id);
   expect(readCreatedSubmissionId({ ...receipt, id: null })).toBeUndefined();
@@ -304,6 +310,7 @@ test("complete submission projections preserve stored dates and reject invented 
   const epoch = "1970-01-01T00:00:00.000Z";
   const submission = {
     ...firstSubmissionFacts,
+    ...storedContent,
     id: "saved-submission",
     taskTitle: "已布置任务",
     contentRevision: 0,
@@ -343,6 +350,7 @@ test("learning trajectory attempts use their own createdAt and require coherent 
   const readAttempt = (attempt: unknown) =>
     toLearningTrajectoryResponse({ items: [{ attempts: [attempt] }] }).items[0].attempts[0];
   const attempt = {
+    attemptNo: 1,
     createdAt: "2026-10-28T02:34:00.000Z",
     isLate: true,
     lateBySeconds: 0,
@@ -360,6 +368,32 @@ test("learning trajectory attempts use their own createdAt and require coherent 
     .toThrow("Invalid submission lateness");
   expect(toLearningTrajectoryResponse({ items: [{ attempts: [] }] }).items[0].attempts)
     .toEqual([]);
+});
+
+test("compact submission projections require real attempt numbers while empty results remain valid", () => {
+  const readHistory = (attempt: unknown) =>
+    toMyTaskDetailResponse({ ...activeStudentTask, submissions: [attempt] }).submissions[0];
+  const readLatest = (myLatestSubmission: unknown) =>
+    toStudentDashboardResponse({
+      items: [{ classroom: { status: "ACTIVE" }, tasks: [{ myLatestSubmission, mySubmissionsCount: 0 }] }],
+    }).items[0].tasks[0];
+  const compact = { id: "saved", ...firstSubmissionFacts, createdAt: firstSubmissionFacts.submittedAt };
+  const project = [
+    readHistory,
+    (item: unknown) => readLatest(item).myLatestSubmission,
+    (item: unknown) => toClassroomTaskSubmissionsResponse({ items: [item] }).items[0],
+    (item: unknown) => toLearningTrajectoryResponse({ items: [{ attempts: [item] }] }).items[0].attempts[0],
+    (item: unknown) => toReviewPackResponse({ examples: [item] }).examples[0],
+  ];
+  for (const read of project) {
+    expect(read({ ...compact, attemptNo: Number.MAX_SAFE_INTEGER }))
+      .toMatchObject({ attemptNo: Number.MAX_SAFE_INTEGER });
+    for (const attemptNo of [undefined, null, 0, [1]]) {
+      expect(() => read({ ...compact, attemptNo })).toThrow("Invalid submission attempt number");
+    }
+  }
+  expect(readLatest(null)).toMatchObject({ myLatestSubmission: null, mySubmissionsCount: 0 });
+  expect(toReviewPackResponse({ examples: [] }).examples).toEqual([]);
 });
 
 test("teacher feedback groups keep teacher and AI records in descending creation time without mutating input", () => {
@@ -469,18 +503,19 @@ test("student task history uses actual createdAt instants and keeps equal-time i
 
 test("student task history puts unusable createdAt values last in their original order", () => {
   const submissions = [
-    { id: "missing", updatedAt: "2099-01-01T00:00:00Z" },
-    { id: "epoch", createdAt: "1970-01-01T00:00:00Z" },
-    { id: "null", createdAt: null },
-    { id: "empty", createdAt: "" },
-    { id: "recent", createdAt: "2026-11-01T00:00:00Z" },
+    { id: "missing", attemptNo: 1, updatedAt: "2099-01-01T00:00:00Z" },
+    { id: "epoch", attemptNo: 2, createdAt: "1970-01-01T00:00:00Z" },
+    { id: "null", attemptNo: 3, createdAt: null },
+    { id: "empty", attemptNo: 4, createdAt: "" },
+    { id: "recent", attemptNo: 5, createdAt: "2026-11-01T00:00:00Z" },
     {
       id: "invalid",
+      attemptNo: 6,
       createdAt: "not-a-date",
       lastEditedAt: "2099-01-01T00:00:00Z",
     },
-    { id: "number", createdAt: 0 },
-    { id: "whitespace", createdAt: " \t " },
+    { id: "number", attemptNo: 7, createdAt: 0 },
+    { id: "whitespace", attemptNo: 8, createdAt: " \t " },
   ];
   const detail = toMyTaskDetailResponse({ ...activeStudentTask, submissions });
   expect(detail.submissions.map((submission) => submission.id)).toEqual([
@@ -500,6 +535,7 @@ test("student task history accepts frozen empty and single-entry lists", () => {
   expect(toMyTaskDetailResponse({ ...activeStudentTask, submissions: empty }).submissions).toEqual([]);
   const submission = Object.freeze({
     id: "only-submission",
+    attemptNo: 1,
     createdAt: "2026-11-01T00:00:00Z",
   });
   const submissions = Object.freeze([submission]);
@@ -599,6 +635,7 @@ test("only an explicit valid revision and complete server editing permission all
   const valid = {
     contentRevision: 0,
     ...firstSubmissionFacts,
+    ...storedContent,
     taskTitle: "已发布任务",
     editing: { canEdit: true, reason: null, message: null },
   };
@@ -672,6 +709,7 @@ test("a refreshed work version invalidates the captured student or teacher draft
     const draft = { baseRevision: 2, text };
     const refreshed = toSubmissionDetailResponse({
       ...firstSubmissionFacts,
+      ...storedContent,
       taskTitle: "已发布任务",
       contentRevision: 3,
     });
@@ -746,16 +784,18 @@ test("saved work bridges an old page response and preserves an authoritative rev
   const permission = { canEdit: true, reason: null, message: null };
   const old = toSubmissionDetailResponse({
     ...firstSubmissionFacts,
+    ...storedContent,
     taskTitle: "已发布任务",
     contentRevision: 0,
-    content: { codeText: "A" },
+    content: { ...storedContent.content, codeText: "A" },
     editing: permission,
   });
   const saved = toSubmissionDetailResponse({
     ...firstSubmissionFacts,
+    ...storedContent,
     taskTitle: "已发布任务",
     contentRevision: 1,
-    content: { codeText: "B" },
+    content: { ...storedContent.content, codeText: "B" },
     editing: permission,
   });
   expect(selectSubmissionDisplayDetail(old, saved)).toBe(saved);
@@ -776,9 +816,10 @@ test("only a newly started authoritative editing read can clear an equal-revisio
   const open = toSubmissionDetailResponse({
     id: "submission-1",
     ...firstSubmissionFacts,
+    ...storedContent,
     taskTitle: "已发布任务",
     contentRevision: 3,
-    content: { codeText: "unchanged" },
+    content: { ...storedContent.content, codeText: "unchanged" },
     editing: { canEdit: true, reason: null, message: null },
   });
   const closed = toSubmissionDetailResponse({
@@ -806,6 +847,7 @@ test("a same-version confirmation preserves review locks and a newer save", () =
   const open = toSubmissionDetailResponse({
     id: "submission-1",
     ...firstSubmissionFacts,
+    ...storedContent,
     taskTitle: "已发布任务",
     contentRevision: 3,
     editing: { canEdit: true, reason: null, message: null },
@@ -829,7 +871,7 @@ test("a same-version confirmation preserves review locks and a newer save", () =
   const newerSave = toSubmissionDetailResponse({
     ...open.raw,
     contentRevision: 4,
-    content: { codeText: "saved revision 4" },
+    content: { ...storedContent.content, codeText: "saved revision 4" },
   });
   expect(acceptSubmissionEditingRead(newerSave, open, 4, 4)).toBe(newerSave);
 
@@ -841,9 +883,10 @@ const submissionWithFeedbackPath =
 const openSubmission = {
   id: submissionId,
   ...firstSubmissionFacts,
+  ...storedContent,
   taskTitle: "已发布任务",
   contentRevision: 2,
-  content: { codeText: "version A" },
+  content: { ...storedContent.content, codeText: "version A" },
   editing: { canEdit: true, reason: null, message: null },
   aiFeedbackStatus: "NOT_REQUESTED",
   aiReview: {
@@ -873,12 +916,98 @@ const openSubmission = {
 const reviewedSubmission = {
   ...openSubmission,
   contentRevision: 3,
-  content: { codeText: "version B" },
+  content: { ...openSubmission.content, codeText: "version B" },
   reviewStartedAt: "2026-10-28T01:00:00Z",
   editing: { canEdit: false, reason: "REVIEW_STARTED", message: "已进入评阅" },
   aiFeedbackStatus: "SUCCEEDED",
   aiReview: { ...openSubmission.aiReview, provider: "stub", canRequest: false },
 };
+
+test("malformed successful work data cannot open or confirm an edit", async () => {
+  const valid = { ...openSubmission, contentRevision: 3, attemptNo: Number.MAX_SAFE_INTEGER };
+  const validReceipt = readSubmissionEditReceipt(valid, submissionId, 2);
+  expect(validReceipt).toMatchObject({ attemptNo: Number.MAX_SAFE_INTEGER });
+  expect(validReceipt?.content).toEqual(valid.content);
+
+  const viewer = { id: "a00000000000000000000002", role: "STUDENT" } as const;
+  const malformed = [
+    { ...valid, attemptNo: 0 },
+    { ...valid, attemptNo: [Number.MAX_SAFE_INTEGER] },
+    { ...valid, attemptNo: Number.MAX_SAFE_INTEGER + 1 },
+    { ...valid, content: undefined },
+    { ...valid, content: { ...valid.content, codeText: "" } },
+    { ...valid, content: { ...valid.content, codeText: null } },
+    { ...valid, content: { ...valid.content, language: undefined } },
+    { ...valid, content: { ...valid.content, language: "" } },
+    { ...valid, language: null },
+    { ...valid, language: "mismatch" },
+  ];
+  for (const payload of malformed) {
+    expect(() => toSubmissionDetailResponse(payload)).toThrow();
+    expect(() => toTeacherDetail(payload)).toThrow();
+    expect(readSubmissionEditReceipt(payload, submissionId, 2)).toBeNull();
+    const paths: string[] = [];
+    await expect(readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
+      paths.push(path);
+      return payload;
+    })).rejects.toThrow();
+    expect(paths).toEqual([`learning-tasks/submissions/${submissionId}`]);
+  }
+});
+
+test("an unconfirmed edit receipt and a failed detail check leave one PATCH and the original draft", async () => {
+  const viewer = { id: "a00000000000000000000002", role: "STUDENT" } as const;
+  const path = `learning-tasks/submissions/${submissionId}`;
+  const original = toSubmissionDetailResponse(openSubmission);
+  const baseline = captureSubmissionEditBaseline(original);
+  if (!baseline) throw new Error("Expected editable work");
+  const codeText = "  synthetic unsaved source\n    trailing space  \n";
+  const draft = Object.freeze({ ...baseline.content, codeText });
+  const request = planSubmissionEdit(baseline, draft);
+  const saved = { ...openSubmission, contentRevision: 3, content: draft };
+  const invalid = { ...saved, language: "contradictory language" };
+  let detail = invalid;
+  const requests: string[] = [];
+  const priorFetch = globalThis.fetch;
+  globalThis.fetch = async (url, options) => {
+    const method = options?.method ?? "GET";
+    requests.push(`${method} ${String(url)}`);
+    if (url === "/api/proxy/users/me") {
+      return Response.json({ id: viewer.id, roles: ["student"] });
+    }
+    if (url !== `/api/proxy/${path}`) throw new Error("Unexpected work path");
+    if (method === "PATCH") {
+      expect(JSON.parse(String(options?.body))).toStrictEqual({ expectedRevision: 2, content: draft });
+      return Response.json(invalid);
+    }
+    return Response.json(detail);
+  };
+  const fetchJson = createPageFetch({
+    expectedUserId: viewer.id,
+    capture: () => () => true,
+    capturePage: () => () => true,
+    canWrite: () => true,
+    onMismatch: () => { throw new Error("Unexpected account mismatch"); },
+    onUnconfirmedSuccess: () => { throw new Error("Unexpected identity failure"); },
+  });
+  try {
+    const payload = await fetchJson(path, { method: "PATCH", body: JSON.stringify(request) });
+    expect(readSubmissionEditReceipt(payload, submissionId, 2)).toBeNull();
+    expect(captureSubmissionEditBaseline(original, true)).toBeNull();
+    await expect(readSubmissionDetailForViewer(submissionId, viewer, fetchJson))
+      .rejects.toThrow("Invalid submission content");
+    expect(draft.codeText).toBe(codeText);
+    detail = saved;
+    const checked = await readSubmissionDetailForViewer(submissionId, viewer, fetchJson);
+    const checkedBaseline = captureSubmissionEditBaseline(checked);
+    if (!checkedBaseline) throw new Error("Expected editable work after explicit check");
+    expect(planSubmissionEdit(checkedBaseline, draft)).toBeNull();
+    expect(requests.filter((item) => item.startsWith("PATCH"))).toEqual([`PATCH /api/proxy/${path}`]);
+  } finally {
+    globalThis.fetch = priorFetch;
+  }
+});
+
 const teacherFeedback = {
   id: "feedback-1",
   submissionId,
@@ -986,7 +1115,7 @@ test("accepting the paired refresh preserves a later save and a same-version rev
   const saved = toSubmissionDetailResponse({
     ...openSubmission,
     contentRevision: 3,
-    content: { codeText: "newly saved revision" },
+    content: { ...openSubmission.content, codeText: "newly saved revision" },
   });
   const readStartedBeforeSave = acceptSubmissionEditingRead(
     saved,
@@ -1160,6 +1289,7 @@ test("preserves source, independent note and declaration without trimming", () =
     ...firstSubmissionFacts,
     taskTitle: "发布标题",
     contentRevision: 0,
+    language: "typescript",
     content: { codeText, language: "typescript", submissionNote },
     meta: { aiUsageDeclaration: declaration },
   };
@@ -1389,9 +1519,11 @@ test("a late empty page history cannot stand in for the explicit check after an 
 
 test("local recovery can confirm an authoritative empty history, but not a missing list", () => {
   expect(canConfirmSubmissionHistory([], null, false)).toBe(false);
-  for (const response of [{}, { submissions: null }, { submissions: [null] }]) {
+  for (const response of [{}, { submissions: null }]) {
     expect(getTaskSubmissionHistoryIds(toMyTaskDetailResponse({ ...activeStudentTask, ...response }))).toBeNull();
   }
+  expect(() => toMyTaskDetailResponse({ ...activeStudentTask, submissions: [null] }))
+    .toThrow("Invalid submission attempt number");
   const refreshed = getTaskSubmissionHistoryIds(toMyTaskDetailResponse({ ...activeStudentTask, submissions: [] }));
   expect(refreshed).toStrictEqual([]);
   expect(canConfirmSubmissionHistory([], refreshed, false)).toBe(true);
@@ -1565,21 +1697,6 @@ test("submission language labels share the unchanged option values and order", (
     { value: "other", label: "Other" },
   ];
   expect(SUBMISSION_LANGUAGE_OPTIONS).toEqual(options);
-  for (const { value, label } of options) {
-    expect(toDisplaySubmissionLanguage(value)).toBe(label);
-    expect(toDisplaySubmissionLanguage(` \t${value.toUpperCase()}\n `)).toBe(
-      label,
-    );
-  }
-  expect(SUBMISSION_LANGUAGE_OPTIONS).toEqual(options);
-});
-
-test("submission language display preserves unknown spelling and rejects missing values", () => {
-  expect(toDisplaySubmissionLanguage(" Rust ")).toBe("Rust");
-  expect(toDisplaySubmissionLanguage(" CuStOm-Lang ")).toBe("CuStOm-Lang");
-  for (const value of [undefined, null, "", " \t\n ", 0, true, {}, []]) {
-    expect(toDisplaySubmissionLanguage(value)).toBe("—");
-  }
 });
 
 test("language labels do not replace raw request or student and teacher response values", () => {
@@ -1592,6 +1709,7 @@ test("language labels do not replace raw request or student and teacher response
     "c",
     "cpp",
     "other",
+    "unknown",
     "CuStOm-Lang",
   ]) {
     expect(buildTextSubmissionRequest("code", language, "").content.language).toBe(
@@ -1600,7 +1718,7 @@ test("language labels do not replace raw request or student and teacher response
     expect(
       buildUpdateSubmissionRequest(0, "code", language, "").content.language,
     ).toBe(language);
-    const payload = { ...firstSubmissionFacts, taskTitle: "已发布任务", contentRevision: 0, content: { language, codeText: "code" } };
+    const payload = { ...firstSubmissionFacts, taskTitle: "已发布任务", contentRevision: 0, language, content: { language, codeText: "code" } };
     for (const detail of [
       toSubmissionDetailResponse(payload),
       toTeacherDetail(payload),
@@ -1622,7 +1740,8 @@ test("student and teacher adapters preserve every nonempty raw language string",
       ...firstSubmissionFacts,
       taskTitle: "已发布任务",
       contentRevision: 0,
-      content: { language, codeText: "print(1)\r\n", submissionNote: "原说明" },
+      language,
+      content: { language, codeText: " \t\r\n ", submissionNote: "原说明" },
     };
     for (const detail of [
       toSubmissionDetailResponse(payload),
@@ -1630,6 +1749,7 @@ test("student and teacher adapters preserve every nonempty raw language string",
     ]) {
       expect(detail.language).toBe(expected);
       expect(detail.content.language).toBe(expected);
+      expect(detail.content.codeText).toBe(" \t\r\n ");
       expect(detail.raw).toBe(payload);
     }
   }
@@ -1640,6 +1760,7 @@ test("editing only a submission note preserves original CRLF code in the whole r
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 2,
+    language: "python",
     editing: { canEdit: true, reason: null, message: null },
     content: {
       language: "python",
@@ -1673,6 +1794,7 @@ const submissionEditSource = Object.freeze({
   taskTitle: "已发布任务",
   studentId: "student-edit-plan",
   contentRevision: 7,
+  language: " CuStOm-Lang ",
   editing: Object.freeze({ canEdit: true, reason: null, message: null }),
   content: Object.freeze({
     language: " CuStOm-Lang ",
@@ -1726,6 +1848,7 @@ test("capturing an edit baseline requires explicit permission after parsing the 
 test("a nonempty whitespace-only stored language stays exact when captured and compared", () => {
   const baseline = captureEditBaseline({
     ...submissionEditSource,
+    language: " \t ",
     content: { ...submissionEditSource.content, language: " \t " },
   });
 
@@ -1933,6 +2056,7 @@ test("explicitly adopting a checked baseline makes an equivalent preserved draft
   const checkedBaseline = captureEditBaseline({
     ...submissionEditSource,
     contentRevision: 11,
+    language: "python",
     content: {
       language: "python",
       codeText: "fresh\r\n    server\r\n",
@@ -1969,6 +2093,7 @@ test("explicitly adopting a newer baseline keeps a different draft and uses its 
   const checkedBaseline = captureEditBaseline({
     ...submissionEditSource,
     contentRevision: 12,
+    language: "pyTHon ",
     content: {
       language: "pyTHon ",
       codeText: "remote\r\n    code\rtail\n\n",

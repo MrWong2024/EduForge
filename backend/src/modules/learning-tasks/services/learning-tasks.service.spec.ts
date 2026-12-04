@@ -107,6 +107,7 @@ const createHarness = (
     classroomTaskId,
     studentId: options.submissionStudentId ?? studentId,
     attemptNo: 1,
+    content: submissionDto.content,
     submittedAt: new Date('2026-01-01T00:00:00.000Z'),
     isLate: false,
     lateBySeconds: 0,

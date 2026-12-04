@@ -11,17 +11,16 @@ import { SubmissionAiReview, type SubmissionAiReviewHandle } from "@/components/
 import { SubmissionFeedbackHistory } from "@/components/student/SubmissionFeedbackHistory";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
-import {
-  toSubmissionDetailResponse,
-  type SubmissionDetailResponse,
-  type UpdateSubmissionRequest,
+import type {
+  SubmissionDetailResponse,
+  UpdateSubmissionRequest,
 } from "@/lib/api/types-student";
 import {
   readSubmissionDetailForViewer,
+  readSubmissionEditReceipt,
   SubmissionViewerUnavailableError,
   type SubmissionWithFeedback,
 } from "@/lib/learning-tasks/read-submission-with-feedback";
-import { hasCompleteAiReview } from "@/lib/learning-tasks/submission-ai-operations";
 import {
   acceptSubmissionEditingRead,
   acceptSubmissionEditingSnapshot,
@@ -31,17 +30,13 @@ import {
   getSubmissionRevisionError,
   getSubmissionTextError,
   isDraftRevisionCurrent,
-  isSavedSubmissionRevision,
   isSubmissionReviewStarted,
   isSubmissionReviewStartedError,
   planSubmissionEdit,
   selectSubmissionDisplayDetail,
   type SubmissionEditingReadState,
 } from "@/lib/learning-tasks/text-submission";
-import {
-  SUBMISSION_LANGUAGE_OPTIONS,
-  toDisplaySubmissionLanguage,
-} from "@/lib/learning-tasks/submission-language";
+import { SUBMISSION_LANGUAGE_OPTIONS } from "@/lib/learning-tasks/submission-language";
 import { paths } from "@/lib/routes/paths";
 import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
@@ -341,7 +336,7 @@ function SubmissionEditor({
     setMessage(null);
     setChecked(null);
     try {
-      const result = toSubmissionDetailResponse(
+      const result = readSubmissionEditReceipt(
         await fetchJson<unknown>(path, {
           method: "PATCH",
           signal: AbortSignal.timeout(30_000),
@@ -351,15 +346,10 @@ function SubmissionEditor({
           },
           body: JSON.stringify(request),
         }),
+        submissionId,
+        request.expectedRevision,
       );
-      if (
-        result.id !== submissionId ||
-        !hasCompleteAiReview(result) ||
-        !isSavedSubmissionRevision(
-          request.expectedRevision,
-          result.contentRevision,
-        )
-      ) {
+      if (!result) {
         setBlocked(true);
         setMessage(
           "保存响应不完整，结果待核对。未保存的修改已保留，请先查看最新已保存作品，避免重复保存。",
@@ -628,7 +618,7 @@ function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
     <section className="break-words rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
       <div className="grid gap-2 md:grid-cols-2">
         <p>任务标题：{toDisplayText(detail.taskTitle)}</p>
-        <p>语言：{toDisplaySubmissionLanguage(detail.language)}</p>
+        <p>语言：<span className="whitespace-pre-wrap">{detail.language}</span></p>
         <p>首次提交时间：{toDisplayDate(detail.submittedAt)}</p>
         <p>
           最近修改时间：
@@ -638,7 +628,7 @@ function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
               ? "尚未修改"
               : "未知"}
         </p>
-        <p>尝试次数：{toDisplayText(detail.attemptNo)}</p>
+        <p>尝试次数：{detail.attemptNo}</p>
         <p>
           首次提交是否迟交：{toDisplayText(detail.isLate)}
           {lateDurationText ? `（${lateDurationText}）` : ""}

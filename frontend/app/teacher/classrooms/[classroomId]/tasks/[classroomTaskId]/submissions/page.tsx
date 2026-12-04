@@ -242,7 +242,7 @@ export default async function ClassroomTaskSubmissionsPage({
                     <td className="px-4 py-3">{toDisplayDate(submission.submittedAt)}</td>
                     <td className="px-4 py-3">{getAiStatusLabel(submission.aiFeedbackStatus)}</td>
                     <td className="px-4 py-3">{toDisplayText(submission.feedbackCount, "—")}</td>
-                    <td className="px-4 py-3">{toDisplayText(submission.attemptNo, "—")}</td>
+                    <td className="px-4 py-3">{submission.attemptNo}</td>
                     <td className="px-4 py-3">
                       {detailHref ? (
                         <Link href={detailHref} className="text-blue-700 hover:underline">

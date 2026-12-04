@@ -45,6 +45,10 @@ import {
   requireSubmissionFirstFacts,
   requireSubmissionSubmittedAt,
 } from '../submission-first-facts';
+import {
+  requireSubmissionAttemptNo,
+  requireSubmissionText,
+} from '../submission-persisted-fields';
 import { Feedback, FeedbackSource } from '../schemas/feedback.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
@@ -669,18 +673,24 @@ export class LearningTasksService {
     dto: UpdateSubmissionDto,
     user: SubmissionViewer,
   ): Promise<SubmissionDetailResponseDto> {
-    const { submission, firstFacts, taskTitle, lastEditedAt, lastEditIsLate } =
-      await runClassroomReadSnapshot(
-        this.classroomTaskTransactionConnection,
-        (snapshot) =>
-          this.admitSubmissionEdit(
-            submissionId,
-            dto.expectedRevision,
-            user,
-            snapshot,
-          ),
-        retrySubmissionAdmission,
-      );
+    const {
+      submission,
+      attemptNo,
+      firstFacts,
+      taskTitle,
+      lastEditedAt,
+      lastEditIsLate,
+    } = await runClassroomReadSnapshot(
+      this.classroomTaskTransactionConnection,
+      (snapshot) =>
+        this.admitSubmissionEdit(
+          submissionId,
+          dto.expectedRevision,
+          user,
+          snapshot,
+        ),
+      retrySubmissionAdmission,
+    );
     const updated = await this.submissionModel
       .findOneAndUpdate(
         {
@@ -691,6 +701,8 @@ export class LearningTasksService {
           ],
           $expr: {
             $and: [
+              { $eq: ['$attemptNo', attemptNo] },
+              { $in: [{ $type: '$attemptNo' }, ['int', 'long', 'double']] },
               { $eq: ['$submittedAt', firstFacts.submittedAt] },
               { $eq: ['$isLate', firstFacts.isLate] },
               { $eq: ['$lateBySeconds', firstFacts.lateBySeconds] },
@@ -797,10 +809,18 @@ export class LearningTasksService {
     const firstFacts = requireSubmissionFirstFacts(submission);
     if (this.requireSubmissionRevision(submission) !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
+    const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
     const { title: taskTitle } = requireClassroomTaskSnapshot(
       context.classroomTask.taskSnapshot,
     );
-    return { submission, firstFacts, taskTitle, lastEditedAt, lastEditIsLate };
+    return {
+      submission,
+      attemptNo,
+      firstFacts,
+      taskTitle,
+      lastEditedAt,
+      lastEditIsLate,
+    };
   }
 
   async listMySubmissions(taskId: string, userId: string) {
@@ -1545,12 +1565,18 @@ export class LearningTasksService {
       classroomTaskId:
         this.requireSubmissionClassroomTaskId(submission).toString(),
       studentId: submission.studentId.toString(),
-      attemptNo: submission.attemptNo,
+      attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
       ...this.submissionVersionFields(submission),
       editing,
       content: {
-        codeText: submission.content.codeText,
-        language: submission.content.language,
+        codeText: requireSubmissionText(
+          submission.content?.codeText,
+          'content.codeText',
+        ),
+        language: requireSubmissionText(
+          submission.content?.language,
+          'content.language',
+        ),
         submissionNote: submission.content?.submissionNote ?? '',
       },
       meta: submission.meta
@@ -1572,7 +1598,10 @@ export class LearningTasksService {
     aiReview: AiReviewSummary,
     editing: SubmissionEditing,
   ): SubmissionDetailResponseDto {
-    const language = submission.content?.language ?? null;
+    const language = requireSubmissionText(
+      submission.content?.language,
+      'content.language',
+    );
     return {
       id: submission._id.toString(),
       taskId: submission.taskId.toString(),
@@ -1587,11 +1616,14 @@ export class LearningTasksService {
       language,
       content: {
         language,
-        codeText: submission.content?.codeText ?? null,
+        codeText: requireSubmissionText(
+          submission.content?.codeText,
+          'content.codeText',
+        ),
         submissionNote: submission.content?.submissionNote ?? '',
       },
       ...requireSubmissionFirstFacts(submission),
-      attemptNo: submission.attemptNo ?? null,
+      attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
       ...this.submissionVersionFields(submission),
       editing,
       aiFeedbackStatus,
@@ -1654,7 +1686,7 @@ export class LearningTasksService {
               .read('primary')
               .sort({ attemptNo: -1 })
               .select('attemptNo')
-              .lean<Pick<Submission, 'attemptNo'> & WithId>()
+              .lean<{ attemptNo?: unknown }>()
               .setOptions(transaction.readOptions())
               .exec();
             const timing = await this.getSubmissionTiming(
@@ -1664,6 +1696,11 @@ export class LearningTasksService {
               transaction,
               beforeSnapshot,
             );
+            const attemptNo = highestAttempt
+              ? requireSubmissionAttemptNo(
+                  requireSubmissionAttemptNo(highestAttempt.attemptNo) + 1,
+                )
+              : 1;
             transaction.remainingMs();
             try {
               const [submission] = await submissionModel.create(
@@ -1671,7 +1708,7 @@ export class LearningTasksService {
                   {
                     taskId: taskObjectId,
                     ...attemptScope,
-                    attemptNo: (highestAttempt?.attemptNo ?? 0) + 1,
+                    attemptNo,
                     contentRevision: 0,
                     ...timing,
                     content: dto.content,
@@ -1890,6 +1927,7 @@ export class LearningTasksService {
     if (current) {
       this.requireSubmissionRevision(current);
       requireSubmissionFirstFacts(current);
+      requireSubmissionAttemptNo(current.attemptNo);
     }
     if (current && !this.hasValidSubmissionState(current))
       this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');

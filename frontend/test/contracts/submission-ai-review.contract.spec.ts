@@ -14,6 +14,9 @@ import {
 import { readSubmissionForViewer } from "../../lib/learning-tasks/read-submission-with-feedback";
 import { getAiStatusHint, getAiStatusLabel } from "../../lib/ui/status";
 const firstSubmissionFacts = {
+  attemptNo: 1,
+  language: "javascript",
+  content: { language: "javascript", codeText: "const probe = 1;" },
   submittedAt: "2026-10-28T00:00:00.000Z",
   isLate: false,
   lateBySeconds: 0,

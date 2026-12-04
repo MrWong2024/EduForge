@@ -25,6 +25,7 @@ import {
 } from '../../../learning-tasks/schemas/feedback.schema';
 import { Submission } from '../../../learning-tasks/schemas/submission.schema';
 import { requireSubmissionIsLate } from '../../../learning-tasks/submission-first-facts';
+import { requireSubmissionAttemptNo } from '../../../learning-tasks/submission-persisted-fields';
 import { User } from '../../../users/schemas/user.schema';
 import { EnrollmentService } from '../../enrollments/services/enrollment.service';
 import { AiFeedbackJobService } from '../../../learning-tasks/ai-feedback/services/ai-feedback-job.service';
@@ -33,12 +34,10 @@ import { AiFeedbackMetricsAggregator } from './ai-feedback-metrics-aggregator.se
 import { WithId } from '../../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
 
-type ReviewSubmissionLean = Pick<
-  Submission,
-  'studentId' | 'attemptNo' | 'isLate'
-> &
+type ReviewSubmissionLean = Pick<Submission, 'studentId' | 'isLate'> &
   WithId &
-  WithTimestamps;
+  Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
+type ReviewSubmission = ReviewSubmissionLean & { attemptNo: number };
 type ReviewClassroomTaskLean = Pick<ClassroomTask, 'classroomId'> & WithId;
 type IssueTagAgg = { tag: string; count: number };
 type IssueTypeAgg = { type: FeedbackType; count: number };
@@ -276,33 +275,39 @@ export class ClassReviewPackService {
     const submissionIds = submissions.map((submission) => submission._id);
     const submissionAttemptMap = new Map<string, number>();
     const attemptsCountByStudentId = new Map<string, number>();
-    const latestSubmissionByStudentId = new Map<string, ReviewSubmissionLean>();
+    const latestSubmissionByStudentId = new Map<string, ReviewSubmission>();
     let lateSubmissionsCount = 0;
     const lateStudentIdSet = new Set<string>();
 
     for (const submission of submissions) {
       const submissionId = submission._id.toString();
       const studentId = submission.studentId.toString();
+      const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
       if (requireSubmissionIsLate(submission.isLate)) {
         lateSubmissionsCount += 1;
         lateStudentIdSet.add(studentId);
       }
-      submissionAttemptMap.set(submissionId, submission.attemptNo);
+      submissionAttemptMap.set(submissionId, attemptNo);
       const currentCount = attemptsCountByStudentId.get(studentId) ?? 0;
       attemptsCountByStudentId.set(studentId, currentCount + 1);
       const currentLatest = latestSubmissionByStudentId.get(studentId);
       if (!currentLatest) {
-        latestSubmissionByStudentId.set(studentId, submission);
+        latestSubmissionByStudentId.set(studentId, {
+          ...submission,
+          attemptNo,
+        });
         continue;
       }
       const currentTime = currentLatest.createdAt?.getTime() ?? 0;
       const nextTime = submission.createdAt?.getTime() ?? 0;
       if (
         nextTime > currentTime ||
-        (nextTime === currentTime &&
-          submission.attemptNo > currentLatest.attemptNo)
+        (nextTime === currentTime && attemptNo > currentLatest.attemptNo)
       ) {
-        latestSubmissionByStudentId.set(studentId, submission);
+        latestSubmissionByStudentId.set(studentId, {
+          ...submission,
+          attemptNo,
+        });
       }
     }
 
@@ -750,7 +755,9 @@ export class ClassReviewPackService {
           dedupedByFeedbackId.set(feedbackId, {
             feedbackId,
             submissionId,
-            attemptNo: submissionAttemptMap.get(submissionId) ?? 0,
+            attemptNo: requireSubmissionAttemptNo(
+              submissionAttemptMap.get(submissionId),
+            ),
             severity: sample.severity,
             type: sample.type,
             message: sample.message,
@@ -851,7 +858,7 @@ export class ClassReviewPackService {
   private buildStudentTiers(
     activeStudentIds: string[],
     attemptsCountByStudentId: Map<string, number>,
-    latestSubmissionByStudentId: Map<string, ReviewSubmissionLean>,
+    latestSubmissionByStudentId: Map<string, ReviewSubmission>,
     latestErrorCountBySubmissionId: Map<string, number>,
     latestAiStatusMap: Map<string, AiFeedbackStatus>,
     studentPublicMap: Map<string, ReviewPackStudentPublic>,
