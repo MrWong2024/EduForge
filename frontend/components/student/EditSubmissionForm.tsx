@@ -171,19 +171,19 @@ function SubmissionEditor({
   const beginDetailRead = useCallback(() => {
     if (inFlight.current) return null;
     const sequence = readSequence.current;
-    return () => sequence === readSequence.current;
-  }, []);
+    const isOriginalPage = captureCurrentPage();
+    return () => isOriginalPage() && sequence === readSequence.current;
+  }, [captureCurrentPage]);
   const acceptSnapshot = useCallback((result: SubmissionWithFeedback) => {
-    if (draftAttemptNo !== undefined && result.detail.attemptNo !== draftAttemptNo) {
-      setBlocked(true);
-      setChecked(null);
-      return;
-    }
     setEditingRead((previous) =>
       acceptSubmissionEditingSnapshot(previous, result),
     );
     setUnavailable(null);
-  }, [draftAttemptNo]);
+  }, []);
+  const suspendOnAttemptMismatch = useCallback(() => {
+    setBlocked(true);
+    setChecked(null);
+  }, []);
   const suspendRead = useCallback((status?: number) => {
     setUnavailable(status ?? 500);
     if (status === 401) router.replace(paths.home);
@@ -191,7 +191,10 @@ function SubmissionEditor({
   const refreshPage = () => {
     if (refreshing) return;
     const sequence = readSequence.current;
-    aiReview.current?.beginPageRecovery(() => sequence === readSequence.current);
+    const isOriginalPage = captureCurrentPage();
+    aiReview.current?.beginPageRecovery(
+      () => isOriginalPage() && sequence === readSequence.current,
+    );
     startTransition(() => router.refresh());
   };
   const detail = context && unavailable === null ? snapshot?.detail ?? null : null;
@@ -319,6 +322,7 @@ function SubmissionEditor({
   };
   const cancelEdit = () => {
     if (busy || refreshing || inFlight.current) return;
+    ++readSequence.current;
     if (revisionChanged || attemptChanged) setBlocked(true);
     setDraft(null);
     setMessage(null);
@@ -609,6 +613,7 @@ function SubmissionEditor({
         ref={aiReview}
         submissionId={submissionId}
         contentRevision={current?.contentRevision}
+        expectedAttemptNo={draftAttemptNo}
         status={snapshot?.detail.aiFeedbackStatus}
         review={snapshot?.detail.aiReview}
         hasUnsavedChanges={Boolean(request)}
@@ -619,6 +624,7 @@ function SubmissionEditor({
         pageRecoveryPending={refreshing}
         beginDetailRead={beginDetailRead}
         onReadAccepted={acceptSnapshot}
+        onAttemptMismatch={suspendOnAttemptMismatch}
         onReadUnavailable={suspendRead}
       />
       {current && snapshot ? (

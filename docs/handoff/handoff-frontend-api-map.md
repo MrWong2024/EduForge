@@ -152,6 +152,7 @@
   - 请求携带页面实际展示作品的 `expectedRevision`。轮询发现新版后，用户须确认已经查看该版。有效 revision 和 `aiReview.canRequest=true` 允许申请。POST 回执确认真实 Job 并关闭申请入口。其处理状态可驱动后续学生读取，页面以已接纳组合结果展示状态、摘要与历史。结果未知时，事后显式发起且完整成功的 AI 详情刷新才能重新判断申请资格。操作协调见 [Component Map](./handoff-frontend-component-map.md#7-student-交互组件)。
   - 师生共用 `lib/learning-tasks/ai-review.ts` 的 `toAiReview` 适配及 `SubmissionAiReview` 展示后端用量摘要。完整详情要求 12 项均存在，每项为非负安全整数或显式 `null`。合法零显示“0”，未知显示“未知”。公开字段、计算值含义和包含关系由 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 维护。
   - AI 申请回执不明确时保持待核对。显式刷新只有取得同作品的正式完整详情才可解除核对。普通详情与核对共用原始摘要校验，`failure`、`requestBlockReason`、`nextRetryAt` 及用量字段须在转换前符合各自的可空合同。正式的精简 POST 回执沿用原契约，核对流程不自动重发申请。
+  - 学生有编辑草稿时，显式刷新、轮询和页面刷新恢复取得的组合详情须通过草稿固定的 `attemptNo` 核对，才交付编辑器和 AI 面板。当前异编号保留草稿与既有 AI 展示，暂停保存及 AI 申请，等待各自的显式核对。
 - 班级周报：`weekly-report/page.tsx` -> `/api/proxy/classrooms/:id/weekly-report`。
   - 对应后端：`GET /api/classrooms/:classroomId/weekly-report`。
   - 注意：窗口与公开数据见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#weekly-report)，前端消费后端聚合结果；页头名称通过 `toClassroomSummary` 复用现有 `data.raw.classroom`，不新增请求，缺失时显示明确占位。

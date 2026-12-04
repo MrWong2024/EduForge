@@ -271,6 +271,17 @@ const makeDetail = (status = "NOT_REQUESTED", canRequest: unknown = true) =>
   });
 const makeOperations = () =>
   new SubmissionAiOperations("s", "NOT_REQUESTED", makeDetail().aiReview, 0);
+const makeAttemptDetail = (
+  attemptNo: number,
+  status = "NOT_REQUESTED",
+  review: unknown = requestable,
+) =>
+  toSubmissionDetailResponse({
+    ...makeDetail().raw,
+    attemptNo,
+    aiFeedbackStatus: status,
+    aiReview: review,
+  });
 const postResult = (status: string) =>
   toRequestAiFeedbackResponse({
     submissionId: "s",
@@ -278,6 +289,128 @@ const postResult = (status: string) =>
     status,
     aiFeedbackStatus: status,
   });
+
+test("draft attempt mismatch on explicit read cannot unlock an uncertain AI request", () => {
+  const operations = makeOperations();
+  expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
+
+  const read = operations.beginRead(true)!;
+  expect(operations.finishRead(read, makeAttemptDetail(7), 1)).toBe(
+    "attemptMismatch",
+  );
+  expect(operations.view).toMatchObject({
+    status: "NOT_REQUESTED",
+    review: { usage: zeroUsage },
+    needsConfirmation: true,
+    canRequest: false,
+    busy: null,
+  });
+  expect(operations.beginRead(false)).toBeNull();
+  expect(operations.beginRequest()).toBeNull();
+
+  operations.beginPageRecovery(() => true);
+  expect(operations.finishPageRecovery(makeAttemptDetail(1), 1)).toBe(true);
+  expect(operations.view).toMatchObject({
+    needsConfirmation: true,
+    canRequest: false,
+  });
+
+  const confirmation = operations.beginRead(true)!;
+  expect(operations.finishRead(confirmation, makeAttemptDetail(1), 1)).toBe(true);
+  expect(operations.view).toMatchObject({
+    needsConfirmation: false,
+    canRequest: true,
+    busy: null,
+  });
+});
+
+test("draft attempt mismatch on poll retains the last accepted AI summary", () => {
+  const current = makeDetail("PENDING", false);
+  const operations = new SubmissionAiOperations("s", "PENDING", current.aiReview, 0);
+  const completed = makeAttemptDetail(7, "SUCCEEDED", known);
+  const read = operations.beginRead(false)!;
+
+  expect(operations.finishRead(read, completed, 1)).toBe("attemptMismatch");
+  expect(operations.view).toMatchObject({
+    status: "PENDING",
+    review: { usage: zeroUsage },
+    needsConfirmation: true,
+    canRequest: false,
+    busy: null,
+  });
+  expect(operations.beginRead(false)).toBeNull();
+
+  expect(
+    operations.finishRead(
+      operations.beginRead(true)!,
+      makeAttemptDetail(1, "SUCCEEDED", known),
+      1,
+    ),
+  ).toBe(true);
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    review: { usage: known.usage },
+    needsConfirmation: false,
+    canRequest: false,
+  });
+});
+
+test("draft attempt mismatch on page refresh cannot publish a completed AI summary", () => {
+  const operations = makeOperations();
+  operations.beginPageRecovery(() => true);
+
+  expect(
+    operations.finishPageRecovery(makeAttemptDetail(7, "SUCCEEDED", known), 1),
+  ).toBe("attemptMismatch");
+  expect(operations.view).toMatchObject({
+    status: "NOT_REQUESTED",
+    review: { usage: zeroUsage },
+    needsConfirmation: true,
+    canRequest: false,
+  });
+});
+
+test("stale draft attempt mismatches cannot change the current AI state", () => {
+  const operations = makeOperations();
+  const wrongAttempt = makeAttemptDetail(7, "SUCCEEDED", known);
+  const canceledRead = operations.beginRead(false)!;
+  operations.cancelPending();
+  const before = operations.view;
+  expect(operations.finishRead(canceledRead, wrongAttempt, 1)).toBeNull();
+  expect(operations.view).toEqual(before);
+
+  operations.beginPageRecovery(() => false);
+  expect(operations.finishPageRecovery(wrongAttempt, 1)).toBeNull();
+  expect(operations.view).toEqual(before);
+
+  operations.beginPageRecovery(() => true);
+  const newer = operations.beginRead(true)!;
+  expect(operations.finishRead(newer, makeAttemptDetail(1), 1)).toBe(true);
+  expect(operations.finishPageRecovery(wrongAttempt, 1)).toBeNull();
+  expect(operations.view).toEqual(before);
+});
+
+test("without a draft, the existing AI detail read contract stays valid", () => {
+  const operations = makeOperations();
+  expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
+  expect(
+    operations.finishRead(operations.beginRead(true)!, makeAttemptDetail(7)),
+  ).toBe(true);
+  expect(operations.view).toMatchObject({
+    needsConfirmation: false,
+    canRequest: true,
+  });
+  operations.beginPageRecovery(() => true);
+  expect(
+    operations.finishPageRecovery(makeAttemptDetail(7, "SUCCEEDED", known)),
+  ).toBe(true);
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    review: { usage: known.usage },
+    needsConfirmation: false,
+    canRequest: false,
+  });
+});
 
 test("plans a saved-version confirmation without starting an AI request", () => {
   const operations = makeOperations();

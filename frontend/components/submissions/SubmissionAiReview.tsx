@@ -19,7 +19,10 @@ import {
   type SubmissionViewer,
   type SubmissionWithFeedback,
 } from "@/lib/learning-tasks/read-submission-with-feedback";
-import { SubmissionAiOperations } from "@/lib/learning-tasks/submission-ai-operations";
+import {
+  SubmissionAiOperations,
+  type SubmissionAiReadResult,
+} from "@/lib/learning-tasks/submission-ai-operations";
 import { RequestAiFeedbackButton } from "@/components/student/RequestAiFeedbackButton";
 import { SubmissionAutoRefresh } from "@/components/student/SubmissionAutoRefresh";
 import {
@@ -52,6 +55,7 @@ type Props = {
   review?: AiReview;
   autoRefresh: boolean;
   contentRevision?: number;
+  expectedAttemptNo?: number;
   hasUnsavedChanges?: boolean;
   suspended?: boolean;
   viewer: SubmissionViewer;
@@ -59,6 +63,7 @@ type Props = {
   pageRecoveryPending: boolean;
   beginDetailRead?: () => (() => boolean) | null;
   onReadAccepted: (result: SubmissionWithFeedback) => void;
+  onAttemptMismatch?: () => void;
   onReadUnavailable: (status?: number) => void;
 };
 export function SubmissionAiReview(props: Props) {
@@ -71,6 +76,7 @@ function SubmissionAiReviewPanel({
   review: initialReview,
   autoRefresh,
   contentRevision,
+  expectedAttemptNo,
   hasUnsavedChanges = false,
   suspended = false,
   viewer: { id: viewerId, role },
@@ -78,6 +84,7 @@ function SubmissionAiReviewPanel({
   pageRecoveryPending,
   beginDetailRead,
   onReadAccepted,
+  onAttemptMismatch,
   onReadUnavailable,
 }: Props) {
   const fetchJson = usePageFetch();
@@ -100,6 +107,7 @@ function SubmissionAiReviewPanel({
   >(null);
   const activeAbort = useRef<AbortController | null>(null);
   const suspendedRef = useRef(suspended);
+  const expectedAttemptNoRef = useRef(expectedAttemptNo);
   useImperativeHandle(
     ref,
     () => ({
@@ -118,6 +126,24 @@ function SubmissionAiReviewPanel({
     }),
     [operations],
   );
+  const publishReadResult = useCallback(
+    (result: SubmissionWithFeedback, accepted: SubmissionAiReadResult) => {
+      if (accepted === null) return;
+      setView(operations.view);
+      if (accepted === true) {
+        setError(null);
+        onReadAccepted(result);
+      } else if (accepted === "attemptMismatch") {
+        onAttemptMismatch?.();
+        setError({
+          message: "详情的尝试编号与草稿不一致。请显式刷新详情核对 AI 结果。",
+        });
+      } else {
+        setError({ message: incompleteDetailMessage });
+      }
+    },
+    [onAttemptMismatch, onReadAccepted, operations],
+  );
   const lastPageResult = useRef(pageResult);
   useLayoutEffect(() => {
     if (pageRecoveryPending) return;
@@ -125,15 +151,22 @@ function SubmissionAiReviewPanel({
     lastPageResult.current = pageResult;
     // A settled refresh consumes its checkpoint even when two failures both
     // render a null page result.
-    const accepted = operations.finishPageRecovery(result?.detail ?? null);
-    if (!result || accepted === null) return;
-    setView(operations.view);
-    setError(accepted ? null : { message: incompleteDetailMessage });
-    if (accepted) onReadAccepted(result);
-  }, [operations, pageResult, pageRecoveryPending, onReadAccepted]);
+    const accepted = operations.finishPageRecovery(
+      result?.detail ?? null,
+      expectedAttemptNo,
+    );
+    if (result) publishReadResult(result, accepted);
+  }, [
+    expectedAttemptNo,
+    operations,
+    pageResult,
+    pageRecoveryPending,
+    publishReadResult,
+  ]);
   useLayoutEffect(() => {
     suspendedRef.current = suspended;
-  }, [suspended]);
+    expectedAttemptNoRef.current = expectedAttemptNo;
+  }, [expectedAttemptNo, suspended]);
   useEffect(
     () => () => {
       operations.cancelPending();
@@ -171,14 +204,14 @@ function SubmissionAiReviewPanel({
           AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
         );
         if (!mayApply()) return;
-        const accepted = operations.finishRead(operation, result.detail);
-        if (accepted === null) return;
-        setView(operations.view);
-        if (!accepted) {
-          setError({ message: incompleteDetailMessage });
-          return;
-        }
-        onReadAccepted(result);
+        publishReadResult(
+          result,
+          operations.finishRead(
+            operation,
+            result.detail,
+            expectedAttemptNoRef.current,
+          ),
+        );
       } catch (error) {
         if (!mayApply()) return;
         if (operations.finishRead(operation) === null) return;
@@ -192,9 +225,9 @@ function SubmissionAiReviewPanel({
     [
       beginDetailRead,
       fetchJson,
-      onReadAccepted,
       onReadUnavailable,
       operations,
+      publishReadResult,
       role,
       submissionId,
       viewerId,
