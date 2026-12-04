@@ -399,7 +399,7 @@ test("student task detail rejects faulty teaching content even with submit permi
 });
 
 test("full student and teacher submission details require the published title but compact creation does not", () => {
-  const receipt = { id: "saved-submission", contentRevision: 0 };
+  const receipt = { id: "65ab0011bb22cc33dd44ee55", contentRevision: 0 };
   const taskTitle = "  已布置任务\n标题原文  ";
   const full = { ...receipt, ...firstSubmissionFacts, ...storedContent, taskTitle };
   for (const read of [toSubmissionDetailResponse, toTeacherDetail]) {
@@ -414,6 +414,17 @@ test("full student and teacher submission details require the published title bu
   expect(readCreatedSubmissionId(receipt)).toBe(receipt.id);
   expect(readCreatedSubmissionId({ ...receipt, id: null })).toBeUndefined();
   expect(readCreatedSubmissionId({ ...receipt, contentRevision: null })).toBeUndefined();
+});
+
+test("compact creation confirms only a root ObjectId with a valid content revision", () => {
+  const id = "65ab0011bb22cc33dd44ee55";
+  for (const validId of [id, id.toUpperCase()]) {
+    expect(readCreatedSubmissionId({ id: validId, contentRevision: 0 })).toBe(validId);
+  }
+  for (const invalidId of ["saved-submission", ` ${id}`, `${id} `, `${id}\n`, "", null]) {
+    expect(readCreatedSubmissionId({ id: invalidId, contentRevision: 0 })).toBeUndefined();
+  }
+  expect(readCreatedSubmissionId({ id, contentRevision: -1 })).toBeUndefined();
 });
 
 test("complete submission projections preserve stored dates and reject invented first submission facts", () => {
@@ -1835,6 +1846,9 @@ test("keeps lifecycle read-only participation and closes incomplete participatio
   expect(detail.participationStatus).toBeUndefined();
 });
 
+const historySubmissionId = "65ab0011bb22cc33dd44ee55";
+const otherHistorySubmissionId = "65ab0011bb22cc33dd44ee56";
+
 test("a late empty page history cannot stand in for the explicit check after an uncertain submission", async () => {
   const studentId = "a".repeat(24);
   const classroomId = "b".repeat(24);
@@ -1844,7 +1858,7 @@ test("a late empty page history cannot stand in for the explicit check after an 
     classroom: { id: classroomId, status: "ACTIVE" },
     classroomTask: { id: classroomTaskId, status: "ACTIVE" },
     me: { studentId },
-    submissions: [{ id: "saved-attempt", attemptNo: 1 }],
+    submissions: [{ id: historySubmissionId, attemptNo: 1 }],
   };
   const oldPageRead = Promise.withResolvers<unknown>();
   oldPageRead.resolve({ ...payload, submissions: [] });
@@ -1861,7 +1875,7 @@ test("a late empty page history cannot stand in for the explicit check after an 
     `classrooms/${classroomId}/tasks/${classroomTaskId}/my-task-detail?includeFeedbackItems=false`,
     "users/me",
   ]);
-  expect(checked).toStrictEqual({ mode: "ready", ids: ["saved-attempt"] });
+  expect(checked).toStrictEqual({ mode: "ready", ids: [historySubmissionId] });
   if (checked?.mode !== "ready") throw new Error("Expected a verified read");
   expect(getTaskHistoryConfirmation(checked.ids, oldHistory, false)).toBeNull();
   expect(getTaskHistoryConfirmation(checked.ids, checked.ids, true)).toBeNull();
@@ -1889,8 +1903,23 @@ test("local recovery can confirm an authoritative empty history, but not a missi
   expect(refreshed).toStrictEqual([]);
   expect(canConfirmSubmissionHistory([], refreshed, false)).toBe(true);
   expect(getTaskHistoryConfirmation("unstarted", refreshed, false)).toBe("elsewhere");
+  expect(getTaskHistoryConfirmation("unstarted", null, false)).toBeNull();
   expect(getTaskHistoryConfirmation("unstarted", refreshed, true)).toBeNull();
   expect(getTaskHistoryConfirmation("failed", refreshed, false)).toBeNull();
+});
+
+test("history confirmation compares ObjectId identities independent of order and rejects invalid histories", () => {
+  const a = historySubmissionId;
+  const b = otherHistorySubmissionId;
+  const valid = [a, b];
+  expect(canConfirmSubmissionHistory(valid, [b.toUpperCase(), a.toUpperCase()], false)).toBe(true);
+  for (const rejected of [[a, a], [a, a.toUpperCase()], [a, "bad-id"], [a, ` ${b}`], [a]]) {
+    expect(canConfirmSubmissionHistory(rejected, valid, false)).toBe(false);
+    expect(canConfirmSubmissionHistory(valid, rejected, false)).toBe(false);
+  }
+  expect(canConfirmSubmissionHistory([a, a], [a, a], false)).toBe(false);
+  expect(canConfirmSubmissionHistory(["bad-id"], ["bad-id"], false)).toBe(false);
+  expect(getTaskHistoryConfirmation("unstarted", [a, a], false)).toBeNull();
 });
 
 const historyStudentId = "a".repeat(24);
@@ -1909,6 +1938,29 @@ const historyDetails = {
 function readHistory(readJson: Parameters<typeof readTaskSubmissionHistoryForViewer>[4], isCurrent = () => true) {
   return readTaskSubmissionHistoryForViewer(historyClassroomId, historyTaskId, historyStudentId, "", readJson, isCurrent);
 }
+
+test("a history reread rejects invalid rows and recovers with formal unique IDs", async () => {
+  const a = historySubmissionId;
+  const b = otherHistorySubmissionId;
+  for (const submissions of [
+    [{ id: a, attemptNo: 1 }, { id: a.toUpperCase(), attemptNo: 2 }],
+    [{ id: a, attemptNo: 1 }, { id: "bad-id", attemptNo: 2 }],
+    [{ id: a, attemptNo: 1 }, { attemptNo: 2 }],
+  ]) {
+    const payload = { ...historyDetails, submissions };
+    const detail = toMyTaskDetailResponse(payload);
+    expect(detail.submissionsAvailable).toBe(false);
+    expect(getTaskSubmissionHistoryIds(detail)).toBeNull();
+    await expect(readHistory(async () => payload))
+      .resolves.toStrictEqual({ mode: "unavailable", status: 503 });
+  }
+  const payload = {
+    ...historyDetails,
+    submissions: [{ id: b, attemptNo: 2 }, { id: a.toUpperCase(), attemptNo: 1 }],
+  };
+  await expect(readHistory(async (path) => path === "users/me" ? sameStudent : payload))
+    .resolves.toStrictEqual({ mode: "ready", ids: [b, a] });
+});
 
 for (const status of [401, 403] as const) {
   test(`the task or identity GET ${status} ends the current history check`, async () => {
@@ -1972,13 +2024,13 @@ test("late task failures and old identity results cannot affect the next visit",
     isOldVisit = false;
     const latest = await readHistory(async (path) => path === "users/me" ? sameStudent : {
       ...historyDetails,
-      submissions: [{ id: "saved-attempt", attemptNo: 1 }],
+      submissions: [{ id: historySubmissionId, attemptNo: 1 }],
     });
     oldResponse.reject(new BrowserFetchJsonError(403, null));
     oldIdentity.resolve(otherStudent);
     await expect(oldRefusal).resolves.toBeNull();
     await expect(oldEmpty).resolves.toBeNull();
-    expect(latest).toStrictEqual({ mode: "ready", ids: ["saved-attempt"] });
+    expect(latest).toStrictEqual({ mode: "ready", ids: [historySubmissionId] });
   } finally {
     clearTimeout(timer);
     isOldVisit = false;

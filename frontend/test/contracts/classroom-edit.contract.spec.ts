@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { getTeacherResourceDeleteError } from "../../lib/api/teacher-resource-delete-error";
+
 import {
   toClassroomCreateResponse,
   toClassroomDetailResponse,
@@ -11,6 +13,21 @@ import {
   buildClassroomEditPatch,
   toClassroomNameInputValue,
 } from "../../lib/classroom-edit";
+
+test("classroom deletion gives the dedicated message only for its own root code and status", () => {
+  expect(getTeacherResourceDeleteError("classroom", 409, {
+    code: "CLASSROOM_NOT_EMPTY", data: { code: "COURSE_NOT_EMPTY" },
+  }).summary).toBe("该班级已有成员或任务记录，不能删除，只能归档");
+  for (const body of [
+    { data: { code: "CLASSROOM_NOT_EMPTY" } },
+    { code: "CLASSROOM_NOT_EMPTY " },
+    { code: "COURSE_NOT_EMPTY", data: { code: "CLASSROOM_NOT_EMPTY" } },
+  ]) {
+    expect(getTeacherResourceDeleteError("classroom", 409, body).summary).toBe("删除班级失败，请稍后重试。");
+  }
+  expect(getTeacherResourceDeleteError("classroom", 403, { code: "CLASSROOM_NOT_EMPTY" }).summary)
+    .toBe("无权限删除该班级。");
+});
 
 const classroomId = "64aa0011bb22cc33dd44ce01";
 const otherClassroomId = "64aa0011bb22cc33dd44ce02";

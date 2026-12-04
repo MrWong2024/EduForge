@@ -1,5 +1,9 @@
 import { expect, test } from "@playwright/test";
-import { toProcessAssessmentResponse, toWeeklyReportResponse } from "../../lib/api/types-teacher";
+import {
+  toExportSnapshotResponse,
+  toProcessAssessmentResponse,
+  toWeeklyReportResponse,
+} from "../../lib/api/types-teacher";
 import {
   parseReportExcludedTaskIds,
   toReportExcludedTaskIdsQueryValue,
@@ -92,7 +96,17 @@ const rubric = {
   aiRequestQualityProxy: 0.2,
   codeQualityProxy: 0.2,
 };
-const emptyAssessment = { items: [], page: 1, limit: 100, total: 0, generatedAt, rubric };
+const classroomId = "65aa0011bb22cc33dd44ee51";
+const emptyAssessment = {
+  classroomId,
+  window: "30d" as const,
+  items: [],
+  page: 1,
+  limit: 100,
+  total: 0,
+  generatedAt,
+  rubric,
+};
 
 test("report exclusions normalize ObjectIds in first-seen order and preserve values for backend validation", () => {
   const firstId = "65aa0011bb22cc33dd44ee55";
@@ -143,6 +157,62 @@ test("process assessment rejects old pagination, old rows, and bad formal rows",
     items: [assessmentStudent, { ...assessmentStudent, studentId: undefined, id: "legacy" }],
     total: 2,
   })).toThrow();
+});
+
+test("process assessment verifies the classroom, window, page and limit echoed for the request", () => {
+  const expected = { classroomId, window: "30d", page: 1, limit: 100 } as const;
+  expect(toProcessAssessmentResponse({
+    ...emptyAssessment, classroomId: classroomId.toUpperCase(),
+  }, expected)).toMatchObject({ classroomId: classroomId.toUpperCase(), window: "30d" });
+  for (const wrongEcho of [
+    { classroomId: "65aa0011bb22cc33dd44ee52" },
+    { classroomId: undefined },
+    { classroomId: ` ${classroomId}` },
+    { window: "7d" },
+    { window: "24h" },
+    { window: undefined },
+    { page: 2 },
+    { limit: 99 },
+  ]) {
+    expect(() => toProcessAssessmentResponse({ ...emptyAssessment, ...wrongEcho }, expected)).toThrow();
+  }
+});
+
+test("process assessment accepts huge empty pages and limits rows using the page offset", () => {
+  for (const page of [2, 9007199254740992, Number.MAX_VALUE]) {
+    const overflow = { ...emptyAssessment, page, total: 1 };
+    expect(toProcessAssessmentResponse(overflow)).toMatchObject({ page, items: [] });
+    expect(() => toProcessAssessmentResponse({ ...overflow, items: [assessmentStudent] })).toThrow();
+  }
+  const first = { ...emptyAssessment, limit: 1, total: 1, items: [assessmentStudent] };
+  expect(toProcessAssessmentResponse(first)).toMatchObject({ limit: 1, items: [assessmentStudent] });
+  for (const limit of [0, 101, 1.5]) {
+    expect(() => toProcessAssessmentResponse({ ...emptyAssessment, limit })).toThrow();
+  }
+  for (const page of [0, 1.5, Number.POSITIVE_INFINITY]) {
+    expect(() => toProcessAssessmentResponse({ ...emptyAssessment, page })).toThrow();
+  }
+  expect(() => toProcessAssessmentResponse({ ...emptyAssessment, total: 9007199254740992 })).toThrow();
+  const lastPage = { ...emptyAssessment, total: 3, page: 2, limit: 2, items: [assessmentStudent] };
+  expect(toProcessAssessmentResponse(lastPage).items).toEqual([assessmentStudent]);
+  expect(toProcessAssessmentResponse({ ...lastPage, items: [] }).items).toEqual([]);
+  expect(() => toProcessAssessmentResponse({
+    ...lastPage, items: [assessmentStudent, { ...assessmentStudent, studentId: "student-b" }],
+  })).toThrow();
+});
+
+test("export snapshot keeps its own process assessment projection even above 100 rows", () => {
+  const items = Array.from({ length: 101 }, (_, index) => ({
+    ...assessmentStudent, studentId: `student-${index}`,
+  }));
+  const processAssessment = { rubric, items };
+  const payload = {
+    classroom: { id: classroomId },
+    meta: { generatedAt, window: "30d", effectiveWindow: "30d", notes: [] },
+    summary: {},
+    processAssessment,
+  };
+  expect(toExportSnapshotResponse(payload, classroomId).raw.processAssessment).toBe(processAssessment);
 });
 
 test("weekly report accepts ratios on the unit interval and rejects fraction or overflow counts", () => {

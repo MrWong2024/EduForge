@@ -1,6 +1,7 @@
 import { paths } from "../routes/paths";
 import { getCommonErrorSummary } from "../ui/status";
 import { toMultilineInputValue } from "../form-text-values";
+import { isObjectIdString } from "../api/object-id";
 import type {
   CreateSubmissionRequest,
   SubmissionDetailResponse,
@@ -198,15 +199,30 @@ export const canCreateTextSubmission = (
   savedSubmissionId: string | null,
 ): boolean => !inFlight && !resultUncertain && savedSubmissionId === null;
 
+export function readDistinctSubmissionHistoryIds(
+  values: readonly unknown[],
+): Set<string> | null {
+  const ids = new Set<string>();
+  for (const value of values) {
+    if (!isObjectIdString(value)) return null;
+    const id = value.toLowerCase();
+    if (ids.has(id)) return null;
+    ids.add(id);
+  }
+  return ids;
+}
+
 export function canConfirmSubmissionHistory(
   checkedHistory: readonly string[] | null,
   displayedHistory: readonly string[] | null,
   refreshing: boolean,
 ): boolean {
   if (refreshing || !checkedHistory || !displayedHistory) return false;
-  const visible = new Set(displayedHistory);
-  return checkedHistory.length === displayedHistory.length &&
-    checkedHistory.every((id) => visible.has(id));
+  const checkedIds = readDistinctSubmissionHistoryIds(checkedHistory);
+  const displayedIds = readDistinctSubmissionHistoryIds(displayedHistory);
+  return checkedIds !== null && displayedIds !== null &&
+    checkedIds.size === displayedIds.size &&
+    [...checkedIds].every((id) => displayedIds.has(id));
 }
 
 export const getSavedSubmissionHref = (

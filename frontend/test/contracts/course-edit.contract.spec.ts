@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { getTeacherResourceDeleteError } from "../../lib/api/teacher-resource-delete-error";
 import {
   toCourseCreateResponse,
   toCourseDetailResponse,
@@ -26,6 +27,22 @@ const courseResponse = {
 };
 
 const baseline = toCourseEditFields(toCourseDetailResponse(courseResponse));
+
+test("course deletion uses the exact root code only for a 409", () => {
+  expect(getTeacherResourceDeleteError("course", 409, {
+    code: "COURSE_NOT_EMPTY", data: { code: "CLASSROOM_NOT_EMPTY" },
+  })).toEqual({ status: 409, summary: "该课程下已有班级记录，不能删除，只能归档" });
+  for (const body of [
+    { data: { code: "COURSE_NOT_EMPTY" } },
+    { code: " COURSE_NOT_EMPTY " },
+    { code: "CLASSROOM_NOT_EMPTY", data: { code: "COURSE_NOT_EMPTY" } },
+    { message: "正式错误详情" },
+  ]) {
+    expect(getTeacherResourceDeleteError("course", 409, body).summary).toBe("删除课程失败，请稍后重试。");
+  }
+  expect(getTeacherResourceDeleteError("course", 503, { code: "COURSE_NOT_EMPTY", message: "正式错误详情" }))
+    .toMatchObject({ summary: "删除课程失败，请稍后重试。", detail: "正式错误详情 (code: COURSE_NOT_EMPTY)" });
+});
 
 for (const conflicting of [false, true]) {
   test(`course detail preserves legal name and term whitespace${conflicting ? " with a conflicting envelope" : ""}`, () => {

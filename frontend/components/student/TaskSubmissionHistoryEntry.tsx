@@ -1,22 +1,37 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { MyTaskDetailResponse } from "@/lib/api/types-student";
-import { getFeedbackSeverityLabel, getFeedbackTypeLabel } from "@/lib/ui/feedback-options";
+import { FEEDBACK_SEVERITIES, FEEDBACK_TYPES, getFeedbackSeverityLabel, getFeedbackTypeLabel } from "@/lib/ui/feedback-options";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
-import { safeGet, toDisplayDate } from "@/lib/ui/format";
+import { toDisplayDate } from "@/lib/ui/format";
 
 type AiFeedbackPreviewItem = {
-  source: "AI";
-  type?: unknown;
-  severity?: unknown;
+  type: (typeof FEEDBACK_TYPES)[number];
+  severity: (typeof FEEDBACK_SEVERITIES)[number];
   message: string;
-  suggestion?: unknown;
-  tags?: unknown;
+  suggestion?: string;
+  tags?: string[];
 };
 
-function isAiFeedbackPreviewItem(value: unknown): value is AiFeedbackPreviewItem {
-  return safeGet<unknown>(value, "source", null) === "AI" &&
-    typeof safeGet<unknown>(value, "message", null) === "string";
+function readAiFeedbackPreview(value: unknown): AiFeedbackPreviewItem[] | null {
+  if (!Array.isArray(value)) return null;
+  const items: AiFeedbackPreviewItem[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const record = item as Record<string, unknown>;
+    const { source, message, suggestion, tags } = record;
+    if (source === "TEACHER") continue;
+    const type = FEEDBACK_TYPES.find((option) => option === record.type);
+    const severity = FEEDBACK_SEVERITIES.find((option) => option === record.severity);
+    if (
+      source !== "AI" || !type || !severity ||
+      typeof message !== "string" || message.length === 0 ||
+      (suggestion !== undefined && typeof suggestion !== "string") ||
+      (tags !== undefined && (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string")))
+    ) return null;
+    items.push({ type, severity, message, suggestion, tags });
+  }
+  return items;
 }
 
 type TaskSubmissionHistoryEntryProps = {
@@ -33,9 +48,7 @@ export function TaskSubmissionHistoryEntry({
   includeFeedbackItems,
 }: TaskSubmissionHistoryEntryProps) {
   const { attemptNo, createdAt, feedbackItems } = submission;
-  const items = includeFeedbackItems && Array.isArray(feedbackItems)
-    ? feedbackItems.filter(isAiFeedbackPreviewItem)
-    : [];
+  const items = includeFeedbackItems ? readAiFeedbackPreview(feedbackItems) : null;
 
   return (
     <tbody>
@@ -61,31 +74,28 @@ export function TaskSubmissionHistoryEntry({
             <h3 className="font-medium text-zinc-900">
               第 {attemptNo} 次提交的 AI 反馈预览
             </h3>
-            {items.length === 0 ? (
+            {items === null ? (
+              <p className="mt-2 text-zinc-600">本次 AI 反馈预览暂不可用</p>
+            ) : items.length === 0 ? (
               <p className="mt-2 text-zinc-600">本次暂无 AI 反馈预览</p>
             ) : (
               <ol className="mt-2 space-y-2">
-                {items.map(({ type, severity, message, suggestion, tags }, index) => {
-                  const visibleTags = Array.isArray(tags)
-                    ? tags.filter((tag: unknown) => typeof tag === "string" && tag.trim())
-                    : [];
-                  return (
+                {items.map(({ type, severity, message, suggestion, tags }, index) => (
                     <li key={index} className="space-y-1 rounded-md border border-zinc-200 bg-white p-3">
                       <p className="text-xs text-zinc-600">
                         {getFeedbackTypeLabel(type)} · {getFeedbackSeverityLabel(severity)}
                       </p>
                       <p className="whitespace-pre-wrap text-zinc-900">{message}</p>
-                      {typeof suggestion === "string" && suggestion.trim() ? (
+                      {suggestion !== undefined && suggestion.length > 0 ? (
                         <p className="whitespace-pre-wrap text-zinc-700">建议：{suggestion}</p>
                       ) : null}
-                      {visibleTags.length > 0 ? (
+                      {tags && tags.length > 0 ? (
                         <p className="text-xs text-zinc-600">
-                          标签：{visibleTags.map(getFeedbackTagLabel).join("、")}
+                          标签：{tags.map(getFeedbackTagLabel).join("、")}
                         </p>
                       ) : null}
                     </li>
-                  );
-                })}
+                ))}
               </ol>
             )}
           </td>

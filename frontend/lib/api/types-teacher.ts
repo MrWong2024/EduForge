@@ -612,6 +612,7 @@ const ASSESSMENT_ROW_MEANS = ["avgWarnItems", "avgErrorItems"] as const;
 const ASSESSMENT_RUBRIC_WEIGHTS = [
   "submittedTasksRate", "submissionsCount", "aiRequestQualityProxy", "codeQualityProxy",
 ] as const;
+export const PROCESS_ASSESSMENT_WINDOWS = ["term", "7d", "30d", "all"] as const;
 
 type ReportCount<Key extends string> = Record<Key, string> & { count: number };
 
@@ -640,6 +641,8 @@ export type ProcessAssessmentItem = Record<
 };
 
 export type ProcessAssessmentResponse = {
+  classroomId: string;
+  window: (typeof PROCESS_ASSESSMENT_WINDOWS)[number];
   page: number;
   limit: number;
   total: number;
@@ -1767,12 +1770,36 @@ export const toWeeklyReportResponse = (payload: unknown): WeeklyReportResponse =
   };
 };
 
-export const toProcessAssessmentResponse = (payload: unknown): ProcessAssessmentResponse => {
+const isReportPageNumber = (value: number): boolean => Number.isInteger(value) && value >= 1;
+const isReportPageSize = (value: number): boolean => isReportPageNumber(value) && value <= 100;
+
+const getReportPageCapacity = (page: number, limit: number, total: number): number =>
+  Math.min(limit, Math.max(0, total - (page - 1) * limit));
+
+export const toProcessAssessmentResponse = (
+  payload: unknown,
+  expected?: Pick<ProcessAssessmentResponse, "classroomId" | "window" | "page" | "limit">,
+): ProcessAssessmentResponse => {
   const root = asRecord(payload);
   const error = new Error("Invalid process assessment response");
-  const { page, limit, total } = readReportNumbers(root, ["page", "limit", "total"], error, Number.isSafeInteger);
-  const { generatedAt } = root;
-  if (page < 1 || limit < 1 || !Array.isArray(root.items) || !isReportTimestamp(generatedAt)) {
+  const { page } = readReportNumbers(root, ["page"], error, isReportPageNumber);
+  const { limit } = readReportNumbers(root, ["limit"], error, isReportPageSize);
+  const { total } = readReportNumbers(root, ["total"], error, Number.isSafeInteger);
+  const { classroomId, generatedAt } = root;
+  const window = PROCESS_ASSESSMENT_WINDOWS.find((candidate) => candidate === root.window);
+  if (
+    !isObjectIdString(classroomId) ||
+    !window ||
+    !isReportTimestamp(generatedAt) ||
+    !Array.isArray(root.items) ||
+    root.items.length > getReportPageCapacity(page, limit, total)
+  ) {
+    throw error;
+  }
+  if (expected && (
+    !isSameObjectId(classroomId, expected.classroomId) ||
+    window !== expected.window || page !== expected.page || limit !== expected.limit
+  )) {
     throw error;
   }
   const items = root.items.map((item): ProcessAssessmentItem => {
@@ -1796,7 +1823,7 @@ export const toProcessAssessmentResponse = (payload: unknown): ProcessAssessment
     };
   });
   return {
-    page, limit, total, items, generatedAt,
+    classroomId, window, page, limit, total, items, generatedAt,
     rubric: readReportNumbers(root.rubric, ASSESSMENT_RUBRIC_WEIGHTS, error, isUnitRatio),
   };
 };
@@ -2132,20 +2159,14 @@ export const toAiLearningAnalyticsStudentsResponse = (
 ): AiLearningAnalyticsStudentsResponse => {
   const source = asRecord(payload);
   const filters = asRecord(source.filters);
-  const page = requireAiLearningAnalyticsNumber(
-    source.page,
-    (value) => Number.isInteger(value) && value >= 1,
-  );
-  const limit = requireAiLearningAnalyticsNumber(
-    source.limit,
-    (value) => Number.isInteger(value) && value >= 1 && value <= 100,
-  );
+  const page = requireAiLearningAnalyticsNumber(source.page, isReportPageNumber);
+  const limit = requireAiLearningAnalyticsNumber(source.limit, isReportPageSize);
   const total = requireAiLearningAnalyticsNumber(source.total, isAiLearningAnalyticsCount);
   const activeStudentsTotal = requireAiLearningAnalyticsNumber(source.activeStudentsTotal, isAiLearningAnalyticsCount);
   if (
     total > activeStudentsTotal ||
     !Array.isArray(source.items) ||
-    source.items.length > Math.min(limit, total)
+    source.items.length > getReportPageCapacity(page, limit, total)
   ) {
     throw aiLearningAnalyticsResponseError();
   }
@@ -2368,8 +2389,20 @@ export const matchesTeacherFeedbackWrite = (
   (request.message === undefined || item.message === request.message) &&
   (request.suggestion === undefined || item.suggestion === request.suggestion) &&
   (request.scoreHint === undefined || item.scoreHint === request.scoreHint) &&
-  (!("expectedRevision" in request) && request.tags === undefined ||
-    matchesTeacherFeedbackTags(item.tags, request.tags));
+  (request.tags === undefined || matchesTeacherFeedbackTags(item.tags, request.tags));
+
+export const matchesTeacherFeedbackWriteReceipt = (
+  item: AuthoredTeacherFeedbackItem,
+  request: TeacherFeedbackWriteRequest,
+): boolean => {
+  if (!matchesTeacherFeedbackWrite(item, request)) return false;
+  if (!("expectedRevision" in request)) return true;
+  return (
+    (request.suggestion !== undefined || item.suggestion == null) &&
+    (request.scoreHint !== undefined || item.scoreHint === undefined) &&
+    (request.tags !== undefined || matchesTeacherFeedbackTags(item.tags))
+  );
+};
 
 export const toTeacherFeedbackWriteReceipt = (
   payload: unknown,
@@ -2382,7 +2415,7 @@ export const toTeacherFeedbackWriteReceipt = (
     const item = toFeedbackItem(payload, submissionId);
     return isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
       (feedbackId === undefined || isSameObjectId(item.id, feedbackId)) &&
-      matchesTeacherFeedbackWrite(item, request)
+      matchesTeacherFeedbackWriteReceipt(item, request)
       ? item
       : null;
   } catch {

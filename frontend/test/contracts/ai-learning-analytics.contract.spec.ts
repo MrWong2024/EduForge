@@ -330,6 +330,20 @@ test("student pagination follows the DTO without relaxing analytics counts", () 
   })).toThrow();
 });
 
+test("student pagination bounds the result by the remaining rows after the page offset", () => {
+  for (const page of [2, 9007199254740992, Number.MAX_VALUE]) {
+    expect(() => toAiLearningAnalyticsStudentsResponse({ ...reportStudents, page })).toThrow();
+    expect(toAiLearningAnalyticsStudentsResponse({ ...reportStudents, page, items: [] }).items)
+      .toEqual([]);
+  }
+  const lastPage = { ...reportStudents, page: 2, limit: 2, total: 3 };
+  expect(toAiLearningAnalyticsStudentsResponse(lastPage).items).toEqual(reportStudents.items);
+  expect(toAiLearningAnalyticsStudentsResponse({ ...lastPage, items: [] }).items).toEqual([]);
+  expect(() => toAiLearningAnalyticsStudentsResponse({
+    ...lastPage, items: [...reportStudents.items, { ...reportStudents.items[0], studentId: otherId }],
+  })).toThrow();
+});
+
 const reportPath = `/classrooms/${classroomId}/ai-learning-analytics`;
 const reportSearchParams = {
   window: "30d",
@@ -501,7 +515,7 @@ test("main read confirms class, scope, page and normalized filters against the r
     expect(analysisReads).toBe(1);
   }
   for (const students of [
-    { ...reportStudents, page: 2 },
+    { ...reportStudents, page: 2, items: [] },
     { ...reportStudents, limit: 50 },
     { ...reportStudents, filters: { ...reportStudents.filters, q: "Bea" } },
     { ...reportStudents, filters: { ...reportStudents.filters, overallOutcome: null } },

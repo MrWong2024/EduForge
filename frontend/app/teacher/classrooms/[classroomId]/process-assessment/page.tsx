@@ -1,5 +1,4 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
 import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
@@ -14,6 +13,7 @@ import {
 import { buildProxyPath, fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import {
+  PROCESS_ASSESSMENT_WINDOWS,
   toClassroomDetailResponse,
   toProcessAssessmentResponse,
   type ProcessAssessmentItem,
@@ -47,8 +47,7 @@ type ProcessAssessmentSearchParams = {
   excludedTaskIds?: string | string[];
 } & Record<string, string | string[] | undefined>;
 
-const SUPPORTED_REPORT_WINDOWS = ["term", "7d", "30d", "all"] as const;
-type ReportWindow = (typeof SUPPORTED_REPORT_WINDOWS)[number];
+type ReportWindow = ProcessAssessmentResponse["window"];
 const DISPLAY_REPORT_WINDOWS = ["7d", "30d", "all"] as const;
 type DisplayReportWindow = (typeof DISPLAY_REPORT_WINDOWS)[number];
 const PROCESS_ASSESSMENT_PAGE_SIZE = 100;
@@ -341,7 +340,7 @@ const toSearchParamEntries = (
 const resolveQueryState = (
   query: Awaited<ProcessAssessmentPageProps["searchParams"]>,
 ): ProcessAssessmentQueryState => ({
-  window: parseEnum(getSingleSearchParam(query.window), SUPPORTED_REPORT_WINDOWS, "all"),
+  window: parseEnum(getSingleSearchParam(query.window), PROCESS_ASSESSMENT_WINDOWS, "all"),
   page: parsePositiveInt(getSingleSearchParam(query.page), 1, { min: 1 }),
   excludedTaskIds: parseReportExcludedTaskIds(query.excludedTaskIds),
 });
@@ -459,7 +458,12 @@ export default async function ProcessAssessmentPage({
 
     viewModel = {
       mode: "ready",
-      data: toProcessAssessmentResponse(payload),
+      data: toProcessAssessmentResponse(payload, {
+        classroomId,
+        window: queryState.window,
+        page: queryState.page,
+        limit: PROCESS_ASSESSMENT_PAGE_SIZE,
+      }),
       window: queryState.window,
       excludedTaskIds: queryState.excludedTaskIds,
       taskOptions: taskOptionsResult.taskOptions,
@@ -498,12 +502,6 @@ export default async function ProcessAssessmentPage({
     viewModel.data.limit,
     viewModel.data.total,
   );
-  if (lastValidPage !== undefined) {
-    redirect(
-      buildPageHref(classroomId, viewModel.window, lastValidPage, viewModel.excludedTaskIds),
-    );
-  }
-
   const rows = toProcessAssessmentTableRows(viewModel.data.items);
   const summaryCards = toSummaryCards(rows);
   const generatedAt = toDisplayDate(viewModel.data.generatedAt);
@@ -515,10 +513,9 @@ export default async function ProcessAssessmentPage({
   const displayedStudentsCount = rows.length;
   const { total: totalStudentsCount, page, limit } = viewModel.data;
   const totalPages = Math.max(1, Math.ceil(totalStudentsCount / limit));
-  const currentPage = Math.min(page, totalPages);
-  const showPagination = totalPages > 1;
-  const hasPrev = currentPage > 1;
-  const hasNext = currentPage < totalPages;
+  const showPagination = lastValidPage === undefined && totalPages > 1;
+  const hasPrev = page > 1;
+  const hasNext = page < totalPages;
   const excludedTaskPanelTasks: TaskExclusionPanelTask[] =
     viewModel.taskOptions.map((taskOption) => ({
       id: taskOption.id,
@@ -628,7 +625,20 @@ export default async function ProcessAssessmentPage({
 
         {rows.length === 0 ? (
           <div className="mt-3">
-            <EmptyState title="暂无过程性评价数据" description="当前窗口下未返回可展示条目。" />
+            <EmptyState
+              title={lastValidPage === undefined ? "暂无过程性评价数据" : "当前分页无数据"}
+              description={lastValidPage === undefined
+                ? "当前窗口下未返回可展示条目。"
+                : "当前页码超出范围，可返回最后一页继续查看。"}
+              actions={lastValidPage === undefined ? null : (
+                <Link
+                  href={buildPageHref(classroomId, viewModel.window, lastValidPage, viewModel.excludedTaskIds)}
+                  className="text-blue-700 hover:underline"
+                >
+                  返回第 {lastValidPage} 页
+                </Link>
+              )}
+            />
           </div>
         ) : (
           <div className="mt-3 min-w-0 overflow-x-auto rounded-lg border border-zinc-200 bg-white">
@@ -738,7 +748,7 @@ export default async function ProcessAssessmentPage({
         {showPagination ? (
           <div className="mt-3 flex items-center gap-4 text-sm">
             <span className="text-zinc-600">
-              第 {currentPage} / {totalPages} 页
+              第 {page} / {totalPages} 页
             </span>
 
             {hasPrev ? (
@@ -746,7 +756,7 @@ export default async function ProcessAssessmentPage({
                 href={buildPageHref(
                   classroomId,
                   viewModel.window,
-                  currentPage - 1,
+                  page - 1,
                   viewModel.excludedTaskIds,
                 )}
                 className="text-blue-700 hover:underline"
@@ -762,7 +772,7 @@ export default async function ProcessAssessmentPage({
                 href={buildPageHref(
                   classroomId,
                   viewModel.window,
-                  currentPage + 1,
+                  page + 1,
                   viewModel.excludedTaskIds,
                 )}
                 className="text-blue-700 hover:underline"

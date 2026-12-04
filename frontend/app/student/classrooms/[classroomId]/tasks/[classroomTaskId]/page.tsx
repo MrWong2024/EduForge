@@ -186,7 +186,7 @@ const getAiFeedbackStatusBadge = (
   }
 
   return {
-    label: getAiStatusLabel(status),
+    label: status == null || status === "" ? "—" : "未知状态",
     title: "该提交的 AI 状态暂不可用，请刷新核对。",
     tone: "neutral",
   };
@@ -577,13 +577,8 @@ export default async function StudentTaskDetailPage({
                 "id",
                 undefined,
               );
-              const submissionAiStatus = safeGet<string | undefined>(
-                submission,
-                "aiFeedbackStatus",
-                undefined,
-              );
               const submissionAiStatusBadge = getAiFeedbackStatusBadge(
-                submissionAiStatus,
+                submission.aiFeedbackStatus,
                 true,
               );
               const feedbackHref = submissionId

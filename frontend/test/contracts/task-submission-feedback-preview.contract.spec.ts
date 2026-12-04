@@ -70,7 +70,10 @@ test("renders ordered AI feedback inside the history entry for its own attempt",
 });
 
 test("hides preview content when disabled and preserves both complete feedback links", () => {
-  const entries = renderHistoryEntries({ submissions: [oldSubmission, newSubmission] }, false);
+  const entries = renderHistoryEntries({ submissions: [
+    { ...oldSubmission, feedbackItems: "invalid but disabled" },
+    { ...newSubmission, feedbackItems: undefined },
+  ] }, false);
 
   expect(entries).toHaveLength(2);
   expect(entries.join("")).not.toMatch(/AI 反馈预览|新尝试反馈|旧尝试反馈/);
@@ -78,16 +81,56 @@ test("hides preview content when disabled and preserves both complete feedback l
   expect(entries[1]).toContain('href="/student/submissions/older-submission?classroomId=class-1&amp;classroomTaskId=task-1"');
 });
 
-test("empty or missing preview arrays leave a scoped empty state and the full link", () => {
+test("distinguishes a confirmed empty preview from an unavailable preview without losing the history", () => {
   const entries = renderHistoryEntries({ submissions: [
     { ...oldSubmission, feedbackItems: [] },
-    { id: "missing-preview", attemptNo: 3 },
+    { ...newSubmission, feedbackItems: undefined },
   ] }, true);
 
   expect(entries).toHaveLength(2);
+  expect(entries[0]).toContain("本次 AI 反馈预览暂不可用");
+  expect(entries[0]).not.toContain("本次暂无 AI 反馈预览");
+  expect(entries[1]).toContain("本次暂无 AI 反馈预览");
   for (const entry of entries) {
-    expect(entry).toContain("本次暂无 AI 反馈预览");
     expect(entry).toContain("查看反馈");
     expect(entry).not.toContain("尚未评阅");
   }
+});
+
+test("a malformed AI item withholds only that attempt's preview", () => {
+  const goodFeedback = newSubmission.feedbackItems[0];
+  for (const feedbackItems of [
+    { items: [goodFeedback] },
+    [goodFeedback, null],
+    [goodFeedback, { ...goodFeedback, source: " ai " }],
+    [goodFeedback, { ...goodFeedback, type: "UNKNOWN" }],
+    [goodFeedback, { ...goodFeedback, severity: undefined }],
+    [goodFeedback, { ...goodFeedback, message: "" }],
+    [goodFeedback, { ...goodFeedback, suggestion: 5 }],
+    [goodFeedback, { ...goodFeedback, tags: ["correctness", 5] }],
+  ]) {
+    const [second, first] = renderHistoryEntries({
+      submissions: [oldSubmission, { ...newSubmission, feedbackItems }],
+    }, true);
+    expect(second).toContain("本次 AI 反馈预览暂不可用");
+    expect(second).not.toContain("新尝试反馈一");
+    expect(second).toContain("查看反馈");
+    expect(first).toContain("旧尝试反馈");
+  }
+});
+
+test("keeps original preview text, optional tags and teacher body isolation", () => {
+  const [entry] = renderHistoryEntries({ submissions: [{
+    ...oldSubmission,
+    feedbackItems: [
+      { source: "TEACHER", message: "不可展示的教师正文", tags: [3] },
+      { source: "AI", type: "OTHER", severity: "INFO", message: "   ", tags: [] },
+      { source: "AI", type: "STYLE", severity: "INFO", message: "  正文\n后续  ", suggestion: "  建议\n  ", tags: ["security", "correctness"] },
+    ],
+  }] }, true);
+  expect(entry).not.toContain("不可展示的教师正文");
+  expect(entry).toContain('text-zinc-900">   </p>');
+  expect(entry).toContain("  正文\n后续  ");
+  expect(entry).toContain("建议：  建议\n  ");
+  expect(entry).toMatch(/security[\s\S]*correctness/);
 });

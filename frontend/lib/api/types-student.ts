@@ -29,7 +29,10 @@ import {
   type AiReview,
   type AiStatus,
 } from "@/lib/learning-tasks/ai-review";
-import { isValidContentRevision } from "@/lib/learning-tasks/text-submission";
+import {
+  isValidContentRevision,
+  readDistinctSubmissionHistoryIds,
+} from "@/lib/learning-tasks/text-submission";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -586,7 +589,7 @@ export const toMyTaskDetailResponse = (
     submissions,
     submissionsAvailable:
       Array.isArray(rawSubmissions) &&
-      rawSubmissions.every((item) => Boolean(asString(asRecord(item).id))),
+      readDistinctSubmissionHistoryIds(submissions.map(({ id }) => id)) !== null,
     latest,
     completionStatus: toStudentTaskCompletionStatus(
       record.completionStatus,
@@ -603,8 +606,8 @@ export const toMyTaskDetailResponse = (
 
 export const readCreatedSubmissionId = (payload: unknown): string | undefined => {
   const source = asRecord(payload);
-  return isValidContentRevision(source.contentRevision)
-    ? asString(source.id)
+  return isObjectIdString(source.id) && isValidContentRevision(source.contentRevision)
+    ? source.id
     : undefined;
 };
 

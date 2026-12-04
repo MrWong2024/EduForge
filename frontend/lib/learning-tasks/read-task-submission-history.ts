@@ -8,7 +8,10 @@ import {
   confirmSubmissionViewer,
   type ReadSubmissionJson,
 } from "./read-submission-with-feedback";
-import { canConfirmSubmissionHistory } from "./text-submission";
+import {
+  canConfirmSubmissionHistory,
+  readDistinctSubmissionHistoryIds,
+} from "./text-submission";
 
 export function getStudentTaskViewerId(
   detail: MyTaskDetailResponse,
@@ -26,7 +29,8 @@ export function getTaskSubmissionHistoryIds(
   detail: MyTaskDetailResponse,
 ): string[] | null {
   if (!detail.submissionsAvailable) return null;
-  return detail.submissions.flatMap(({ id }) => typeof id === "string" ? [id] : []);
+  const ids = readDistinctSubmissionHistoryIds(detail.submissions.map(({ id }) => id));
+  return ids === null ? null : [...ids];
 }
 
 export function getStudentTaskDetailPath(
@@ -48,7 +52,12 @@ export function getTaskHistoryConfirmation(
   displayedHistory: string[] | null,
   refreshing: boolean,
 ): "here" | "elsewhere" | null {
-  if (check === "unstarted") return refreshing ? null : "elsewhere";
+  if (check === "unstarted") {
+    return !refreshing && displayedHistory !== null &&
+      readDistinctSubmissionHistoryIds(displayedHistory) !== null
+      ? "elsewhere"
+      : null;
+  }
   return Array.isArray(check) && canConfirmSubmissionHistory(check, displayedHistory, refreshing)
     ? "here"
     : null;

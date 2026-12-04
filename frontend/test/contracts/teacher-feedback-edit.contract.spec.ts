@@ -415,6 +415,49 @@ test("POST confirms only a complete matching teacher receipt, including an exist
   }
 });
 
+test("POST receipts distinguish omitted suggestion and score from explicitly written values", () => {
+  const { suggestion, ...receipt } = feedback;
+  const request = { ...createRequest, suggestion: undefined };
+  expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, request)).not.toBeNull();
+  expect(toTeacherFeedbackWriteReceipt(
+    { ...receipt, suggestion: null }, submissionId, viewerId, request,
+  )).not.toBeNull();
+
+  for (const extra of [{ suggestion: "" }, { suggestion }, { scoreHint: 0 }, { scoreHint: 85 }]) {
+    expect(toTeacherFeedbackWriteReceipt(
+      { ...receipt, ...extra }, submissionId, viewerId, request,
+    )).toBeNull();
+  }
+
+  const explicit = { suggestion: "", scoreHint: 0 };
+  const explicitRequest = { ...request, ...explicit };
+  expect(toTeacherFeedbackWriteReceipt(
+    { ...receipt, ...explicit }, submissionId, viewerId, explicitRequest,
+  )).toMatchObject(explicit);
+  for (const different of [{ suggestion: null }, { scoreHint: undefined }, { scoreHint: 1 }]) {
+    expect(toTeacherFeedbackWriteReceipt(
+      { ...receipt, ...explicit, ...different }, submissionId, viewerId, explicitRequest,
+    )).toBeNull();
+  }
+});
+
+test("POST recovery checks the original receipt before accepting later edits to omitted fields", () => {
+  const request = { ...createRequest, suggestion: undefined, tags: undefined };
+  const receipt = toTeacherFeedbackWriteReceipt(
+    { ...feedback, suggestion: null, tags: ["other"] }, submissionId, viewerId, request,
+  );
+  if (!receipt) throw new Error("Expected a confirmed create receipt");
+
+  const changed = { ...feedback, suggestion: "Concurrent suggestion", scoreHint: 0, tags: ["style"] };
+  const currentPage = reviewedPage([changed]);
+  const [current] = currentPage.feedback.items;
+  expect(findPersistedTeacherFeedback(currentPage, receipt, viewerId, request)).toBe(current);
+  expect(findPersistedTeacherFeedback(currentPage, { ...receipt, scoreHint: 0 }, viewerId, request))
+    .toBeUndefined();
+  expect(findPersistedTeacherFeedback(currentPage, { ...receipt, suggestion: "" }, viewerId, request))
+    .toBeUndefined();
+});
+
 test("a body-only PATCH confirms the sent body even when unsent fields change", () => {
   const request = { message: savedFeedback.message, expected: { message: feedback.message } };
   const concurrent = { ...savedFeedback, suggestion: "Concurrent suggestion", tags: ["style"], scoreHint: 0 };
