@@ -100,6 +100,7 @@ function readBarrier() {
 describe('Classroom Export Snapshot (e2e)', () => {
   let app: INestApplication<App> | undefined;
   let moduleFixture: TestingModule | undefined;
+  let businessConnection: Connection | undefined;
   let independentConnection: Connection | undefined;
   let fixtureWritesAllowed = false;
   let teacher: Agent;
@@ -217,10 +218,14 @@ describe('Classroom Export Snapshot (e2e)', () => {
   }
 
   beforeAll(async () => {
+    businessConnection = await openAuthTestConnection();
     independentConnection = await openAuthTestConnection();
     moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
     app = moduleFixture.createNestApplication();
     configureApp(app);
     const defaultConnection = app.get<Connection>(getConnectionToken());
@@ -357,6 +362,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
       {
         closeApp: () => (app ? app.close() : moduleFixture?.close()),
         cleanup: () => cleanupFixtures(),
+        closeBusiness: () => businessConnection?.close(),
         closeReadback: () => independentConnection?.close(),
         restoreEnvironment: () => authTestEnvironment.restore(),
       },

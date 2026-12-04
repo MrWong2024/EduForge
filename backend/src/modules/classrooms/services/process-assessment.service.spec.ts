@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { InternalServerErrorException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { Types } from 'mongoose';
@@ -103,7 +104,12 @@ const createService = (payload: Awaited<ReturnType<BuildPayload>>) => {
   return service;
 };
 
-const createAssessmentHarness = () => {
+const createAssessmentHarness = (
+  dateWitnesses: {
+    hasInvalidSubmissionCreatedAt?: boolean;
+    hasInvalidFeedbackCreatedAt?: boolean;
+  } = {},
+) => {
   const classroomId = objectId();
   const teacherId = objectId();
   const submittedStudentId = objectId();
@@ -153,6 +159,7 @@ const createAssessmentHarness = () => {
           submittedTasksCount: submissionIds.length,
           iteratedTasksCount: 0,
           hasInvalidIsLate: false,
+          hasInvalidCreatedAt: false,
           lateSubmissionsCount: hasExcludedTask ? 1 : 0,
           lateTasksCount: hasExcludedTask ? 1 : 0,
           submissionIds,
@@ -226,6 +233,9 @@ const createAssessmentHarness = () => {
           totals: [
             {
               _id: submittedStudentId,
+              hasInvalidSubmissionCreatedAt: false,
+              hasInvalidFeedbackCreatedAt: false,
+              ...dateWitnesses,
               reviewedTasksCount: submissionIds.length,
               totalFeedbackItems,
               totalWarnItems: 0,
@@ -341,6 +351,7 @@ const createTaskDimensionHarness = (scenario: TaskDimensionScenario) => {
                 submittedTasksCount: scenario.submittedTasksCount,
                 iteratedTasksCount: scenario.iteratedTasksCount,
                 hasInvalidIsLate: false,
+                hasInvalidCreatedAt: false,
                 lateSubmissionsCount: 0,
                 lateTasksCount: 0,
                 submissionIds,
@@ -378,6 +389,8 @@ const createTaskDimensionHarness = (scenario: TaskDimensionScenario) => {
               ? [
                   {
                     _id: studentId,
+                    hasInvalidSubmissionCreatedAt: false,
+                    hasInvalidFeedbackCreatedAt: false,
                     reviewedTasksCount,
                     totalFeedbackItems: scenario.totalFeedbackItems ?? 0,
                     totalWarnItems: scenario.totalWarnItems ?? 0,
@@ -793,6 +806,25 @@ describe('ProcessAssessmentService getProcessAssessment', () => {
       ),
     ).rejects.toMatchObject({ status: 500 });
   });
+
+  it.each([
+    { hasInvalidSubmissionCreatedAt: true },
+    { hasInvalidFeedbackCreatedAt: true },
+  ])(
+    'rejects an invalid date in the representative feedback candidates %s',
+    async (witness) => {
+      const { classroomId, teacherId, service } =
+        createAssessmentHarness(witness);
+
+      await expect(
+        service.getProcessAssessment(
+          classroomId.toString(),
+          {},
+          teacherId.toString(),
+        ),
+      ).rejects.toThrow(InternalServerErrorException);
+    },
+  );
 
   it('recalculates all metrics from effectiveTaskIds when one task is excluded', async () => {
     const {

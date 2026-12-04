@@ -201,6 +201,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   let app: INestApplication<App>;
   let connection: Connection | undefined;
   let readbackConnection: Connection | undefined;
+  let transactionFeedback: Model<Feedback>;
+  let transactionSubmissions: Model<Submission>;
   let config: ConfigService;
   let jobService: AiFeedbackJobService;
   let users: Model<User>, sessions: Model<Session>, courses: Model<Course>;
@@ -448,6 +450,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     tasks = app.get(getModelToken(Task.name));
     submissions = app.get(getModelToken(Submission.name));
     feedback = app.get(getModelToken(Feedback.name));
+    const transactionConnection = app.get<Connection>(
+      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
+    );
+    transactionFeedback = getClassroomTaskTransactionModel(
+      transactionConnection,
+      feedback,
+    );
+    transactionSubmissions = getClassroomTaskTransactionModel(
+      transactionConnection,
+      submissions,
+    );
     jobs = app.get(getModelToken(AiFeedbackJob.name));
     config = app.get(ConfigService);
     // ClassroomsModule also has its own Job service. Inject faults into the
@@ -2235,6 +2248,148 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(await feedback.collection.findOne(aiScope)).toEqual(storedAi);
   });
 
+  it('returns genuine epoch feedback dates and rejects parseable BSON strings on full reads and writes', async () => {
+    const created = await submit(await publish());
+    const initial = (await giveFeedback(created.id).expect(201))
+      .body as FeedbackReceipt;
+    const filter = {
+      _id: new Types.ObjectId(initial.id),
+      submissionId: new Types.ObjectId(created.id),
+    };
+    const collection = independentDatabase().collection(
+      feedback.collection.name,
+    );
+    const epoch = new Date(0);
+    const url = submissionUrl(created.id) + '/feedback';
+    const changed = await collection.updateOne(
+      filter,
+      { $set: { createdAt: epoch, updatedAt: epoch } },
+      { timeoutMS: 5000 },
+    );
+    expect(changed.modifiedCount).toBe(1);
+    const readTypes = () =>
+      collection
+        .aggregate(
+          [
+            { $match: filter },
+            {
+              $project: {
+                _id: 0,
+                createdType: { $type: '$createdAt' },
+                updatedType: { $type: '$updatedAt' },
+              },
+            },
+          ],
+          readOptions(),
+        )
+        .toArray();
+    expect(await readTypes()).toEqual([
+      { createdType: 'date', updatedType: 'date' },
+    ]);
+    const list = (await student.get(url).expect(200)).body as FeedbackReceipt[];
+    expect(list).toEqual([
+      {
+        ...initial,
+        createdAt: epoch.toISOString(),
+        updatedAt: epoch.toISOString(),
+      },
+    ]);
+
+    const corrupted = await collection.updateOne(
+      filter,
+      { $set: { createdAt: epoch.toISOString() } },
+      { timeoutMS: 5000 },
+    );
+    expect(corrupted.modifiedCount).toBe(1);
+    expect(await readTypes()).toEqual([
+      { createdType: 'string', updatedType: 'date' },
+    ]);
+    const prior = await collection.findOne(filter, readOptions());
+    const submissionBefore = await readStoredSubmission(created.id);
+    expectPersistedDataError(await student.get(url));
+    expectPersistedDataError(
+      await student.get(submissionUrl(created.id) + '/with-feedback'),
+    );
+    expectPersistedDataError(
+      await teacher
+        .patch(`${url}/${initial.id}`)
+        .send({ suggestion: 'Rejected change' }),
+    );
+    expectPersistedDataError(await giveFeedback(created.id));
+    await otherStudent.get(url).expect(403);
+    expect(await collection.findOne(filter, readOptions())).toEqual(prior);
+    expect(await readStoredSubmission(created.id)).toEqual(submissionBefore);
+    expect(
+      await collection.countDocuments(
+        { submissionId: filter.submissionId },
+        readOptions(),
+      ),
+    ).toBe(1);
+  });
+
+  it('accepts real epoch submission list dates and rejects a bad sort candidate outside the returned page', async () => {
+    const assembly = await publish();
+    const created = await submit(assembly);
+    const second = await submit(assembly);
+    const fixture = independentDatabase().collection(
+      submissions.collection.name,
+    );
+    const epoch = new Date(0);
+    const firstFilter = { _id: new Types.ObjectId(created.id) };
+    const secondFilter = { _id: new Types.ObjectId(second.id) };
+    expect(
+      (
+        await fixture.updateOne(
+          firstFilter,
+          { $set: { createdAt: epoch, updatedAt: epoch } },
+          { timeoutMS: 5000 },
+        )
+      ).modifiedCount,
+    ).toBe(1);
+    const ownHistory = `/api/learning-tasks/tasks/${assembly.taskId}/submissions/mine`;
+    const teacherHistory = `/api/learning-tasks/tasks/${assembly.taskId}/submissions?page=9&limit=1`;
+    const responses = (await student.get(ownHistory).expect(200))
+      .body as Array<{ id: string; createdAt: string; updatedAt: string }>;
+    expect(responses).toContainEqual(
+      expect.objectContaining({
+        id: created.id,
+        createdAt: epoch.toISOString(),
+        updatedAt: epoch.toISOString(),
+      }),
+    );
+    const normalPage = (await teacher.get(teacherHistory).expect(200)).body as {
+      items: unknown[];
+      total: number;
+    };
+    expect(normalPage).toMatchObject({ items: [], total: 2 });
+    expect(
+      (
+        await fixture.updateOne(
+          secondFilter,
+          { $set: { createdAt: epoch.toISOString() } },
+          { timeoutMS: 5000 },
+        )
+      ).modifiedCount,
+    ).toBe(1);
+    const types = await fixture
+      .aggregate(
+        [
+          { $match: { _id: { $in: [firstFilter._id, secondFilter._id] } } },
+          { $project: { _id: 0, createdType: { $type: '$createdAt' } } },
+        ],
+        readOptions(),
+      )
+      .toArray();
+    expect(types).toEqual(
+      expect.arrayContaining([
+        { createdType: 'date' },
+        { createdType: 'string' },
+      ]),
+    );
+    expectPersistedDataError(await teacher.get(teacherHistory));
+    expectPersistedDataError(await student.get(ownHistory));
+  });
+
   it('rejects duplicate teacher feedback edits without changing either record', async () => {
     const uniqueKey = {
       submissionId: 1,
@@ -2449,7 +2604,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   it('retains admission after feedback failure and lets an explicit same-revision retry reconcile an uncertain result', async () => {
     const created = await submit(await publish());
     const spy = jest
-      .spyOn(feedback, 'create')
+      .spyOn(transactionFeedback, 'create')
       .mockRejectedValueOnce(
         new Error('Synthetic associated feedback write failure'),
       );
@@ -2535,23 +2690,38 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   it('reconciles a write that persisted before an uncertain feedback or AI response without creating duplicates', async () => {
     const created = await submit(await publish());
-    const actualCreate = feedback.create.bind(
-      feedback,
-    ) as Model<Feedback>['create'];
+    const collection = transactionFeedback.collection;
+    const insertOne = collection.insertOne.bind(
+      collection,
+    ) as typeof collection.insertOne;
+    let restoreCommit: (() => void) | undefined;
     const feedbackSpy = jest
-      .spyOn(feedback, 'create')
-      .mockImplementationOnce(async () => {
-        await actualCreate({
-          submissionId: new Types.ObjectId(created.id),
-          createdBy: userIds[0],
-          ...reviewPayload,
-        });
-        throw new Error('Synthetic feedback response lost after persistence');
+      .spyOn(collection, 'insertOne')
+      .mockImplementationOnce(async (document, options) => {
+        const session: unknown = options?.session;
+        if (!(session instanceof mongo.ClientSession))
+          throw new Error('Expected transactional feedback insert');
+        const commit = session.commitTransaction.bind(
+          session,
+        ) as typeof session.commitTransaction;
+        const commitSpy = jest
+          .spyOn(session, 'commitTransaction')
+          .mockImplementationOnce(async () => {
+            await commit();
+            throw new mongo.MongoServerError({
+              code: 50,
+              message:
+                'Synthetic feedback commit response lost after persistence',
+            });
+          });
+        restoreCommit = () => commitSpy.mockRestore();
+        return insertOne(document, options);
       });
     try {
       await giveFeedback(created.id).expect(500);
     } finally {
       feedbackSpy.mockRestore();
+      restoreCommit?.();
     }
     const observed = (
       await teacher.get(submissionUrl(created.id) + '/feedback').expect(200)
@@ -2620,7 +2790,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
     const readback = readbackConnection?.db;
     if (!readback) throw new Error('Missing guarded feedback readback');
-    const collection = feedback.collection;
+    const collection = transactionFeedback.collection;
     const insertOne = collection.insertOne.bind(
       collection,
     ) as typeof collection.insertOne;
@@ -2747,7 +2917,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         keyValue: { _id: new Types.ObjectId() },
       },
     );
-    const spy = jest.spyOn(feedback, 'create').mockRejectedValueOnce(unrelated);
+    const spy = jest
+      .spyOn(transactionFeedback, 'create')
+      .mockRejectedValueOnce(unrelated);
     try {
       await giveFeedback(created.id).expect(500);
     } finally {
@@ -3191,7 +3363,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const before = await readStoredSubmission(created.id);
       expect(before).toMatchObject({ content: original, contentRevision: 0 });
       expect(before).not.toHaveProperty('reviewStartedAt');
-      const collection = submissions.collection;
+      const collection =
+        entry === 'content PATCH'
+          ? submissions.collection
+          : transactionSubmissions.collection;
       const write = collection.findOneAndUpdate.bind(
         collection,
       ) as typeof collection.findOneAndUpdate;

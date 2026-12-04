@@ -126,6 +126,8 @@ type ReviewPackResponse = {
 
 describe('Classroom Review Pack (e2e)', () => {
   let app: INestApplication<App>;
+  let moduleFixture: TestingModule | undefined;
+  let businessConnection: Connection | undefined;
   let independentConnection: Connection;
   let transactionConnection: Connection;
   let databaseVerified = false;
@@ -181,10 +183,14 @@ describe('Classroom Review Pack (e2e)', () => {
   };
 
   beforeAll(async () => {
+    businessConnection = await openAuthTestConnection();
     independentConnection = await openAuthTestConnection();
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+    moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api');
@@ -371,15 +377,9 @@ describe('Classroom Review Pack (e2e)', () => {
     await runFixtureSteps(
       {
         'clean review pack fixtures': cleanup,
-        'close review pack connections': () =>
-          runFixtureSteps(
-            {
-              'close application': () => app?.close(),
-              'close independent connection': () =>
-                independentConnection?.close(),
-            },
-            'parallel',
-          ),
+        'close application': () => (app ? app.close() : moduleFixture?.close()),
+        'close business connection': () => businessConnection?.close(),
+        'close independent connection': () => independentConnection?.close(),
         'restore test environment': () => authTestEnvironment.restore(),
       },
       'serial',

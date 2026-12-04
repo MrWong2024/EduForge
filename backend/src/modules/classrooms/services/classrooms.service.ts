@@ -8,6 +8,13 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, Types, mongo, type Connection } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
+import {
+  persistedDateIsValidExpression,
+  persistedCreationDateCountStage,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+  type PersistedCreationDateCount,
+} from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
@@ -235,6 +242,7 @@ export class ClassroomsService {
       if (classroom.status === ClassroomStatus.Archived && hasName) {
         throw new BadRequestException('Archived classrooms cannot be updated');
       }
+      requirePersistedDate(classroom.createdAt, 'Classroom.createdAt');
       return classroom;
     };
     const isSatisfied = (classroom: ClassroomWithMeta) =>
@@ -258,6 +266,7 @@ export class ClassroomsService {
             $not: { $type: 'array' },
           },
           $or: differences,
+          $expr: persistedDateIsValidExpression('$createdAt'),
         },
         { $set },
         { returnDocument: 'after', runValidators: true },
@@ -328,7 +337,7 @@ export class ClassroomsService {
       filter.status = { $eq: query.status, $not: { $type: 'array' } };
     }
 
-    const [items, total] = await Promise.all([
+    const [items, totals] = await Promise.all([
       this.classroomModel
         .find(filter)
         .sort({ createdAt: -1 })
@@ -336,8 +345,20 @@ export class ClassroomsService {
         .limit(limit)
         .lean<ClassroomWithMeta[]>()
         .exec(),
-      this.classroomModel.countDocuments(filter),
+      this.classroomModel
+        .aggregate<PersistedCreationDateCount>([
+          { $match: filter },
+          persistedCreationDateCountStage,
+        ])
+        .exec(),
     ]);
+    const counts = totals[0];
+    if (counts) {
+      requireValidPersistedDateAggregate(
+        'Classroom.createdAt',
+        counts.hasInvalidCreatedAt,
+      );
+    }
 
     const courseMap = await this.getCourseSummaryMap(
       items.map((classroom) => classroom.courseId),
@@ -352,7 +373,7 @@ export class ClassroomsService {
           ),
         ),
       ),
-      total,
+      total: counts?.total ?? 0,
       page,
       limit,
     };
@@ -598,7 +619,7 @@ export class ClassroomsService {
 
     // Keep retries bound to this classroom even if its join code is reused.
     const scope = { _id: target._id, joinCode: dto.joinCode };
-    const { classroom, course } = await runClassroomTaskTransaction(
+    return runClassroomTaskTransaction(
       this.classroomTaskTransactionConnection,
       async (transaction) => {
         const { session } = transaction;
@@ -644,32 +665,47 @@ export class ClassroomsService {
           joinedClassroom.courseId,
           transaction,
         );
+        const response = await this.toClassroomResponse(
+          joinedClassroom,
+          course ?? null,
+        );
         await this.enrollmentService.enrollStudent(
           joinedClassroom._id,
           userId,
           transaction,
         );
-        return { classroom: joinedClassroom, course };
+        return response;
       },
     );
-    return this.toClassroomResponse(classroom, course ?? null);
   }
 
   async removeStudent(id: string, studentId: string, userId: string) {
     await this.ensureTeacher(userId);
-    const classroom = await this.classroomModel
-      .findOne({ _id: id, teacherId: new Types.ObjectId(userId) })
-      .lean<ClassroomWithMeta>()
-      .exec();
-    if (!classroom) {
-      throw new NotFoundException('Classroom not found');
-    }
-    const response = await this.toClassroomResponse(classroom);
-    await this.enrollmentService.removeStudent(
-      classroom._id.toString(),
-      studentId,
+    return runClassroomTaskTransaction(
+      this.classroomTaskTransactionConnection,
+      async (transaction) => {
+        const classroom = await transaction
+          .model(this.classroomModel)
+          .findOne({ _id: id, teacherId: new Types.ObjectId(userId) })
+          .session(transaction.session)
+          .setOptions(transaction.readOptions())
+          .lean<ClassroomWithMeta>()
+          .exec();
+        if (!classroom) throw new NotFoundException('Classroom not found');
+        const response = await this.toClassroomResponse(
+          classroom,
+          undefined,
+          transaction,
+        );
+        await this.enrollmentService.removeStudent(
+          classroom._id,
+          studentId,
+          transaction,
+        );
+        return response;
+      },
+      { snapshot: true },
     );
-    return response;
   }
 
   private async ensureTeacher(userId: string) {
@@ -735,7 +771,7 @@ export class ClassroomsService {
   private async toClassroomResponse(
     classroom: ClassroomWithMeta,
     course: ClassroomCourseSummaryDto | null | undefined = undefined,
-    snapshot?: ClassroomReadSnapshot,
+    snapshot?: ClassroomTaskTransaction,
   ) {
     const status = requirePersistedField(
       'Classroom.status',
@@ -754,8 +790,14 @@ export class ClassroomsService {
       teacherId: classroom.teacherId.toString(),
       joinCode: classroom.joinCode,
       status,
-      createdAt: classroom.createdAt ?? new Date(0),
-      updatedAt: classroom.updatedAt ?? new Date(0),
+      createdAt: requirePersistedDate(
+        classroom.createdAt,
+        'Classroom.createdAt',
+      ),
+      updatedAt: requirePersistedDate(
+        classroom.updatedAt,
+        'Classroom.updatedAt',
+      ),
     } as ClassroomResponseDto;
   }
 

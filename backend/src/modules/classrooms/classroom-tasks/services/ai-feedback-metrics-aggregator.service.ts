@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types } from 'mongoose';
 import { requirePersistedField } from '../../../../common/persistence/require-persisted-field';
+import {
+  persistedDateIsValidExpression,
+  requireValidPersistedDateAggregate,
+} from '../../../../common/persistence/persisted-date';
 import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
 import {
   AiFeedbackJob,
@@ -33,6 +37,10 @@ type AiJobMetricsBucket = {
 type TopTagAgg = {
   tag: string;
   count: number;
+};
+type TopTagsAgg = {
+  tags: TopTagAgg[];
+  hasInvalidCreatedAt?: boolean;
 };
 
 type NormalizedJobStatus =
@@ -250,7 +258,7 @@ export class AiFeedbackMetricsAggregator {
     const model = snapshot
       ? snapshot.model(this.feedbackModel)
       : this.feedbackModel;
-    const aggregation = model.aggregate<TopTagAgg>(
+    const aggregation = model.aggregate<TopTagsAgg>(
       [
         {
           $match: topTagsMatch,
@@ -269,16 +277,46 @@ export class AiFeedbackMetricsAggregator {
         },
         { $match: { submission: { $ne: [] } } },
         { $unwind: '$tags' },
-        { $group: { _id: '$tags', count: { $sum: 1 } } },
-        { $sort: { count: -1, _id: 1 } },
-        { $limit: limit },
-        { $project: { _id: 0, tag: '$_id', count: 1 } },
+        {
+          $group: {
+            _id: '$tags',
+            count: { $sum: 1 },
+            ...(lowerBound && {
+              hasInvalidCreatedAt: {
+                $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
+              },
+            }),
+          },
+        },
+        {
+          $group: {
+            _id: null,
+            tags: {
+              $topN: {
+                n: limit,
+                sortBy: { count: -1, _id: 1 },
+                output: { tag: '$_id', count: '$count' },
+              },
+            },
+            ...(lowerBound && {
+              hasInvalidCreatedAt: { $max: '$hasInvalidCreatedAt' },
+            }),
+          },
+        },
       ],
       snapshot
         ? { session: snapshot.session, ...snapshot.readOptions() }
         : undefined,
     );
-    return aggregation.exec();
+    const [row] = await aggregation.exec();
+    if (!row) return [];
+    if (lowerBound) {
+      requireValidPersistedDateAggregate(
+        'Feedback.createdAt',
+        row.hasInvalidCreatedAt,
+      );
+    }
+    return row.tags;
   }
 
   private createEmptyJobs() {

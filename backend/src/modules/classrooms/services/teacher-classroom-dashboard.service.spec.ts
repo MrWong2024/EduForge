@@ -1,4 +1,5 @@
 import { type Connection, Model, Types } from 'mongoose';
+import { InternalServerErrorException } from '@nestjs/common';
 import { Classroom } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
@@ -41,7 +42,7 @@ type SubmissionFixture = {
   classroomTaskId: Types.ObjectId;
   studentId: Types.ObjectId;
   isLate?: boolean;
-  createdAt?: Date;
+  createdAt?: unknown;
 };
 
 type AiJobFixture = {
@@ -58,7 +59,7 @@ type FeedbackFixture = {
 type HarnessData = {
   classroom?: Partial<{
     status: string;
-    createdAt: Date;
+    createdAt: unknown;
   }>;
   classroomTasks?: ClassroomTaskFixture[];
   submissions?: SubmissionFixture[];
@@ -106,7 +107,8 @@ const createHarness = (data: HarnessData = {}) => {
     courseId: objectId(),
     status: data.classroom?.status ?? 'ACTIVE',
     joinCode: 'JOIN01',
-    createdAt: data.classroom?.createdAt,
+    createdAt: new Date('2025-01-01T00:00:00.000Z'),
+    ...data.classroom,
   };
   const classroomTasks = data.classroomTasks ?? [
     {
@@ -123,7 +125,10 @@ const createHarness = (data: HarnessData = {}) => {
   const users = data.users ?? [
     { _id: defaultPublisherId, name: 'Template Owner' },
   ];
-  const submissions = data.submissions ?? [];
+  const submissions = (data.submissions ?? []).map((submission) => ({
+    createdAt: new Date('2025-01-01T00:00:00.000Z'),
+    ...submission,
+  }));
   const aiJobs = data.aiJobs ?? [];
   const feedbacks = data.feedbacks ?? [];
   const activeStudentIds =
@@ -186,6 +191,7 @@ const createHarness = (data: HarnessData = {}) => {
         countedSubmissionIds: Types.ObjectId[];
         studentIds: Set<string>;
         hasInvalidIsLate: boolean;
+        hasInvalidCreatedAt: boolean;
         lateSubmissionsCount: number;
         lateStudentIds: Map<string, Types.ObjectId>;
         latestSubmissionAt: Date | null;
@@ -201,16 +207,22 @@ const createHarness = (data: HarnessData = {}) => {
         countedSubmissionIds: [],
         studentIds: new Set<string>(),
         hasInvalidIsLate: false,
+        hasInvalidCreatedAt: false,
         lateSubmissionsCount: 0,
         lateStudentIds: new Map<string, Types.ObjectId>(),
         latestSubmissionAt: null,
       };
+      const createdAt = submission.createdAt;
       if (
-        submission.createdAt &&
-        (!current.latestSubmissionAt ||
-          submission.createdAt > current.latestSubmissionAt)
+        !(createdAt instanceof Date) ||
+        !Number.isFinite(createdAt.getTime())
       ) {
-        current.latestSubmissionAt = submission.createdAt;
+        current.hasInvalidCreatedAt = true;
+      } else if (
+        !current.latestSubmissionAt ||
+        createdAt > current.latestSubmissionAt
+      ) {
+        current.latestSubmissionAt = createdAt;
       }
       const studentId = submission.studentId.toString();
       if (visibleTaskIds.has(taskKey) && studentIds.has(studentId)) {
@@ -229,6 +241,7 @@ const createHarness = (data: HarnessData = {}) => {
       countedSubmissionIds: stat.countedSubmissionIds,
       distinctStudentsSubmitted: stat.studentIds.size,
       hasInvalidIsLate: stat.hasInvalidIsLate,
+      hasInvalidCreatedAt: stat.hasInvalidCreatedAt,
       lateSubmissionsCount: stat.lateSubmissionsCount,
       lateStudentIds: Array.from(stat.lateStudentIds.values()),
       latestSubmissionAt: stat.latestSubmissionAt,
@@ -1196,6 +1209,73 @@ describe('TeacherClassroomDashboardService', () => {
       reason: null,
       message: null,
     });
+  });
+
+  it('does not infer classroom age from recent task publication', async () => {
+    const classroomId = objectId();
+    const harness = createHarness({
+      classroom: { createdAt: '2026-04-30T00:00:00.000Z' },
+      classroomTasks: [
+        {
+          _id: objectId(),
+          taskId: objectId(),
+          classroomId,
+          status: CLASSROOM_TASK_STATUS_CLOSED,
+          title: 'Recently published',
+          knowledgeModule: 'module',
+          publishedAt: new Date('2026-04-30T00:00:00.000Z'),
+        },
+      ],
+    });
+
+    await expect(
+      harness.service.getDashboard(
+        classroomId.toString(),
+        harness.ids.teacherId.toString(),
+      ),
+    ).rejects.toThrow(InternalServerErrorException);
+  });
+
+  it('rejects an invalid submission date alongside a valid latest date', async () => {
+    const classroomId = objectId();
+    const classroomTaskId = objectId();
+    const studentId = objectId();
+    const harness = createHarness({
+      classroomTasks: [
+        {
+          _id: classroomTaskId,
+          taskId: objectId(),
+          classroomId,
+          status: CLASSROOM_TASK_STATUS_ACTIVE,
+          title: 'Task',
+          knowledgeModule: 'module',
+          publishedAt: new Date('2026-04-30T00:00:00.000Z'),
+        },
+      ],
+      submissions: [
+        {
+          _id: objectId(),
+          classroomTaskId,
+          studentId,
+          isLate: false,
+          createdAt: new Date(0),
+        },
+        {
+          _id: objectId(),
+          classroomTaskId,
+          studentId,
+          isLate: false,
+          createdAt: '1969-12-31T23:59:59.000Z',
+        },
+      ],
+    });
+
+    await expect(
+      harness.service.getDashboard(
+        classroomId.toString(),
+        harness.ids.teacherId.toString(),
+      ),
+    ).rejects.toThrow(InternalServerErrorException);
   });
 
   it('uses the 90-day no-due publishedAt window for active tasks', async () => {

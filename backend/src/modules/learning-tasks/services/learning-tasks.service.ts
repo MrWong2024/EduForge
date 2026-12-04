@@ -14,6 +14,13 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
 import type { Connection, QueryFilter, UpdateQuery } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
+import {
+  persistedCreationDateCountStage,
+  persistedDateIsValidExpression,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+  type PersistedCreationDateCount,
+} from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
@@ -26,6 +33,10 @@ import {
   requireClassroomTaskSnapshot,
   requireClassroomTaskSnapshotTitle,
 } from '../../classrooms/classroom-tasks/classroom-task-content';
+import {
+  persistedClassroomTaskSettingsProjection,
+  readPersistedClassroomTaskSettings,
+} from '../../classrooms/classroom-tasks/classroom-task-persisted-settings';
 import {
   Enrollment,
   EnrollmentRole,
@@ -157,6 +168,15 @@ type ClassroomTaskDeadlineConfig = Pick<
   'classroomId' | 'taskId' | 'status' | 'dueAt' | 'settings' | 'taskSnapshot'
 > &
   WithId;
+const classroomTaskDeadlineProjection = {
+  _id: 1,
+  classroomId: 1,
+  taskId: 1,
+  taskSnapshot: 1,
+  status: 1,
+  dueAt: 1,
+  ...persistedClassroomTaskSettingsProjection,
+} as const;
 type SubmissionDetailStudentLean = Pick<User, 'name'> & WithId;
 type SubmissionDetailClassroomLean = Pick<Classroom, 'teacherId' | 'status'> &
   WithId;
@@ -168,6 +188,10 @@ type SubmissionAuthContext = {
 type SubmissionSnapshotFacts = SubmissionAuthContext & {
   hasActiveEnrollment: boolean;
   hasFeedback: boolean;
+  referenceTime: Date;
+};
+type SubmissionDeadlineFacts = {
+  classroomTask: Pick<ClassroomTaskDeadlineConfig, 'dueAt' | 'settings'>;
   referenceTime: Date;
 };
 type PublisherSummary = { id: string; name?: string };
@@ -266,6 +290,7 @@ export class LearningTasksService {
     };
     const task = await this.readTaskTemplateForWrite(scope);
     this.assertTaskTemplateEditable(task, dto.status);
+    requirePersistedDate(task.createdAt, 'Task.createdAt');
     const protectedFields = TASK_CONTENT_FIELDS.filter(
       (field) =>
         dto[field] !== undefined && dto.expected?.[field] !== undefined,
@@ -321,6 +346,7 @@ export class LearningTasksService {
 
     const current = await this.readTaskTemplateForWrite(scope);
     this.assertTaskTemplateEditable(current, dto.status);
+    requirePersistedDate(current.createdAt, 'Task.createdAt');
     this.assertTaskTemplateExpectedContent(current, dto, protectedFields);
     if (!hasWrite && isDeepStrictEqual(current.aiContextRefs, references)) {
       return this.toTaskResponse(current);
@@ -334,6 +360,7 @@ export class LearningTasksService {
     const scope = { _id: id, createdBy: new Types.ObjectId(userId) };
     const task = await this.readTaskTemplateForWrite(scope);
     this.assertTaskTemplatePublishable(task);
+    requirePersistedDate(task.createdAt, 'Task.createdAt');
     if (task.status === TaskStatus.Published) return this.toTaskResponse(task);
 
     await this.aiContextReader.validateForSave(task.aiContextRefs);
@@ -352,6 +379,7 @@ export class LearningTasksService {
 
     const current = await this.readTaskTemplateForWrite(scope);
     this.assertTaskTemplatePublishable(current);
+    requirePersistedDate(current.createdAt, 'Task.createdAt');
     if (current.status === TaskStatus.Published)
       return this.toTaskResponse(current);
     throw new ConflictException(
@@ -393,6 +421,7 @@ export class LearningTasksService {
       );
     }
     this.requireTaskTemplateFields(current);
+    requirePersistedDate(current.createdAt, 'Task.createdAt');
     return current;
   }
 
@@ -418,7 +447,11 @@ export class LearningTasksService {
         {
           ...filter,
           ...VALID_TASK_VISIBILITY_FILTER,
-          $and: [VALID_TASK_TEACHING_TEXT_FILTER, ...($and ?? [])],
+          $and: [
+            VALID_TASK_TEACHING_TEXT_FILTER,
+            { $expr: persistedDateIsValidExpression('$createdAt') },
+            ...($and ?? []),
+          ],
         },
         update,
         { returnDocument: 'after', runValidators: true },
@@ -555,7 +588,7 @@ export class LearningTasksService {
           ? andFilters[0]
           : { $and: andFilters };
 
-    const [items, total] = await Promise.all([
+    const [items, [count]] = await Promise.all([
       this.taskModel
         .find(filter)
         .sort({ createdAt: -1 })
@@ -563,8 +596,17 @@ export class LearningTasksService {
         .limit(limit)
         .lean<TaskWithMeta[]>()
         .exec(),
-      this.taskModel.countDocuments(filter),
+      this.taskModel
+        .aggregate<PersistedCreationDateCount>([
+          { $match: filter },
+          persistedCreationDateCountStage,
+        ])
+        .exec(),
     ]);
+    requireValidPersistedDateAggregate(
+      'Task.createdAt',
+      count ? count.hasInvalidCreatedAt : false,
+    );
 
     const publisherMap = await this.getPublisherSummaryMap(
       items.map((task) => task.createdBy),
@@ -577,7 +619,7 @@ export class LearningTasksService {
           this.getPublisherSummaryFromMap(task.createdBy, publisherMap),
         ),
       ),
-      total,
+      total: count?.total ?? 0,
       page,
       limit,
     };
@@ -671,6 +713,7 @@ export class LearningTasksService {
       taskTitle,
       lastEditedAt,
       lastEditIsLate,
+      deadline,
     } = await runClassroomReadSnapshot(
       this.classroomTaskTransactionConnection,
       (snapshot) =>
@@ -724,6 +767,7 @@ export class LearningTasksService {
       user,
       updated,
       taskTitle,
+      deadline,
     );
   }
 
@@ -811,6 +855,10 @@ export class LearningTasksService {
       taskTitle,
       lastEditedAt,
       lastEditIsLate,
+      deadline: {
+        classroomTask: context.classroomTask,
+        referenceTime: lastEditedAt,
+      },
     };
   }
 
@@ -899,15 +947,22 @@ export class LearningTasksService {
       .setOptions(snapshot.readOptions())
       .lean<SubmissionWithMeta[]>()
       .exec();
-    const total = await submissions
-      .countDocuments(filter)
+    const [count] = await submissions
+      .aggregate<PersistedCreationDateCount>([
+        { $match: filter },
+        persistedCreationDateCountStage,
+      ])
       .session(snapshot.session)
-      .setOptions(snapshot.readOptions())
+      .option(snapshot.readOptions())
       .exec();
+    requireValidPersistedDateAggregate(
+      'Submission.createdAt',
+      count ? count.hasInvalidCreatedAt : false,
+    );
 
     return {
       items: await this.projectSubmissionList(items, snapshot),
-      total,
+      total: count?.total ?? 0,
       page,
       limit: safeLimit,
     };
@@ -969,39 +1024,79 @@ export class LearningTasksService {
       createdBy: new Types.ObjectId(userId),
       tags: normalizedTags,
     };
-    await this.acceptSubmissionReview(submission, dto.expectedRevision);
+    let insertError: unknown;
     try {
-      const feedback = await this.feedbackModel.create(payload);
-      return this.toFeedbackResponse(feedback);
+      return await runClassroomTaskTransaction(
+        this.classroomTaskTransactionConnection,
+        async (transaction) => {
+          insertError = undefined;
+          await this.acceptSubmissionReview(
+            submission,
+            dto.expectedRevision,
+            transaction,
+          );
+          transaction.remainingMs();
+          const feedback = await transaction
+            .model(this.feedbackModel)
+            .create([payload], { session: transaction.session })
+            .catch((error: unknown) => {
+              insertError = error;
+              throw error;
+            });
+          return this.toFeedbackResponse(feedback[0]);
+        },
+        { snapshot: true, distinguishUnconfirmedCommit: true },
+      );
     } catch (error) {
+      // The transaction has aborted if it rethrows the original insert error.
+      // Other transaction outcomes must not start another write.
+      if (error !== insertError) throw error;
       if (!this.isFeedbackUniqueKeyViolation(error)) {
+        await this.acceptSubmissionReview(submission, dto.expectedRevision);
         throw error;
       }
-      const existing = await this.feedbackModel
-        .findOne({
-          submissionId: payload.submissionId,
-          source: payload.source,
-          type: payload.type,
-          severity: payload.severity,
-          message: payload.message,
-        })
-        .lean<FeedbackWithMeta>()
-        .exec();
-      if (
-        !existing ||
-        !this.readTeacherFeedbackAuthor(existing).equals(userId) ||
-        (existing.suggestion ?? null) !== (payload.suggestion ?? null) ||
-        (existing.scoreHint ?? null) !== (payload.scoreHint ?? null) ||
-        JSON.stringify([...(existing.tags ?? [])].sort()) !==
-          JSON.stringify([...payload.tags].sort())
-      ) {
+      const receipt = await runClassroomTaskTransaction(
+        this.classroomTaskTransactionConnection,
+        async (transaction) => {
+          const existing = await transaction
+            .model(this.feedbackModel)
+            .findOne({
+              submissionId: payload.submissionId,
+              source: payload.source,
+              type: payload.type,
+              severity: payload.severity,
+              message: payload.message,
+            })
+            .session(transaction.session)
+            .setOptions(transaction.readOptions())
+            .lean<FeedbackWithMeta>()
+            .exec();
+          await this.acceptSubmissionReview(
+            submission,
+            dto.expectedRevision,
+            transaction,
+          );
+          if (
+            !existing ||
+            !this.readTeacherFeedbackAuthor(existing).equals(userId) ||
+            (existing.suggestion ?? null) !== (payload.suggestion ?? null) ||
+            (existing.scoreHint ?? null) !== (payload.scoreHint ?? null) ||
+            JSON.stringify([...(existing.tags ?? [])].sort()) !==
+              JSON.stringify([...payload.tags].sort())
+          )
+            return null;
+          return this.toFeedbackResponse(existing);
+        },
+        { snapshot: true },
+      );
+      if (!receipt) {
         throw new ConflictException({
           statusCode: 409,
           code: 'FEEDBACK_PAYLOAD_CONFLICT',
           message: '已有反馈与本次内容不同，请核对反馈列表后再继续。',
         });
       }
-      return this.toFeedbackResponse(existing);
+      return receipt;
     }
   }
 
@@ -1051,6 +1146,7 @@ export class LearningTasksService {
     if (!authorId.equals(userId)) {
       throw new ForbiddenException('Not allowed to update feedback');
     }
+    requirePersistedDate(feedback.createdAt, 'Feedback.createdAt');
 
     const expectedText: NonNullable<UpdateFeedbackDto['expected']> = {};
     const fields: Partial<Feedback> = {};
@@ -1087,6 +1183,7 @@ export class LearningTasksService {
             submissionId: feedback.submissionId,
             source: FeedbackSource.Teacher,
             createdBy: { $eq: authorId, $not: { $type: 'array' } },
+            $expr: persistedDateIsValidExpression('$createdAt'),
             ...expectedText,
           },
           { $set: fields },
@@ -1118,6 +1215,7 @@ export class LearningTasksService {
       if (!this.readTeacherFeedbackAuthor(current).equals(userId)) {
         throw new ForbiddenException('Not allowed to update feedback');
       }
+      requirePersistedDate(current.createdAt, 'Feedback.createdAt');
       if (
         expectedText.message !== undefined ||
         expectedText.suggestion !== undefined
@@ -1312,6 +1410,7 @@ export class LearningTasksService {
     user: SubmissionViewer,
     savedSubmission: SubmissionWithMeta,
     taskTitle: string,
+    deadline: SubmissionDeadlineFacts,
   ): Promise<SubmissionDetailResponseDto> {
     const { submission, context, student } =
       await this.readAuthorizedSubmissionDetail(submissionId, user);
@@ -1322,6 +1421,8 @@ export class LearningTasksService {
       user,
       context.classroomTask,
       Boolean(job),
+      undefined,
+      deadline,
     );
     // The title was validated before writing and is frozen at publication.
     // A review admitted after this save can still change editing eligibility.
@@ -1451,8 +1552,8 @@ export class LearningTasksService {
       status: task.status,
       createdBy: task.createdBy.toString(),
       publisher: publisher ?? this.toPublisherSummary(task.createdBy, null),
-      createdAt: task.createdAt ?? new Date(0),
-      updatedAt: task.updatedAt ?? new Date(0),
+      createdAt: requirePersistedDate(task.createdAt, 'Task.createdAt'),
+      updatedAt: requirePersistedDate(task.updatedAt, 'Task.updatedAt'),
       publishedAt: task.publishedAt,
     };
   }
@@ -1579,8 +1680,14 @@ export class LearningTasksService {
       status: submission.status,
       aiFeedbackStatus,
       ...requireSubmissionFirstFacts(submission),
-      createdAt: submission.createdAt ?? new Date(0),
-      updatedAt: submission.updatedAt ?? new Date(0),
+      createdAt: requirePersistedDate(
+        submission.createdAt,
+        'Submission.createdAt',
+      ),
+      updatedAt: requirePersistedDate(
+        submission.updatedAt,
+        'Submission.updatedAt',
+      ),
     };
   }
 
@@ -1732,6 +1839,12 @@ export class LearningTasksService {
         submission,
         { id: userId, roles: [...STUDENT_ROLES] },
         classroomTask,
+        undefined,
+        undefined,
+        {
+          classroomTask,
+          referenceTime: submission.submittedAt,
+        },
       );
       return this.toSubmissionResponse(
         submission,
@@ -1770,7 +1883,7 @@ export class LearningTasksService {
         )
       : this.classroomTaskModel.findById(classroomTaskId);
     const classroomTask = await query
-      .select('_id classroomId taskId status dueAt settings taskSnapshot')
+      .select(classroomTaskDeadlineProjection)
       .lean<ClassroomTaskDeadlineConfig>()
       .exec();
     if (!classroomTask) {
@@ -1949,12 +2062,15 @@ export class LearningTasksService {
   private async acceptSubmissionReview(
     submission: SubmissionWithMeta,
     expectedRevision: number,
+    transaction?: ClassroomTaskTransaction,
   ): Promise<SubmissionWithMeta> {
     this.assertSubmissionReviewAdmission(submission, expectedRevision);
     // This single-document update competes with content PATCH. Existing valid
     // review dates are preserved so retrying the same revision cannot unlock or
-    // replace the original acceptance time. It is not a cross-collection txn.
-    const pinned = await this.submissionModel
+    // replace the original acceptance time.
+    const submissions =
+      transaction?.model(this.submissionModel) ?? this.submissionModel;
+    const pinned = await submissions
       .findOneAndUpdate(
         {
           _id: submission._id,
@@ -1984,16 +2100,27 @@ export class LearningTasksService {
             },
           },
         ],
-        { returnDocument: 'after', updatePipeline: true },
+        {
+          returnDocument: 'after',
+          updatePipeline: true,
+          ...(transaction && {
+            session: transaction.session,
+            maxTimeMS: transaction.remainingMs(),
+          }),
+        },
       )
       .lean<SubmissionWithMeta>()
       .exec();
     if (!pinned) {
       // Do not replace the caller's revision with the newly read revision.
-      const current = await this.submissionModel
+      const query = submissions
         .findById(submission._id)
-        .lean<SubmissionWithMeta>()
-        .exec();
+        .lean<SubmissionWithMeta>();
+      if (transaction)
+        query
+          .session(transaction.session)
+          .setOptions(transaction.readOptions());
+      const current = await query.exec();
       if (current) this.requireSubmissionRevision(current);
       if (current && !this.hasValidSubmissionState(current))
         this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
@@ -2008,6 +2135,7 @@ export class LearningTasksService {
     knownClassroomTask?: ClassroomTaskDeadlineConfig | null,
     knownHasJob?: boolean,
     facts?: SubmissionSnapshotFacts,
+    deadline?: SubmissionDeadlineFacts,
   ): Promise<SubmissionEditing> {
     const blocked = (reason: string, message: string): SubmissionEditing => ({
       canEdit: false,
@@ -2053,6 +2181,7 @@ export class LearningTasksService {
       knownClassroomTask === undefined
         ? await this.classroomTaskModel
             .findById(submission.classroomTaskId)
+            .select(classroomTaskDeadlineProjection)
             .lean<ClassroomTaskDeadlineConfig>()
             .exec()
         : knownClassroomTask;
@@ -2100,11 +2229,15 @@ export class LearningTasksService {
         'CLASSROOM_TASK_CLOSED',
         '课堂任务已关闭，不能修改本次提交。',
       );
+    // A write receipt uses the deadline facts already checked at admission.
+    // Review, participation and lifecycle checks above still follow this read.
+    const deadlineTask = deadline?.classroomTask ?? classroomTask;
+    const { dueAt } = deadlineTask;
+    const referenceTime = deadline?.referenceTime ?? facts?.referenceTime;
     if (
-      classroomTask.dueAt &&
-      (facts?.referenceTime.getTime() ?? Date.now()) >
-        classroomTask.dueAt.getTime() &&
-      classroomTask.settings?.allowLate === false
+      dueAt &&
+      (referenceTime?.getTime() ?? Date.now()) > dueAt.getTime() &&
+      readPersistedClassroomTaskSettings(deadlineTask)?.allowLate === false
     )
       return blocked(
         'DEADLINE_PASSED',
@@ -2183,7 +2316,10 @@ export class LearningTasksService {
     if (beforeSnapshot && Boolean(dueAt && beforeSnapshot > dueAt) !== isLate) {
       throw new SubmissionAdmissionTimeBoundary();
     }
-    if (isLate && classroomTask.settings?.allowLate === false) {
+    if (
+      isLate &&
+      readPersistedClassroomTaskSettings(classroomTask)?.allowLate === false
+    ) {
       throw new ForbiddenException({
         statusCode: 403,
         code: LearningTasksService.LATE_SUBMISSION_NOT_ALLOWED_CODE,
@@ -2422,7 +2558,7 @@ export class LearningTasksService {
       snapshot?.model(this.classroomTaskModel) ?? this.classroomTaskModel
     )
       .findById(classroomTaskId)
-      .select('_id classroomId taskId taskSnapshot settings status dueAt')
+      .select(classroomTaskDeadlineProjection)
       .lean<ClassroomTaskDeadlineConfig>();
     if (snapshot) {
       taskQuery.session(snapshot.session).setOptions(snapshot.readOptions());
@@ -2530,8 +2666,8 @@ export class LearningTasksService {
       suggestion: feedback.suggestion,
       tags: feedback.tags,
       scoreHint: feedback.scoreHint,
-      createdAt: feedback.createdAt ?? new Date(0),
-      updatedAt: feedback.updatedAt ?? new Date(0),
+      createdAt: requirePersistedDate(feedback.createdAt, 'Feedback.createdAt'),
+      updatedAt: requirePersistedDate(feedback.updatedAt, 'Feedback.updatedAt'),
     };
     if (feedback.source === FeedbackSource.Teacher) {
       return {

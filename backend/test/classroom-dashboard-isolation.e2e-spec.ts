@@ -7,15 +7,15 @@ import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snap
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
@@ -78,7 +78,7 @@ type StudentDashboardTask = {
   mySubmissionsCount: number;
   myLatestSubmission: {
     submissionId: string;
-    attemptNo?: number | null;
+    attemptNo: number;
     createdAt: string;
     aiFeedbackStatus: string;
   } | null;
@@ -94,6 +94,8 @@ type StudentDashboardResponse = {
 describe('Classroom Dashboard Isolation (e2e)', () => {
   jest.setTimeout(30000);
   let app: INestApplication<App>;
+  let moduleFixture: TestingModule | undefined;
+  let businessConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -142,23 +144,19 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
   };
 
   beforeAll(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+    businessConnection = await openAuthTestConnection();
+    readbackConnection = await openAuthTestConnection();
+    moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
+    configureApp(app);
     userModel = app.get(getModelToken(User.name));
-    readbackConnection = await openAuthTestConnection();
     await assertReportSnapshotE2eConnections(app, readbackConnection);
-    app.setGlobalPrefix('api');
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.use(cookieParser());
     await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
@@ -263,7 +261,8 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     await runFixtureSteps(
       {
         cleanup: () => databaseVerified && cleanupOwnedFixtures(),
-        closeApp: () => app?.close(),
+        closeApp: () => (app ? app.close() : moduleFixture?.close()),
+        closeBusiness: () => businessConnection?.close(),
         closeReadback: () => readbackConnection?.close(),
         restoreEnvironment: () => authTestEnvironment.restore(),
       },
@@ -469,14 +468,34 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
 
     const missingFields = await submissions.updateOne(
       { _id: new Types.ObjectId(submissionABody.id), studentId: student1Id },
-      { $unset: { attemptNo: '', createdAt: '' } },
+      { $unset: { createdAt: '' } },
     );
     const nullFields = await submissions.updateOne(
       { _id: new Types.ObjectId(submissionBBody.id), studentId: student2Id },
-      { $set: { attemptNo: null, createdAt: null } },
+      { $set: { createdAt: null } },
     );
     expect(missingFields.modifiedCount).toBe(1);
     expect(nullFields.modifiedCount).toBe(1);
+
+    for (const agent of [student1Agent, student2Agent]) {
+      const rejected = await agent
+        .get('/api/classrooms/mine/dashboard')
+        .query({ status: 'ACTIVE', page: 1, limit: 20 })
+        .expect(500);
+      expect(rejected.body).toMatchObject({ message: 'Internal server error' });
+    }
+    const epochDates = await submissions.updateMany(
+      {
+        _id: {
+          $in: [submissionABody.id, submissionBBody.id].map(
+            (id) => new Types.ObjectId(id),
+          ),
+        },
+      },
+      { $set: { createdAt: new Date(0) } },
+      { timeoutMS: 5000 },
+    );
+    expect(epochDates.modifiedCount).toBe(2);
 
     const student1Dashboard = await student1Agent
       .get('/api/classrooms/mine/dashboard')
@@ -495,10 +514,10 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     expect(student1TaskA?.mySubmissionsCount).toBe(1);
     expect(student1TaskA?.myLatestSubmission).toEqual({
       submissionId: submissionABody.id,
+      attemptNo: 1,
       createdAt: '1970-01-01T00:00:00.000Z',
       aiFeedbackStatus: 'SUCCEEDED',
     });
-    expect(student1TaskA?.myLatestSubmission).not.toHaveProperty('attemptNo');
     expect(student1ClassB).toBeUndefined();
 
     const student2Dashboard = await student2Agent
@@ -521,7 +540,7 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     expect(student2TaskB?.mySubmissionsCount).toBe(1);
     expect(student2TaskB?.myLatestSubmission).toEqual({
       submissionId: submissionBBody.id,
-      attemptNo: null,
+      attemptNo: 1,
       createdAt: '1970-01-01T00:00:00.000Z',
       aiFeedbackStatus: 'NOT_REQUESTED',
     });

@@ -10,6 +10,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
+import { runAuthTestWrite } from './helpers/auth-test-writes';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
@@ -17,13 +18,7 @@ import { resolve } from 'node:path';
 import type { INestApplication } from '@nestjs/common';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test, type TestingModule } from '@nestjs/testing';
-import {
-  type Connection,
-  type Model,
-  type mongo,
-  STATES,
-  Types,
-} from 'mongoose';
+import { type Connection, type Model, mongo, STATES, Types } from 'mongoose';
 import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -579,6 +574,88 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     const response = await get('task').expect(200);
     expect((response.body as ResourceResponse).description).toBe(description);
   });
+
+  it.each(['course', 'classroom', 'task'] as const)(
+    'reads actual BSON dates for %s and rejects invalid stored timestamps',
+    async (family) => {
+      if (!db) throw new Error('RESOURCE_WRITE_DATABASE_REQUIRED');
+      const name = names[family];
+      const before = await raw(family);
+      if (!before) throw new Error('RESOURCE_WRITE_FIXTURE_REQUIRED');
+      const filter = { _id: before._id, ...ownership(family) };
+      const update = async (change: mongo.Document | mongo.Document[]) => {
+        if (!db) throw new Error('RESOURCE_WRITE_DATABASE_REQUIRED');
+        const result = await runAuthTestWrite(
+          db,
+          { update: name, updates: [{ q: filter, u: change }] },
+          { collection: name, filter },
+        );
+        expect(result.n).toBe(1);
+      };
+      const fields = ['createdAt', 'updatedAt'] as const;
+      const time = new Date(0);
+      const timeBeforeEpoch = new Date(-1);
+      try {
+        await update({ $set: { createdAt: timeBeforeEpoch, updatedAt: time } });
+        expect((await get(family).expect(200)).body).toMatchObject({
+          createdAt: timeBeforeEpoch.toISOString(),
+          updatedAt: time.toISOString(),
+        });
+        await update({ $set: { createdAt: time } });
+        expect((await get(family).expect(200)).body).toMatchObject({
+          createdAt: time.toISOString(),
+          updatedAt: time.toISOString(),
+        });
+
+        for (const field of fields) {
+          const cases: {
+            type: string;
+            change: mongo.Document | mongo.Document[];
+          }[] = [
+            { type: 'missing', change: { $unset: { [field]: '' } } },
+            { type: 'null', change: { $set: { [field]: null } } },
+            {
+              type: 'string',
+              change: { $set: { [field]: time.toISOString() } },
+            },
+            { type: 'array', change: { $set: { [field]: [time] } } },
+            {
+              type: 'date',
+              change: [
+                {
+                  $set: {
+                    [field]: {
+                      $toDate: mongo.Long.fromString('8640000000000001'),
+                    },
+                  },
+                },
+              ],
+            },
+          ];
+          for (const { type, change } of cases) {
+            await update(change);
+            const types = await db
+              .collection(name)
+              .aggregate(
+                [
+                  { $match: filter },
+                  { $project: { _id: 0, type: { $type: `$${field}` } } },
+                ],
+                { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+              )
+              .toArray();
+            expect(types).toEqual([{ type }]);
+            expectPersistedData500(await get(family));
+          }
+          await update({ $set: { [field]: time } });
+        }
+      } finally {
+        await update({
+          $set: { createdAt: before.createdAt, updatedAt: before.updatedAt },
+        });
+      }
+    },
+  );
 
   it('keeps task classification in PATCH-title response, fresh GET, raw Mongo and the original-label list', async () => {
     const title = `${namespace}-renamed`;

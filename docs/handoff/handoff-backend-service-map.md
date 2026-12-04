@@ -110,6 +110,13 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - SoT: `backend/src/modules/users/services/users.service.ts`；`backend/src/modules/users/schemas/user.schema.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。
 - Boundary / Non-responsibility: 公开可写字段、密码 validation 与安全暴露见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#users)；公开行为见 [API Map](./handoff-backend-api-map.md#users)。
 
+### 教学资源持久化时间与迟交设置
+
+- Course、Classroom、ClassroomTask、Task、Submission、Feedback 的 `createdAt` 和 `updatedAt` 由 Mongoose timestamps 维护。授权入口实际消费时要求字段自身是 JavaScript 可表示的标量 BSON Date。纪元、纪元以前和相同时间均可读取，各入口沿用自身的时间顺序规则。首次提交事实仍取 `submittedAt`。
+- 列表、看板、轨迹、复盘和过程性评价在原授权、窗口和候选范围内校验实际用于输出、筛选或排序的时间。聚合在可能丢掉候选的阶段前保留原值的类型有效性。教师看板需要班龄时使用班级自己的 `createdAt`。无提交时最近提交时间为 null。
+- 入班在同一事务内校验班级回执，失败时回滚协调写和成员变更。课堂任务设置及状态更新在原条件写中同时约束回执依赖的创建时间和迟交设置，保留字段级更新。条件未命中时以原有的主节点复读区分竞争和已确认的数据异常。
+- 迟交判定在确实过期并需要判定时消费严格的 `allowLate`。合法省略意味着允许迟交。完整响应和教学导出按各自的投影读取同一持久值，保留内部 Mixed 其他键。
+
 ## Service Card 03
 
 - Service: `backend/src/modules/courses/services/courses.service.ts`
@@ -136,7 +143,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 单项班级详情在命名连接的同一只读快照内串行读取班级、请求人角色、学生的 ACTIVE Enrollment 和返回的课程摘要。成员判定委托 EnrollmentService 并沿用该 session。教师 owner 仍可直接查看，沿用既有 403/404。
   - 删班在事务内按班级 ID 和归属删除 Classroom，再用同一 session 顺序检查 Enrollment 和 ClassroomTask 引用。任一关联都会回滚删除，包括 REMOVED 历史和任意任务状态。旧成员数组不参与判断。
   - 入班先将加入码绑定到班级 ID，在事务内以同一 ID 与加入码校验班级明确为 ACTIVE，递增 Classroom 版本键并关闭该次时间戳更新，再由 EnrollmentService 在同一 session upsert。重复加入收敛到一条 ACTIVE 关系，保留首次 `joinedAt`，恢复已移除成员时清空 `removedAt`。
-  - 移出学生先核对班级归属并构造班级回执，再委托 EnrollmentService 移出。回执需要的持久化状态校验失败时，成员关系保持原样。
+  - 移出学生在同一快照事务内核对班级归属、构造班级回执并移出 Enrollment。回执所需的持久值损坏时成员关系保持原样。正常移出不推进班级的协调版本或时间戳。
   - 删班、入班与 [Card 07](#service-card-07) 的发布协调写竞争同一 Classroom。入班与移出均不维护或回填旧成员数组。
 - Isolation: Service 负责管理/加入角色及 `teacherId` 归属边界；成员判定委托 EnrollmentService。向统计 Service 委托前保留角色校验，下游按课堂任务隔离。
 - Side Effects: 班级管理写 Classroom，建班事务同时写 Course 版本键。入班写 Classroom 版本键和 Enrollment，移出只写 Enrollment。入班保留原 `Classroom.updatedAt`，统计委托本身不写业务数据。
@@ -217,7 +224,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 本次要改的正文或建议若携带原文预期，则加入同一 `findOneAndUpdate` 谓词。授权核对成立后，原文条件未命中返回专用 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`，整笔无写入。其他字段的并行更新保留，写后回执继续使用本次文档。
   - 同次作品修改用命名连接的只读快照核对本人、课堂关联和发布快照、有效成员、班级与任务运行态及历史 Feedback/Job。首读前和受理前跨过所读截止规则的边界时，在原预算内重新读取受理条件。受理时间同时用于判断和写入修改时间及迟交事实。合法受理后按 `_id + 持久化标量版本等于 expectedRevision + 已提交且未进入评阅` 单文档条件更新内容并递增 revision。PATCH 成功回执来自本次原子写，编辑资格继续按当前状态校验。读取到缺失或非法的版本时复用通用持久化异常。写前校验成功回执所需的编号和首次提交事实。条件写同时精确匹配这些标量事实，未命中沿用一次主节点复读，确认数据异常时返回通用 500，正常竞争仍返回 409。评阅状态异常继续拒绝写入。历史 Feedback 或任意状态 Job 禁止编辑，创建冷却只用于新尝试。首次提交事实沿用原值。
   - 评阅固定：新增教师反馈与师生手动 AI request 先完成各自的权限、关联及业务输入校验，AI request 还校验其依赖的发布快照，再以同一持久化标量版本条件原子写入 reviewStartedAt，成功即正式受理；已有有效固定时间且 revision 相同允许继续合法评阅。学生先保存则旧评阅 409；评阅先受理则旧编辑 409，绝不读取新版替换 expectedRevision 重放。GET/轮询/资格读取无固定写入。
-  - Submission 与 Feedback/Job 不组成跨集合事务。固定后关联写失败、超时或返回不确定均不解锁；详情仍显示不能修改，客户端保留草稿，先读权威详情/反馈列表再由用户明确续行。Job 始终沿 submissionId 唯一键幂等，不重置 FAILED/DEAD/SUCCEEDED、不重新排队。
+  - 教师新增反馈的评阅固定与创建同事务提交。确认命中反馈重复键后，在快照内校验原反馈和固定写，坏回执时间使本次事务回滚。已确认回滚的普通插入失败沿用评阅固定。提交结果不明时由客户端保留草稿并显式读取详情或反馈列表。AI Job 的固定与创建沿用既有流程，Job 始终沿 submissionId 唯一键幂等，已进入 FAILED/DEAD/SUCCEEDED 的 Job 保留原状态。
   - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按原键回查并核对作者及完整 payload，完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。
   - 提交详情复用 `buildAiReviewSummary` 对同一 Job 的所有预留请求（含失败尝试）构造用量摘要：各细分独立检查完整性，派生项先逐请求验证再汇总，避免跨请求异常相互抵消；未知及超安全范围不输出失真数值。摘要只读派生，不写回 requests 或升级 budgetVersion；公开字段、包含关系及历史口径见 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - 独立详情 GET 与组合 GET 共用命名连接的只读快照。串行读取作品、课堂关联、作者展示资料、Job、Feedback 及适用的 ACTIVE Enrollment，按同一视图计算编辑和 AI 申请资格，并以快照参考时间判断截止。独立详情只查反馈是否存在，组合 GET 在同一 session 内返回完整反馈。

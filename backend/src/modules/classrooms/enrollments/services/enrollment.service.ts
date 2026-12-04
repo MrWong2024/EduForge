@@ -70,14 +70,18 @@ export class EnrollmentService {
   }
 
   // Only a transition out of ACTIVE records a removal time.
-  async removeStudent(classroomId: string, userId: string) {
-    const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
+  async removeStudent(
+    classroomId: Types.ObjectId,
+    userId: string,
+    transaction: ClassroomTaskTransaction,
+  ) {
     const userObjectId = this.parseObjectId(userId, 'userId');
 
-    await this.enrollmentModel
+    await transaction
+      .model(this.enrollmentModel)
       .updateOne(
         {
-          classroomId: classroomObjectId,
+          classroomId,
           userId: userObjectId,
           status: EnrollmentStatus.Active,
         },
@@ -87,6 +91,7 @@ export class EnrollmentService {
             removedAt: new Date(),
           },
         },
+        { session: transaction.session, maxTimeMS: transaction.remainingMs() },
       )
       .exec();
   }

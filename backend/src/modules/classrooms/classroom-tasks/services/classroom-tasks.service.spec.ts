@@ -20,6 +20,11 @@ import { AiFeedbackJob } from '../../../learning-tasks/ai-feedback/schemas/ai-fe
 import { AiFeedbackJobService } from '../../../learning-tasks/ai-feedback/services/ai-feedback-job.service';
 import { LearningTasksService } from '../../../learning-tasks/services/learning-tasks.service';
 import { WithId } from '../../../../common/types/with-id.type';
+import { persistedDateIsValidExpression } from '../../../../common/persistence/persisted-date';
+import {
+  persistedClassroomTaskSettingsAreValidExpression,
+  persistedClassroomTaskSettingsProjection,
+} from '../classroom-task-persisted-settings';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
@@ -47,6 +52,7 @@ type FeedbackFixture = {
   source: FeedbackSource;
   severity: FeedbackSeverity;
   tags?: string[];
+  createdAt?: unknown;
 };
 
 type HarnessOptions = {
@@ -106,7 +112,10 @@ const createHarness = (options: HarnessOptions = {}) => {
     options.submissions?.[0]?.classroomTaskId ?? objectId();
   const taskId = options.submissions?.[0]?.taskId ?? objectId();
   const submissions = options.submissions ?? [];
-  const feedbacks = options.feedbacks ?? [];
+  const feedbacks = (options.feedbacks ?? []).map((feedback) => ({
+    createdAt: new Date(0),
+    ...feedback,
+  }));
   const activeStudentIds =
     options.activeStudentIds ??
     Array.from(
@@ -149,6 +158,8 @@ const createHarness = (options: HarnessOptions = {}) => {
     taskId,
     createdBy: studentId,
     publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     status: options.classroomTaskStatus ?? CLASSROOM_TASK_STATUS_ACTIVE,
     taskSnapshot: {
       title: 'Published task',
@@ -186,16 +197,25 @@ const createHarness = (options: HarnessOptions = {}) => {
     modelName: ClassroomTask.name,
     aggregate: jest.fn<
       ReturnType<typeof makeAggregate<unknown[]>>,
-      [Array<{ $count?: string }>, object?]
+      [Array<{ $group?: object }>, object?]
     >((pipeline) =>
       makeAggregate(
-        pipeline.some((stage) => stage.$count)
-          ? [{ total: 1 }]
+        pipeline.some((stage) => stage.$group)
+          ? [{ total: 1, hasInvalidCreatedAt: false }]
           : [{ ...classroomTask, task }],
       ),
     ),
     create: jest.fn((instances: ClassroomTask[]) =>
-      Promise.resolve([{ ...instances[0], _id: classroomTaskId }]),
+      Promise.resolve([
+        {
+          toObject: () => ({
+            ...instances[0],
+            _id: classroomTaskId,
+            createdAt: new Date(0),
+            updatedAt: new Date(0),
+          }),
+        },
+      ]),
     ),
     deleteOne: jest.fn(() => makeExecOnly({ deletedCount: 1 })),
     findOne: jest.fn(() => makeQuery(classroomTask)),
@@ -1060,9 +1080,9 @@ describe('ClassroomTasksService listClassroomTasks publisher contract', () => {
       aggregate: jest.fn((pipeline: unknown[]) =>
         makeAggregate(
           pipeline.some(
-            (stage) => '$count' in (stage as Record<string, unknown>),
+            (stage) => '$group' in (stage as Record<string, unknown>),
           )
-            ? [{ total: items.length }]
+            ? [{ total: items.length, hasInvalidCreatedAt: false }]
             : items,
         ),
       ),
@@ -1234,8 +1254,19 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
       distinct: jest.fn(() => makeExecOnly([excludedTaskId])),
     };
     const taskModel = {
-      aggregate: jest.fn(() => makeAggregate(items)),
-      countDocuments: jest.fn().mockResolvedValue(items.length),
+      aggregate: jest.fn((pipeline: Array<{ $group?: object }>) =>
+        makeAggregate<unknown[]>(
+          pipeline.some((stage) => stage.$group)
+            ? [
+                {
+                  total: items.length,
+                  hasInvalidCreatedAt: false,
+                  hasInvalidUpdatedAt: false,
+                },
+              ]
+            : items,
+        ),
+      ),
     };
     const userModel = {
       findById: jest.fn(() => makeQuery({ roles: ['teacher'] })),
@@ -1324,7 +1355,6 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
     };
     const taskModel = {
       aggregate: jest.fn(() => makeAggregate([])),
-      countDocuments: jest.fn().mockResolvedValue(0),
     };
     const userModel = {
       findById: jest.fn(() => makeQuery({ roles: ['teacher'] })),
@@ -1373,12 +1403,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
         createdBy: teacherId,
       },
     });
-    expect(taskModel.countDocuments).toHaveBeenCalledWith({
-      status: TaskStatus.Published,
-      _id: { $nin: [excludedTaskId] },
-      knowledgeModule: 'module-a',
-      createdBy: teacherId,
-    });
+    expect(aggregateCalls[1]?.[0][0]).toEqual(itemsPipeline[0]);
     expect(itemsPipeline).toContainEqual({ $skip: 10 });
     expect(itemsPipeline).toContainEqual({ $limit: 10 });
     expect(itemsPipeline).toContainEqual({ $project: { aiContextRefs: 0 } });
@@ -1386,6 +1411,34 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
 });
 
 describe('ClassroomTasksService getLearningTrajectory feedback', () => {
+  it('rejects a bad attempt time that would affect the result even with details off', async () => {
+    const { ids } = createHarness();
+    const bad = submissionFixture({
+      classroomTaskId: ids.classroomTaskId,
+      taskId: ids.taskId,
+      studentId: ids.studentId,
+      attemptNo: 1,
+      createdAt: new Date(NaN),
+    });
+    const good = submissionFixture({
+      classroomTaskId: ids.classroomTaskId,
+      taskId: ids.taskId,
+      studentId: ids.studentId,
+      attemptNo: 2,
+      createdAt: new Date(0),
+    });
+    const harness = createHarness({ submissions: [bad, good] });
+
+    await expect(
+      harness.service.getLearningTrajectory(
+        harness.ids.classroomId.toString(),
+        harness.ids.classroomTaskId.toString(),
+        { includeAttempts: 'false' },
+        harness.ids.studentId.toString(),
+      ),
+    ).rejects.toMatchObject({ status: 500 });
+  });
+
   it('reads all attempt counts and AI summary in one scoped aggregation', async () => {
     const base = createHarness();
     const submission = submissionFixture({
@@ -2071,21 +2124,28 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
 
   const loseWrite = (
     harness: ReturnType<typeof setup>,
-    latest: { status?: unknown; taskSnapshot?: unknown } | null,
+    latest: {
+      status?: unknown;
+      taskSnapshot?: unknown;
+      createdAt?: unknown;
+      settings?: unknown;
+    } | null,
   ) => {
     harness.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(
       makeQuery(null),
     );
     const reread = makeQuery(
-      latest
-        ? { taskSnapshot: harness.initialTask.taskSnapshot, ...latest }
-        : null,
+      latest ? { ...harness.initialTask, ...latest } : null,
     );
     harness.classroomTaskModel.findOne.mockReturnValueOnce(reread);
     return reread;
   };
 
-  const guardedScope = (harness: ReturnType<typeof setup>, status: object) => ({
+  const guardedScope = (
+    harness: ReturnType<typeof setup>,
+    status: object,
+    includeAllowLate = true,
+  ) => ({
     ...harness.scope,
     $expr: {
       $and: [
@@ -2096,6 +2156,10 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
             { $literal: harness.initialTask.taskSnapshot },
           ],
         },
+        persistedDateIsValidExpression('$createdAt'),
+        persistedClassroomTaskSettingsAreValidExpression('$settings', {
+          includeAllowLate,
+        }),
       ],
     },
   });
@@ -2113,7 +2177,12 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
       harness.scope,
     );
     expect(reread.read).toHaveBeenCalledWith('primary');
-    expect(reread.select).toHaveBeenCalledWith('status taskSnapshot');
+    expect(reread.select).toHaveBeenCalledWith({
+      status: 1,
+      taskSnapshot: 1,
+      createdAt: 1,
+      ...persistedClassroomTaskSettingsProjection,
+    });
     expect(reread.read.mock.invocationCallOrder[0]).toBeLessThan(
       reread.select.mock.invocationCallOrder[0],
     );
@@ -2138,6 +2207,47 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
       statusCode: 409,
     });
   };
+
+  it('rejects malformed createdAt and retained allowLate on the existing primary reread', async () => {
+    const statusWrite = setup(CLASSROOM_TASK_STATUS_ACTIVE);
+    const statusReread = loseWrite(statusWrite, {
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+    await expect(
+      statusWrite.setStatus(CLASSROOM_TASK_STATUS_CLOSED),
+    ).rejects.toMatchObject({ status: 500 });
+    expectScopedRereadWithoutReplay(statusWrite, statusReread);
+
+    const settingsWrite = setup(CLASSROOM_TASK_STATUS_ACTIVE);
+    const settingsReread = loseWrite(settingsWrite, {
+      settings: { allowLate: [false] },
+    });
+    await expect(
+      settingsWrite.setSettings({ dueAt: null }),
+    ).rejects.toMatchObject({ status: 500 });
+    expectScopedRereadWithoutReplay(settingsWrite, settingsReread);
+  });
+
+  it('returns a valid concurrent allowLate from the write result when it was not patched', async () => {
+    const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
+    harness.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(
+      makeQuery({
+        ...harness.initialTask,
+        settings: { allowLate: false, internal: true },
+        updatedAt: new Date('2026-02-01T00:00:00.000Z'),
+      }),
+    );
+
+    const result = await harness.setSettings({ dueAt: null });
+
+    expect(result.settings).toEqual({ allowLate: false });
+    expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
+      guardedScope(harness, editableSettings),
+      { $unset: { dueAt: 1 } },
+      { returnDocument: 'after' },
+    );
+    expect(harness.classroomTaskModel.findOne).toHaveBeenCalledTimes(1);
+  });
 
   it('closes an exact ACTIVE source with one scoped write', async () => {
     const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
@@ -2361,7 +2471,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
       });
 
       expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-        guardedScope(harness, editableSettings),
+        guardedScope(harness, editableSettings, false),
         { $set: { dueAt, 'settings.allowLate': false } },
         { returnDocument: 'after' },
       );
@@ -2444,7 +2554,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     'returns 500 without replay when the status is missing after the %s write miss',
     async (operation) => {
       const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
-      const reread = loseWrite(harness, {});
+      const reread = loseWrite(harness, { status: undefined });
       const action =
         operation === 'status'
           ? harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED)

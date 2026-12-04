@@ -13,6 +13,11 @@ import {
 } from '../../../lib/classroom-task-transaction';
 import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
+import {
+  persistedDateIsValidExpression,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+} from '../../../common/persistence/persisted-date';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
@@ -38,11 +43,12 @@ import { WithId } from '../../../common/types/with-id.type';
 type WeeklyClassroomLean = Pick<Classroom, 'name' | 'courseId' | 'status'> &
   WithId;
 type WeeklyTaskLean = Pick<ClassroomTask, 'dueAt' | 'publishedAt'> &
-  WithId & { createdAt: Date };
+  WithId & { createdAt?: unknown };
 type SubmittedStudentsAgg = {
   _id: null;
   studentIds: Types.ObjectId[];
   hasInvalidIsLate: boolean;
+  hasInvalidCreatedAt?: boolean;
   lateSubmissionsCount: number;
   lateStudentIds: (Types.ObjectId | null)[];
 };
@@ -196,7 +202,11 @@ export class TeacherClassroomWeeklyReportService {
         .setOptions(snapshot.readOptions());
     }
     const classroomTasks = await classroomTaskQuery.exec();
-    const classroomTaskIds = classroomTasks.map((task) => task._id);
+    const classroomTaskIds = classroomTasks.map((task) => {
+      if (lowerBound)
+        requirePersistedDate(task.createdAt, 'ClassroomTask.createdAt');
+      return task._id;
+    });
     const classroomStudentIdsRaw = snapshot
       ? await this.enrollmentService.listActiveStudentIds(
           classroom._id,
@@ -333,6 +343,11 @@ export class TeacherClassroomWeeklyReportService {
           _id: null,
           studentIds: { $addToSet: '$studentId' },
           hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
+          ...(lowerBound && {
+            hasInvalidCreatedAt: {
+              $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
+            },
+          }),
           lateSubmissionsCount: {
             $sum: {
               $cond: [isLateSubmission, 1, 0],
@@ -356,6 +371,12 @@ export class TeacherClassroomWeeklyReportService {
     const [stats] = await aggregation.exec();
     if (!stats) return result;
     assertSubmissionLatenessAggregate(stats.hasInvalidIsLate);
+    if (lowerBound) {
+      requireValidPersistedDateAggregate(
+        'Submission.createdAt',
+        stats.hasInvalidCreatedAt,
+      );
+    }
     for (const studentId of stats.studentIds) {
       result.submittedStudentIdSet.add(studentId.toString());
     }

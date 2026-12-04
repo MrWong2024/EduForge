@@ -7,6 +7,10 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, PipelineStage, Types } from 'mongoose';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
+  persistedDateIsValidExpression,
+  requireValidPersistedDateAggregate,
+} from '../../../common/persistence/persisted-date';
+import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
@@ -52,6 +56,7 @@ type SubmissionByStudentAgg = {
   submittedTasksCount: number;
   iteratedTasksCount: number;
   hasInvalidIsLate: boolean;
+  hasInvalidCreatedAt?: boolean;
   lateSubmissionsCount: number;
   lateTasksCount: number;
   submissionIds: Types.ObjectId[];
@@ -66,6 +71,8 @@ type JobsByStudentAgg = {
 };
 type FeedbackTotalsByStudentAgg = {
   _id: Types.ObjectId;
+  hasInvalidSubmissionCreatedAt: boolean;
+  hasInvalidFeedbackCreatedAt: boolean;
   reviewedTasksCount: number;
   totalFeedbackItems: number;
   totalWarnItems: number;
@@ -428,6 +435,13 @@ export class ProcessAssessmentService {
                   },
                   submissionsCount: { $sum: 1 },
                   hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
+                  ...(lowerBound && {
+                    hasInvalidCreatedAt: {
+                      $max: {
+                        $not: [persistedDateIsValidExpression('$createdAt')],
+                      },
+                    },
+                  }),
                   lateSubmissionsCount: {
                     $sum: {
                       $cond: [isLateSubmission, 1, 0],
@@ -452,6 +466,9 @@ export class ProcessAssessmentService {
                     },
                   },
                   hasInvalidIsLate: { $max: '$hasInvalidIsLate' },
+                  ...(lowerBound && {
+                    hasInvalidCreatedAt: { $max: '$hasInvalidCreatedAt' },
+                  }),
                   lateSubmissionsCount: { $sum: '$lateSubmissionsCount' },
                   lateTasksCount: { $sum: '$hasLateTask' },
                   submissionIdBuckets: { $push: '$submissionIds' },
@@ -464,6 +481,7 @@ export class ProcessAssessmentService {
                   submittedTasksCount: 1,
                   iteratedTasksCount: 1,
                   hasInvalidIsLate: 1,
+                  ...(lowerBound && { hasInvalidCreatedAt: 1 }),
                   lateSubmissionsCount: 1,
                   lateTasksCount: 1,
                   submissionIds: {
@@ -483,6 +501,12 @@ export class ProcessAssessmentService {
 
     for (const row of submissionAgg) {
       assertSubmissionLatenessAggregate(row.hasInvalidIsLate);
+      if (lowerBound) {
+        requireValidPersistedDateAggregate(
+          'Submission.createdAt',
+          row.hasInvalidCreatedAt,
+        );
+      }
     }
     const submissionIds = Array.from(
       new Set(
@@ -620,6 +644,18 @@ export class ProcessAssessmentService {
                   },
                   submissionCreatedAt: { $max: '$submission.createdAt' },
                   feedbackCreatedAt: { $max: '$createdAt' },
+                  hasInvalidSubmissionCreatedAt: {
+                    $max: {
+                      $not: [
+                        persistedDateIsValidExpression('$submission.createdAt'),
+                      ],
+                    },
+                  },
+                  hasInvalidFeedbackCreatedAt: {
+                    $max: {
+                      $not: [persistedDateIsValidExpression('$createdAt')],
+                    },
+                  },
                   feedbackItems: { $sum: 1 },
                   warnItems: {
                     $sum: {
@@ -661,6 +697,12 @@ export class ProcessAssessmentService {
                   warnItems: { $first: '$warnItems' },
                   errorItems: { $first: '$errorItems' },
                   tagBuckets: { $first: '$tagBuckets' },
+                  hasInvalidSubmissionCreatedAt: {
+                    $max: '$hasInvalidSubmissionCreatedAt',
+                  },
+                  hasInvalidFeedbackCreatedAt: {
+                    $max: '$hasInvalidFeedbackCreatedAt',
+                  },
                 },
               },
               {
@@ -673,6 +715,12 @@ export class ProcessAssessmentService {
                         totalFeedbackItems: { $sum: '$feedbackItems' },
                         totalWarnItems: { $sum: '$warnItems' },
                         totalErrorItems: { $sum: '$errorItems' },
+                        hasInvalidSubmissionCreatedAt: {
+                          $max: '$hasInvalidSubmissionCreatedAt',
+                        },
+                        hasInvalidFeedbackCreatedAt: {
+                          $max: '$hasInvalidFeedbackCreatedAt',
+                        },
                       },
                     },
                   ],
@@ -774,6 +822,14 @@ export class ProcessAssessmentService {
       }
     >();
     for (const row of feedbackFacet.totals) {
+      requireValidPersistedDateAggregate(
+        'Submission.createdAt',
+        row.hasInvalidSubmissionCreatedAt,
+      );
+      requireValidPersistedDateAggregate(
+        'Feedback.createdAt',
+        row.hasInvalidFeedbackCreatedAt,
+      );
       feedbackTotalsMap.set(row._id.toString(), {
         reviewedTasksCount: row.reviewedTasksCount,
         totalFeedbackItems: row.totalFeedbackItems,

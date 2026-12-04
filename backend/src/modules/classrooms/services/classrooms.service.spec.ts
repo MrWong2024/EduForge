@@ -55,7 +55,13 @@ const createService = ({
     findById: jest.fn().mockReturnValue(classroomFindByIdQuery),
     findOne: jest.fn(),
     findOneAndUpdate: jest.fn(),
-    countDocuments: jest.fn().mockResolvedValue(classrooms.length),
+    aggregate: jest.fn(() =>
+      makeQuery(
+        classrooms.length > 0
+          ? [{ total: classrooms.length, hasInvalidCreatedAt: false }]
+          : [],
+      ),
+    ),
   };
   const courseModel = {
     modelName: Course.name,
@@ -69,6 +75,8 @@ const createService = ({
   const enrollmentService = {
     listActiveStudentIds: jest.fn().mockResolvedValue([]),
     isStudentActiveInClassroom: jest.fn().mockResolvedValue(true),
+    enrollStudent: jest.fn().mockResolvedValue(undefined),
+    removeStudent: jest.fn().mockResolvedValue(undefined),
   };
   const session = makeSession();
   const models: Record<string, unknown> = {
@@ -134,7 +142,16 @@ const setupClassroomCreation = () => {
   const insertClassroom = jest.fn<
     Promise<Array<Classroom & { _id: Types.ObjectId }>>,
     [Classroom[], { session: ReturnType<typeof makeSession> }]
-  >(([classroom]) => Promise.resolve([{ ...classroom, _id: classroomId }]));
+  >(([classroom]) =>
+    Promise.resolve([
+      {
+        ...classroom,
+        _id: classroomId,
+        createdAt: new Date(0),
+        updatedAt: new Date(0),
+      },
+    ]),
+  );
   const sessions = Array.from({ length: 8 }, makeSession);
   const startSession = jest.fn<Promise<ReturnType<typeof makeSession>>, []>();
   for (const session of sessions) startSession.mockResolvedValueOnce(session);
@@ -284,6 +301,8 @@ describe('ClassroomsService updateClassroom', () => {
       teacherId,
       joinCode: 'ABC123',
       status: ClassroomStatus.Active,
+      createdAt: new Date(0),
+      updatedAt: new Date(0),
     };
     const updatedAt = new Date('2026-01-01T01:00:00.000Z');
     const firstQuery = makeQuery(initial);
@@ -321,6 +340,102 @@ describe('ClassroomsService updateClassroom', () => {
   });
 });
 
+it('aborts the existing join coordination write if its response timestamp is malformed', async () => {
+  const classroom = {
+    _id: objectId(),
+    courseId: objectId(),
+    name: 'Class A',
+    teacherId: objectId(),
+    joinCode: 'ABC123',
+    status: ClassroomStatus.Active,
+    createdAt: new Date(0).toISOString(),
+    updatedAt: new Date(0),
+  };
+  const { service, classroomModel, enrollmentService, session } = createService(
+    {
+      userRoles: ['student'],
+    },
+  );
+  classroomModel.findOne.mockReturnValueOnce(makeQuery(classroom));
+  classroomModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(classroom));
+
+  await expect(
+    service.joinClassroom(
+      { joinCode: classroom.joinCode },
+      objectId().toString(),
+    ),
+  ).rejects.toMatchObject({ status: 500 });
+
+  expect(classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+  expect(enrollmentService.enrollStudent).not.toHaveBeenCalled();
+  expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+  expect(session.commitTransaction).not.toHaveBeenCalled();
+});
+
+describe('ClassroomsService removeStudent', () => {
+  const classroom = {
+    _id: objectId(),
+    courseId: objectId(),
+    name: 'Class A',
+    teacherId: objectId(),
+    joinCode: 'ABC123',
+    status: ClassroomStatus.Active,
+    createdAt: new Date(-1),
+    updatedAt: new Date(0),
+  };
+
+  it('reads the classroom response and removes the enrollment in the same snapshot', async () => {
+    const { service, classroomModel, enrollmentService, session } =
+      createService({});
+    const query = makeQuery(classroom);
+    classroomModel.findOne.mockReturnValueOnce(query);
+    const studentId = objectId().toString();
+
+    await expect(
+      service.removeStudent(
+        classroom._id.toString(),
+        studentId,
+        classroom.teacherId.toString(),
+      ),
+    ).resolves.toMatchObject({
+      createdAt: classroom.createdAt,
+      updatedAt: classroom.updatedAt,
+    });
+
+    expect(session.startTransaction).toHaveBeenCalledWith(
+      expect.objectContaining({ readConcern: { level: 'snapshot' } }),
+    );
+    expect(query.session).toHaveBeenCalledWith(session);
+    expect(enrollmentService.removeStudent).toHaveBeenCalledWith(
+      classroom._id,
+      studentId,
+      expect.objectContaining({ session }),
+    );
+    expect(classroomModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(session.commitTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a corrupt response timestamp before removing the enrollment', async () => {
+    const { service, classroomModel, enrollmentService, session } =
+      createService({});
+    classroomModel.findOne.mockReturnValueOnce(
+      makeQuery({ ...classroom, updatedAt: classroom.updatedAt.toISOString() }),
+    );
+
+    await expect(
+      service.removeStudent(
+        classroom._id.toString(),
+        objectId().toString(),
+        classroom.teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({ status: 500 });
+
+    expect(enrollmentService.removeStudent).not.toHaveBeenCalled();
+    expect(session.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(session.commitTransaction).not.toHaveBeenCalled();
+  });
+});
+
 it('does not hydrate a missing classroom status as ACTIVE', () => {
   const ClassroomModel = new Mongoose().model('Classroom', ClassroomSchema);
   expect(ClassroomModel.hydrate({ _id: objectId() }).status).toBeUndefined();
@@ -347,6 +462,8 @@ describe('ClassroomsService classroom responses', () => {
           teacherId: objectId(),
           name: 'Same view',
           status: ClassroomStatus.Active,
+          createdAt: new Date(-1),
+          updatedAt: new Date(0),
         },
       ],
       courses: [
@@ -359,6 +476,8 @@ describe('ClassroomsService classroom responses', () => {
     ).resolves.toMatchObject({
       name: 'Same view',
       status: ClassroomStatus.Active,
+      createdAt: new Date(-1),
+      updatedAt: new Date(0),
       course: { name: 'Course in view', status: CourseStatus.Active },
     });
     expect(enrollmentService.isStudentActiveInClassroom).toHaveBeenCalledWith(

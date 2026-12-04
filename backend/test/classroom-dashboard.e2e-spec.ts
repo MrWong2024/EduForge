@@ -185,6 +185,8 @@ type StudentTaskSnapshotResponse = {
 describe('Classroom Dashboards (e2e)', () => {
   jest.setTimeout(30000);
   let app: INestApplication<App>;
+  let moduleFixture: TestingModule | undefined;
+  let businessConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -281,9 +283,14 @@ describe('Classroom Dashboards (e2e)', () => {
   };
 
   beforeAll(async () => {
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+    businessConnection = await openAuthTestConnection();
+    readbackConnection = await openAuthTestConnection();
+    moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api');
@@ -297,7 +304,6 @@ describe('Classroom Dashboards (e2e)', () => {
     );
     app.use(cookieParser());
     userModel = app.get(getModelToken(User.name));
-    readbackConnection = await openAuthTestConnection();
     await assertReportSnapshotE2eConnections(app, readbackConnection);
     await app.init();
 
@@ -406,7 +412,8 @@ describe('Classroom Dashboards (e2e)', () => {
     await runFixtureSteps(
       {
         cleanup,
-        closeApp: () => app?.close(),
+        closeApp: () => (app ? app.close() : moduleFixture?.close()),
+        closeBusiness: () => businessConnection?.close(),
         closeReadback: () => readbackConnection?.close(),
         restoreEnvironment: () => authTestEnvironment.restore(),
       },
@@ -1217,6 +1224,7 @@ describe('Classroom Dashboards (e2e)', () => {
           {
             _id: new Types.ObjectId(classroomTaskId),
             count: 2,
+            hasInvalidCreatedAt: false,
             latest: {
               _id: latestSubmissionId,
               attemptNo: 4,
@@ -1226,6 +1234,7 @@ describe('Classroom Dashboards (e2e)', () => {
           {
             _id: new Types.ObjectId(pendingTaskId),
             count: 1,
+            hasInvalidCreatedAt: false,
             latest: {
               _id: pendingSubmissionId,
               attemptNo: 1,

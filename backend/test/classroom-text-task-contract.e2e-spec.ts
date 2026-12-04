@@ -13,6 +13,7 @@ import {
   Aggregate,
   Model,
   Query,
+  STATES,
   Types,
   type Connection,
   type mongo,
@@ -153,6 +154,7 @@ const note = '  NOTE_ONLY_A1_独立标记\n\t说明保留缩进和换行。\n';
 describe('A1 classroom text task backend contract (HTTP)', () => {
   let app: INestApplication<App>;
   let moduleFixture: TestingModule | undefined;
+  let businessConnection: Connection | undefined;
   let independent: Connection | undefined;
   let fixtureWritesAllowed = false;
   let instances: Model<ClassroomTask>, tasks: Model<Task>;
@@ -251,10 +253,14 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     return app.get(AiFeedbackProcessor).processOnce(batch);
   };
   beforeAll(async () => {
+    businessConnection = await openAuthTestConnection();
     independent = await openAuthTestConnection();
     moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
     app = moduleFixture.createNestApplication();
     configureApp(app);
     const appConnection = app.get<Connection>(getConnectionToken());
@@ -362,7 +368,19 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   afterAll(async () => {
     await runFixtureSteps(
       {
-        closeApp: () => (app ? app.close() : moduleFixture?.close()),
+        closeApp: async () => {
+          try {
+            if (app) await app.close();
+            else await moduleFixture?.close();
+          } finally {
+            if (
+              businessConnection &&
+              businessConnection.readyState !== STATES.disconnected
+            ) {
+              await businessConnection.close();
+            }
+          }
+        },
         cleanup: () => fixtureWritesAllowed && cleanupFixtures(),
         closeReadback: () => independent?.close(),
         restoreEnvironment: () => authTestEnvironment.restore(),
@@ -807,10 +825,17 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         ...templateQuery,
         difficulty: 'medium',
         scope: 'mine',
-        createdBy: userIds[1].toString(),
       },
       [medium, published],
     );
+    await teacherA
+      .get(templatesUrl)
+      .query({
+        ...templateQuery,
+        scope: 'mine',
+        createdBy: userIds[1].toString(),
+      })
+      .expect(400);
     await assertList(
       templatesUrl,
       { ...templateQuery, difficulty: 'medium', scope: 'shared' },

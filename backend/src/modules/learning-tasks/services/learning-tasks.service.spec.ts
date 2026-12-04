@@ -4,6 +4,7 @@ import { Enrollment } from '../../classrooms/enrollments/schemas/enrollment.sche
 import { ConfigService } from '@nestjs/config';
 import { Model, mongo, Mongoose, Schema, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
+import { persistedDateIsValidExpression } from '../../../common/persistence/persisted-date';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
@@ -19,6 +20,7 @@ import { AiFeedbackStatus } from '../ai-feedback/interfaces/ai-feedback-status.e
 import { AiFeedbackJobStatus } from '../ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../ai-feedback/services/ai-feedback-job.service';
 import { CreateSubmissionDto } from '../dto/create-submission.dto';
+import type { CreateFeedbackDto } from '../dto/create-feedback.dto';
 import type { UpdateFeedbackDto } from '../dto/update-feedback.dto';
 import {
   Feedback,
@@ -109,6 +111,8 @@ const createHarness = (
     attemptNo: 1,
     content: submissionDto.content,
     submittedAt: new Date('2026-01-01T00:00:00.000Z'),
+    createdAt: new Date('2026-01-01T00:00:00.000Z'),
+    updatedAt: new Date('2026-01-01T00:00:00.000Z'),
     isLate: false,
     lateBySeconds: 0,
     contentRevision: 0,
@@ -130,7 +134,8 @@ const createHarness = (
       knowledgeModule: 'Module',
     },
     dueAt: options.dueAt,
-    settings: { allowLate: options.allowLate },
+    settings:
+      options.allowLate === undefined ? {} : { allowLate: options.allowLate },
   };
   const classroom = {
     _id: classroomId,
@@ -164,7 +169,10 @@ const createHarness = (
   };
   const feedbackModel = {
     modelName: Feedback.name,
-    create: jest.fn<Promise<unknown>, [Record<string, unknown>]>(),
+    create: jest.fn<
+      Promise<unknown[]>,
+      [Record<string, unknown>[], { session: SubmissionTestSession }]
+    >(),
     exists: jest.fn().mockResolvedValue(null),
     find: jest.fn(() => makeQuery<unknown[]>([])),
     findById: jest.fn<ReturnType<typeof makeQuery>, [string]>(),
@@ -858,6 +866,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
         },
         $and: [
           VALID_TASK_TEACHING_TEXT_FILTER,
+          { $expr: persistedDateIsValidExpression('$createdAt') },
           {
             $expr: {
               $eq: [
@@ -1239,7 +1248,9 @@ describe('LearningTasksService task template publisher contract', () => {
     ];
     const taskModel = {
       find: jest.fn(() => makeQuery(tasks)),
-      countDocuments: jest.fn().mockResolvedValue(tasks.length),
+      aggregate: jest.fn(() =>
+        makeQuery([{ total: tasks.length, hasInvalidCreatedAt: false }]),
+      ),
     };
     const userModel = {
       find: jest.fn(() =>
@@ -1499,6 +1510,8 @@ describe('LearningTasksService student participation status gates', () => {
         studentId: harness.ids.studentId,
         attemptNo: 1,
         submittedAt: new Date('2026-01-02T00:00:00.000Z'),
+        createdAt: new Date('2026-01-02T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
         isLate: false,
         lateBySeconds: 0,
         contentRevision: 0,
@@ -1672,6 +1685,8 @@ describe('Submission with feedback (no database)', () => {
             type: FeedbackType.Style,
             severity: FeedbackSeverity.Error,
             message: 'Recorded feedback',
+            createdAt: new Date(0),
+            updatedAt: new Date(0),
           },
         ]
       : [];
@@ -1980,7 +1995,14 @@ describe('Submission classroom association contract (no database)', () => {
       .mockReturnValueOnce(highestAttempt)
       .mockReturnValueOnce(recentSubmission);
     h.submissionModel.create.mockImplementation(([payload]) =>
-      Promise.resolve([{ ...payload, _id: objectId() }]),
+      Promise.resolve([
+        {
+          ...payload,
+          _id: objectId(),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]),
     );
     await h.service.createSubmissionForClassroomTask(
       h.ids.taskId.toString(),
@@ -2066,6 +2088,60 @@ describe('Teacher feedback duplicate creation (no database)', () => {
     });
     expect(h.feedbackModel.create).toHaveBeenCalledTimes(1);
   });
+
+  it('rolls back the review pin when an otherwise identical duplicate has an invalid timestamp', async () => {
+    const h = createHarness();
+    const first = makeSubmissionTestSession();
+    const duplicate = makeSubmissionTestSession();
+    h.transactionConnection.startSession
+      .mockResolvedValueOnce(first)
+      .mockResolvedValueOnce(duplicate);
+    const dto: CreateFeedbackDto = {
+      expectedRevision: 0,
+      source: FeedbackSource.Teacher,
+      type: FeedbackType.Style,
+      severity: FeedbackSeverity.Info,
+      message: 'Existing feedback',
+      tags: ['other'],
+    };
+    h.feedbackModel.create.mockRejectedValueOnce({
+      code: 11000,
+      keyPattern: {
+        submissionId: 1,
+        source: 1,
+        type: 1,
+        severity: 1,
+        message: 1,
+      },
+    });
+    h.feedbackModel.findOne.mockReturnValueOnce(
+      makeQuery({
+        _id: objectId(),
+        submissionId: h.ids.submissionId,
+        createdBy: h.ids.teacherId,
+        source: dto.source,
+        type: dto.type,
+        severity: dto.severity,
+        message: dto.message,
+        tags: dto.tags,
+        createdAt: '1970-01-01T00:00:00.000Z',
+        updatedAt: new Date(0),
+      }),
+    );
+
+    await expect(
+      h.service.createFeedback(
+        h.ids.submissionId.toString(),
+        dto,
+        h.ids.teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({ status: 500 });
+    expect(first.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(duplicate.abortTransaction).toHaveBeenCalledTimes(1);
+    expect(first.commitTransaction).not.toHaveBeenCalled();
+    expect(duplicate.commitTransaction).not.toHaveBeenCalled();
+    expect(h.feedbackModel.create).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('Teacher feedback atomic edit (no database)', () => {
@@ -2141,6 +2217,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
         submissionId: h.ids.submissionId,
         source: FeedbackSource.Teacher,
         createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
+        $expr: persistedDateIsValidExpression('$createdAt'),
       },
       {
         $set: {
@@ -2192,6 +2269,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
         submissionId: h.ids.submissionId,
         source: FeedbackSource.Teacher,
         createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
+        $expr: persistedDateIsValidExpression('$createdAt'),
         message,
       },
       { $set: { message: 'New text' } },
@@ -2225,6 +2303,21 @@ describe('Teacher feedback atomic edit (no database)', () => {
     expect(reread.read).toHaveBeenCalledTimes(1);
     expect(reread.read).toHaveBeenCalledWith('primary');
     expect(reread.exec).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a corrupt creation date observed after a feedback PATCH miss', async () => {
+    const h = setup();
+    h.feedbackModel.findById
+      .mockReturnValueOnce(makeQuery(h.feedback))
+      .mockReturnValueOnce(
+        makeQuery({ ...h.feedback, createdAt: [new Date(0)] }),
+      );
+    h.feedbackModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(null));
+    await expect(h.update({ message: 'New text' })).rejects.toMatchObject({
+      status: 500,
+    });
+    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
+    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -2344,7 +2437,14 @@ describe('Classroom submission attempt allocation (no database)', () => {
   const setup = (options: Parameters<typeof createHarness>[0] = {}) => {
     const h = createHarness(options);
     h.submissionModel.create.mockImplementation(([payload]) =>
-      Promise.resolve([{ ...payload, _id: objectId() }]),
+      Promise.resolve([
+        {
+          ...payload,
+          _id: objectId(),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        },
+      ]),
     );
     const submit = () =>
       h.service.createSubmissionForClassroomTask(

@@ -98,6 +98,8 @@ type WeeklyReportResponse = {
 
 describe('Classroom Weekly Report (e2e)', () => {
   let app: INestApplication<App>;
+  let moduleFixture: TestingModule | undefined;
+  let businessConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let resetTokenModel: Model<PasswordResetToken>;
@@ -145,14 +147,18 @@ describe('Classroom Weekly Report (e2e)', () => {
   };
 
   beforeAll(async () => {
+    businessConnection = await openAuthTestConnection();
     independentConnection = await openAuthTestConnection();
     const { AppModule } =
       jest.requireActual<typeof import('../src/app.module')>(
         '../src/app.module',
       );
-    const moduleFixture: TestingModule = await Test.createTestingModule({
+    moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api');
@@ -310,11 +316,12 @@ describe('Classroom Weekly Report (e2e)', () => {
     await runFixtureSteps(
       {
         'close application': async () => {
-          await app?.close();
+          await (app ? app.close() : moduleFixture?.close());
           if (userModel) expect(userModel.db.readyState).toBe(0);
           if (transactionConnection)
             expect(transactionConnection.readyState).toBe(0);
         },
+        'close business connection': () => businessConnection?.close(),
         'clean weekly report fixtures': cleanup,
         'close independent connection': async () => {
           if (independentConnection) {

@@ -13,7 +13,16 @@ import {
 import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
 import { Course, isCourseStatus } from '../../courses/schemas/course.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
+import {
+  persistedDateIsValidExpression,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+} from '../../../common/persistence/persisted-date';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
+import {
+  persistedClassroomTaskSettingsProjection,
+  readPersistedClassroomTaskSettings,
+} from '../classroom-tasks/classroom-task-persisted-settings';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
   assertSubmissionLatenessAggregate,
@@ -41,13 +50,14 @@ type CourseSnapshotLean = Pick<Course, 'code' | 'name' | 'term' | 'status'> &
   WithId;
 type ClassroomTaskSnapshotLean = Pick<
   ClassroomTask,
-  'taskId' | 'publishedAt' | 'dueAt' | 'settings'
+  'taskId' | 'publishedAt' | 'dueAt'
 > &
-  WithId;
+  WithId & { createdAt?: unknown; settings?: unknown };
 type SubmissionStatsByTaskAgg = {
   _id: Types.ObjectId;
   total: number;
   hasInvalidIsLate: boolean;
+  hasInvalidCreatedAt: boolean;
   lateTotal: number;
   studentIds: Types.ObjectId[];
   submissionIds: Types.ObjectId[];
@@ -171,13 +181,23 @@ export class ClassroomExportSnapshotService {
         classroomId: classroomObjectId,
         createdAt: { $gte: lowerBound },
       })
-      .select('_id taskId publishedAt dueAt settings')
+      .select({
+        _id: 1,
+        taskId: 1,
+        publishedAt: 1,
+        dueAt: 1,
+        createdAt: 1,
+        ...persistedClassroomTaskSettingsProjection,
+      })
       .sort({ createdAt: 1, _id: 1 })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .lean<ClassroomTaskSnapshotLean[]>()
       .exec();
-    const classroomTaskIds = classroomTasks.map((task) => task._id);
+    const classroomTaskIds = classroomTasks.map((task) => {
+      requirePersistedDate(task.createdAt, 'ClassroomTask.createdAt');
+      return task._id;
+    });
 
     const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
       classroom._id,
@@ -243,6 +263,10 @@ export class ClassroomExportSnapshotService {
 
     const submissionStatsMap = new Map<string, SubmissionStatsByTaskAgg>();
     for (const row of submissionStatsByTask) {
+      requireValidPersistedDateAggregate(
+        'Submission.createdAt',
+        row.hasInvalidCreatedAt,
+      );
       submissionStatsMap.set(row._id.toString(), row);
     }
 
@@ -366,7 +390,7 @@ export class ClassroomExportSnapshotService {
         taskId: task.taskId.toString(),
         publishedAt: task.publishedAt?.toISOString() ?? null,
         dueAt: task.dueAt ? task.dueAt.toISOString() : null,
-        allowLate: task.settings?.allowLate !== false,
+        allowLate: readPersistedClassroomTaskSettings(task)?.allowLate ?? true,
       })),
       summary: {
         progress: weeklyReport.progress,
@@ -411,6 +435,9 @@ export class ClassroomExportSnapshotService {
             _id: '$classroomTaskId',
             total: { $sum: 1 },
             hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
+            hasInvalidCreatedAt: {
+              $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
+            },
             lateTotal: {
               $sum: {
                 $cond: [isLateSubmission, 1, 0],

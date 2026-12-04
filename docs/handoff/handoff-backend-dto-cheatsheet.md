@@ -164,7 +164,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 - 普通列表、详情和 my-task-detail 的实例状态来自持久化的 `ACTIVE | CLOSED | RECALLED`。新发布写入 `ACTIVE`。
 - `taskPublisher: {id,name?} | null` 来自模板发布者，安全字段仅 id/name。
 - `task={title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`。教学字段来自发布快照，`status` 仍为当前模板资产状态。公开投影省略内部资料引用。
-- 公开 `settings` 仅白名单投影 `allowLate`，保留原有缺省/可选语义；Mongo Mixed 中残留的 maxAttempts、旧策略或其它内部字段均不展开透出。发布、更新返回、教师列表/详情及学生详情使用同一公开边界；GET 不回填、不清理、不更新时间戳。
+- 持久化 `settings` 可缺省，存在时须为 BSON 对象。`allowLate` 可缺省，存在时须为 BSON 布尔。公开 `settings` 仅白名单投影 `allowLate`，沿用既有的省略语义和有效默认值。GET 不回填、不清理、不更新时间戳。持续写入使用默认 true 的发布，以及教师设置更新的扁平布尔参数。
 - 发布候选的 Query / response 与 Task 模板 family 共用，见[发布候选模板](#发布候选模板)。
 
 ### Submission request / response family

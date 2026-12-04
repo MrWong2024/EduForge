@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Aggregate, Connection, Model, Types, type mongo } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
@@ -109,6 +109,7 @@ function errorTrend(item?: LearningTrajectoryResponse['items'][number]) {
 describe('Classroom Learning Trajectory (e2e)', () => {
   let app: INestApplication<App>;
   let moduleFixture: TestingModule | undefined;
+  let businessConnection: Connection | undefined;
   let independentConnection: Connection | undefined;
   let fixtureWritesAllowed = false;
   let userModel: Model<User>;
@@ -191,10 +192,14 @@ describe('Classroom Learning Trajectory (e2e)', () => {
   };
 
   beforeAll(async () => {
+    businessConnection = await openAuthTestConnection();
     independentConnection = await openAuthTestConnection();
     moduleFixture = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     app.setGlobalPrefix('api');
@@ -322,6 +327,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       {
         closeApp: () => (app ? app.close() : moduleFixture?.close()),
         cleanup: () => cleanupFixtures(),
+        closeBusiness: () => businessConnection?.close(),
         closeReadback: () => independentConnection?.close(),
         restoreEnvironment: () => authTestEnvironment.restore(),
       },

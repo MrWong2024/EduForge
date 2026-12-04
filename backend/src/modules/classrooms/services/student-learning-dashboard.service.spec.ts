@@ -27,6 +27,7 @@ type ClassroomFixture = {
   courseId: Types.ObjectId;
   teacherId?: Types.ObjectId;
   status: string;
+  createdAt?: unknown;
 };
 
 type TeacherFixture = {
@@ -63,6 +64,7 @@ type SubmissionStatsFixture = {
   _id: Types.ObjectId;
   count: number;
   latest: LatestSubmissionFixture;
+  hasInvalidCreatedAt?: boolean;
 };
 
 type FeedbackFixture = {
@@ -154,6 +156,7 @@ const createHarness = (data: HarnessData = {}) => {
     publishedAt: addDays(-1),
   };
   const classrooms = (data.classrooms ?? [classroom]).map((item) => ({
+    createdAt: new Date('2025-09-01T00:00:00.000Z'),
     ...item,
     teacherId: item.teacherId ?? objectId(),
   }));
@@ -287,7 +290,14 @@ const createHarness = (data: HarnessData = {}) => {
     aggregate: jest.fn<
       ReturnType<typeof makeAggregate<SubmissionStatsFixture[]>>,
       [PipelineStage[], object?]
-    >(() => makeAggregate(data.submissionStats ?? [])),
+    >(() =>
+      makeAggregate(
+        (data.submissionStats ?? []).map((row) => ({
+          hasInvalidCreatedAt: false,
+          ...row,
+        })),
+      ),
+    ),
   };
   const userModel = {
     modelName: User.name,
@@ -873,19 +883,25 @@ describe('StudentLearningDashboardService', () => {
         classroomTaskId: 1,
         attemptNo: 1,
         createdAt: 1,
-        createdAtSort: { $ifNull: ['$createdAt', new Date(0)] },
+        validCreatedAt: {
+          $and: [
+            { $eq: [{ $type: '$createdAt' }, 'date'] },
+            { $gte: ['$createdAt', new Date(-8640000000000000)] },
+            { $lte: ['$createdAt', new Date(8640000000000000)] },
+          ],
+        },
       },
     });
     expect(group).toEqual({
       $group: {
         _id: '$classroomTaskId',
         count: { $sum: 1 },
+        hasInvalidCreatedAt: { $max: { $not: ['$validCreatedAt'] } },
         latest: {
           $top: {
             sortBy: {
               validAttemptNo: 1,
               attemptNo: -1,
-              createdAtSort: -1,
               createdAt: -1,
             },
             output: {
@@ -907,7 +923,6 @@ describe('StudentLearningDashboardService', () => {
     expect(Object.keys(group.$group.latest.$top.sortBy)).toEqual([
       'validAttemptNo',
       'attemptNo',
-      'createdAtSort',
       'createdAt',
     ]);
   });
@@ -923,7 +938,7 @@ describe('StudentLearningDashboardService', () => {
           {
             _id: objectId(),
             count: 1,
-            latest: { _id: objectId(), ...fields },
+            latest: { _id: objectId(), createdAt: new Date(0), ...fields },
           },
         ],
       });
@@ -931,6 +946,31 @@ describe('StudentLearningDashboardService', () => {
       await expect(getFirstTask(service, ids.studentId)).rejects.toThrow(
         InternalServerErrorException,
       );
+    },
+  );
+
+  it.each([false, true])(
+    'preserves epoch dates and rejects an invalid losing candidate when the witness is %s',
+    async (hasInvalidCreatedAt) => {
+      const { service, ids } = createHarness({
+        submissionStats: [
+          {
+            _id: objectId(),
+            count: 2,
+            hasInvalidCreatedAt,
+            latest: { _id: objectId(), attemptNo: 2, createdAt: new Date(0) },
+          },
+        ],
+      });
+
+      const response = getFirstTask(service, ids.studentId);
+      if (hasInvalidCreatedAt) {
+        await expect(response).rejects.toThrow(InternalServerErrorException);
+      } else {
+        await expect(response).resolves.toMatchObject({
+          myLatestSubmission: { createdAt: '1970-01-01T00:00:00.000Z' },
+        });
+      }
     },
   );
 

@@ -3,6 +3,11 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import {
+  persistedDateIsValidExpression,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+} from '../../../common/persistence/persisted-date';
+import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
@@ -36,7 +41,7 @@ import {
   groupCompletionFeedbacksBySubmissionId,
 } from './student-task-completion-status';
 
-type ClassroomLean = Classroom & WithId;
+type ClassroomLean = Classroom & WithId & { createdAt?: unknown };
 type TeacherLean = Pick<User, 'name' | 'employeeNo'> & WithId;
 type CourseLean = Pick<Course, 'name' | 'term' | 'code'> & WithId;
 type StudentTaskVisibilityStatus =
@@ -45,10 +50,11 @@ type StudentTaskVisibilityStatus =
 type SubmissionStats = {
   _id: Types.ObjectId;
   count: number;
+  hasInvalidCreatedAt: boolean;
   latest: {
     _id: Types.ObjectId;
     attemptNo?: unknown;
-    createdAt?: Date | null;
+    createdAt?: unknown;
   };
 };
 
@@ -235,7 +241,9 @@ export class StudentLearningDashboardService {
 
     const visibleClassrooms = activeClassrooms.filter((classroom) => {
       const tasks = tasksByClassroom.get(classroom._id.toString()) ?? [];
-      return tasks.length > 0;
+      if (tasks.length === 0) return false;
+      requirePersistedDate(classroom.createdAt, 'Classroom.createdAt');
+      return true;
     });
     const total = visibleClassrooms.length;
     const classrooms = visibleClassrooms.slice(
@@ -332,20 +340,23 @@ export class StudentLearningDashboardService {
                         false,
                       ],
                     },
-                    createdAtSort: { $ifNull: ['$createdAt', new Date(0)] },
+                    validCreatedAt:
+                      persistedDateIsValidExpression('$createdAt'),
                   },
                 },
                 {
                   $group: {
                     _id: '$classroomTaskId',
                     count: { $sum: 1 },
+                    hasInvalidCreatedAt: {
+                      $max: { $not: ['$validCreatedAt'] },
+                    },
                     latest: {
                       $top: {
                         // A malformed candidate makes the latest-attempt selection invalid.
                         sortBy: {
                           validAttemptNo: 1,
                           attemptNo: -1,
-                          createdAtSort: -1,
                           createdAt: -1,
                         },
                         output: {
@@ -363,16 +374,26 @@ export class StudentLearningDashboardService {
             .exec();
 
     const submissionStatsMap = new Map(
-      submissionStatsRows.map((entry) => [
-        entry._id.toString(),
-        {
-          ...entry,
-          latest: {
-            ...entry.latest,
-            attemptNo: requireSubmissionAttemptNo(entry.latest.attemptNo),
+      submissionStatsRows.map((entry) => {
+        requireValidPersistedDateAggregate(
+          'Submission.createdAt',
+          entry.hasInvalidCreatedAt,
+        );
+        return [
+          entry._id.toString(),
+          {
+            ...entry,
+            latest: {
+              ...entry.latest,
+              attemptNo: requireSubmissionAttemptNo(entry.latest.attemptNo),
+              createdAt: requirePersistedDate(
+                entry.latest.createdAt,
+                'Submission.createdAt',
+              ),
+            },
           },
-        },
-      ]),
+        ];
+      }),
     );
     const latestSubmissionIds = submissionStatsRows.map(
       (entry) => entry.latest._id,
@@ -442,7 +463,7 @@ export class StudentLearningDashboardService {
                 ? {
                     submissionId: latest._id.toString(),
                     attemptNo: latest.attemptNo,
-                    createdAt: (latest.createdAt ?? new Date(0)).toISOString(),
+                    createdAt: latest.createdAt.toISOString(),
                     aiFeedbackStatus: latestStatus,
                   }
                 : null,

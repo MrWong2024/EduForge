@@ -1,6 +1,8 @@
 import { InternalServerErrorException, Logger } from '@nestjs/common';
+import type { PersistedTimestampField } from './persisted-date';
 
 type PersistedField =
+  | PersistedTimestampField
   | 'User.roles'
   | 'Session.createdAt'
   | 'Session.updatedAt'
@@ -13,6 +15,8 @@ type PersistedField =
   | 'Classroom.status'
   | 'ClassroomTask.status'
   | 'ClassroomTask.taskSnapshot'
+  | 'ClassroomTask.settings'
+  | 'ClassroomTask.settings.allowLate'
   | 'AiJob.status'
   | 'AiJob.budgetVersion'
   | 'AiJob.requests'

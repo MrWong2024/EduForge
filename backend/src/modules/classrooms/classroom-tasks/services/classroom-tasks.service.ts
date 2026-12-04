@@ -6,6 +6,18 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
+import {
+  persistedDateIsValidExpression,
+  persistedCreationDateCountStage,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+  type PersistedCreationDateCount,
+} from '../../../../common/persistence/persisted-date';
+import {
+  persistedClassroomTaskSettingsAreValidExpression,
+  persistedClassroomTaskSettingsProjection,
+  readPersistedClassroomTaskSettings,
+} from '../classroom-task-persisted-settings';
 import { AiContextReaderService } from '../../../learning-tasks/ai-context/ai-context-reader.service';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, PipelineStage, Types } from 'mongoose';
@@ -118,6 +130,9 @@ type TaskWithMeta = Task & WithId & WithTimestamps;
 type PublishableTaskTemplateAgg = TaskWithMeta & {
   __courseLabelPriority?: number;
 };
+type TemplateListCounts = PersistedCreationDateCount & {
+  hasInvalidUpdatedAt: boolean;
+};
 type StudentTaskSubmissionLean = WithId &
   Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
 type ClassroomTaskSubmissionLean = Pick<
@@ -197,6 +212,21 @@ type SubmissionDetailItem = {
 };
 type LatestSubmissionFeedback = CompletionFeedback &
   Pick<Feedback, 'type' | 'message' | 'suggestion' | 'tags'>;
+type OrderedSubmissionFeedback = LatestSubmissionFeedback &
+  Pick<WithTimestamps, 'createdAt'>;
+const classroomTaskResponseProjection = {
+  _id: 1,
+  classroomId: 1,
+  taskId: 1,
+  taskSnapshot: 1,
+  status: 1,
+  publishedAt: 1,
+  dueAt: 1,
+  createdBy: 1,
+  createdAt: 1,
+  updatedAt: 1,
+  ...persistedClassroomTaskSettingsProjection,
+};
 type HistoricalSubmissionFeedback = {
   summaryMap: Map<string, SubmissionFeedbackSummary>;
   itemsMap?: Map<string, NonNullable<SubmissionDetailItem['feedbackItems']>>;
@@ -209,6 +239,7 @@ type LearningTrajectorySubmissionRow = Pick<
   Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
 type LearningTrajectorySubmission = LearningTrajectorySubmissionRow & {
   attemptNo: number;
+  createdAt: Date;
 };
 type LearningTrajectoryClassroomTaskLean = Pick<
   ClassroomTask,
@@ -436,7 +467,7 @@ export class ClassroomTasksService {
             ],
             { session },
           );
-          return instance;
+          return instance.toObject<ClassroomTaskWithMeta>();
         } catch (error) {
           if (this.isClassroomTaskPublishCollision(error)) {
             throw new BadRequestException(
@@ -565,6 +596,7 @@ export class ClassroomTasksService {
     };
     const classroomTask = await this.classroomTaskModel
       .findOne(scope)
+      .select(classroomTaskResponseProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
@@ -581,6 +613,7 @@ export class ClassroomTasksService {
     const taskSnapshot = requireClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
+    this.requireTaskPatchFields(classroomTask, !hasAllowLate);
 
     const setPatch: Record<string, unknown> = {};
     const unsetPatch: Record<string, 1> = {};
@@ -620,16 +653,23 @@ export class ClassroomTasksService {
                 ],
               },
               { $eq: ['$taskSnapshot', { $literal: taskSnapshot }] },
+              persistedDateIsValidExpression('$createdAt'),
+              persistedClassroomTaskSettingsAreValidExpression('$settings', {
+                includeAllowLate: !hasAllowLate,
+              }),
             ],
           },
         },
         updatePatch,
         { returnDocument: 'after' },
       )
+      .select(classroomTaskResponseProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!updatedClassroomTask) {
-      this.assertSettingsEditable(await this.readStatusAfterWriteMiss(scope));
+      const current = await this.readAfterTaskWriteMiss(scope);
+      this.assertSettingsEditable(this.readTaskStatus(current.status));
+      this.requireTaskPatchFields(current, !hasAllowLate);
       throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
     }
 
@@ -678,6 +718,7 @@ export class ClassroomTasksService {
     };
     const classroomTask = await this.classroomTaskModel
       .findOne(scope)
+      .select(classroomTaskResponseProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
@@ -690,6 +731,7 @@ export class ClassroomTasksService {
     const taskSnapshot = requireClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
+    this.requireTaskPatchFields(classroomTask);
 
     const updatedClassroomTask = await this.classroomTaskModel
       .findOneAndUpdate(
@@ -699,19 +741,24 @@ export class ClassroomTasksService {
             $and: [
               { $eq: ['$status', currentStatus] },
               { $eq: ['$taskSnapshot', { $literal: taskSnapshot }] },
+              persistedDateIsValidExpression('$createdAt'),
+              persistedClassroomTaskSettingsAreValidExpression('$settings'),
             ],
           },
         },
         { $set: { status: targetStatus } },
         { returnDocument: 'after' },
       )
+      .select(classroomTaskResponseProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!updatedClassroomTask) {
+      const current = await this.readAfterTaskWriteMiss(scope);
       this.assertStatusTransition(
-        await this.readStatusAfterWriteMiss(scope),
+        this.readTaskStatus(current.status),
         targetStatus,
       );
+      this.requireTaskPatchFields(current);
       throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
     }
 
@@ -727,20 +774,35 @@ export class ClassroomTasksService {
     return this.toClassroomTaskResponse(updatedClassroomTask, task);
   }
 
-  private async readStatusAfterWriteMiss(scope: {
+  private async readAfterTaskWriteMiss(scope: {
     _id: Types.ObjectId;
     classroomId: Types.ObjectId;
-  }): Promise<ClassroomTaskStatus> {
+  }) {
     const task = await this.classroomTaskModel
       .findOne(scope)
       .read('primary')
-      .select('status taskSnapshot')
-      .lean<Pick<ClassroomTask, 'status' | 'taskSnapshot'>>()
+      .select({
+        status: 1,
+        taskSnapshot: 1,
+        createdAt: 1,
+        ...persistedClassroomTaskSettingsProjection,
+      })
+      .lean<
+        Pick<ClassroomTask, 'status' | 'taskSnapshot' | 'settings'> &
+          WithTimestamps
+      >()
       .exec();
     if (!task) throw new NotFoundException('Classroom task not found');
-    const status = this.readTaskStatus(task.status);
     requireClassroomTaskSnapshot(task.taskSnapshot);
-    return status;
+    return task;
+  }
+
+  private requireTaskPatchFields(
+    task: Pick<ClassroomTask, 'settings'> & WithTimestamps,
+    includeAllowLate = true,
+  ): void {
+    requirePersistedDate(task.createdAt, 'ClassroomTask.createdAt');
+    readPersistedClassroomTaskSettings(task, { includeAllowLate });
   }
 
   private readTaskStatus(status: unknown): ClassroomTaskStatus {
@@ -872,12 +934,39 @@ export class ClassroomTasksService {
       { $project: { aiContextRefs: 0 } },
     ];
 
-    const [items, total] = await Promise.all([
+    const [items, totals] = await Promise.all([
       this.taskModel
         .aggregate<PublishableTaskTemplateAgg>(itemsPipeline)
         .exec(),
-      this.taskModel.countDocuments(filter),
+      this.taskModel
+        .aggregate<TemplateListCounts>([
+          { $match: filter },
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              hasInvalidCreatedAt: {
+                $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
+              },
+              hasInvalidUpdatedAt: {
+                $max: { $not: [persistedDateIsValidExpression('$updatedAt')] },
+              },
+            },
+          },
+        ])
+        .exec(),
     ]);
+    const counts = totals[0];
+    if (counts) {
+      requireValidPersistedDateAggregate(
+        'Task.createdAt',
+        counts.hasInvalidCreatedAt,
+      );
+      requireValidPersistedDateAggregate(
+        'Task.updatedAt',
+        counts.hasInvalidUpdatedAt,
+      );
+    }
     const publisherMap = await this.getPublisherSummaryMap(
       items.map((task) => task.createdBy),
     );
@@ -889,7 +978,7 @@ export class ClassroomTasksService {
           this.getPublisherSummaryFromMap(task.createdBy, publisherMap),
         ),
       ),
-      total,
+      total: counts?.total ?? 0,
       page,
       limit,
     };
@@ -950,11 +1039,12 @@ export class ClassroomTasksService {
       { $sort: { createdAt: -1 } },
       { $skip: (page - 1) * limit },
       { $limit: limit },
+      { $project: { ...classroomTaskResponseProjection, task: 1 } },
     ];
     const totalPipeline: PipelineStage[] = [
       ...basePipeline,
       ...statusPipeline,
-      { $count: 'total' },
+      persistedCreationDateCountStage,
     ];
 
     const classroomTaskModel = snapshot.model(this.classroomTaskModel);
@@ -965,12 +1055,18 @@ export class ClassroomTasksService {
       })
       .exec();
     const totalResult = await classroomTaskModel
-      .aggregate<{ total: number }>(totalPipeline, {
+      .aggregate<PersistedCreationDateCount>(totalPipeline, {
         session: snapshot.session,
         ...snapshot.readOptions(),
       })
       .exec();
-    const total = totalResult[0]?.total ?? 0;
+    const counts = totalResult[0];
+    if (counts) {
+      requireValidPersistedDateAggregate(
+        'ClassroomTask.createdAt',
+        counts.hasInvalidCreatedAt,
+      );
+    }
     const publisherMap = await this.getPublisherSummaryMap(
       items.map((item) => item.task.createdBy),
       snapshot,
@@ -984,7 +1080,7 @@ export class ClassroomTasksService {
           this.getPublisherSummaryFromMap(item.task.createdBy, publisherMap),
         ),
       ),
-      total,
+      total: counts?.total ?? 0,
       page,
       limit,
     };
@@ -1016,6 +1112,7 @@ export class ClassroomTasksService {
       })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
+      .select(classroomTaskResponseProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
@@ -1445,6 +1542,10 @@ export class ClassroomTasksService {
       bucket.push({
         ...submission,
         attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
+        createdAt: requirePersistedDate(
+          submission.createdAt,
+          'Submission.createdAt',
+        ),
       });
       submissionsByStudentId.set(studentId, bucket);
     }
@@ -1495,11 +1596,10 @@ export class ClassroomTasksService {
             const feedbackSummary =
               feedbackSummaryMap.get(submission._id.toString()) ??
               this.getEmptyFeedbackSummary();
-            const createdAt = submission.createdAt ?? new Date(0);
             return {
               submissionId: submission._id.toString(),
               attemptNo: submission.attemptNo,
-              createdAt: createdAt.toISOString(),
+              createdAt: submission.createdAt.toISOString(),
               ...requireSubmissionFirstLateness(submission),
               aiFeedbackStatus:
                 statusMap.get(submission._id.toString()) ??
@@ -1515,9 +1615,7 @@ export class ClassroomTasksService {
         studentName: studentPublic.name,
         student: studentPublic,
         attemptsCount: studentSubmissions.length,
-        latestAttemptAt: (
-          latestSubmission.createdAt ?? new Date(0)
-        ).toISOString(),
+        latestAttemptAt: latestSubmission.createdAt.toISOString(),
         latestAiFeedbackStatus,
         trend: {
           errorCountFirst,
@@ -1614,6 +1712,15 @@ export class ClassroomTasksService {
       .findOne({ _id: classroomTaskObjectId, classroomId: classroomObjectId })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
+      .select({
+        classroomId: 1,
+        taskId: 1,
+        taskSnapshot: 1,
+        status: 1,
+        publishedAt: 1,
+        dueAt: 1,
+        ...persistedClassroomTaskSettingsProjection,
+      })
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
@@ -1673,9 +1780,11 @@ export class ClassroomTasksService {
           snapshot,
         )
       : [];
-    const latestAiFeedbacks = latestFeedbacks.filter(
-      (feedback) => feedback.source === FeedbackSource.AI,
-    );
+    const latestAiFeedbacks = latestFeedbacks.filter((feedback) => {
+      if (feedback.source !== FeedbackSource.AI) return false;
+      requirePersistedDate(feedback.createdAt, 'Feedback.createdAt');
+      return true;
+    });
 
     const submissionItems = submissions.map((submission) => {
       const submissionId = submission._id.toString();
@@ -1683,7 +1792,10 @@ export class ClassroomTasksService {
       const base: SubmissionDetailItem = {
         id: submissionId,
         attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
-        createdAt: submission.createdAt ?? new Date(0),
+        createdAt: requirePersistedDate(
+          submission.createdAt,
+          'Submission.createdAt',
+        ),
         aiFeedbackStatus:
           statusMap.get(submissionId) ?? AiFeedbackStatus.NotRequested,
         feedbackSummary: isLatest
@@ -1738,7 +1850,8 @@ export class ClassroomTasksService {
         publishedAt: classroomTask.publishedAt,
         dueAt: classroomTask.dueAt,
         settings: {
-          allowLate: classroomTask.settings?.allowLate,
+          allowLate:
+            readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
         },
       },
       task: {
@@ -2041,8 +2154,8 @@ export class ClassroomTasksService {
         continue;
       }
       if (submission.attemptNo === first.attemptNo) {
-        const submissionTime = submission.createdAt?.getTime() ?? 0;
-        const firstTime = first.createdAt?.getTime() ?? 0;
+        const submissionTime = submission.createdAt.getTime();
+        const firstTime = first.createdAt.getTime();
         if (submissionTime < firstTime) {
           first = submission;
         }
@@ -2056,8 +2169,8 @@ export class ClassroomTasksService {
   ) {
     let latest = submissions[0];
     for (const submission of submissions) {
-      const submissionTime = submission.createdAt?.getTime() ?? 0;
-      const latestTime = latest.createdAt?.getTime() ?? 0;
+      const submissionTime = submission.createdAt.getTime();
+      const latestTime = latest.createdAt.getTime();
       if (submissionTime > latestTime) {
         latest = submission;
         continue;
@@ -2229,8 +2342,10 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1 })
-      .select('-_id submissionId source severity type message suggestion tags')
-      .lean<LatestSubmissionFeedback[]>()
+      .select(
+        '-_id submissionId source severity type message suggestion tags createdAt',
+      )
+      .lean<OrderedSubmissionFeedback[]>()
       .exec();
   }
 
@@ -2264,12 +2379,15 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1 })
-      .select('-_id submissionId source severity type message suggestion tags')
-      .lean<LatestSubmissionFeedback[]>()
+      .select(
+        '-_id submissionId source severity type message suggestion tags createdAt',
+      )
+      .lean<OrderedSubmissionFeedback[]>()
       .cursor();
     try {
       // Retain each feedback in the summary, and cap only its preview.
-      for await (const { submissionId, ...item } of cursor) {
+      for await (const { submissionId, createdAt, ...item } of cursor) {
+        requirePersistedDate(createdAt, 'Feedback.createdAt');
         const id = submissionId.toString();
         let group = feedbackBySubmission.get(id);
         if (!group) {
@@ -2316,8 +2434,8 @@ export class ClassroomTasksService {
       createdBy: createdById,
       createdById,
       publisher: publisher ?? this.toPublisherSummary(task.createdBy, null),
-      createdAt: task.createdAt ?? new Date(0),
-      updatedAt: task.updatedAt ?? new Date(0),
+      createdAt: requirePersistedDate(task.createdAt, 'Task.createdAt'),
+      updatedAt: requirePersistedDate(task.updatedAt, 'Task.updatedAt'),
       publishedAt: task.publishedAt,
     };
   }
@@ -2338,11 +2456,17 @@ export class ClassroomTasksService {
       publishedAt: classroomTask.publishedAt,
       dueAt: classroomTask.dueAt,
       settings: {
-        allowLate: classroomTask.settings?.allowLate,
+        allowLate: readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
       },
       createdBy: classroomTask.createdBy.toString(),
-      createdAt: classroomTask.createdAt ?? new Date(0),
-      updatedAt: classroomTask.updatedAt ?? new Date(0),
+      createdAt: requirePersistedDate(
+        classroomTask.createdAt,
+        'ClassroomTask.createdAt',
+      ),
+      updatedAt: requirePersistedDate(
+        classroomTask.updatedAt,
+        'ClassroomTask.updatedAt',
+      ),
       taskPublisher:
         taskPublisher ?? this.toPublisherSummary(task.createdBy, null),
       task: {

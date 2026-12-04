@@ -13,6 +13,11 @@ import {
 } from '../schemas/classroom.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
+  persistedDateIsValidExpression,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+} from '../../../common/persistence/persisted-date';
+import {
   requireClassroomTaskSnapshotKnowledgeModule,
   requireClassroomTaskSnapshotTitle,
 } from '../classroom-tasks/classroom-task-content';
@@ -40,11 +45,10 @@ import {
 } from '../../learning-tasks/schemas/feedback.schema';
 import { EnrollmentService } from '../enrollments/services/enrollment.service';
 import { WithId } from '../../../common/types/with-id.type';
-import { WithTimestamps } from '../../../common/types/with-timestamps.type';
 import { TaskStatus } from '../../learning-tasks/schemas/task.schema';
 import { User } from '../../users/schemas/user.schema';
 
-type ClassroomLean = Classroom & WithId & WithTimestamps;
+type ClassroomLean = Classroom & WithId & { createdAt?: unknown };
 
 type ClassroomTaskDashboardRow = {
   _id: Types.ObjectId;
@@ -79,7 +83,8 @@ type SubmissionStats = {
   hasInvalidIsLate: boolean;
   lateSubmissionsCount: number;
   lateStudentIds: Types.ObjectId[];
-  latestSubmissionAt: Date | null;
+  latestSubmissionAt: unknown;
+  hasInvalidCreatedAt: boolean;
 };
 
 type AiFeedbackStats = {
@@ -228,10 +233,15 @@ export class TeacherClassroomDashboardService {
     }
     const lastSubmissionAt = submissionStats.reduce<Date | null>(
       (latest, stat) => {
-        const candidate = this.toValidDate(stat.latestSubmissionAt);
-        return candidate && (!latest || candidate > latest)
-          ? candidate
-          : latest;
+        requireValidPersistedDateAggregate(
+          'Submission.createdAt',
+          stat.hasInvalidCreatedAt,
+        );
+        const candidate = requirePersistedDate(
+          stat.latestSubmissionAt,
+          'Submission.createdAt',
+        );
+        return !latest || candidate > latest ? candidate : latest;
       },
       null,
     );
@@ -489,6 +499,9 @@ export class TeacherClassroomDashboardService {
         $group: {
           _id: '$classroomTaskId',
           latestSubmissionAt: { $max: '$createdAt' },
+          hasInvalidCreatedAt: {
+            $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
+          },
           countedSubmissionIds: {
             $addToSet: { $cond: ['$countsTowardTask', '$_id', null] },
           },
@@ -509,6 +522,7 @@ export class TeacherClassroomDashboardService {
       {
         $project: {
           latestSubmissionAt: 1,
+          hasInvalidCreatedAt: 1,
           countedSubmissionIds: {
             $setDifference: ['$countedSubmissionIds', [null]],
           },
@@ -634,13 +648,13 @@ export class TeacherClassroomDashboardService {
     if (classroom.status !== ClassroomStatus.Active) {
       return { suggested: false, reason: null, message: null, ...base };
     }
-    if (this.isNewClassroomProtected(classroom, candidates, now)) {
-      return { suggested: false, reason: null, message: null, ...base };
-    }
     if (activeTasks.length > 0) {
       return { suggested: false, reason: null, message: null, ...base };
     }
     if (this.hasRecentSubmission(lastSubmissionAt, now)) {
+      return { suggested: false, reason: null, message: null, ...base };
+    }
+    if (this.isNewClassroomProtected(classroom, now)) {
       return { suggested: false, reason: null, message: null, ...base };
     }
 
@@ -684,30 +698,16 @@ export class TeacherClassroomDashboardService {
     );
   }
 
-  private isNewClassroomProtected(
-    classroom: ClassroomLean,
-    candidates: ClassroomTaskDashboardRow[],
-    now: Date,
-  ) {
+  private isNewClassroomProtected(classroom: ClassroomLean, now: Date) {
     const threshold = this.addDays(
       now,
       -TeacherClassroomDashboardService.ARCHIVE_SUGGESTION_NEW_CLASSROOM_GRACE_DAYS,
     );
-    const classroomCreatedAt = this.toValidDate(classroom.createdAt);
-    if (classroomCreatedAt) {
-      return classroomCreatedAt.getTime() >= threshold.getTime();
-    }
-
-    const publishedDates = candidates
-      .map((candidate) => this.toValidDate(candidate.publishedAt))
-      .filter((date): date is Date => Boolean(date));
-    if (publishedDates.length === 0) {
-      return false;
-    }
-    const earliestPublishedAt = publishedDates.reduce((earliest, date) =>
-      date.getTime() < earliest.getTime() ? date : earliest,
+    const classroomCreatedAt = requirePersistedDate(
+      classroom.createdAt,
+      'Classroom.createdAt',
     );
-    return earliestPublishedAt.getTime() >= threshold.getTime();
+    return classroomCreatedAt.getTime() >= threshold.getTime();
   }
 
   private hasRecentSubmission(lastSubmissionAt: Date | null, now: Date) {

@@ -6,6 +6,10 @@
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, Types, type Connection } from 'mongoose';
 import {
+  persistedDateIsValidExpression,
+  requireValidPersistedDateAggregate,
+} from '../../../common/persistence/persisted-date';
+import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
@@ -37,6 +41,17 @@ export type CommonIssuesReportAggregation = {
       severity: 'INFO' | 'WARN' | 'ERROR';
     }>;
   }>;
+};
+
+type CommonIssuesReportWithDateEvidence = Omit<
+  CommonIssuesReportAggregation,
+  'examples'
+> & {
+  examples: Array<
+    CommonIssuesReportAggregation['examples'][number] & {
+      hasInvalidCreatedAt: boolean;
+    }
+  >;
 };
 
 @Injectable()
@@ -106,7 +121,7 @@ export class LearningTasksReportsService {
     );
     const [report] = await snapshot
       .model(this.feedbackModel)
-      .aggregate<CommonIssuesReportAggregation>([
+      .aggregate<CommonIssuesReportWithDateEvidence>([
         {
           $match: {
             source: {
@@ -197,6 +212,11 @@ export class LearningTasksReportsService {
                 $group: {
                   _id: '$tags',
                   count: { $sum: 1 },
+                  hasInvalidCreatedAt: {
+                    $max: {
+                      $not: [persistedDateIsValidExpression('$createdAt')],
+                    },
+                  },
                   samples: {
                     $push: {
                       submissionId: '$submissionId',
@@ -214,6 +234,7 @@ export class LearningTasksReportsService {
                   _id: 0,
                   tag: '$_id',
                   count: 1,
+                  hasInvalidCreatedAt: 1,
                   samples: { $slice: ['$samples', 3] },
                 },
               },
@@ -224,7 +245,7 @@ export class LearningTasksReportsService {
       .option({ session: snapshot.session, ...snapshot.readOptions() })
       .exec();
 
-    const reportPayload: CommonIssuesReportAggregation = report ?? {
+    const reportPayload: CommonIssuesReportWithDateEvidence = report ?? {
       topTags: [],
       topTypes: [],
       examples: [],
@@ -236,7 +257,15 @@ export class LearningTasksReportsService {
       summary,
       topTags: reportPayload.topTags,
       topTypes: reportPayload.topTypes,
-      examples: reportPayload.examples,
+      examples: reportPayload.examples.map(
+        ({ hasInvalidCreatedAt, ...example }) => {
+          requireValidPersistedDateAggregate(
+            'Feedback.createdAt',
+            hasInvalidCreatedAt,
+          );
+          return example;
+        },
+      ),
     };
   }
 }

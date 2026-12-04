@@ -13,6 +13,13 @@ import {
   runClassroomTaskTransaction,
 } from '../../../lib/classroom-task-transaction';
 import { Course, CourseStatus, isCourseStatus } from '../schemas/course.schema';
+import {
+  persistedCreationDateCountStage,
+  persistedDateIsValidExpression,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+  type PersistedCreationDateCount,
+} from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { CreateCourseDto } from '../dto/create-course.dto';
@@ -105,6 +112,7 @@ export class CoursesService {
       if (course.status === CourseStatus.Archived && hasBaseFieldUpdate) {
         throw new BadRequestException('Archived courses cannot be updated');
       }
+      requirePersistedDate(course.createdAt, 'Course.createdAt');
       return course;
     };
     const isSatisfied = (course: CourseWithMeta) =>
@@ -130,6 +138,7 @@ export class CoursesService {
               $not: { $type: 'array' },
             },
             $or: differences,
+            $expr: persistedDateIsValidExpression('$createdAt'),
           },
           { $set, ...(clearCourseLabel && { $unset: { courseLabel: 1 } }) },
           { returnDocument: 'after', runValidators: true },
@@ -164,7 +173,7 @@ export class CoursesService {
       filter.status = { $eq: query.status, $not: { $type: 'array' } };
     }
 
-    const [items, total] = await Promise.all([
+    const [items, [count]] = await Promise.all([
       this.courseModel
         .find(filter)
         .sort({ createdAt: -1 })
@@ -172,12 +181,21 @@ export class CoursesService {
         .limit(limit)
         .lean<CourseWithMeta[]>()
         .exec(),
-      this.courseModel.countDocuments(filter),
+      this.courseModel
+        .aggregate<PersistedCreationDateCount>([
+          { $match: filter },
+          persistedCreationDateCountStage,
+        ])
+        .exec(),
     ]);
+    requireValidPersistedDateAggregate(
+      'Course.createdAt',
+      count ? count.hasInvalidCreatedAt : false,
+    );
 
     return {
       items: items.map((course) => this.toCourseResponse(course)),
-      total,
+      total: count?.total ?? 0,
       page,
       limit,
     };
@@ -259,8 +277,8 @@ export class CoursesService {
         isCourseStatus,
       ),
       createdBy: course.createdBy.toString(),
-      createdAt: course.createdAt ?? new Date(0),
-      updatedAt: course.updatedAt ?? new Date(0),
+      createdAt: requirePersistedDate(course.createdAt, 'Course.createdAt'),
+      updatedAt: requirePersistedDate(course.updatedAt, 'Course.updatedAt'),
     } as CourseResponseDto;
   }
 

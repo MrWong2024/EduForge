@@ -8,8 +8,8 @@ import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
-import { type Connection, Model, Types } from 'mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { type Connection, Model, STATES, Types } from 'mongoose';
 import { runClassroomTaskTransaction } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
 import { configureApp } from '../src/app.setup';
@@ -124,6 +124,7 @@ function latch() {
 
 describe('Classroom Task Submissions List (e2e)', () => {
   let app: INestApplication<App>;
+  let businessConnection: Connection | undefined;
   let independentConnection: Connection;
   let databaseVerified = false;
   let userModel: Model<User>;
@@ -183,10 +184,14 @@ describe('Classroom Task Submissions List (e2e)', () => {
   };
 
   beforeAll(async () => {
+    businessConnection = await openAuthTestConnection();
     independentConnection = await openAuthTestConnection();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
     configureApp(app);
@@ -449,7 +454,18 @@ describe('Classroom Task Submissions List (e2e)', () => {
           cleanup: async () => {
             if (databaseVerified) await cleanupOwnedFixtures();
           },
-          closeApp: () => app?.close(),
+          closeApp: async () => {
+            try {
+              await app?.close();
+            } finally {
+              if (
+                businessConnection &&
+                businessConnection.readyState !== STATES.disconnected
+              ) {
+                await businessConnection.close();
+              }
+            }
+          },
           closeIndependent: () => independentConnection?.close(),
         },
         'serial',

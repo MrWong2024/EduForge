@@ -142,7 +142,7 @@ describe('Classroom Lifecycle (e2e)', () => {
   let fixtureDb: mongo.Db | undefined;
   let classroomModel: Model<Classroom>;
   let transactionClassroomModel: Model<Classroom>;
-  let enrollmentModel: Model<Enrollment>;
+  let transactionEnrollmentModel: Model<Enrollment>;
   let teacherAgent: Agent;
   let otherTeacherAgent: Agent;
   let studentAgent: Agent;
@@ -505,8 +505,12 @@ describe('Classroom Lifecycle (e2e)', () => {
     classroomModel = moduleFixture.get<Model<Classroom>>(
       getModelToken(Classroom.name),
     );
-    enrollmentModel = moduleFixture.get<Model<Enrollment>>(
+    const enrollmentModel = moduleFixture.get<Model<Enrollment>>(
       getModelToken(Enrollment.name),
+    );
+    transactionEnrollmentModel = getClassroomTaskTransactionModel(
+      transactionConnection,
+      enrollmentModel,
     );
     transactionClassroomModel = getClassroomTaskTransactionModel(
       transactionConnection,
@@ -1423,6 +1427,128 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(rejoined[0].removedAt ?? null).toBeNull();
   });
 
+  it('rolls back the classroom coordination write when a join receipt cannot read createdAt', async () => {
+    const classroom = await createClassroom('join-invalid-created-at');
+    const filter = { _id: classroom._id };
+    const createdAt = fixtureTime.toISOString();
+    await runAuthTestWrite(
+      database(),
+      {
+        update: 'classrooms',
+        updates: [{ q: filter, u: { $set: { createdAt } } }],
+      },
+      { collection: 'classrooms', filter },
+    );
+    const before = await storedClassroom(classroom._id);
+    expect(before).toMatchObject({ createdAt, updatedAt: fixtureTime, __v: 0 });
+    expect(await storedEnrollments(classroom._id)).toEqual([]);
+
+    const rejected = await join(classroom).expect(500);
+    expect(rejected.body).toMatchObject({
+      statusCode: 500,
+      message: 'Internal server error',
+    });
+    expect(await storedClassroom(classroom._id)).toEqual(before);
+    expect(await storedEnrollments(classroom._id)).toEqual([]);
+    await teacherAgent
+      .get(classroomPath(classroom))
+      .timeout(httpTimeout)
+      .expect(500);
+    await otherTeacherAgent
+      .get(classroomPath(classroom))
+      .timeout(httpTimeout)
+      .expect(403);
+
+    await runAuthTestWrite(
+      database(),
+      {
+        update: 'classrooms',
+        updates: [{ q: filter, u: { $set: { createdAt: new Date(0) } } }],
+      },
+      { collection: 'classrooms', filter },
+    );
+    const joined = await join(classroom).expect(201);
+    expect(joined.body).toMatchObject({
+      createdAt: '1970-01-01T00:00:00.000Z',
+    });
+    expect(await storedClassroom(classroom._id)).toMatchObject({
+      createdAt: new Date(0),
+      updatedAt: fixtureTime,
+      __v: 1,
+    });
+    expect(await storedEnrollments(classroom._id)).toHaveLength(1);
+  });
+
+  it('reads actual classroom task dates and keeps internal BSON document settings on a dotted update', async () => {
+    const classroom = await createClassroom('instance-dates-and-settings');
+    const created = await publish(classroom).expect(201);
+    const id = (created.body as ClassroomTaskResponseDto).id;
+    const path = `${classroomPath(classroom)}/tasks/${id}`;
+    const filter = { _id: new Types.ObjectId(id), classroomId: classroom._id };
+    const instance = readbackDatabase().collection('classroomtasks');
+    const originalTime = new Date(0);
+    const storedSettings = new mongo.DBRef(
+      'synthetic',
+      new Types.ObjectId(),
+      undefined,
+      {
+        allowLate: false,
+        internal: 'retained',
+      },
+    );
+    const set = ($set: mongo.Document) =>
+      runAuthTestWrite(
+        database(),
+        { update: 'classroomtasks', updates: [{ q: filter, u: { $set } }] },
+        { collection: 'classroomtasks', filter },
+      );
+    await set({
+      createdAt: originalTime,
+      updatedAt: originalTime,
+      settings: storedSettings,
+    });
+    expect(
+      (await teacherAgent.get(path).timeout(httpTimeout).expect(200)).body,
+    ).toMatchObject({
+      createdAt: originalTime.toISOString(),
+      updatedAt: originalTime.toISOString(),
+      settings: { allowLate: false },
+    });
+    const changed = await teacherAgent
+      .patch(path)
+      .timeout(httpTimeout)
+      .send({ allowLate: true })
+      .expect(200);
+    expect((changed.body as ClassroomTaskResponseDto).settings).toEqual({
+      allowLate: true,
+    });
+    const internal = await instance
+      .aggregate(
+        [
+          { $match: filter },
+          {
+            $project: {
+              _id: 0,
+              type: { $type: '$settings' },
+              internal: '$settings.internal',
+            },
+          },
+        ],
+        databaseRead(),
+      )
+      .toArray();
+    expect(internal).toEqual([{ type: 'object', internal: 'retained' }]);
+
+    await set({ updatedAt: originalTime.toISOString() });
+    const rejected = await teacherAgent
+      .get(path)
+      .timeout(httpTimeout)
+      .expect(500);
+    expect(rejected.body).toMatchObject({ message: 'Internal server error' });
+    await otherTeacherAgent.get(path).timeout(httpTimeout).expect(403);
+    await set({ updatedAt: originalTime });
+  });
+
   it.each(['Classroom.status', 'Course.status'] as const)(
     'rejects student removal on invalid %s before changing the active enrollment',
     async (field) => {
@@ -1506,10 +1632,11 @@ describe('Classroom Lifecycle (e2e)', () => {
     const classroom = await createClassroom('repeated-removal');
     await join(classroom).expect(201);
     const [initial] = await storedEnrollments(classroom._id);
+    const initialClassroom = await storedClassroom(classroom._id);
     expect(initial).toMatchObject({ status: EnrollmentStatus.Active });
 
     const collection: { updateOne: mongo.Collection['updateOne'] } =
-      enrollmentModel.collection;
+      transactionEnrollmentModel.collection;
     const updateOne = collection.updateOne.bind(
       collection,
     ) as typeof collection.updateOne;
@@ -1521,12 +1648,14 @@ describe('Classroom Lifecycle (e2e)', () => {
       candidateRemovedAt?: Date;
       candidateUpdatedAt?: Date;
       matchedCount?: number;
+      writeConflict?: boolean;
     }> = [];
+    let observeRemovals = true;
     const writeSpy = jest
       .spyOn(collection, 'updateOne')
       .mockImplementation(async (filter, update, options) => {
         const gate = writes[observed.length];
-        if (!gate || Array.isArray(update))
+        if (!observeRemovals || Array.isArray(update))
           return updateOne(filter, update, options);
         const classroomId: unknown = filter.classroomId;
         const userId: unknown = filter.userId;
@@ -1545,11 +1674,22 @@ describe('Classroom Lifecycle (e2e)', () => {
           candidateUpdatedAt: fields.updatedAt,
         };
         observed.push(attempt);
-        gate.entered.signal();
-        await gate.release.reached;
-        const result = await updateOne(filter, update, options);
-        attempt.matchedCount = result.matchedCount;
-        return result;
+        if (gate) {
+          gate.entered.signal();
+          await gate.release.reached;
+        }
+        try {
+          const result = await updateOne(filter, update, options);
+          attempt.matchedCount = result.matchedCount;
+          return result;
+        } catch (error) {
+          attempt.writeConflict =
+            error instanceof mongo.MongoServerError &&
+            error.hasErrorLabel(
+              mongo.MongoErrorLabel.TransientTransactionError,
+            );
+          throw error;
+        }
       });
     const pending: Promise<request.Response>[] = [];
     const send = () => {
@@ -1597,6 +1737,8 @@ describe('Classroom Lifecycle (e2e)', () => {
       writes[1].release.signal();
       const secondResponse = await second;
       const secondRows = await storedEnrollments(classroom._id);
+      expect(await storedClassroom(classroom._id)).toEqual(initialClassroom);
+      observeRemovals = false;
 
       jest.setSystemTime(firstTime + 2000);
       const rejoin = await join(classroom).expect(201);
@@ -1652,18 +1794,24 @@ describe('Classroom Lifecycle (e2e)', () => {
       ]);
       expect(secondRows).toEqual(firstRows);
       const repeatedRemovalTime = new Date(firstTime + 1000);
-      expect(observed).toEqual([
-        {
-          candidateRemovedAt: firstRemovalTime,
-          candidateUpdatedAt: firstRemovalTime,
-          matchedCount: 1,
-        },
-        {
+      const [firstAttempt, ...repeatedAttempts] = observed;
+      expect(firstAttempt).toEqual({
+        candidateRemovedAt: firstRemovalTime,
+        candidateUpdatedAt: firstRemovalTime,
+        matchedCount: 1,
+      });
+      expect(repeatedAttempts.at(-1)).toEqual({
+        candidateRemovedAt: repeatedRemovalTime,
+        candidateUpdatedAt: repeatedRemovalTime,
+        matchedCount: 0,
+      });
+      for (const retry of repeatedAttempts.slice(0, -1)) {
+        expect(retry).toEqual({
           candidateRemovedAt: repeatedRemovalTime,
           candidateUpdatedAt: repeatedRemovalTime,
-          matchedCount: 0,
-        },
-      ]);
+          writeConflict: true,
+        });
+      }
     } finally {
       for (const { release } of writes) release.signal();
       try {

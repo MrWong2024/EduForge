@@ -6,6 +6,11 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types, type Connection } from 'mongoose';
 import {
+  persistedDateIsValidExpression,
+  requirePersistedDate,
+  requireValidPersistedDateAggregate,
+} from '../../../../common/persistence/persisted-date';
+import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
@@ -37,7 +42,10 @@ import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
 type ReviewSubmissionLean = Pick<Submission, 'studentId' | 'isLate'> &
   WithId &
   Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
-type ReviewSubmission = ReviewSubmissionLean & { attemptNo: number };
+type ReviewSubmission = ReviewSubmissionLean & {
+  attemptNo: number;
+  createdAt: Date;
+};
 type ReviewClassroomTaskLean = Pick<ClassroomTask, 'classroomId'> & WithId;
 type IssueTagAgg = { tag: string; count: number };
 type IssueTypeAgg = { type: FeedbackType; count: number };
@@ -52,7 +60,6 @@ type ExampleSampleAgg = {
   source: FeedbackSource;
   tags: string[];
   matchedTag: string;
-  createdAt?: Date;
 };
 type ExamplesByTagAgg = {
   tag: string;
@@ -67,7 +74,8 @@ type ReviewFeedbackFacetResult = {
   topTags: IssueTagAgg[];
   topTypes: IssueTypeAgg[];
   topSeverities: IssueSeverityAgg[];
-  examplesByTag: ExamplesByTagAgg[];
+  examplesByTag?: ExamplesByTagAgg[];
+  invalidFeedbackDates?: Array<{ invalid: true }>;
   latestErrorCountsBySubmission: SubmissionErrorCountAgg[];
 };
 type ReviewPackExampleItem = {
@@ -101,6 +109,7 @@ type ReviewPackStudentPublic = {
   studentNo: string | null;
 };
 type CommonIssuesByClassroomTaskFacetResult = {
+  invalidSubmissionDates: Array<{ invalid: true }>;
   tags: Array<{
     _id: Types.ObjectId;
     rows: Array<{ tag: string; count: number }>;
@@ -283,6 +292,10 @@ export class ClassReviewPackService {
       const submissionId = submission._id.toString();
       const studentId = submission.studentId.toString();
       const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
+      const createdAt = requirePersistedDate(
+        submission.createdAt,
+        'Submission.createdAt',
+      );
       if (requireSubmissionIsLate(submission.isLate)) {
         lateSubmissionsCount += 1;
         lateStudentIdSet.add(studentId);
@@ -295,11 +308,12 @@ export class ClassReviewPackService {
         latestSubmissionByStudentId.set(studentId, {
           ...submission,
           attemptNo,
+          createdAt,
         });
         continue;
       }
-      const currentTime = currentLatest.createdAt?.getTime() ?? 0;
-      const nextTime = submission.createdAt?.getTime() ?? 0;
+      const currentTime = currentLatest.createdAt.getTime();
+      const nextTime = createdAt.getTime();
       if (
         nextTime > currentTime ||
         (nextTime === currentTime && attemptNo > currentLatest.attemptNo)
@@ -307,6 +321,7 @@ export class ClassReviewPackService {
         latestSubmissionByStudentId.set(studentId, {
           ...submission,
           attemptNo,
+          createdAt,
         });
       }
     }
@@ -359,7 +374,7 @@ export class ClassReviewPackService {
     }
 
     const examples = this.buildReviewPackExamples(
-      feedbackFacet.examplesByTag,
+      feedbackFacet.examplesByTag ?? [],
       submissionAttemptMap,
     );
 
@@ -408,7 +423,7 @@ export class ClassReviewPackService {
     const rows = await this.aggregateReviewFeedbackFacets(
       submissionIds,
       topK,
-      ClassReviewPackService.DEFAULT_EXAMPLES_PER_TAG,
+      undefined,
       undefined,
       snapshot,
     );
@@ -468,7 +483,14 @@ export class ClassReviewPackService {
               {
                 $match: submissionMatch,
               },
-              { $project: { _id: 1, classroomTaskId: 1 } },
+              {
+                $project: {
+                  _id: 1,
+                  classroomTaskId: 1,
+                  hasValidCreatedAt:
+                    persistedDateIsValidExpression('$createdAt'),
+                },
+              },
             ],
             as: 'submission',
           },
@@ -476,6 +498,11 @@ export class ClassReviewPackService {
         { $unwind: '$submission' },
         {
           $facet: {
+            invalidSubmissionDates: [
+              { $match: { 'submission.hasValidCreatedAt': false } },
+              { $limit: 1 },
+              { $project: { _id: 0, invalid: { $literal: true } } },
+            ],
             tags: [
               { $match: { tags: { $exists: true, $ne: [] } } },
               { $unwind: '$tags' },
@@ -576,7 +603,16 @@ export class ClassReviewPackService {
         : undefined,
     );
     const rows = await aggregation.exec();
-    const facet = rows[0] ?? { tags: [], types: [], severities: [] };
+    const facet = rows[0] ?? {
+      tags: [],
+      types: [],
+      severities: [],
+      invalidSubmissionDates: [],
+    };
+    requireValidPersistedDateAggregate(
+      'Submission.createdAt',
+      facet.invalidSubmissionDates.length > 0,
+    );
 
     for (const row of facet.tags) {
       const current = result.get(row._id.toString());
@@ -609,7 +645,7 @@ export class ClassReviewPackService {
   private async aggregateReviewFeedbackFacets(
     submissionIds: Types.ObjectId[],
     topK: number,
-    examplesPerTag: number,
+    examplesPerTag: number | undefined,
     readPreference?: 'primary',
     snapshot?: ClassroomReadSnapshot,
   ) {
@@ -645,65 +681,89 @@ export class ClassReviewPackService {
             { $limit: topK },
             { $project: { _id: 0, severity: '$_id', count: 1 } },
           ],
-          examplesByTag: [
-            { $match: { tags: { $exists: true, $ne: [] } } },
-            {
-              $addFields: {
-                allTags: '$tags',
-                severityRank: {
-                  $switch: {
-                    branches: [
-                      {
-                        case: { $eq: ['$severity', FeedbackSeverity.Error] },
-                        then: 3,
+          ...(examplesPerTag === undefined
+            ? {}
+            : {
+                invalidFeedbackDates: [
+                  { $match: { tags: { $exists: true, $ne: [] } } },
+                  { $unwind: '$tags' },
+                  {
+                    $match: {
+                      $expr: {
+                        $not: [persistedDateIsValidExpression('$createdAt')],
                       },
-                      {
-                        case: { $eq: ['$severity', FeedbackSeverity.Warn] },
-                        then: 2,
-                      },
-                      {
-                        case: { $eq: ['$severity', FeedbackSeverity.Info] },
-                        then: 1,
-                      },
-                    ],
-                    default: 0,
+                    },
                   },
-                },
-              },
-            },
-            { $unwind: '$tags' },
-            { $sort: { tags: 1, severityRank: -1, createdAt: -1, _id: 1 } },
-            {
-              $group: {
-                _id: '$tags',
-                count: { $sum: 1 },
-                samples: {
-                  $push: {
-                    feedbackId: '$_id',
-                    submissionId: '$submissionId',
-                    severity: '$severity',
-                    type: '$type',
-                    message: '$message',
-                    suggestion: '$suggestion',
-                    source: '$source',
-                    tags: '$allTags',
-                    matchedTag: '$tags',
-                    createdAt: '$createdAt',
+                  { $limit: 1 },
+                  { $project: { _id: 0, invalid: { $literal: true } } },
+                ],
+                examplesByTag: [
+                  { $match: { tags: { $exists: true, $ne: [] } } },
+                  {
+                    $addFields: {
+                      allTags: '$tags',
+                      severityRank: {
+                        $switch: {
+                          branches: [
+                            {
+                              case: {
+                                $eq: ['$severity', FeedbackSeverity.Error],
+                              },
+                              then: 3,
+                            },
+                            {
+                              case: {
+                                $eq: ['$severity', FeedbackSeverity.Warn],
+                              },
+                              then: 2,
+                            },
+                            {
+                              case: {
+                                $eq: ['$severity', FeedbackSeverity.Info],
+                              },
+                              then: 1,
+                            },
+                          ],
+                          default: 0,
+                        },
+                      },
+                    },
                   },
-                },
-              },
-            },
-            {
-              $project: {
-                _id: 0,
-                tag: '$_id',
-                count: 1,
-                samples: { $slice: ['$samples', examplesPerTag] },
-              },
-            },
-            { $sort: { count: -1, tag: 1 } },
-            { $limit: topK },
-          ],
+                  { $unwind: '$tags' },
+                  {
+                    $sort: { tags: 1, severityRank: -1, createdAt: -1, _id: 1 },
+                  },
+                  {
+                    $group: {
+                      _id: '$tags',
+                      count: { $sum: 1 },
+                      samples: {
+                        $push: {
+                          feedbackId: '$_id',
+                          submissionId: '$submissionId',
+                          severity: '$severity',
+                          type: '$type',
+                          message: '$message',
+                          suggestion: '$suggestion',
+                          source: '$source',
+                          tags: '$allTags',
+                          matchedTag: '$tags',
+                        },
+                      },
+                    },
+                  },
+                  {
+                    $project: {
+                      _id: 0,
+                      tag: '$_id',
+                      count: 1,
+                      samples: { $slice: ['$samples', examplesPerTag] },
+                    },
+                  },
+                  { $sort: { count: -1, tag: 1 } },
+                  { $limit: topK },
+                ],
+              }),
           latestErrorCountsBySubmission: [
             {
               $match: {
@@ -725,7 +785,14 @@ export class ClassReviewPackService {
       aggregation.session(snapshot.session).option(snapshot.readOptions());
     }
     if (readPreference) aggregation.read(readPreference);
-    return aggregation.exec();
+    const rows = await aggregation.exec();
+    if (examplesPerTag !== undefined && rows[0]) {
+      requireValidPersistedDateAggregate(
+        'Feedback.createdAt',
+        rows[0].invalidFeedbackDates?.length !== 0,
+      );
+    }
+    return rows;
   }
 
   private buildReviewPackExamples(

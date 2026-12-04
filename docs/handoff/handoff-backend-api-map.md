@@ -22,6 +22,7 @@
 - 登录与会话均要求用户 active；会话须未过期且凭据版本有效，非字符串或不符合格式的 Cookie 不进入查询。认证失败、停用或凭据失效统一返回 `401 Unauthorized`，不区分账号不存在、停用和密码错误；debug/ops 门禁关闭时优先返回 `404`，不暴露入口存在性。
 
 - 已授权操作读取并依赖违反持久化契约的字段时，返回通用 `500 Internal server error`。响应不包含字段名或原值。既有资源不可见、无权限和正常竞争继续按各入口合同处理。
+- 课程、班级、课堂任务、模板、作品和反馈的正式 `createdAt`、`updatedAt` 取自各自的持久化字段。报表和分页排序在实际候选范围内发现坏时间时沿用通用 500。没有提交时的 `lastSubmissionAt: null` 及未取得独立时间证据时的 `TIME_UNKNOWN` 沿用各自合同。
 
 ## App
 
@@ -166,6 +167,7 @@ Notes:
 - 教师删除与学生首次提交竞争同一空的 ACTIVE 实例时，删除先提交则 DELETE `200`、POST `404`，实例与作品均不存在。学生先提交则 POST `201`、DELETE `409`（`CLASSROOM_TASK_NOT_EMPTY`），实例保留，且该学生恰有一条 `attemptNo=1` 的作品。事务内的父实例写入见 [Service Card 07](./handoff-backend-service-map.md#service-card-07) 和 [08](./handoff-backend-service-map.md#service-card-08)。
 - 教师撤回与学生首次提交竞争同一空的 ACTIVE 实例时，撤回先写入则 PATCH `200`、POST `409`，终态 RECALLED 且无作品。学生先提交则 POST `201`、PATCH `200`，终态 RECALLED 并保留一条 `attemptNo=1` 的作品。
 - 课堂提交要求班级 ACTIVE、实例 ACTIVE、学生 Enrollment ACTIVE，且实例已保存发布快照；无需关联模板仍为 PUBLISHED，模板归档不拒绝既有实例提交。有截止时间、禁止迟交且已超过截止时间时，返回 `403`，`code=LATE_SUBMISSION_NOT_ALLOWED`。
+- 过截止后的提交与编辑将合法省略的 `allowLate` 视为允许迟交。实际需要该设置时，坏的父对象或非布尔子值走通用 500。详情、设置和状态回执核对公开投影所需的迟交设置。
 - 同一 studentId + classroomTaskId 在冷却窗口内重复提交返回 `429`，`code=SUBMISSION_COOLDOWN_ACTIVE`，并提供重试时间提示；配置与默认窗口见 [Config Matrix](./handoff-backend-config-matrix.md)，提示数据见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
 - 实例提交列表非 owner 返回 `404`；严格按 classroomTaskId 读取，默认只包含当前 ACTIVE 学生的 submissions，total 与 items 的成员范围一致。默认提交时间倒序及实现见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)；公开列表、全来源 feedbackCount 与详情内容暴露区别见 DTO Submission。
 - 实例提交列表、学习轨迹和学生任务详情的作品 AI 状态与反馈派生字段使用同一批次的读取时点。实例提交列表和学习轨迹尝试明细的 `feedbackCount` 计入所有来源。学习轨迹的严重度、标签及趋势来自 AI 反馈，关闭尝试明细仍返回最新状态和趋势。学生任务详情的摘要与预览来自 AI 反馈，最新作品的完成态优先采用教师反馈。
