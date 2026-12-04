@@ -16,6 +16,7 @@ import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-present
 import {
   toClassroomDetailResponse,
   toProcessAssessmentResponse,
+  type ProcessAssessmentItem,
 } from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
 import { findLastPageForOutOfRangeRequest } from "@/lib/routes/teacher-list-pagination";
@@ -26,9 +27,7 @@ import {
   getSingleSearchParam,
   parseEnum,
   parsePositiveInt,
-  safeGet,
   toDisplayDate,
-  toDisplayText,
 } from "@/lib/ui/format";
 
 type ProcessAssessmentPageProps = {
@@ -87,11 +86,6 @@ type TaskOptionsLoadResult = {
   taskOptionsLoadError?: string;
 };
 
-const asRecord = (value: unknown): UnknownRecord =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as UnknownRecord)
-    : {};
-
 const toFiniteNumber = (value: unknown): number | null => {
   if (typeof value === "number" && Number.isFinite(value)) {
     return value;
@@ -131,9 +125,8 @@ const toMetricText = (value: number | null): string => {
 };
 
 const toRiskLabel = (
-  value: unknown
+  risk: ProcessAssessmentItem["riskLevel"]
 ): { label: string; tone: ProcessAssessmentTableRow["riskTone"]; raw: string } => {
-  const risk = toDisplayText(value, "").toUpperCase();
   if (risk === "HIGH") {
     return { label: "高风险", tone: "high", raw: "HIGH" };
   }
@@ -146,25 +139,8 @@ const toRiskLabel = (
   return { label: "未评估", tone: "unknown", raw: risk };
 };
 
-const toTopTagsSummary = (value: unknown): string => {
-  if (!Array.isArray(value) || value.length === 0) {
-    return "";
-  }
-
-  const tags = value
-    .map((item) => asRecord(item))
-    .map((item) => {
-      const tag = toDisplayText(item.tag, "").trim();
-      const count = toFiniteNumber(item.count);
-      if (!tag) {
-        return "";
-      }
-      if (count === null) {
-        return getFeedbackTagLabel(tag);
-      }
-      return `${getFeedbackTagLabel(tag)} (${count})`;
-    })
-    .filter((item) => item.length > 0);
+const toTopTagsSummary = (value: ProcessAssessmentItem["topTags"]): string => {
+  const tags = value.map(({ tag, count }) => `${getFeedbackTagLabel(tag)} (${count})`);
 
   if (tags.length === 0) {
     return "";
@@ -188,71 +164,31 @@ const toCompactText = (value: string, maxLength = 120): { text: string; title?: 
   };
 };
 
-const toProcessAssessmentTableRows = (items: UnknownRecord[]): ProcessAssessmentTableRow[] =>
-  items.map((item, index) => {
-    const studentName = toDisplayText(
-      safeGet(item, "studentName", undefined) ?? safeGet(item, "name", undefined),
-      ""
-    ).trim();
-    const studentNo = toDisplayText(safeGet(item, "studentNo", undefined), "").trim();
-    const studentId = toDisplayText(safeGet(item, "studentId", undefined), "").trim();
-    const studentDisplayName = studentName || "未知学生";
-    const studentSecondaryText = studentNo ? `学号：${studentNo}` : "";
-
-    const submittedTasksRate = toFiniteNumber(safeGet(item, "submittedTasksRate", undefined));
-    const progressFallbackRate = toFiniteNumber(
-      safeGet(item, "completionRate", undefined) ?? safeGet(item, "progress", undefined)
-    );
-    const progressRate = submittedTasksRate ?? progressFallbackRate;
-    const submittedTasksCount = toFiniteNumber(safeGet(item, "submittedTasksCount", undefined));
-    const publishedTasksCount = toFiniteNumber(safeGet(item, "publishedTasksCount", undefined));
-    const progressSecondaryText =
-      submittedTasksCount !== null && publishedTasksCount !== null
-        ? `${submittedTasksCount}/${publishedTasksCount} 个任务有提交`
-        : "—";
-    const scoreValue = toFiniteNumber(safeGet(item, "score", undefined));
-
-    const risk = toRiskLabel(safeGet(item, "riskLevel", undefined) ?? safeGet(item, "risk", undefined));
-    const comment = toDisplayText(
-      safeGet(item, "comment", undefined) ?? safeGet(item, "note", undefined),
-      ""
-    ).trim();
-    const tagSummary = toTopTagsSummary(safeGet(item, "topTags", undefined));
-    const issueSummaryRaw = comment || tagSummary || "";
-    const issueSummary = toCompactText(issueSummaryRaw);
-
-    const aiRequestedCount = toFiniteNumber(safeGet(item, "aiRequestedCount", undefined)) ?? 0;
-    const aiSucceededCount = toFiniteNumber(safeGet(item, "aiSucceededCount", undefined)) ?? 0;
-    const iteratedTasksCount = toFiniteNumber(safeGet(item, "iteratedTasksCount", undefined)) ?? 0;
-    const aiRequestedTasksCount =
-      toFiniteNumber(safeGet(item, "aiRequestedTasksCount", undefined)) ?? 0;
-    const aiSucceededTasksCount =
-      toFiniteNumber(safeGet(item, "aiSucceededTasksCount", undefined)) ?? 0;
-    const avgWarnItems = toFiniteNumber(safeGet(item, "avgWarnItems", undefined));
-    const avgErrorItems = toFiniteNumber(safeGet(item, "avgErrorItems", undefined));
-    const aiTaskCoverageDisplay =
-      publishedTasksCount !== null
-        ? `${aiRequestedTasksCount}/${publishedTasksCount}`
-        : `${aiRequestedTasksCount}`;
-    const aiTaskCoverageSecondaryText = `成功任务 ${aiSucceededTasksCount}；总请求 ${aiRequestedCount} / 成功 ${aiSucceededCount}`;
-
+const toProcessAssessmentTableRows = (items: ProcessAssessmentItem[]): ProcessAssessmentTableRow[] =>
+  items.map((item) => {
+    const { studentId, studentName, studentNo, submittedTasksRate, submittedTasksCount,
+      publishedTasksCount, score, riskLevel, topTags, aiRequestedCount, aiSucceededCount,
+      iteratedTasksCount, aiRequestedTasksCount, aiSucceededTasksCount,
+      avgWarnItems, avgErrorItems } = item;
+    const risk = toRiskLabel(riskLevel);
+    const issueSummary = toCompactText(toTopTagsSummary(topTags));
     return {
-      key: String(studentId || safeGet(item, "id", undefined) || index),
-      studentDisplayName,
-      studentSecondaryText,
-      progressDisplay: toPercentText(progressRate),
-      progressSecondaryText,
-      progressRate,
-      scoreDisplay: toScoreText(scoreValue),
-      scoreValue,
+      key: studentId,
+      studentDisplayName: studentName.trim() || "未知学生",
+      studentSecondaryText: studentNo?.trim() ? `学号：${studentNo.trim()}` : "",
+      progressDisplay: toPercentText(submittedTasksRate),
+      progressSecondaryText: `${submittedTasksCount}/${publishedTasksCount} 个任务有提交`,
+      progressRate: submittedTasksRate,
+      scoreDisplay: toScoreText(score),
+      scoreValue: score,
       riskDisplay: risk.label,
       riskTone: risk.tone,
       riskRaw: risk.raw,
       issueSummaryDisplay: issueSummary.text,
       issueSummaryTitle: issueSummary.title,
       iteratedTasksCount,
-      aiTaskCoverageDisplay,
-      aiTaskCoverageSecondaryText,
+      aiTaskCoverageDisplay: `${aiRequestedTasksCount}/${publishedTasksCount}`,
+      aiTaskCoverageSecondaryText: `成功任务 ${aiSucceededTasksCount}；总请求 ${aiRequestedCount} / 成功 ${aiSucceededCount}`,
       avgWarnItemsDisplay: toMetricText(avgWarnItems),
       avgErrorItemsDisplay: toMetricText(avgErrorItems),
       aiRequestedCount,
@@ -296,8 +232,7 @@ const toSummaryCards = (rows: ProcessAssessmentTableRow[]): SummaryMetricCard[] 
   ];
 };
 
-const toRubricSummaryText = (raw: UnknownRecord): string | null => {
-  const rubric = asRecord(safeGet(raw, "rubric", undefined));
+const toRubricSummaryText = (rubric: UnknownRecord): string | null => {
   const submittedTasksRate = toFiniteNumber(rubric.submittedTasksRate);
   const submissionsCount = toFiniteNumber(rubric.submissionsCount);
   const aiRequestQualityProxy = toFiniteNumber(rubric.aiRequestQualityProxy);
@@ -614,8 +549,8 @@ export default async function ProcessAssessmentPage({
   }
 
   const lastValidPage = findLastPageForOutOfRangeRequest(
-    queryState.page,
-    PROCESS_ASSESSMENT_PAGE_SIZE,
+    viewModel.data.page,
+    viewModel.data.limit,
     viewModel.data.total,
   );
   if (lastValidPage !== undefined) {
@@ -626,7 +561,7 @@ export default async function ProcessAssessmentPage({
 
   const rows = toProcessAssessmentTableRows(viewModel.data.items);
   const summaryCards = toSummaryCards(rows);
-  const generatedAtValue = safeGet(viewModel.data.raw, "generatedAt", undefined);
+  const generatedAtValue = viewModel.data.generatedAt;
   const generatedAt =
     typeof generatedAtValue === "string" || typeof generatedAtValue === "number"
       ? toDisplayDate(String(generatedAtValue))
@@ -635,17 +570,12 @@ export default async function ProcessAssessmentPage({
     !DISPLAY_REPORT_WINDOWS.includes(viewModel.window as DisplayReportWindow)
       ? "（旧链接兼容）"
       : "";
-  const rubricSummaryText = toRubricSummaryText(asRecord(viewModel.data.raw));
+  const rubricSummaryText = toRubricSummaryText(viewModel.data.rubric);
   const displayedStudentsCount = rows.length;
-  const totalStudentsCount =
-    typeof viewModel.data.total === "number" ? viewModel.data.total : displayedStudentsCount;
-  const currentPageSource =
-    typeof viewModel.data.page === "number" && viewModel.data.page > 0
-      ? viewModel.data.page
-      : queryState.page;
-  const totalPages = Math.max(1, Math.ceil(totalStudentsCount / PROCESS_ASSESSMENT_PAGE_SIZE));
-  const currentPage = Math.min(currentPageSource, totalPages);
-  const showPagination = totalStudentsCount > PROCESS_ASSESSMENT_PAGE_SIZE;
+  const { total: totalStudentsCount, page, limit } = viewModel.data;
+  const totalPages = Math.max(1, Math.ceil(totalStudentsCount / limit));
+  const currentPage = Math.min(page, totalPages);
+  const showPagination = totalPages > 1;
   const hasPrev = currentPage > 1;
   const hasNext = currentPage < totalPages;
   const excludedTaskPanelTasks: TaskExclusionPanelTask[] =

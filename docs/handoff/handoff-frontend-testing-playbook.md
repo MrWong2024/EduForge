@@ -76,6 +76,7 @@ npm run build
 - `task-difficulty.contract.spec.ts` 通过生产表单和展示复用的纯 helper 验证四状态输入、安全显示、异常值归为未设置、创建省略、编辑未变保留与显式清空、未知初值不隐式回写及输入不变；同时通过页面/组件实际使用的解析函数与 buildQueryString 验证严格单值筛选、非法 URL/数组回到全部、全部省略和参数编码。`text-task-adapters.contract.spec.ts` 保留模板上游原值、师生正式 task 投影来源及 raw 引用合同，不代表支持自定义难度写入。expected 来自 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)，不证明真实 Browser 控件、导航竞争或视觉表现；HTTP 写入、查询与快照职责由既有 `classroom-text-task-contract.e2e-spec.ts` 承担。
 - `classroom-task-settings.contract.spec.ts` 通过实际表单复用的纯 helper 验证按本地分钟比较截止、逐字段最小 PATCH、false 与明确清除的 null，以及无净变化和非法非空日期的区分；同时验证正式回执设置成为下次展开基准，包含 allowLate:false 和无截止时间，不用请求体补齐省略字段。expected 使用固定业务样例，不由生产转换函数生成；部分更新与普通 409 的权威合同见 [Backend API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。暂缓列表刷新时成功后立即重开、迟到刷新保留新草稿及后续打开采用更新数据，由第 8 节 Agent-assisted Browser smoke 承担，纯合同不证明该页面时序或可见竞争提示。
 - `ai-learning-analytics.contract.spec.ts` 负责 V1.2 响应、nullable/真实0、比较版本与来源、可见呈现辅助函数和提交链接。组合入口同时覆盖一次主读取、必需载荷、授权概览降级与候选失败独立性。用 `npm.cmd run test:contracts:list -- ai-learning-analytics.contract.spec.ts` 定向发现，再用相同文件执行 `test:contracts`。真实 Browser 与数据库终态由各自验收承担。
+- 课程、班级、成员、任务模板与候选、课堂任务、师生看板、周报和过程性评价的正式响应验收使用同一组对照：合法响应、正式值与旧值冲突、仅有旧包装或别名，以及端点允许的空、零、null 或精简投影。先用 `test:contracts:list` 核对相关合约，再执行相同范围。有正式分页的入口分别覆盖短页和越界空页，具体回末页逻辑沿用各页面合同。
 - 文档-only 变化只做文档、链接、diff 与范围门禁，不机械运行 frontend build。
 - 仅 lint 配置、开发依赖与静态 contract 变化时不为形式强制 build；应用源码变化后按影响执行，build 不替代 lint 验收。
 
@@ -163,6 +164,8 @@ npm run test:browser
 ## 8. Agent-assisted Browser Smoke
 
 目标是证明当前真实产品流程在真实 Browser 中可操作。它使用预先冻结的业务目标，允许 Agent 适应不改变合同的布局或普通文案变化；结果只能记录为 `Agent-assisted Browser smoke`，不能写成 deterministic CI regression。
+
+正式响应冒烟可用真实 Next 与本机内存上游串联师生页面。核对成员请求的实际目标、写回执待核对期间的请求次数、空看板、周报学生数、空评价和学生看板显式恢复。记录合成输入与实际页面结果，完成后关闭验收会话、标签和自有服务。该场景数据库用途为 `none`。
 
 **本机浏览器与登录会话选择**
 

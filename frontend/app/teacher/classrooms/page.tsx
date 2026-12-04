@@ -153,22 +153,14 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
 
   const response = viewModel.mode === "ready" ? viewModel.response : undefined;
   const creationCourses = viewModel.mode === "ready" ? viewModel.creationCourses : null;
-  const currentPageSource =
-    typeof response?.page === "number" && response.page > 0
-      ? response.page
-      : page;
-  const currentLimit =
-    typeof response?.limit === "number" &&
-    Number.isSafeInteger(response.limit) &&
-    response.limit > 0
-      ? response.limit
-      : limit;
+  const currentPageSource = response?.page ?? page;
+  const currentLimit = response?.limit ?? limit;
   const lastValidPage = findLastPageForOutOfRangeRequest(page, currentLimit, response?.total);
   const validPageHref = lastValidPage === undefined
     ? undefined
     : buildClassroomListHref(lastValidPage, limit, selectedCourseId, statusView);
   const displayedClassroomsCount = response?.items.length ?? 0;
-  const totalClassroomsCount = response?.total ?? displayedClassroomsCount;
+  const totalClassroomsCount = response?.total ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalClassroomsCount / currentLimit));
   const currentPage = Math.min(currentPageSource, totalPages);
   const showPagination = totalClassroomsCount > currentLimit;

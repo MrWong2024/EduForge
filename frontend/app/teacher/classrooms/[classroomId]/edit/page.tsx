@@ -16,7 +16,6 @@ type EditClassroomPageProps = {
 type EditClassroomViewModel =
   | {
       mode: "ready";
-      classroomId: string;
       classroom: ReturnType<typeof toClassroomEditDetailResponse>;
     }
   | { mode: "error"; status: number; description: string };
@@ -44,10 +43,11 @@ export default async function EditClassroomPage({ params }: EditClassroomPagePro
     const payload = await fetchJson<unknown>(`classrooms/${encodeURIComponent(classroomId)}`, {
       cache: "no-store",
     });
+    const classroom = toClassroomEditDetailResponse(payload);
+    if (classroom.id !== classroomId) throw new Error("Unexpected classroom response");
     viewModel = {
       mode: "ready",
-      classroomId,
-      classroom: toClassroomEditDetailResponse(payload),
+      classroom,
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {
@@ -66,7 +66,7 @@ export default async function EditClassroomPage({ params }: EditClassroomPagePro
     );
   }
 
-  const resolvedClassroomId = viewModel.classroom.id?.trim() || viewModel.classroomId;
+  const resolvedClassroomId = viewModel.classroom.id;
 
   return (
     <section className="space-y-4">

@@ -16,7 +16,6 @@ type EditCoursePageProps = {
 type EditCourseViewModel =
   | {
       mode: "ready";
-      courseId: string;
       course: ReturnType<typeof toCourseDetailResponse>;
     }
   | { mode: "error"; status: number; description: string };
@@ -44,10 +43,11 @@ export default async function EditCoursePage({ params }: EditCoursePageProps) {
     const payload = await fetchJson<unknown>(`courses/${encodeURIComponent(courseId)}`, {
       cache: "no-store",
     });
+    const course = toCourseDetailResponse(payload);
+    if (course.id !== courseId) throw new Error("Unexpected course response");
     viewModel = {
       mode: "ready",
-      courseId,
-      course: toCourseDetailResponse(payload),
+      course,
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {
@@ -66,7 +66,7 @@ export default async function EditCoursePage({ params }: EditCoursePageProps) {
     );
   }
 
-  const resolvedCourseId = viewModel.course.id?.trim() || viewModel.courseId;
+  const resolvedCourseId = viewModel.course.id;
 
   return (
     <section className="space-y-4">

@@ -121,6 +121,7 @@ export function EditClassroomTaskForm({
         payload,
         classroomId,
         classroomTaskId,
+        settingsRequest.payload,
       );
       setSuccessMessage("课堂任务设置已更新。");
       setIsExpanded(false);

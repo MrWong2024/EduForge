@@ -225,31 +225,16 @@ export default async function TeacherLearningTasksPage({
       difficulty: initialDifficultyFilter,
       scope: initialScope,
     })}`;
-  const taskTemplateLimit =
-    typeof viewModel.taskList.limit === "number" &&
-    Number.isSafeInteger(viewModel.taskList.limit) &&
-    viewModel.taskList.limit > 0
-      ? viewModel.taskList.limit
-      : TASK_TEMPLATE_PAGE_LIMIT;
+  const { limit: taskTemplateLimit, total: totalTaskTemplates, page: responseTaskTemplatePage } = viewModel.taskList;
   const lastValidPage = findLastPageForOutOfRangeRequest(
     initialPage,
     taskTemplateLimit,
-    viewModel.taskList.total,
+    totalTaskTemplates,
   );
   if (lastValidPage !== undefined) {
     redirect(buildTaskTemplatePageHref(lastValidPage));
   }
 
-  const totalTaskTemplates =
-    typeof viewModel.taskList.total === "number"
-      ? viewModel.taskList.total
-      : viewModel.taskList.items.length;
-  const responseTaskTemplatePage =
-    typeof viewModel.taskList.page === "number" &&
-    Number.isFinite(viewModel.taskList.page) &&
-    viewModel.taskList.page > 0
-      ? Math.floor(viewModel.taskList.page)
-      : initialPage;
   const totalTaskTemplatePages = Math.max(
     1,
     Math.ceil(totalTaskTemplates / taskTemplateLimit),

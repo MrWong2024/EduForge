@@ -164,7 +164,11 @@ export default async function TeacherSubmissionDetailPage({
         { cache: "no-store" },
       );
       const task = toClassroomTask(taskPayload);
-      if (task.taskId === viewModel.detail.taskId) {
+      if (
+        task.classroomId === viewModel.context.classroomId &&
+        task.id === viewModel.detail.classroomTaskId &&
+        task.taskId === viewModel.detail.taskId
+      ) {
         rubric = task.rubric;
         rubricAvailable = true;
       }

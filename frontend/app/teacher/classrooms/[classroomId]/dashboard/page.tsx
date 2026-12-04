@@ -7,36 +7,19 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
-import {
-  getDashboardItems,
-  toClassroomSummary,
-  toDashboardResponse,
-} from "@/lib/api/types-teacher";
+import { toDashboardResponse } from "@/lib/api/types-teacher";
 import { getMe } from "@/lib/auth/session";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import {
   getPublisherLabel,
-  safeGet,
   toDisplayDate,
-  toDisplayText,
 } from "@/lib/ui/format";
 
 type DashboardPageProps = {
   params: Promise<{ classroomId: string }>;
   searchParams: Promise<{ includeClosedTasks?: string | string[] }>;
-};
-
-type UnknownRecord = Record<string, unknown>;
-
-type TaskAiBreakdown = {
-  succeeded: number;
-  failed: number;
-  pending: number;
-  running: number;
-  dead: number;
-  notRequested: number;
 };
 
 type TaskTemplateStatusBadge = {
@@ -66,123 +49,21 @@ const getClosedTasksToggleHref = (
     ? paths.teacher.classroomDashboard(classroomId)
     : `${paths.teacher.classroomDashboard(classroomId)}?includeClosedTasks=true`;
 
-const toOptionalText = (value: unknown): string | undefined =>
-  typeof value === "string" && value.trim() ? value.trim() : undefined;
-
-const toCount = (value: unknown): number | undefined => {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return Math.max(0, Math.trunc(value));
-  }
-
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return Math.max(0, Math.trunc(parsed));
-    }
-  }
-
-  return undefined;
-};
-
-const pickCount = (
-  source: unknown,
-  paths: readonly string[],
-  fallback = 0,
-): number => {
-  for (const path of paths) {
-    const candidate = toCount(safeGet<unknown>(source, path, undefined));
-    if (typeof candidate === "number") {
-      return candidate;
-    }
-  }
-  return fallback;
-};
-
-const toTaskAiBreakdown = (item: UnknownRecord): TaskAiBreakdown => ({
-  succeeded: pickCount(
-    item,
-    [
-      "aiFeedback.succeeded",
-      "aiFeedback.SUCCEEDED",
-      "aiStatusBreakdown.SUCCEEDED",
-    ],
-    0,
-  ),
-  failed: pickCount(
-    item,
-    ["aiFeedback.failed", "aiFeedback.FAILED", "aiStatusBreakdown.FAILED"],
-    0,
-  ),
-  pending: pickCount(
-    item,
-    ["aiFeedback.pending", "aiFeedback.PENDING", "aiStatusBreakdown.PENDING"],
-    0,
-  ),
-  running: pickCount(
-    item,
-    ["aiFeedback.running", "aiFeedback.RUNNING", "aiStatusBreakdown.RUNNING"],
-    0,
-  ),
-  dead: pickCount(
-    item,
-    ["aiFeedback.dead", "aiFeedback.DEAD", "aiStatusBreakdown.DEAD"],
-    0,
-  ),
-  notRequested: pickCount(
-    item,
-    [
-      "aiFeedback.notRequested",
-      "aiFeedback.NOT_REQUESTED",
-      "aiStatusBreakdown.NOT_REQUESTED",
-    ],
-    0,
-  ),
-});
-
 const toTopTags = (
-  item: UnknownRecord,
+  tags: ReadonlyArray<{ tag: string; count: number }>,
   limit = 3,
-): Array<{ key: string; label: string; count?: number }> => {
-  const rawTags = safeGet<unknown[]>(item, "topTags", []);
-  if (!Array.isArray(rawTags)) {
-    return [];
-  }
-
-  const result: Array<{ key: string; label: string; count?: number }> = [];
+): Array<{ key: string; label: string; count: number }> => {
+  const result: Array<{ key: string; label: string; count: number }> = [];
   const seen = new Set<string>();
 
-  rawTags.forEach((tagItem, index) => {
-    if (result.length >= limit) {
-      return;
-    }
-
-    const tagRecord =
-      tagItem && typeof tagItem === "object" && !Array.isArray(tagItem)
-        ? (tagItem as UnknownRecord)
-        : undefined;
-    const label =
-      toOptionalText(tagRecord?.tag) ??
-      toOptionalText(tagRecord?.name) ??
-      toOptionalText(tagRecord?.label) ??
-      toOptionalText(tagItem);
-
-    if (!label) {
-      return;
-    }
-
+  for (const { tag, count } of tags) {
+    if (result.length >= limit) break;
+    const label = tag.trim();
     const normalized = label.toLowerCase();
-    if (seen.has(normalized)) {
-      return;
-    }
+    if (!label || seen.has(normalized)) continue;
     seen.add(normalized);
-
-    const count = toCount(tagRecord?.count);
-    result.push({
-      key: `${normalized}-${index}`,
-      label,
-      count,
-    });
-  });
+    result.push({ key: normalized, label, count });
+  }
 
   return result;
 };
@@ -202,14 +83,7 @@ const getTaskTemplateStatusBadge = (
 type DashboardViewModel =
   | {
       mode: "ready";
-      classroomName?: string;
-      classroomArchived: boolean;
       dashboard: ReturnType<typeof toDashboardResponse>;
-      dashboardItems: ReturnType<typeof getDashboardItems>;
-      studentsCount: number;
-      publishedTasksCount: number;
-      lateStudentsTotal: number;
-      includeClosedTasks: boolean;
       currentUserId?: string;
     }
   | { mode: "error"; status: number; description: string };
@@ -230,48 +104,21 @@ export default async function ClassroomDashboardPage({
   };
 
   try {
-    const [classroomPayload, dashboardPayload, me] = await Promise.all([
-      fetchJson<unknown>(`classrooms/${encodeURIComponent(classroomId)}`, {
-        cache: "no-store",
-      }),
+    const [dashboardPayload, me] = await Promise.all([
       fetchJson<unknown>(getDashboardPath(classroomId, includeClosedTasks), {
         cache: "no-store",
       }),
       getMe().catch(() => null),
     ]);
 
-    const classroom = toClassroomSummary(classroomPayload);
     const dashboard = toDashboardResponse(dashboardPayload);
-    const dashboardItems = getDashboardItems(dashboard);
-    const studentsCount = pickCount(
-      dashboard,
-      ["summary.studentsCount", "studentsCount"],
-      0,
-    );
-    const publishedTasksCount = pickCount(
-      dashboard,
-      ["summary.publishedTasksCount", "publishedTasksCount"],
-      dashboardItems.length,
-    );
-    const lateStudentsTotal = pickCount(
-      dashboard,
-      ["summary.lateStudentsTotal", "lateStudentsTotal"],
-      0,
-    );
-
-    viewModel = {
-      mode: "ready",
-      classroomName: classroom.name,
-      classroomArchived: classroom.status === "ARCHIVED",
-      dashboard,
-      dashboardItems,
-      studentsCount,
-      publishedTasksCount,
-      lateStudentsTotal,
-      includeClosedTasks,
-      currentUserId:
-        typeof me?.id === "string" && me.id.trim() ? me.id.trim() : undefined,
-    };
+    if (dashboard.classroom.id === classroomId.toLowerCase()) {
+      viewModel = {
+        mode: "ready",
+        dashboard,
+        currentUserId: typeof me?.id === "string" ? me.id.trim() : undefined,
+      };
+    }
   } catch (error) {
     if (error instanceof FetchJsonError) {
       const detail = extractRawDetail(error);
@@ -297,16 +144,17 @@ export default async function ClassroomDashboardPage({
     );
   }
 
-  const archiveSuggestion = viewModel.dashboard.archiveSuggestion;
-  const shouldShowArchiveSuggestion = !viewModel.classroomArchived && archiveSuggestion?.suggested === true;
+  const { classroom, summary, archiveSuggestion, tasks } = viewModel.dashboard;
+  const classroomArchived = classroom.status === "ARCHIVED";
+  const shouldShowArchiveSuggestion = !classroomArchived && archiveSuggestion.suggested;
   const archiveSuggestionMessage =
-    archiveSuggestion?.message ??
+    archiveSuggestion.message ??
     "该班级近期无活跃任务和学生提交，可考虑归档。";
 
   return (
     <section className="mt-4 space-y-4">
       <PageHeader
-        title={`${toDisplayText(viewModel.classroomName, "班级")}看板`}
+        title={`${classroom.name}看板`}
         description="查看班级任务提交进度、AI 处理概况与高频问题方向。"
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -359,11 +207,11 @@ export default async function ClassroomDashboardPage({
               <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-amber-800">
                 <span>
                   最近提交：
-                  {archiveSuggestion?.lastSubmissionAt
+                  {archiveSuggestion.lastSubmissionAt
                     ? toDisplayDate(archiveSuggestion.lastSubmissionAt)
                     : "暂无"}
                 </span>
-                {typeof archiveSuggestion?.inactiveDays === "number" ? (
+                {typeof archiveSuggestion.inactiveDays === "number" ? (
                   <span>
                     已连续 {archiveSuggestion.inactiveDays} 天无近期活动
                   </span>
@@ -386,19 +234,19 @@ export default async function ClassroomDashboardPage({
           <article className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
             <p className="text-xs text-zinc-500">班级人数</p>
             <p className="mt-1 text-lg font-semibold text-zinc-900">
-              {viewModel.studentsCount}
+              {summary.studentsCount}
             </p>
           </article>
           <article className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
             <p className="text-xs text-zinc-500">已发布任务数</p>
             <p className="mt-1 text-lg font-semibold text-zinc-900">
-              {viewModel.publishedTasksCount}
+              {summary.publishedTasksCount}
             </p>
           </article>
           <article className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
             <p className="text-xs text-zinc-500">逾期学生数</p>
             <p className="mt-1 text-lg font-semibold text-zinc-900">
-              {viewModel.lateStudentsTotal}
+              {summary.lateStudentsTotal}
             </p>
           </article>
         </div>
@@ -410,7 +258,7 @@ export default async function ClassroomDashboardPage({
             <h2 className="text-sm font-semibold text-zinc-900">
               任务进展明细
             </h2>
-            {viewModel.includeClosedTasks ? (
+            {includeClosedTasks ? (
               <p className="mt-1 text-xs text-slate-500">
                 当前统计含已关闭任务。
               </p>
@@ -419,15 +267,15 @@ export default async function ClassroomDashboardPage({
           <Link
             href={getClosedTasksToggleHref(
               classroomId,
-              viewModel.includeClosedTasks,
+              includeClosedTasks,
             )}
             role="switch"
-            aria-checked={viewModel.includeClosedTasks}
+            aria-checked={includeClosedTasks}
             className="inline-flex w-fit items-center gap-2 rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50"
           >
             <span
               className={`relative h-5 w-9 rounded-full border transition ${
-                viewModel.includeClosedTasks
+                includeClosedTasks
                   ? "border-blue-300 bg-blue-600"
                   : "border-zinc-300 bg-zinc-100"
               }`}
@@ -435,14 +283,14 @@ export default async function ClassroomDashboardPage({
             >
               <span
                 className={`absolute top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow transition ${
-                  viewModel.includeClosedTasks ? "left-4" : "left-0.5"
+                  includeClosedTasks ? "left-4" : "left-0.5"
                 }`}
               />
             </span>
             显示已关闭任务
           </Link>
         </div>
-        {viewModel.dashboardItems.length > 0 ? (
+        {tasks.length > 0 ? (
           <div className="mt-3 overflow-x-auto">
             <table className="min-w-[1080px] border-collapse text-sm">
               <thead className="bg-zinc-50 text-left text-zinc-600">
@@ -456,36 +304,12 @@ export default async function ClassroomDashboardPage({
                 </tr>
               </thead>
               <tbody>
-                {viewModel.dashboardItems.map((item, index) => {
-                  const classroomTaskId =
-                    toOptionalText(item.classroomTaskId) ??
-                    toOptionalText(item.id) ??
-                    undefined;
-                  const submittedStudentsCount = pickCount(
-                    item,
-                    ["distinctStudentsSubmitted"],
-                    0,
-                  );
-                  const submissionsCount = pickCount(
-                    item,
-                    ["submissionsCount"],
-                    0,
-                  );
-                  const lateDistinctStudentsCount = pickCount(
-                    item,
-                    ["lateDistinctStudentsCount"],
-                    0,
-                  );
-                  const lateSubmissionsCount = pickCount(
-                    item,
-                    ["lateSubmissionsCount"],
-                    0,
-                  );
-                  const aiBreakdown = toTaskAiBreakdown(item);
-                  const topTags = toTopTags(item);
+                {tasks.map((item) => {
+                  const { classroomTaskId, aiFeedback } = item;
+                  const topTags = toTopTags(item.topTags);
                   const isClosedTask = item.classroomTaskStatus === "CLOSED";
                   const taskTemplateStatusBadge = getTaskTemplateStatusBadge(
-                    toOptionalText(item.taskTemplateStatus),
+                    item.taskTemplateStatus,
                   );
                   const publisherLabel = getPublisherLabel(
                     item.taskPublisher,
@@ -494,7 +318,7 @@ export default async function ClassroomDashboardPage({
 
                   return (
                     <tr
-                      key={String(classroomTaskId ?? `task-${index}`)}
+                      key={classroomTaskId}
                       className={`border-t border-zinc-100 align-top ${
                         isClosedTask ? "bg-slate-50/70" : ""
                       }`}
@@ -505,12 +329,7 @@ export default async function ClassroomDashboardPage({
                         }`}
                       >
                         <div className="space-y-1">
-                          <p>
-                            {toDisplayText(
-                              item.title ?? item.name,
-                              "未命名任务",
-                            )}
-                          </p>
+                          <p>{item.title}</p>
                           {isClosedTask ? (
                             <div>
                               <span className="inline-flex w-fit items-center rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-600">
@@ -539,32 +358,30 @@ export default async function ClassroomDashboardPage({
                       <td
                         className={`px-4 py-3 ${isClosedTask ? "text-slate-600" : "text-zinc-700"}`}
                       >
-                        {toDisplayDate(
-                          safeGet<string | null>(item, "dueAt", null),
-                        )}
+                        {toDisplayDate(item.dueAt)}
                       </td>
                       <td
                         className={`px-4 py-3 ${isClosedTask ? "text-slate-600" : "text-zinc-700"}`}
                       >
                         <p>
-                          {submittedStudentsCount} / {viewModel.studentsCount}
+                          {item.distinctStudentsSubmitted} / {summary.studentsCount}
                         </p>
                         <p className="mt-1 text-xs text-zinc-500">
-                          提交 {submissionsCount} 次 · 逾期学生{" "}
-                          {lateDistinctStudentsCount} 人 · 逾期提交{" "}
-                          {lateSubmissionsCount} 次
+                          提交 {item.submissionsCount} 次 · 逾期学生{" "}
+                          {item.lateDistinctStudentsCount} 人 · 逾期提交{" "}
+                          {item.lateSubmissionsCount} 次
                         </p>
                       </td>
                       <td
                         className={`px-4 py-3 ${isClosedTask ? "text-slate-600" : "text-zinc-700"}`}
                       >
                         <p>
-                          成功 {aiBreakdown.succeeded} / 失败{" "}
-                          {aiBreakdown.failed} / 排队 {aiBreakdown.pending}
+                          成功 {aiFeedback.succeeded} / 失败{" "}
+                          {aiFeedback.failed} / 排队 {aiFeedback.pending}
                         </p>
                         <p className="mt-1 text-xs text-zinc-500">
-                          处理中 {aiBreakdown.running} / 终止 {aiBreakdown.dead}{" "}
-                          / 未请求 {aiBreakdown.notRequested}
+                          处理中 {aiFeedback.running} / 终止 {aiFeedback.dead}{" "}
+                          / 未请求 {aiFeedback.notRequested}
                         </p>
                       </td>
                       <td
@@ -577,10 +394,7 @@ export default async function ClassroomDashboardPage({
                                 key={tag.key}
                                 className="inline-flex items-center rounded-full border border-zinc-300 bg-zinc-50 px-2 py-0.5 text-xs text-zinc-700"
                               >
-                                {getFeedbackTagLabel(tag.label)}
-                                {typeof tag.count === "number"
-                                  ? ` (${tag.count})`
-                                  : ""}
+                                {getFeedbackTagLabel(tag.label)} ({tag.count})
                               </span>
                             ))}
                           </div>
@@ -591,41 +405,35 @@ export default async function ClassroomDashboardPage({
                         )}
                       </td>
                       <td className="px-4 py-3">
-                        {classroomTaskId ? (
-                          <div className="flex flex-wrap gap-2 text-xs">
-                            <Link
-                              href={paths.teacher.classroomTaskSubmissions(
-                                classroomId,
-                                classroomTaskId,
-                              )}
-                              className="text-blue-700 hover:underline"
-                            >
-                              提交记录
-                            </Link>
-                            <Link
-                              href={paths.teacher.classroomTaskReviewPack(
-                                classroomId,
-                                classroomTaskId,
-                              )}
-                              className="text-blue-700 hover:underline"
-                            >
-                              课堂复盘
-                            </Link>
-                            <Link
-                              href={paths.teacher.classroomTaskAiMetrics(
-                                classroomId,
-                                classroomTaskId,
-                              )}
-                              className="text-blue-700 hover:underline"
-                            >
-                              AI 指标
-                            </Link>
-                          </div>
-                        ) : (
-                          <span className="text-xs text-zinc-500">
-                            缺少任务标识
-                          </span>
-                        )}
+                        <div className="flex flex-wrap gap-2 text-xs">
+                          <Link
+                            href={paths.teacher.classroomTaskSubmissions(
+                              classroomId,
+                              classroomTaskId,
+                            )}
+                            className="text-blue-700 hover:underline"
+                          >
+                            提交记录
+                          </Link>
+                          <Link
+                            href={paths.teacher.classroomTaskReviewPack(
+                              classroomId,
+                              classroomTaskId,
+                            )}
+                            className="text-blue-700 hover:underline"
+                          >
+                            课堂复盘
+                          </Link>
+                          <Link
+                            href={paths.teacher.classroomTaskAiMetrics(
+                              classroomId,
+                              classroomTaskId,
+                            )}
+                            className="text-blue-700 hover:underline"
+                          >
+                            AI 指标
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -637,7 +445,7 @@ export default async function ClassroomDashboardPage({
           <EmptyState
             title="暂无看板任务数据"
             description={
-              !viewModel.classroomArchived && !viewModel.includeClosedTasks
+              !classroomArchived && !includeClosedTasks
                 ? "当前筛选下暂无可展示的任务。如需复盘已关闭任务，可打开“显示已关闭任务”。"
                 : "当前筛选下暂无可展示的任务。"
             }
@@ -646,7 +454,7 @@ export default async function ClassroomDashboardPage({
                 href={paths.teacher.classroomTasks(classroomId)}
                 className="text-sm text-blue-700 hover:underline"
               >
-                {viewModel.classroomArchived
+                {classroomArchived
                   ? "查看任务列表"
                   : "去任务列表发布任务"}
               </Link>

@@ -22,8 +22,3 @@ export const buildUpdateTaskRubric = (
 
 export const getRubricSummary = (rubric: unknown): "已填写" | "未填写" =>
   getRubricNotes(rubric).trim() ? "已填写" : "未填写";
-
-export const getCandidateRubricSummary = (rubric: unknown): string =>
-  rubric === undefined
-    ? "候选列表未提供评阅标准，请到模板详情核对"
-    : getRubricSummary(rubric);

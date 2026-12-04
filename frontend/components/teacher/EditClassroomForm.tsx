@@ -118,7 +118,6 @@ export function EditClassroomForm({ classroomId, initialClassroom }: EditClassro
     setSaveStatus("submitting");
     setErrorState(null);
 
-    let nextClassroomId: string;
     try {
       const payload = await fetchJson<unknown>(`classrooms/${encodeURIComponent(classroomId)}`, {
         method: "PATCH",
@@ -130,8 +129,9 @@ export function EditClassroomForm({ classroomId, initialClassroom }: EditClassro
       });
 
       const response = toClassroomUpdateResponse(payload);
-      if (response.status !== "ACTIVE") throw new Error("Unexpected classroom update response");
-      nextClassroomId = response.id?.trim() || classroomId;
+      if (response.id !== classroomId || response.status !== "ACTIVE") {
+        throw new Error("Unexpected classroom update response");
+      }
     } catch (error) {
       if (error instanceof BrowserFetchJsonError) {
         const detail = extractRawDetail(error.data);
@@ -143,7 +143,7 @@ export function EditClassroomForm({ classroomId, initialClassroom }: EditClassro
       } else {
         setErrorState({
           title: "更新班级失败",
-          description: "更新班级失败，请稍后重试。",
+          description: "保存结果待核对。草稿已保留，请先查看班级详情。",
         });
       }
       submitLocked.current = false;
@@ -153,7 +153,7 @@ export function EditClassroomForm({ classroomId, initialClassroom }: EditClassro
 
     setSaveStatus("saved");
     if (isOriginalPage()) {
-      router.push(paths.teacher.classroomDashboard(nextClassroomId));
+      router.push(paths.teacher.classroomDashboard(classroomId));
       router.refresh();
     }
   };

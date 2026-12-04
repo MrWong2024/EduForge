@@ -1,9 +1,11 @@
 import { expect, test } from "@playwright/test";
 import {
+  toClassroomCreateResponse,
   toClassroomDetailResponse,
   toClassroomEditDetailResponse,
   toClassroomListResponse,
   toClassroomSummary,
+  toClassroomUpdateResponse,
 } from "../../lib/api/types-teacher";
 import {
   buildClassroomEditPatch,
@@ -24,10 +26,10 @@ const classroomResponse = {
 const baselineName =
   toClassroomEditDetailResponse(classroomResponse).name ?? "";
 
-for (const wrapped of [false, true]) {
-  test(`classroom edit detail preserves legal name whitespace (${wrapped ? "data envelope" : "direct response"})`, () => {
+for (const conflicting of [false, true]) {
+  test(`classroom edit detail preserves legal name whitespace${conflicting ? " with a conflicting envelope" : ""}`, () => {
     const detail = toClassroomEditDetailResponse(
-      wrapped ? { data: classroomResponse } : classroomResponse,
+      conflicting ? { ...classroomResponse, data: { ...classroomResponse, id: "class-b", name: "旧班名" } } : classroomResponse,
     );
 
     expect(detail.id).toBe("classroom-edit-contract");
@@ -37,13 +39,39 @@ for (const wrapped of [false, true]) {
 }
 
 test("classroom read-only detail, summary and list retain trimmed display names", () => {
-  expect(toClassroomDetailResponse({ data: classroomResponse }).name).toBe(
+  expect(toClassroomDetailResponse(classroomResponse).name).toBe(
     "2026 秋-1 班",
   );
   expect(toClassroomSummary(classroomResponse).name).toBe("2026 秋-1 班");
   expect(
-    toClassroomListResponse({ items: [classroomResponse] }).items[0]?.name,
+    toClassroomListResponse({ items: [classroomResponse], total: 1, page: 1, limit: 20 }).items[0]?.name,
   ).toBe("2026 秋-1 班");
+});
+
+test("classroom detail and write receipts confirm only the official root identity", () => {
+  const oldRow = { id: "class-b", name: "旧班级", status: "ARCHIVED" };
+  const conflicting = { ...classroomResponse, classroomId: oldRow.id, data: oldRow };
+  for (const parse of [toClassroomDetailResponse, toClassroomEditDetailResponse, toClassroomCreateResponse, toClassroomUpdateResponse]) {
+    expect(parse(conflicting)).toMatchObject({ id: "classroom-edit-contract", status: "ACTIVE" });
+    expect(() => parse({ data: classroomResponse })).toThrow("Invalid classroom response");
+    expect(() => parse({ classroomId: oldRow.id, status: "ACTIVE" })).toThrow("Invalid classroom response");
+  }
+  expect(toClassroomDetailResponse(conflicting)).toMatchObject({ courseId: "course-classroom-edit-contract", course: undefined });
+  expect(toClassroomDetailResponse({ ...conflicting, course: { id: "course-a", courseId: "course-b", name: "精简课程" } }).course)
+    .toMatchObject({ id: "course-a", name: "精简课程" });
+});
+
+test("classroom pages accept empty and short official pages without legacy fallbacks", () => {
+  const official = { items: [classroomResponse], total: 30, page: 1, limit: 20 };
+  expect(toClassroomListResponse({ ...official, data: { items: [], total: 0 } }))
+    .toMatchObject({ items: [{ id: "classroom-edit-contract" }], total: 30, page: 1, limit: 20 });
+  expect(toClassroomListResponse({ items: [], total: 0, page: 5, limit: 20, data: official }))
+    .toEqual({ items: [], total: 0, page: 5, limit: 20 });
+  for (const value of [{ data: official }, official.items, { ...official, page: null }]) {
+    expect(() => toClassroomListResponse(value)).toThrow("Invalid classroom list response");
+  }
+  expect(() => toClassroomListResponse({ ...official, items: [...official.items, { classroomId: "class-b", status: "ACTIVE" }] }))
+    .toThrow("Invalid classroom response");
 });
 
 test("an untouched classroom name has no PATCH keys", () => {
@@ -103,7 +131,8 @@ const namesWithNewlines = [
 for (const { label, name } of namesWithNewlines) {
   test(`an original name containing ${label} can be restored as visible single-line text without a PATCH`, () => {
     const detail = toClassroomEditDetailResponse({
-      data: { ...classroomResponse, name },
+      ...classroomResponse,
+      name,
     });
     const rawBaselineName = detail.name ?? "";
     const inputName = toClassroomNameInputValue(rawBaselineName);

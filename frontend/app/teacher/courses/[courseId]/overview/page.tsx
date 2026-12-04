@@ -8,7 +8,6 @@ import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-present
 import { toCourseOverviewResponse } from "@/lib/api/types-teacher";
 import {
   buildCourseOverviewSummary,
-  COURSE_OVERVIEW_PAGE_SIZE,
   formatCourseOverviewRatio,
   resolveCourseOverviewPagination,
 } from "@/lib/course-overview";
@@ -128,17 +127,11 @@ export default async function CourseOverviewPage({ params, searchParams }: Cours
       }
     );
     const data = toCourseOverviewResponse(payload);
-    const totalClassrooms = typeof data.total === "number" ? data.total : data.items.length;
-    const responseLimit =
-      typeof data.limit === "number" &&
-      Number.isSafeInteger(data.limit) &&
-      data.limit > 0 &&
-      data.limit <= COURSE_OVERVIEW_PAGE_SIZE
-        ? data.limit
-        : query.limit;
+    if (data.course.id !== courseId) throw new Error("Unexpected course overview response");
+    const { total: totalClassrooms, limit: responseLimit } = data;
     const totalPages = Math.max(1, Math.ceil(totalClassrooms / responseLimit));
-    const currentPage = query.page;
-    const lastValidPage = findLastPageForOutOfRangeRequest(currentPage, responseLimit, data.total);
+    const currentPage = data.page;
+    const lastValidPage = findLastPageForOutOfRangeRequest(query.page, responseLimit, data.total);
     const showPagination = totalClassrooms > responseLimit;
     const hasPrev = showPagination && currentPage > 1;
     const hasNext = showPagination && currentPage < totalPages;

@@ -31,8 +31,7 @@ function nextClassroomCoursePage(
   response: CourseListResponse,
   page: number,
 ): number | undefined {
-  const limit = response.limit ?? COURSES_PAGE_SIZE;
-  if (limit > 0 && response.total !== undefined && response.total > page * limit) {
+  if (response.total > page * response.limit) {
     return page + 1;
   }
   return undefined;
@@ -60,7 +59,7 @@ function courseOwnership(
   for (const course of courses) {
     const owner = readPageAccountId(course.createdBy);
     if (owner && owner !== expectedUserId) return "mismatch";
-    if (!owner || !course.id) status = "unverified";
+    if (!owner) status = "unverified";
   }
   return status;
 }
@@ -71,10 +70,8 @@ export function checkClassroomCreationCoursePage(
   expectedUserId: string | null,
 ): ClassroomCoursePageResult {
   if (response.items.length === 0) {
-    // A well-formed empty page supplies no ownership evidence for pagination.
-    return response.hasItemsArray
-      ? { status: "empty" }
-      : { status: "unverified" };
+    // An empty page supplies no ownership evidence for pagination.
+    return { status: "empty" };
   }
   const ownership = courseOwnership(response.items, expectedUserId);
   if (ownership !== "confirmed") return { status: ownership };
@@ -178,7 +175,6 @@ export async function readClassroomCreationLists(
   if (courses.status === "rejected") throw courses.reason;
 
   const response = toClassroomListResponse(classrooms.value);
-  if (!response.hasItemsArray) throw new Error("Classroom response is missing its list");
   return {
     response,
     creationCourses: await resolveClassroomCreationCourses(

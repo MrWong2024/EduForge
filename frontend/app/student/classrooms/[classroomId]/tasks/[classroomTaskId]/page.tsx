@@ -19,6 +19,7 @@ import {
 } from "@/lib/api/error-presenter";
 import type { StudentTaskCompletionStatus } from "@/lib/api/types-student";
 import { toMyTaskDetailResponse } from "@/lib/api/types-student";
+import { normalizeAiStatus } from "@/lib/learning-tasks/ai-review";
 import {
   getStudentTaskDetailPath,
   getStudentTaskViewerId,
@@ -142,15 +143,6 @@ const toAiStatusDescription = (
 
 const isProcessingAiStatus = (status?: string): boolean =>
   status === "PENDING" || status === "RUNNING";
-
-const normalizeAiStatus = (status: unknown): string | null => {
-  if (typeof status !== "string") {
-    return null;
-  }
-
-  const normalized = status.trim().toUpperCase();
-  return normalized || null;
-};
 
 const getAiFeedbackStatusBadge = (
   status: unknown,
@@ -426,12 +418,9 @@ export default async function StudentTaskDetailPage({
     "settings.allowLate",
     null,
   );
-  const latestRawStatus = safeGet<string | undefined>(
-    viewModel.data.latest,
-    "aiFeedbackStatus",
-    undefined,
-  );
-  const hasLatestSubmission = Boolean(viewModel.data.latest);
+  const { latest } = viewModel.data;
+  const latestRawStatus = normalizeAiStatus(latest?.aiFeedbackStatus);
+  const hasLatestSubmission = latest !== null;
   const latestStatusBadge = getAiFeedbackStatusBadge(
     latestRawStatus,
     hasLatestSubmission,
@@ -466,11 +455,7 @@ export default async function StudentTaskDetailPage({
       ? readOnlyMessage
       : "AI 申请资格请到提交详情核对。",
   );
-  const latestSubmissionId = safeGet<string | undefined>(
-    viewModel.data.latest,
-    "submissionId",
-    undefined,
-  );
+  const latestSubmissionId = latest?.submissionId;
   const latestSubmissionHref = latestSubmissionId
     ? buildSubmissionFeedbackHref(
         latestSubmissionId,
@@ -643,7 +628,9 @@ export default async function StudentTaskDetailPage({
           })}
         </div>
       </div>
-      {viewModel.data.submissions.length === 0 ? (
+      {!viewModel.data.submissionsAvailable ? (
+        <ErrorState title="提交历史暂不可用" description="请刷新任务与历史后核对。" />
+      ) : viewModel.data.submissions.length === 0 ? (
         <EmptyState
           title="暂无提交记录"
           description="完成作业提交后，记录会显示在这里。"

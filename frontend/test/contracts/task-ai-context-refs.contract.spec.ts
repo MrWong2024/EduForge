@@ -20,9 +20,17 @@ const refs = [
   },
   { archivePath: "教材/学生.zip", entryPaths: ["work/demo.cpp"] },
 ];
+const template = {
+  id: "task",
+  title: "任务",
+  knowledgeModule: "输入与输出",
+  visibility: "PRIVATE",
+  description: "任务说明",
+  status: "DRAFT",
+  createdBy: "teacher",
+};
 
 test("teacher template response adapters retain exact paths and configured order", () => {
-  const template = { id: "task", visibility: "PRIVATE", description: "任务说明" };
   const payload = { ...template, aiContextRefs: refs };
   for (const adapt of [
     toLearningTaskDetailResponse,
@@ -30,7 +38,8 @@ test("teacher template response adapters retain exact paths and configured order
     toLearningTaskUpdateResponse,
   ]) {
     expect(adapt(payload).aiContextRefs).toEqual(refs);
-    expect(adapt({ data: payload }).aiContextRefs).toEqual(refs);
+    expect(adapt({ ...payload, data: { ...payload, aiContextRefs: [] } }).aiContextRefs).toEqual(refs);
+    expect(() => adapt({ data: payload })).toThrow();
     expect(adapt(template).aiContextRefs).toBeUndefined();
     expect(adapt({ ...template, aiContextRefs: [] }).aiContextRefs).toEqual([]);
     for (const invalid of [
@@ -43,7 +52,7 @@ test("teacher template response adapters retain exact paths and configured order
     }
   }
   expect(
-    toLearningTaskListResponse({ items: [payload], total: 1 }).items[0]
+    toLearningTaskListResponse({ items: [payload], total: 1, page: 1, limit: 20 }).items[0]
       .aiContextRefs,
   ).toEqual(refs);
 });
@@ -125,9 +134,7 @@ test("sends the full modified configuration and explicit clear, preserving signi
 
 test("the successful response is the next baseline; subsequent unrelated saves omit references", () => {
   const saved = toLearningTaskUpdateResponse({
-    id: "task",
-    visibility: "PRIVATE",
-    description: "任务说明",
+    ...template,
     aiContextRefs: [refs[1]],
   });
   expect(buildAiContextRefsPatch(JSON.stringify([refs[1]]), refs)).toEqual({

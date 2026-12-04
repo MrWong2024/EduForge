@@ -55,12 +55,7 @@ type TasksViewModel =
       classroomName?: string;
       classroomArchived: boolean;
       taskList: ReturnType<typeof toClassroomTasksResponse>;
-      availableTasks: ReturnType<
-        typeof toPublishableTaskTemplateListResponse
-      >["items"];
-      availableTasksTotal?: number;
-      availableTasksPage?: number;
-      availableTasksLimit?: number;
+      availableTemplates?: ReturnType<typeof toPublishableTaskTemplateListResponse>;
       initialCourseLabelFilter?: string;
       initialOnlyMineFilter: boolean;
       initialKnowledgeModuleFilter?: string;
@@ -196,10 +191,7 @@ export default async function ClassroomTasksPage({
       classroomName: classroom.name,
       classroomArchived: classroom.status === "ARCHIVED",
       taskList: toClassroomTasksResponse(tasksPayload),
-      availableTasks: learningTasks?.items ?? [],
-      availableTasksTotal: learningTasks?.total,
-      availableTasksPage: learningTasks?.page,
-      availableTasksLimit: learningTasks?.limit,
+      availableTemplates: learningTasks,
       initialCourseLabelFilter,
       initialOnlyMineFilter,
       initialKnowledgeModuleFilter,
@@ -242,22 +234,11 @@ export default async function ClassroomTasksPage({
     );
   }
 
-  const totalPublishedTasks =
-    typeof viewModel.taskList.total === "number"
-      ? viewModel.taskList.total
-      : viewModel.taskList.items.length;
-  const publishedTasksLimit =
-    typeof viewModel.taskList.limit === "number" &&
-    Number.isFinite(viewModel.taskList.limit) &&
-    viewModel.taskList.limit > 0
-      ? Math.floor(viewModel.taskList.limit)
-      : CLASSROOM_TASKS_PAGE_SIZE;
-  const responsePublishedTasksPage =
-    typeof viewModel.taskList.page === "number" &&
-    Number.isFinite(viewModel.taskList.page) &&
-    viewModel.taskList.page > 0
-      ? Math.floor(viewModel.taskList.page)
-      : currentPublishedTasksPage;
+  const {
+    total: totalPublishedTasks,
+    limit: publishedTasksLimit,
+    page: responsePublishedTasksPage,
+  } = viewModel.taskList;
   const totalPublishedTaskPages = Math.max(
     1,
     Math.ceil(totalPublishedTasks / publishedTasksLimit),
@@ -277,7 +258,6 @@ export default async function ClassroomTasksPage({
     })}`;
 
   const validPageHref =
-    typeof viewModel.taskList.total === "number" &&
     currentPublishedTasksPage > totalPublishedTaskPages
       ? buildPublishedTasksHref(totalPublishedTaskPages)
       : undefined;
@@ -349,18 +329,17 @@ export default async function ClassroomTasksPage({
               准备已发布模板，再回到本页发布到班级。
             </p>
           </section>
-          <PublishClassroomTaskForm
-            classroomId={classroomId}
-            currentUserId={viewModel.currentUserId}
-            availableTasks={viewModel.availableTasks}
-            initialAvailableTasksTotal={viewModel.availableTasksTotal}
-            initialAvailableTasksPage={viewModel.availableTasksPage}
-            initialAvailableTasksLimit={viewModel.availableTasksLimit}
-            initialCourseLabelFilter={viewModel.initialCourseLabelFilter}
-            initialOnlyMineFilter={viewModel.initialOnlyMineFilter}
-            initialKnowledgeModuleFilter={viewModel.initialKnowledgeModuleFilter}
-            initialDifficultyFilter={viewModel.initialDifficultyFilter}
-          />
+          {viewModel.availableTemplates ? (
+            <PublishClassroomTaskForm
+              classroomId={classroomId}
+              currentUserId={viewModel.currentUserId}
+              initialCandidatePage={viewModel.availableTemplates}
+              initialCourseLabelFilter={viewModel.initialCourseLabelFilter}
+              initialOnlyMineFilter={viewModel.initialOnlyMineFilter}
+              initialKnowledgeModuleFilter={viewModel.initialKnowledgeModuleFilter}
+              initialDifficultyFilter={viewModel.initialDifficultyFilter}
+            />
+          ) : null}
         </>
       )}
 

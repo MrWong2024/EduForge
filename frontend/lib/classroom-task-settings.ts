@@ -116,9 +116,17 @@ export function readSavedClassroomTaskSettings(
   payload: unknown,
   classroomId: string,
   classroomTaskId: string,
+  { dueAt, allowLate }: UpdateClassroomTaskRequest = {},
 ): ClassroomTaskSettingsDraft {
   const task = toClassroomTask(payload);
-  if (task.classroomId !== classroomId || task.id !== classroomTaskId || !canEditClassroomTaskSettings(task.status)) {
+  const deadlineMatches = dueAt === undefined || (dueAt === null
+    ? task.dueAt === undefined
+    : task.dueAt !== undefined && Date.parse(task.dueAt) === Date.parse(dueAt));
+  if (
+    task.classroomId !== classroomId || task.id !== classroomTaskId ||
+    !canEditClassroomTaskSettings(task.status) ||
+    !deadlineMatches || (allowLate !== undefined && task.allowLate !== allowLate)
+  ) {
     throw new Error("Unexpected classroom task settings response");
   }
   return toClassroomTaskSettingsBaseline(task);

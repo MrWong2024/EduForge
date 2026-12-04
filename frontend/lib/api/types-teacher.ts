@@ -99,7 +99,7 @@ const toPublisherSummary = (value: unknown): PublisherSummary | null => {
 };
 
 export type ClassroomSummary = {
-  id?: string;
+  id: string;
   name?: string;
   joinCode?: string;
   status: ClassroomStatus;
@@ -118,14 +118,13 @@ export type ClassroomCourseSummary = {
 
 export type ClassroomListResponse = {
   items: ClassroomSummary[];
-  hasItemsArray: boolean;
-  page?: number;
-  limit?: number;
-  total?: number;
+  page: number;
+  limit: number;
+  total: number;
 };
 
 export type CourseSummary = {
-  id?: string;
+  id: string;
   code?: string;
   name?: string;
   term?: string;
@@ -134,16 +133,13 @@ export type CourseSummary = {
   createdBy?: string;
   createdAt?: string;
   updatedAt?: string;
-  raw: UnknownRecord;
 };
 
 export type CourseListResponse = {
   items: CourseSummary[];
-  hasItemsArray: boolean;
-  page?: number;
-  limit?: number;
-  total?: number;
-  raw: unknown;
+  page: number;
+  limit: number;
+  total: number;
 };
 
 export type CreateCourseRequest = {
@@ -164,18 +160,10 @@ export type UpdateCourseRequest = {
 export const COURSE_STATUSES = ["ACTIVE", "ARCHIVED"] as const;
 export type CourseStatus = (typeof COURSE_STATUSES)[number];
 
-export type CourseCreateResponse = {
-  id?: string;
-  code?: string;
-  name?: string;
-  term?: string;
-  courseLabel?: TaskCourseLabel;
-  status: CourseStatus;
-  raw: unknown;
-};
+export type CourseCreateResponse = Pick<CourseSummary, "id" | "status">;
 
 export type CourseDetailResponse = CourseSummary;
-export type CourseUpdateResponse = CourseSummary;
+export type CourseUpdateResponse = CourseCreateResponse;
 
 export type CourseOverviewErrorItem = {
   code?: string;
@@ -183,7 +171,7 @@ export type CourseOverviewErrorItem = {
 };
 
 export type CourseOverviewItem = {
-  classroomId?: string;
+  classroomId: string;
   name?: string;
   studentsCount?: number;
   publishedClassroomTasks?: number;
@@ -197,32 +185,29 @@ export type CourseOverviewItem = {
   aiFailedJobs?: number;
   aiSuccessRate?: number | null;
   topErrors: CourseOverviewErrorItem[];
-  raw: UnknownRecord;
 };
 
 export type CourseOverviewResponse = {
-  course?: CourseSummary;
+  course: CourseSummary;
   window?: string;
   generatedAt?: string;
-  page?: number;
-  limit?: number;
-  total?: number;
+  page: number;
+  limit: number;
+  total: number;
   items: CourseOverviewItem[];
-  raw: UnknownRecord;
 };
 
 export type ClassroomTaskSummary = {
   rubric?: Record<string, unknown>;
-  classroomTaskId?: string;
-  taskId?: string;
+  classroomTaskId: string;
+  taskId: string;
   title: string;
   description: string;
   status: ClassroomTaskStatus;
-  taskStatus?: string;
+  taskStatus: LearningTaskStatus;
   knowledgeModule: string;
   dueAt?: string;
   allowLate?: boolean;
-  aiStatus?: string;
   taskPublisher?: PublisherSummary | null;
   publishedAt?: string;
 };
@@ -237,35 +222,33 @@ export type UpdateClassroomRequest = {
   status?: ClassroomStatus;
 };
 
-export type ClassroomCreateResponse = {
-  id?: string;
-  courseId?: string;
-  course?: ClassroomCourseSummary;
-  name?: string;
-  joinCode?: string;
-  status: ClassroomStatus;
-  raw: unknown;
-};
+export type ClassroomCreateResponse = Pick<ClassroomSummary, "id" | "status">;
 
 export type ClassroomDetailResponse = ClassroomSummary;
-export type ClassroomUpdateResponse = ClassroomSummary;
+export type ClassroomUpdateResponse = ClassroomCreateResponse;
 
-export type ClassroomTasksResponse = {
-  items: ClassroomTaskSummary[];
-  page?: number;
-  limit?: number;
-  total?: number;
-};
+export type ClassroomTasksResponse = TaskPage<ClassroomTaskSummary>;
 
-export type TeacherDashboardTaskItem = UnknownRecord & {
-  classroomTaskId?: string;
-  id?: string;
-  title?: string;
-  name?: string;
-  dueAt?: string | null;
+export type TeacherDashboardTaskItem = {
+  classroomTaskId: string;
+  title: string;
+  dueAt: string | null;
   classroomTaskStatus: ClassroomTaskStatus;
-  taskTemplateStatus?: "DRAFT" | "PUBLISHED" | "ARCHIVED" | null;
-  taskPublisher?: PublisherSummary | null;
+  taskTemplateStatus: string | null;
+  taskPublisher: PublisherSummary | null;
+  submissionsCount: number;
+  distinctStudentsSubmitted: number;
+  lateSubmissionsCount: number;
+  lateDistinctStudentsCount: number;
+  aiFeedback: {
+    pending: number;
+    running: number;
+    succeeded: number;
+    failed: number;
+    dead: number;
+    notRequested: number;
+  };
+  topTags: { tag: string; count: number }[];
 };
 
 export const TEACHER_CLASSROOM_ARCHIVE_SUGGESTION_REASONS = [
@@ -286,26 +269,26 @@ export type TeacherClassroomArchiveSuggestion = {
   inactiveDays: number | null;
 };
 
-export type DashboardResponse = UnknownRecord & {
-  tasks?: TeacherDashboardTaskItem[];
-  items?: TeacherDashboardTaskItem[];
-  archiveSuggestion?: TeacherClassroomArchiveSuggestion;
+export type DashboardResponse = {
+  classroom: { id: string; name: string; status: ClassroomStatus };
+  summary: { studentsCount: number; publishedTasksCount: number; lateStudentsTotal: number };
+  archiveSuggestion: TeacherClassroomArchiveSuggestion;
+  tasks: TeacherDashboardTaskItem[];
 };
 
 export type ClassroomTask = {
   difficulty?: string;
   rubric?: Record<string, unknown>;
-  id?: string;
+  id: string;
   classroomId?: string;
-  taskId?: string;
+  taskId: string;
   status: ClassroomTaskStatus;
   title: string;
   description: string;
   knowledgeModule: string;
   dueAt?: string;
   allowLate?: boolean;
-  feedbackEnabled?: boolean;
-  taskStatus?: string;
+  taskStatus: LearningTaskStatus;
   taskPublisher?: PublisherSummary | null;
   publishedAt?: string;
   raw: UnknownRecord;
@@ -395,21 +378,22 @@ export type ListPublishableTaskTemplatesRequest = {
 
 export type PublishableTaskTemplate = {
   difficulty?: string;
-  id?: string;
-  title?: string;
+  id: string;
+  title: string;
   description: string;
-  status?: string;
-  knowledgeModule?: string;
+  status: LearningTaskStatus;
+  knowledgeModule: string;
   courseLabel?: TaskCourseLabel;
   visibility: TaskTemplateVisibility;
   createdById?: string;
   publisher?: PublisherSummary | null;
   createdAt?: string;
   updatedAt?: string;
-  rubric?: Record<string, unknown>;
 };
 
 export type LearningTaskOption = PublishableTaskTemplate & {
+  createdById: string;
+  rubric?: Record<string, unknown> | null;
   aiContextRefs?: TaskAiContextRef[];
   raw: UnknownRecord;
 };
@@ -419,19 +403,19 @@ export type PublisherSummary = {
   name?: string;
 };
 
-type TaskTemplatePage<T> = {
+type TaskPage<T> = {
   items: T[];
-  page?: number;
-  limit?: number;
-  total?: number;
+  page: number;
+  limit: number;
+  total: number;
 };
 
-export type LearningTaskListResponse = TaskTemplatePage<LearningTaskOption> & {
+export type LearningTaskListResponse = TaskPage<LearningTaskOption> & {
   raw: unknown;
 };
 
 export type PublishableTaskTemplateListResponse =
-  TaskTemplatePage<PublishableTaskTemplate>;
+  TaskPage<PublishableTaskTemplate>;
 
 export type LearningTaskDetailResponse = LearningTaskOption;
 export type LearningTaskCreateResponse = LearningTaskOption;
@@ -599,46 +583,49 @@ export type AiMetricsResponse = {
   raw: UnknownRecord;
 };
 
+const WEEKLY_REPORT_WINDOWS = ["1h", "24h", "7d", "30d", "all"] as const;
+const WEEKLY_PROGRESS_METRICS = [
+  "studentsCount", "publishedClassroomTasks", "dueClassroomTasks",
+  "distinctStudentsSubmitted", "submissionRate", "lateSubmissionsCount", "lateStudentsCount",
+] as const;
+const WEEKLY_JOB_METRICS = ["total", "succeeded", "failed", "pending", "running", "dead"] as const;
+const WEEKLY_AI_METRICS = ["successRate", "rateLimitRatio", "timeoutRatio"] as const;
+const ASSESSMENT_ROW_METRICS = [
+  "submittedTasksCount", "publishedTasksCount", "submittedTasksRate", "iteratedTasksCount",
+  "aiRequestedCount", "aiSucceededCount", "aiRequestedTasksCount", "aiSucceededTasksCount",
+  "avgWarnItems", "avgErrorItems", "score",
+] as const;
+
+type ReportCount<Key extends string> = Record<Key, string> & { count: number };
+
 export type WeeklyReportResponse = {
-  classroomId?: string;
-  window?: string;
-  summary: UnknownRecord;
-  overview: UnknownRecord;
-  items: UnknownRecord[];
-  raw: UnknownRecord;
+  classroom: { name: string };
+  window: (typeof WEEKLY_REPORT_WINDOWS)[number];
+  generatedAt: string;
+  progress: Record<(typeof WEEKLY_PROGRESS_METRICS)[number], number>;
+  atRisk: { notSubmittedStudentsCount: number };
+  aiHealth: Record<(typeof WEEKLY_AI_METRICS)[number], number> & {
+    jobs: Record<(typeof WEEKLY_JOB_METRICS)[number], number>;
+    errors: ReportCount<"code">[];
+  };
+  topTags: ReportCount<"tag">[];
 };
 
-export type ProcessAssessmentItem = UnknownRecord & {
-  studentId?: string;
-  studentName?: string;
-  studentNo?: string | null;
-  submittedTasksCount?: number;
-  publishedTasksCount?: number;
-  submittedTasksRate?: number;
-  submissionsCount?: number;
-  iteratedTasksCount?: number;
-  lateSubmissionsCount?: number;
-  lateTasksCount?: number;
-  aiRequestedCount?: number;
-  aiSucceededCount?: number;
-  aiRequestedTasksCount?: number;
-  aiSucceededTasksCount?: number;
-  avgFeedbackItems?: number;
-  avgWarnItems?: number;
-  avgErrorItems?: number;
-  riskLevel?: string;
-  score?: number;
-  topTags?: UnknownRecord[];
+export type ProcessAssessmentItem = Record<(typeof ASSESSMENT_ROW_METRICS)[number], number> & {
+  studentId: string;
+  studentName: string;
+  studentNo: string | null;
+  riskLevel: "LOW" | "MEDIUM" | "HIGH";
+  topTags: ReportCount<"tag">[];
 };
 
 export type ProcessAssessmentResponse = {
-  classroomId?: string;
-  window?: string;
-  page?: number;
-  limit?: number;
-  total?: number;
+  page: number;
+  limit: number;
+  total: number;
   items: ProcessAssessmentItem[];
-  raw: UnknownRecord;
+  generatedAt: unknown;
+  rubric: UnknownRecord;
 };
 
 export type AiLearningAnalyticsEvidenceSummary = {
@@ -917,30 +904,55 @@ export type ExportSnapshotResponse = {
 };
 
 export type ClassroomStudent = {
-  userId?: string;
-  name?: string;
-  email?: string;
-  studentNo?: string;
-  status?: string;
-  enrolledAt?: string;
-  raw: UnknownRecord;
+  id: string;
+  name: string | null;
+  email: string;
+  studentNo: string | null;
+  status: "ACTIVE" | "REMOVED";
+  joinedAt: string;
 };
 
 export type ClassroomStudentsResponse = {
   items: ClassroomStudent[];
-  total?: number;
-  page?: number;
-  limit?: number;
-  raw: unknown;
+  total: number;
+  page: number;
+  limit: number;
 };
+
+const requireTeacherEntityId = (value: unknown, errorMessage: string): string => {
+  if (typeof value !== "string" || !value || value !== value.trim()) {
+    throw new Error(errorMessage);
+  }
+  return value;
+};
+
+const readTeacherEntityPage = (record: UnknownRecord, errorMessage: string) => {
+  const { items } = record;
+  const total = asNumber(record.total);
+  const page = asNumber(record.page);
+  const limit = asNumber(record.limit);
+  if (
+    !Array.isArray(items) ||
+    total === undefined || !Number.isSafeInteger(total) || total < 0 ||
+    page === undefined || !Number.isSafeInteger(page) || page < 1 ||
+    limit === undefined || !Number.isSafeInteger(limit) || limit < 1 || limit > 100
+  ) {
+    throw new Error(errorMessage);
+  }
+  return { items: items as unknown[], total, page, limit };
+};
+
+const readClassroomIdentity = (record: UnknownRecord): ClassroomCreateResponse => ({
+  id: requireTeacherEntityId(record.id, "Invalid classroom response"),
+  status: requireClassroomStatus(record.status),
+});
 
 export const toClassroomSummary = (value: unknown): ClassroomSummary => {
   const record = asRecord(value);
   return {
-    id: asString(record.id) ?? asString(record.classroomId),
+    ...readClassroomIdentity(record),
     name: asString(record.name),
     joinCode: asString(record.joinCode),
-    status: requireClassroomStatus(record.status),
     courseId: asString(record.courseId),
     course: toClassroomCourseSummary(record.course),
   };
@@ -951,7 +963,7 @@ const toClassroomCourseSummary = (
 ): ClassroomCourseSummary | undefined => {
   const record = asRecord(value);
   const course = {
-    id: asString(record.id) ?? asString(record.courseId),
+    id: asString(record.id),
     code: asString(record.code),
     name: asString(record.name),
     term: asString(record.term),
@@ -970,35 +982,16 @@ const toClassroomCourseSummary = (
 
 export const toClassroomCreateResponse = (
   payload: unknown,
-): ClassroomCreateResponse => {
-  const record = asRecord(payload);
-  return {
-    id: asString(record.id) ?? asString(record.classroomId),
-    courseId: asString(record.courseId),
-    course: toClassroomCourseSummary(record.course),
-    name: asString(record.name),
-    joinCode: asString(record.joinCode),
-    status: requireClassroomStatus(record.status),
-    raw: payload,
-  };
-};
-
-const getClassroomDetailSource = (payload: unknown) => {
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  return Object.keys(dataRecord).length > 0 ? dataRecord : record;
-};
+): ClassroomCreateResponse => readClassroomIdentity(asRecord(payload));
 
 export const toClassroomDetailResponse = (
   payload: unknown,
-): ClassroomDetailResponse => {
-  return toClassroomSummary(getClassroomDetailSource(payload));
-};
+): ClassroomDetailResponse => toClassroomSummary(payload);
 
 export const toClassroomEditDetailResponse = (
   payload: unknown,
 ): ClassroomDetailResponse => {
-  const source = getClassroomDetailSource(payload);
+  const source = asRecord(payload);
   const name = source.name;
   return {
     ...toClassroomSummary(source),
@@ -1008,77 +1001,42 @@ export const toClassroomEditDetailResponse = (
 
 export const toClassroomUpdateResponse = (
   payload: unknown,
-): ClassroomUpdateResponse => {
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
-  return toClassroomSummary(source);
-};
+): ClassroomUpdateResponse => readClassroomIdentity(asRecord(payload));
 
 export const toClassroomListResponse = (
   payload: unknown,
 ): ClassroomListResponse => {
-  if (Array.isArray(payload)) {
-    return {
-      items: payload.map((item) => toClassroomSummary(item)),
-      hasItemsArray: true,
-    };
-  }
-
-  const record = asRecord(payload);
-  const candidateItems =
-    safeGet<unknown>(record, "items", undefined) ??
-    safeGet<unknown>(record, "data.items", undefined) ??
-    safeGet<unknown>(record, "data", undefined);
-
-  return {
-    items: asRecordArray(candidateItems).map((item) =>
-      toClassroomSummary(item),
-    ),
-    hasItemsArray: Array.isArray(candidateItems),
-    page: asNumber(record.page),
-    limit: asNumber(record.limit),
-    total: asNumber(record.total),
-  };
+  const page = readTeacherEntityPage(asRecord(payload), "Invalid classroom list response");
+  return { ...page, items: page.items.map(toClassroomSummary) };
 };
+
+const readCourseIdentity = (record: UnknownRecord): CourseCreateResponse => ({
+  id: requireTeacherEntityId(record.id, "Invalid course response"),
+  status: requireCourseStatus(record.status),
+});
 
 export const toCourseSummary = (value: unknown): CourseSummary => {
   const record = asRecord(value);
   return {
-    id: asString(record.id) ?? asString(record.courseId),
+    ...readCourseIdentity(record),
     code: asString(record.code),
     name: asString(record.name),
     term: asString(record.term),
     courseLabel: normalizeTaskCourseLabel(record.courseLabel),
-    status: requireCourseStatus(record.status),
     createdBy: asString(record.createdBy),
     createdAt: asString(record.createdAt),
     updatedAt: asString(record.updatedAt),
-    raw: record,
   };
 };
 
 export const toCourseCreateResponse = (
   payload: unknown,
-): CourseCreateResponse => {
-  const record = asRecord(payload);
-  return {
-    id: asString(record.id) ?? asString(record.courseId),
-    code: asString(record.code),
-    name: asString(record.name),
-    term: asString(record.term),
-    courseLabel: normalizeTaskCourseLabel(record.courseLabel),
-    status: requireCourseStatus(record.status),
-    raw: payload,
-  };
-};
+): CourseCreateResponse => readCourseIdentity(asRecord(payload));
 
 export const toCourseDetailResponse = (
   payload: unknown,
 ): CourseDetailResponse => {
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
+  const source = asRecord(payload);
   const { name, term } = source;
   return {
     ...toCourseSummary(source),
@@ -1089,12 +1047,7 @@ export const toCourseDetailResponse = (
 
 export const toCourseUpdateResponse = (
   payload: unknown,
-): CourseUpdateResponse => {
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
-  return toCourseSummary(source);
-};
+): CourseUpdateResponse => readCourseIdentity(asRecord(payload));
 
 const toCourseOverviewErrorItem = (value: unknown): CourseOverviewErrorItem => {
   const record = asRecord(value);
@@ -1109,7 +1062,7 @@ const toCourseOverviewItem = (value: unknown): CourseOverviewItem => {
   const aiRecord = asRecord(safeGet(record, "ai", undefined));
 
   return {
-    classroomId: asString(record.classroomId),
+    classroomId: requireTeacherEntityId(record.classroomId, "Invalid course overview row"),
     name: asString(record.name),
     studentsCount: asNumber(record.studentsCount),
     publishedClassroomTasks: asNumber(record.publishedClassroomTasks),
@@ -1125,107 +1078,51 @@ const toCourseOverviewItem = (value: unknown): CourseOverviewItem => {
     topErrors: asRecordArray(safeGet(aiRecord, "topErrors", undefined)).map(
       (item) => toCourseOverviewErrorItem(item),
     ),
-    raw: record,
   };
 };
 
 export const toCourseListResponse = (payload: unknown): CourseListResponse => {
-  if (Array.isArray(payload)) {
-    return {
-      items: payload.map((item) => toCourseSummary(item)),
-      hasItemsArray: true,
-      total: payload.length,
-      page: 1,
-      limit: payload.length,
-      raw: payload,
-    };
-  }
-
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const candidateItems =
-    safeGet<unknown>(record, "items", undefined) ??
-    safeGet<unknown>(record, "data.items", undefined) ??
-    safeGet<unknown>(record, "data", undefined);
-
-  return {
-    items: asRecordArray(candidateItems).map((item) => toCourseSummary(item)),
-    hasItemsArray: Array.isArray(candidateItems),
-    total:
-      asNumber(record.total) ??
-      asNumber(safeGet(record, "pagination.total", undefined)) ??
-      asNumber(dataRecord.total),
-    page:
-      asNumber(record.page) ??
-      asNumber(safeGet(record, "pagination.page", undefined)) ??
-      asNumber(dataRecord.page),
-    limit:
-      asNumber(record.limit) ??
-      asNumber(safeGet(record, "pagination.limit", undefined)) ??
-      asNumber(dataRecord.limit),
-    raw: payload,
-  };
+  const page = readTeacherEntityPage(asRecord(payload), "Invalid course list response");
+  return { ...page, items: page.items.map(toCourseSummary) };
 };
 
 export const toCourseOverviewResponse = (
   payload: unknown,
 ): CourseOverviewResponse => {
   const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
-
+  const page = readTeacherEntityPage(record, "Invalid course overview response");
   return {
-    course:
-      Object.keys(asRecord(safeGet(source, "course", undefined))).length > 0
-        ? toCourseSummary(safeGet(source, "course", undefined))
-        : undefined,
-    window: asString(source.window),
-    generatedAt: asString(source.generatedAt),
-    page: asNumber(source.page),
-    limit: asNumber(source.limit),
-    total: asNumber(source.total),
-    items: asRecordArray(safeGet(source, "items", undefined)).map((item) =>
-      toCourseOverviewItem(item),
-    ),
-    raw: source,
+    ...page,
+    course: toCourseSummary(record.course),
+    window: asString(record.window),
+    generatedAt: asString(record.generatedAt),
+    items: page.items.map(toCourseOverviewItem),
   };
 };
 
-export const toClassroomTaskSummary = (
-  value: unknown,
-): ClassroomTaskSummary => {
-  const record = asRecord(value);
-  const status = requireClassroomTaskStatus(record.status);
-  const taskRecord = requireClassroomTaskContent(record.task);
-  const settingsRecord = asRecord(safeGet(record, "settings", undefined));
+const readTemplateStatus = (value: unknown) =>
+  LEARNING_TASK_STATUSES.find((status) => status === value);
 
+const readTaskId = (value: unknown): string | undefined => {
+  const id = asString(value);
+  return id === value ? id : undefined;
+};
+
+export const toClassroomTaskSummary = (value: unknown): ClassroomTaskSummary => {
+  const task = toClassroomTask(value);
   return {
-    rubric:
-      taskRecord.rubric &&
-      typeof taskRecord.rubric === "object" &&
-      !Array.isArray(taskRecord.rubric)
-        ? asRecord(taskRecord.rubric)
-        : undefined,
-    classroomTaskId: asString(record.classroomTaskId) ?? asString(record.id),
-    taskId:
-      asString(record.taskId) ??
-      asString(taskRecord.id) ??
-      asString(taskRecord.taskId),
-    title: taskRecord.title,
-    description: taskRecord.description,
-    status,
-    taskStatus:
-      asString(taskRecord.status) ??
-      asString(record.taskStatus) ??
-      asString(record.learningTaskStatus),
-    knowledgeModule: taskRecord.knowledgeModule,
-    dueAt: asString(record.dueAt),
-    allowLate:
-      asBoolean(settingsRecord.allowLate) ?? asBoolean(record.allowLate),
-    aiStatus: asString(record.aiStatus) ?? asString(record.aiFeedbackStatus),
-    taskPublisher: toPublisherSummary(record.taskPublisher),
-    publishedAt:
-      asString(record.publishedAt) ?? asString(taskRecord.publishedAt),
+    rubric: task.rubric,
+    classroomTaskId: task.id,
+    taskId: task.taskId,
+    title: task.title,
+    description: task.description,
+    status: task.status,
+    taskStatus: task.taskStatus,
+    knowledgeModule: task.knowledgeModule,
+    dueAt: task.dueAt,
+    allowLate: task.allowLate,
+    taskPublisher: task.taskPublisher,
+    publishedAt: task.publishedAt,
   };
 };
 
@@ -1233,7 +1130,20 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
   const record = asRecord(payload);
   const status = requireClassroomTaskStatus(record.status);
   const taskRecord = requireClassroomTaskContent(record.task);
-  const settingsRecord = asRecord(safeGet(record, "settings", undefined));
+  const id = readTaskId(record.id);
+  const taskId = readTaskId(record.taskId);
+  const taskStatus = readTemplateStatus(taskRecord.status);
+  const { dueAt, settings } = record;
+  const settingsRecord = asRecord(settings);
+  const { allowLate } = settingsRecord;
+  if (
+    !id || !taskId || !taskStatus ||
+    (dueAt != null && (typeof dueAt !== "string" || !Number.isFinite(Date.parse(dueAt)))) ||
+    (settings !== undefined && settings !== settingsRecord) ||
+    (allowLate !== undefined && typeof allowLate !== "boolean")
+  ) {
+    throw new Error("Invalid classroom task response");
+  }
 
   return {
     difficulty:
@@ -1246,22 +1156,17 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
       !Array.isArray(taskRecord.rubric)
         ? asRecord(taskRecord.rubric)
         : undefined,
-    id: asString(record.id) ?? asString(record.classroomTaskId),
-    classroomId: asString(record.classroomId),
-    taskId: asString(record.taskId),
+    id,
+    classroomId: readTaskId(record.classroomId),
+    taskId,
     status,
     title: taskRecord.title,
     description: taskRecord.description,
     knowledgeModule: taskRecord.knowledgeModule,
-    dueAt: asString(record.dueAt),
-    allowLate:
-      asBoolean(settingsRecord.allowLate) ?? asBoolean(record.allowLate),
-    feedbackEnabled: asBoolean(settingsRecord.feedbackEnabled),
+    dueAt: dueAt ?? undefined,
+    allowLate,
     taskPublisher: toPublisherSummary(record.taskPublisher),
-    taskStatus:
-      asString(taskRecord.status) ??
-      asString(record.taskStatus) ??
-      asString(record.learningTaskStatus),
+    taskStatus,
     publishedAt: asString(record.publishedAt),
     raw: record,
   };
@@ -1270,50 +1175,50 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
 export const toSubmitTaskResponse = (payload: unknown): SubmitTaskResponse =>
   toClassroomTask(payload);
 
-const toPublishableTaskTemplate = (
+const toTaskTemplateFields = (
   record: UnknownRecord,
-): PublishableTaskTemplate => {
+): Omit<PublishableTaskTemplate, "createdById"> => {
+  const { title, description, knowledgeModule } = requireClassroomTaskContent(record);
+  const id = readTaskId(record.id);
+  const status = readTemplateStatus(record.status);
   const visibility = readTaskTemplateVisibility(record.visibility);
-  const { description } = record;
   const courseLabel = TASK_COURSE_LABELS.find(
     (label) => label === record.courseLabel,
   );
   if (
-    !visibility ||
-    typeof description !== "string" ||
-    !description.trim() ||
+    !id || !status || !visibility ||
     (record.courseLabel !== undefined && courseLabel === undefined)
   ) {
     throw new Error("Invalid task template response");
   }
-  const createdByRecord = asRecord(record.createdBy);
-  const rubricRecord = asRecord(record.rubric);
   return {
     difficulty:
       typeof record.difficulty === "string" ? record.difficulty : undefined,
-    id: asString(record.id) ?? asString(record.taskId),
-    title: asString(record.title),
+    id,
+    title,
     description,
-    status: asString(record.status),
-    knowledgeModule: asString(record.knowledgeModule),
+    status,
+    knowledgeModule,
     courseLabel,
     visibility,
-    createdById:
-      asString(record.createdBy) ??
-      asString(createdByRecord.id) ??
-      asString(createdByRecord._id) ??
-      asString(createdByRecord.userId),
     publisher: toPublisherSummary(record.publisher),
     createdAt: asString(record.createdAt),
     updatedAt: asString(record.updatedAt),
-    rubric: Object.keys(rubricRecord).length > 0 ? rubricRecord : undefined,
   };
 };
 
 export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
   const record = asRecord(value);
+  const createdById = readTaskId(record.createdBy);
+  const { rubric } = record;
+  const rubricRecord = asRecord(rubric);
+  if (!createdById || (rubric != null && rubric !== rubricRecord)) {
+    throw new Error("Invalid task template response");
+  }
   return {
-    ...toPublishableTaskTemplate(record),
+    ...toTaskTemplateFields(record),
+    createdById,
+    rubric: rubric == null ? rubric : rubricRecord,
     aiContextRefs:
       record.aiContextRefs === undefined
         ? undefined
@@ -1322,57 +1227,47 @@ export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
   };
 };
 
-function toTaskTemplatePage<T>(
+function toTaskPage<T>(
   payload: unknown,
   toItem: (record: UnknownRecord) => T,
-): TaskTemplatePage<T> {
-  if (Array.isArray(payload)) {
-    return { items: asRecordArray(payload).map(toItem) };
+): TaskPage<T> {
+  const { items, page, limit, total } = asRecord(payload);
+  if (
+    !Array.isArray(items) ||
+    typeof page !== "number" || !Number.isSafeInteger(page) || page < 1 ||
+    typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 ||
+    typeof total !== "number" || !Number.isSafeInteger(total) || total < 0
+  ) {
+    throw new Error("Invalid task page response");
   }
-
-  const record = asRecord(payload);
-  const candidateItems =
-    safeGet<unknown>(record, "items", undefined) ??
-    safeGet<unknown>(record, "data.items", undefined) ??
-    safeGet<unknown>(record, "data", undefined);
-
-  return {
-    items: asRecordArray(candidateItems).map(toItem),
-    page: asNumber(record.page),
-    limit: asNumber(record.limit),
-    total: asNumber(record.total),
-  };
+  return { items: asRecordArray(items).map(toItem), page, limit, total };
 }
 
 export const toLearningTaskListResponse = (
   payload: unknown,
 ): LearningTaskListResponse => ({
-  ...toTaskTemplatePage(payload, toLearningTaskOption),
+  ...toTaskPage(payload, toLearningTaskOption),
   raw: payload,
 });
 
 export const toPublishableTaskTemplateListResponse = (
   payload: unknown,
 ): PublishableTaskTemplateListResponse =>
-  toTaskTemplatePage(payload, toPublishableTaskTemplate);
+  toTaskPage(payload, (record) => {
+    const template = toTaskTemplateFields(record);
+    if (template.status !== "PUBLISHED") {
+      throw new Error("Invalid publishable task template response");
+    }
+    return { ...template, createdById: readTaskId(record.createdById) };
+  });
 
 export const toLearningTaskDetailResponse = (
   payload: unknown,
-): LearningTaskDetailResponse => {
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
-  return toLearningTaskOption(source);
-};
+): LearningTaskDetailResponse => toLearningTaskOption(payload);
 
 export const toLearningTaskCreateResponse = (
   payload: unknown,
-): LearningTaskCreateResponse => {
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
-  return toLearningTaskOption(source);
-};
+): LearningTaskCreateResponse => toLearningTaskOption(payload);
 
 export function isConfirmedLearningTaskCreateResponse(
   payload: unknown,
@@ -1380,7 +1275,7 @@ export function isConfirmedLearningTaskCreateResponse(
 ): boolean {
   try {
     const task = toLearningTaskCreateResponse(payload);
-    return Boolean(task.id && task.status === status);
+    return task.status === status;
   } catch {
     return false;
   }
@@ -1388,41 +1283,11 @@ export function isConfirmedLearningTaskCreateResponse(
 
 export const toLearningTaskUpdateResponse = (
   payload: unknown,
-): LearningTaskUpdateResponse => {
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
-  return toLearningTaskOption(source);
-};
+): LearningTaskUpdateResponse => toLearningTaskOption(payload);
 
 export const toClassroomTasksResponse = (
   payload: unknown,
-): ClassroomTasksResponse => {
-  if (Array.isArray(payload)) {
-    return {
-      items: payload.map((item) => toClassroomTaskSummary(item)),
-      page: 1,
-      limit: payload.length,
-      total: payload.length,
-    };
-  }
-
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const source = Object.keys(dataRecord).length > 0 ? dataRecord : record;
-  const candidateItems =
-    safeGet<unknown>(source, "items", undefined) ??
-    safeGet<unknown>(source, "data", undefined);
-
-  return {
-    items: asRecordArray(candidateItems).map((item) =>
-      toClassroomTaskSummary(item),
-    ),
-    page: asNumber(source.page),
-    limit: asNumber(source.limit),
-    total: asNumber(source.total),
-  };
-};
+): ClassroomTasksResponse => toTaskPage(payload, toClassroomTaskSummary);
 
 const normalizeTeacherClassroomArchiveSuggestionReason = (
   value: unknown,
@@ -1440,14 +1305,14 @@ const normalizeTeacherClassroomArchiveSuggestionReason = (
 
 const toTeacherClassroomArchiveSuggestion = (
   value: unknown,
-): TeacherClassroomArchiveSuggestion | undefined => {
+): TeacherClassroomArchiveSuggestion => {
   const record = asRecord(value);
-  if (Object.keys(record).length === 0) {
-    return undefined;
+  if (typeof record.suggested !== "boolean") {
+    throw new Error("Invalid classroom dashboard response");
   }
 
   return {
-    suggested: asBoolean(record.suggested) === true,
+    suggested: record.suggested,
     reason: normalizeTeacherClassroomArchiveSuggestionReason(record.reason),
     message: asNullableString(record.message) ?? null,
     lastSubmissionAt: asNullableString(record.lastSubmissionAt) ?? null,
@@ -1457,18 +1322,74 @@ const toTeacherClassroomArchiveSuggestion = (
   };
 };
 
+const requireDashboardCount = (value: unknown): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
+    throw new Error("Invalid classroom dashboard response");
+  }
+  return value;
+};
+
+const toDashboardTaskItem = (value: unknown): TeacherDashboardTaskItem => {
+  const record = asRecord(value);
+  const classroomTaskId = asString(record.classroomTaskId);
+  const title = asString(record.title);
+  const dueAt = asNullableString(record.dueAt);
+  if (!classroomTaskId || !title || dueAt === undefined || !Array.isArray(record.topTags)) {
+    throw new Error("Invalid classroom dashboard response");
+  }
+
+  const aiFeedback = asRecord(record.aiFeedback);
+  return {
+    classroomTaskId,
+    title,
+    dueAt,
+    classroomTaskStatus: requireClassroomTaskStatus(record.classroomTaskStatus),
+    taskTemplateStatus: typeof record.taskTemplateStatus === "string"
+      ? record.taskTemplateStatus
+      : null,
+    taskPublisher: toPublisherSummary(record.taskPublisher),
+    submissionsCount: requireDashboardCount(record.submissionsCount),
+    distinctStudentsSubmitted: requireDashboardCount(record.distinctStudentsSubmitted),
+    lateSubmissionsCount: requireDashboardCount(record.lateSubmissionsCount),
+    lateDistinctStudentsCount: requireDashboardCount(record.lateDistinctStudentsCount),
+    aiFeedback: {
+      pending: requireDashboardCount(aiFeedback.pending),
+      running: requireDashboardCount(aiFeedback.running),
+      succeeded: requireDashboardCount(aiFeedback.succeeded),
+      failed: requireDashboardCount(aiFeedback.failed),
+      dead: requireDashboardCount(aiFeedback.dead),
+      notRequested: requireDashboardCount(aiFeedback.notRequested),
+    },
+    topTags: record.topTags.map((value) => {
+      const { tag, count } = asRecord(value);
+      if (typeof tag !== "string") {
+        throw new Error("Invalid classroom dashboard response");
+      }
+      return { tag, count: requireDashboardCount(count) };
+    }),
+  };
+};
+
 export const toDashboardResponse = (payload: unknown): DashboardResponse => {
   const record = asRecord(payload);
-  const archiveSuggestion = toTeacherClassroomArchiveSuggestion(
-    record.archiveSuggestion,
-  );
+  const classroom = asRecord(record.classroom);
+  const id = asString(classroom.id);
+  const name = asString(classroom.name);
+  if (!id || !name || !Array.isArray(record.tasks)) {
+    throw new Error("Invalid classroom dashboard response");
+  }
 
-  return archiveSuggestion
-    ? {
-        ...record,
-        archiveSuggestion,
-      }
-    : record;
+  const summary = asRecord(record.summary);
+  return {
+    classroom: { id, name, status: requireClassroomStatus(classroom.status) },
+    summary: {
+      studentsCount: requireDashboardCount(summary.studentsCount),
+      publishedTasksCount: requireDashboardCount(summary.publishedTasksCount),
+      lateStudentsTotal: requireDashboardCount(summary.lateStudentsTotal),
+    },
+    archiveSuggestion: toTeacherClassroomArchiveSuggestion(record.archiveSuggestion),
+    tasks: record.tasks.map(toDashboardTaskItem),
+  };
 };
 
 const toLearningTrajectoryStudentPublic = (
@@ -1673,69 +1594,89 @@ export const toAiMetricsResponse = (payload: unknown): AiMetricsResponse => {
   };
 };
 
-export const toWeeklyReportResponse = (
-  payload: unknown,
-): WeeklyReportResponse => {
-  const record = asRecord(payload);
-  const summary = pickFirstNonEmptyRecord(
-    safeGet(record, "summary", undefined),
-    safeGet(record, "data.summary", undefined),
-  );
-  const overview = pickFirstNonEmptyRecord(
-    safeGet(record, "overview", undefined),
-    safeGet(record, "data.overview", undefined),
-  );
-  const items =
-    asRecordArray(safeGet(record, "items", undefined)).length > 0
-      ? asRecordArray(safeGet(record, "items", undefined))
-      : asRecordArray(safeGet(record, "data.items", undefined));
+const readReportNumbers = <Key extends string>(
+  value: unknown,
+  keys: readonly Key[],
+  error: Error,
+): Record<Key, number> => {
+  const record = asRecord(value);
+  return Object.fromEntries(keys.map((key) => {
+    const metric = record[key];
+    if (typeof metric !== "number" || !Number.isFinite(metric) || metric < 0) throw error;
+    return [key, metric];
+  })) as Record<Key, number>;
+};
+
+const readReportCounts = (
+  value: unknown,
+  key: "tag" | "code",
+  error: Error,
+) => {
+  if (!Array.isArray(value)) throw error;
+  return value.map((item) => {
+    const record = asRecord(item);
+    const label = record[key];
+    const count = record.count;
+    if (typeof label !== "string" || typeof count !== "number" || !Number.isSafeInteger(count) || count < 0) {
+      throw error;
+    }
+    return { label, count };
+  });
+};
+
+export const toWeeklyReportResponse = (payload: unknown): WeeklyReportResponse => {
+  const root = asRecord(payload);
+  const error = new Error("Invalid classroom weekly report response");
+  const name = asRecord(root.classroom).name;
+  const window = WEEKLY_REPORT_WINDOWS.find((candidate) => candidate === root.window);
+  const { generatedAt } = root;
+  if (typeof name !== "string" || !window || typeof generatedAt !== "string" ||
+      !Number.isFinite(Date.parse(generatedAt))) {
+    throw error;
+  }
+  const aiHealth = asRecord(root.aiHealth);
 
   return {
-    classroomId: asString(record.classroomId),
-    window: asString(record.window),
-    summary,
-    overview,
-    items,
-    raw: record,
+    classroom: { name },
+    window,
+    generatedAt,
+    progress: readReportNumbers(root.progress, WEEKLY_PROGRESS_METRICS, error),
+    atRisk: readReportNumbers(root.atRisk, ["notSubmittedStudentsCount"], error),
+    aiHealth: {
+      ...readReportNumbers(aiHealth, WEEKLY_AI_METRICS, error),
+      jobs: readReportNumbers(aiHealth.jobs, WEEKLY_JOB_METRICS, error),
+      errors: readReportCounts(aiHealth.errors, "code", error).map(({ label, count }) => ({ code: label, count })),
+    },
+    topTags: readReportCounts(root.topTags, "tag", error).map(({ label, count }) => ({ tag: label, count })),
   };
 };
 
-export const toProcessAssessmentResponse = (
-  payload: unknown,
-): ProcessAssessmentResponse => {
-  const record = asRecord(payload);
-  const itemsCandidates = [
-    safeGet<unknown>(record, "items", undefined),
-    safeGet<unknown>(record, "rows", undefined),
-    safeGet<unknown>(record, "data.items", undefined),
-    safeGet<unknown>(record, "data.rows", undefined),
-    safeGet<unknown>(record, "data", undefined),
-  ];
-
-  let items: UnknownRecord[] = [];
-  for (const candidate of itemsCandidates) {
-    const list = asRecordArray(candidate);
-    if (list.length > 0) {
-      items = list;
-      break;
-    }
+export const toProcessAssessmentResponse = (payload: unknown): ProcessAssessmentResponse => {
+  const root = asRecord(payload);
+  const error = new Error("Invalid process assessment response");
+  const { page, limit, total } = readReportNumbers(root, ["page", "limit", "total"], error);
+  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 ||
+      !Number.isSafeInteger(total) || total < 0 || !Array.isArray(root.items)) {
+    throw error;
   }
-
-  return {
-    classroomId: asString(record.classroomId),
-    window: asString(record.window),
-    page:
-      asNumber(record.page) ??
-      asNumber(safeGet(record, "pagination.page", undefined)),
-    limit:
-      asNumber(record.limit) ??
-      asNumber(safeGet(record, "pagination.limit", undefined)),
-    total:
-      asNumber(record.total) ??
-      asNumber(safeGet(record, "pagination.total", undefined)),
-    items,
-    raw: record,
-  };
+  const items = root.items.map((item): ProcessAssessmentItem => {
+    const record = asRecord(item);
+    const { studentId, studentName, studentNo, riskLevel } = record;
+    if (typeof studentId !== "string" || !studentId.trim() || typeof studentName !== "string" ||
+        (studentNo !== null && typeof studentNo !== "string") ||
+        (riskLevel !== "LOW" && riskLevel !== "MEDIUM" && riskLevel !== "HIGH")) {
+      throw error;
+    }
+    return {
+      studentId,
+      studentName,
+      studentNo,
+      riskLevel,
+      ...readReportNumbers(record, ASSESSMENT_ROW_METRICS, error),
+      topTags: readReportCounts(record.topTags, "tag", error).map(({ label, count }) => ({ tag: label, count })),
+    };
+  });
+  return { page, limit, total, items, generatedAt: root.generatedAt, rubric: asRecord(root.rubric) };
 };
 
 const toAiLearningAnalyticsNullableNumber = (value: unknown): number | null =>
@@ -2366,85 +2307,39 @@ const requireCourseStatus = (value: unknown): CourseStatus => {
   return status;
 };
 
-const normalizeStudentStatus = (value: unknown): string | undefined => {
-  const status = asString(value);
-  return status ? status.toUpperCase() : undefined;
-};
+const isObjectIdString = (value: unknown): value is string =>
+  typeof value === "string" && /^[\da-f]{24}$/i.test(value);
 
 const toClassroomStudent = (value: unknown): ClassroomStudent => {
   const record = asRecord(value);
-  const userRecord = asRecord(safeGet(record, "user", undefined));
-  const profileRecord = asRecord(safeGet(record, "profile", undefined));
+  const { id, status, name, studentNo, joinedAt } = record;
+  const email = asString(record.email);
+  if (
+    !isObjectIdString(id) ||
+    (status !== "ACTIVE" && status !== "REMOVED") ||
+    (name !== null && typeof name !== "string") ||
+    (studentNo !== null && typeof studentNo !== "string") ||
+    !email || typeof joinedAt !== "string" || !Number.isFinite(Date.parse(joinedAt))
+  ) {
+    throw new Error("Invalid classroom member response");
+  }
 
   return {
-    userId:
-      asString(record.userId) ??
-      asString(record.studentId) ??
-      asString(record.id) ??
-      asString(userRecord.id),
-    name:
-      asString(record.name) ??
-      asString(record.studentName) ??
-      asString(userRecord.name),
-    email: asString(record.email) ?? asString(userRecord.email),
-    studentNo:
-      asString(record.studentNo) ??
-      asString(profileRecord.studentNo) ??
-      asString(safeGet(record, "student.number", undefined)),
-    status:
-      normalizeStudentStatus(record.status) ??
-      normalizeStudentStatus(record.enrollmentStatus) ??
-      "ACTIVE",
-    enrolledAt:
-      asString(record.enrolledAt) ??
-      asString(record.joinedAt) ??
-      asString(record.createdAt),
-    raw: record,
+    id,
+    name: asString(name) ?? null,
+    email,
+    studentNo: asString(studentNo) ?? null,
+    status,
+    joinedAt,
   };
 };
 
 export const toClassroomStudentsResponse = (
   payload: unknown,
 ): ClassroomStudentsResponse => {
-  if (Array.isArray(payload)) {
-    return {
-      items: payload.map((item) => toClassroomStudent(item)),
-      total: payload.length,
-      page: 1,
-      limit: payload.length,
-      raw: payload,
-    };
-  }
-
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const candidateItems =
-    safeGet<unknown>(record, "items", undefined) ??
-    safeGet<unknown>(record, "data.items", undefined) ??
-    safeGet<unknown>(record, "data", undefined);
-
-  return {
-    items: asRecordArray(candidateItems).map((item) =>
-      toClassroomStudent(item),
-    ),
-    total:
-      asNumber(record.total) ??
-      asNumber(safeGet(record, "pagination.total", undefined)) ??
-      asNumber(dataRecord.total),
-    page:
-      asNumber(record.page) ??
-      asNumber(safeGet(record, "pagination.page", undefined)) ??
-      asNumber(dataRecord.page),
-    limit:
-      asNumber(record.limit) ??
-      asNumber(safeGet(record, "pagination.limit", undefined)) ??
-      asNumber(dataRecord.limit),
-    raw: payload,
-  };
+  const page = readTeacherEntityPage(asRecord(payload), "Invalid classroom members page");
+  return { ...page, items: page.items.map(toClassroomStudent) };
 };
-
-const isClassroomSubmissionId = (value: unknown): value is string =>
-  typeof value === "string" && /^[\da-f]{24}$/i.test(value);
 
 const isClassroomSubmissionCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -2458,8 +2353,8 @@ const toClassroomTaskSubmissionItem = (
   const aiFeedbackStatus = normalizeAiStatus(record.aiFeedbackStatus);
 
   if (
-    !isClassroomSubmissionId(submissionId) ||
-    !isClassroomSubmissionId(studentId) ||
+    !isObjectIdString(submissionId) ||
+    !isObjectIdString(studentId) ||
     (studentName !== null && typeof studentName !== "string") ||
     aiFeedbackStatus === undefined ||
     !isClassroomSubmissionCount(feedbackCount)
@@ -2613,47 +2508,4 @@ export const groupTeacherFeedbackItems = (
     ai: sortFeedbackByCreatedAtDesc(grouped.ai),
     other: sortFeedbackByCreatedAtDesc(grouped.other),
   };
-};
-
-export const getDashboardItems = (
-  dashboard: DashboardResponse,
-): TeacherDashboardTaskItem[] => {
-  const candidates = [
-    safeGet<unknown>(dashboard, "items", undefined),
-    safeGet<unknown>(dashboard, "tasks", undefined),
-    safeGet<unknown>(dashboard, "data.items", undefined),
-    safeGet<unknown>(dashboard, "data.tasks", undefined),
-  ];
-
-  for (const candidate of candidates) {
-    const list = asRecordArray(candidate);
-    if (list.length > 0) {
-      return list.map((item) => ({
-        ...item,
-        classroomTaskStatus: requireClassroomTaskStatus(item.classroomTaskStatus),
-      }));
-    }
-  }
-
-  return [];
-};
-
-export const getDashboardAiBreakdown = (
-  dashboard: DashboardResponse,
-): UnknownRecord => {
-  const candidates = [
-    safeGet<unknown>(dashboard, "aiStatusBreakdown", undefined),
-    safeGet<unknown>(dashboard, "ai.breakdown", undefined),
-    safeGet<unknown>(dashboard, "summary.aiStatusBreakdown", undefined),
-    safeGet<unknown>(dashboard, "data.aiStatusBreakdown", undefined),
-  ];
-
-  for (const candidate of candidates) {
-    const record = asRecord(candidate);
-    if (Object.keys(record).length > 0) {
-      return record;
-    }
-  }
-
-  return {};
 };

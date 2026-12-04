@@ -147,27 +147,16 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
     );
   }
 
-  const currentPageSource =
-    typeof viewModel.response.page === "number" && viewModel.response.page > 0
-      ? viewModel.response.page
-      : page;
-  const currentLimit =
-    typeof viewModel.response.limit === "number" &&
-    Number.isSafeInteger(viewModel.response.limit) &&
-    viewModel.response.limit > 0
-      ? viewModel.response.limit
-      : limit;
+  const { page: currentPageSource, limit: currentLimit, total: totalCoursesCount } = viewModel.response;
   const lastValidPage = findLastPageForOutOfRangeRequest(
     page,
     currentLimit,
-    Array.isArray(viewModel.response.raw) ? undefined : viewModel.response.total
+    totalCoursesCount
   );
   const validPageHref = lastValidPage === undefined
     ? undefined
     : buildCourseListHref(lastValidPage, limit, viewModel.statusView);
   const displayedCoursesCount = viewModel.response.items.length;
-  const totalCoursesCount =
-    typeof viewModel.response.total === "number" ? viewModel.response.total : displayedCoursesCount;
   const totalPages = Math.max(1, Math.ceil(totalCoursesCount / currentLimit));
   const currentPage = Math.min(currentPageSource, totalPages);
   const showPagination = totalCoursesCount > currentLimit;

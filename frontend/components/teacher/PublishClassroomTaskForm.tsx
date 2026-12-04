@@ -11,11 +11,10 @@ import {
   toPublishableTaskTemplateListResponse,
   toSubmitTaskResponse,
   type PublishClassroomTaskRequest,
-  type PublishableTaskTemplate,
+  type PublishableTaskTemplateListResponse,
 } from "@/lib/api/types-teacher";
 import { TASK_COURSE_LABELS } from "@/lib/learning-tasks/course-labels";
 import { paths } from "@/lib/routes/paths";
-import { getCandidateRubricSummary } from "@/lib/learning-tasks/rubric";
 import {
   TASK_DIFFICULTY_OPTIONS,
   getDifficultyLabel,
@@ -32,10 +31,7 @@ import { useClassroomTaskPublishReceipt } from "./ClassroomTaskListInteractions"
 type PublishClassroomTaskFormProps = {
   classroomId: string;
   currentUserId?: string;
-  availableTasks: PublishableTaskTemplate[];
-  initialAvailableTasksTotal?: number;
-  initialAvailableTasksPage?: number;
-  initialAvailableTasksLimit?: number;
+  initialCandidatePage: PublishableTaskTemplateListResponse;
   initialCourseLabelFilter?: string;
   initialOnlyMineFilter: boolean;
   initialKnowledgeModuleFilter?: string;
@@ -91,6 +87,8 @@ const toDescriptionSnippet = (description: string, maxLength = 90): string => {
   return `${description.slice(0, maxLength)}...`;
 };
 
+const candidateRubricSummary = "候选列表未提供评阅标准，请到模板详情核对";
+
 const toIsoDateTime = (value: string): string | undefined => {
   const trimmed = value.trim();
   if (!trimmed) {
@@ -106,10 +104,7 @@ const toIsoDateTime = (value: string): string | undefined => {
 export function PublishClassroomTaskForm({
   classroomId,
   currentUserId,
-  availableTasks,
-  initialAvailableTasksTotal,
-  initialAvailableTasksPage,
-  initialAvailableTasksLimit,
+  initialCandidatePage,
   initialCourseLabelFilter,
   initialOnlyMineFilter,
   initialKnowledgeModuleFilter,
@@ -138,23 +133,9 @@ export function PublishClassroomTaskForm({
   const inFlight = useRef(false);
   const [errorState, setErrorState] = useState<PublishErrorState | null>(null);
   const [publishReceipt, setPublishReceipt] = useClassroomTaskPublishReceipt();
-  const initialCandidatePage = {
-    items: availableTasks,
-    page: initialAvailableTasksPage,
-    limit: initialAvailableTasksLimit,
-    total: initialAvailableTasksTotal,
-  };
-  const initialCandidatePosition = {
-    page: 1,
-    limit: 50,
-    total: availableTasks.length,
-  };
   const getInitialCandidates = () => ({
-    items: mergePublishableTemplates([], availableTasks),
-    cursor: resolvePublishableTemplatePage(
-      initialCandidatePage,
-      initialCandidatePosition,
-    ),
+    items: mergePublishableTemplates([], initialCandidatePage.items),
+    cursor: resolvePublishableTemplatePage(initialCandidatePage, 1),
   });
   const [candidates, setCandidates] = useState(getInitialCandidates);
   const loadedTasks = candidates.items;
@@ -176,10 +157,7 @@ export function PublishClassroomTaskForm({
   });
   const [previousTaskProps, setPreviousTaskProps] = useState({
     classroomId,
-    availableTasks,
-    initialAvailableTasksTotal,
-    initialAvailableTasksPage,
-    initialAvailableTasksLimit,
+    initialCandidatePage,
   });
 
   const filterPropsChanged =
@@ -202,18 +180,12 @@ export function PublishClassroomTaskForm({
   const candidatePropsChanged =
     classroomChanged ||
     filterPropsChanged ||
-    previousTaskProps.availableTasks !== availableTasks ||
-    !Object.is(previousTaskProps.initialAvailableTasksTotal, initialAvailableTasksTotal) ||
-    !Object.is(previousTaskProps.initialAvailableTasksPage, initialAvailableTasksPage) ||
-    !Object.is(previousTaskProps.initialAvailableTasksLimit, initialAvailableTasksLimit);
+    previousTaskProps.initialCandidatePage !== initialCandidatePage;
 
   if (!isSubmitting && candidatePropsChanged) {
     setPreviousTaskProps({
       classroomId,
-      availableTasks,
-      initialAvailableTasksTotal,
-      initialAvailableTasksPage,
-      initialAvailableTasksLimit,
+      initialCandidatePage,
     });
     setCourseLabelFilter(initialCourseLabelFilter ?? "");
     setOnlyMine(initialOnlyMineFilter);
@@ -229,10 +201,7 @@ export function PublishClassroomTaskForm({
     loadMoreEpochRef.current += 1;
   }, [
     classroomId,
-    availableTasks,
-    initialAvailableTasksTotal,
-    initialAvailableTasksPage,
-    initialAvailableTasksLimit,
+    initialCandidatePage,
     initialCourseLabelFilter,
     initialOnlyMineFilter,
     initialKnowledgeModuleFilter,
@@ -242,10 +211,6 @@ export function PublishClassroomTaskForm({
   const selectedTask = useMemo(
     () => loadedTasks.find((task) => task.id === taskId),
     [loadedTasks, taskId],
-  );
-  const selectedRubricSummary = useMemo(
-    () => getCandidateRubricSummary(selectedTask?.rubric),
-    [selectedTask],
   );
   const selectedPublisherLabel = useMemo(
     () => getPublisherLabel(selectedTask?.publisher, currentUserId),
@@ -452,11 +417,7 @@ export function PublishClassroomTaskForm({
         requestEpoch === loadMoreEpochRef.current
           ? {
               items: mergePublishableTemplates(previous.items, response.items),
-              cursor: resolvePublishableTemplatePage(response, {
-                page: nextPage,
-                limit: loadedLimit,
-                total: loadedTotal,
-              }),
+              cursor: resolvePublishableTemplatePage(response, nextPage),
             }
           : previous,
       );
@@ -761,9 +722,8 @@ export function PublishClassroomTaskForm({
               <option value={taskId} disabled>加载更多候选模板以核对原有选择</option>
             ) : null}
             {loadedTasks.map((task) => (
-              <option key={task.id ?? task.title} value={task.id}>
-                {task.title ?? "未命名任务"} |{" "}
-                {toDisplayText(task.knowledgeModule)} | 难度：
+              <option key={task.id} value={task.id}>
+                {task.title} | {task.knowledgeModule} | 难度：
                 {getDifficultyLabel(task.difficulty)}
               </option>
             ))}
@@ -777,16 +737,15 @@ export function PublishClassroomTaskForm({
               点击“选择此模板”可快速回填到发布表单。
             </p>
             <ul className="mt-3 space-y-2">
-              {loadedTasks.map((task, index) => {
-                const rubricSummary = getCandidateRubricSummary(task.rubric);
-                const isActive = task.id && task.id === taskId;
+              {loadedTasks.map((task) => {
+                const isActive = task.id === taskId;
                 const publisherLabel = getPublisherLabel(
                   task.publisher,
                   currentUserId,
                 );
                 return (
                   <li
-                    key={task.id ?? `candidate-${index}`}
+                    key={task.id}
                     className={`rounded-md border p-3 ${
                       isActive
                         ? "border-zinc-900 bg-zinc-50"
@@ -797,7 +756,7 @@ export function PublishClassroomTaskForm({
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="min-w-0 text-sm font-medium text-zinc-900">
-                            {toDisplayText(task.title, "未命名任务")}
+                            {task.title}
                           </p>
                           {publisherLabel ? (
                             <span className="inline-flex w-fit items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
@@ -808,10 +767,8 @@ export function PublishClassroomTaskForm({
                       </div>
                       <button
                         type="button"
-                        disabled={
-                          !task.id || isSubmitting || isRefreshingCandidates
-                        }
-                        onClick={() => selectTask(task.id ?? "")}
+                        disabled={isSubmitting || isRefreshingCandidates}
+                        onClick={() => selectTask(task.id)}
                         className="rounded-md border border-zinc-300 px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {isActive ? "已选中" : "选择此模板"}
@@ -819,7 +776,7 @@ export function PublishClassroomTaskForm({
                     </div>
                     <p className="mt-1 text-xs text-zinc-500">
                       模块：{toDisplayText(task.knowledgeModule)} | 评阅标准：
-                      {rubricSummary}
+                      {candidateRubricSummary}
                     </p>
                     <p className="mt-1 whitespace-pre-wrap break-words text-xs text-zinc-500">
                       任务难度：{getDifficultyLabel(task.difficulty)}
@@ -874,7 +831,7 @@ export function PublishClassroomTaskForm({
               </p>
               <p>
                 <span className="text-zinc-500">评阅标准：</span>
-                {selectedRubricSummary}
+                {candidateRubricSummary}
               </p>
               <p>
                 <span className="text-zinc-500">模块：</span>
@@ -887,7 +844,7 @@ export function PublishClassroomTaskForm({
               <div className="md:col-span-2">
                 <p className="mb-1 text-zinc-500">描述：</p>
                 <div className="max-h-48 overflow-auto rounded-md border border-zinc-200 bg-white px-3 py-2 text-sm leading-6 text-zinc-700 whitespace-pre-wrap break-words">
-                  {toDisplayText(selectedTask.description)}
+                  {selectedTask.description}
                 </div>
               </div>
             </div>

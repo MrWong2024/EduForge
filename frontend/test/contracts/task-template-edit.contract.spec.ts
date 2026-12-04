@@ -53,6 +53,8 @@ const receipt = {
   status: "DRAFT",
   createdBy: "author-1",
 };
+const templatePage = (item: unknown) => ({ items: [item], page: 1, limit: 20, total: 1 });
+const candidate = { ...receipt, createdById: receipt.createdBy, status: "PUBLISHED" };
 const baseline: TaskTemplateEditDraft = {
   title: "原标题",
   description,
@@ -68,11 +70,11 @@ test("both create actions require a usable template ID and the requested state",
   expect(isConfirmedLearningTaskCreateResponse(receipt, "DRAFT")).toBe(true);
   expect(
     isConfirmedLearningTaskCreateResponse(
-      { data: { ...receipt, status: "PUBLISHED" } },
+      { ...receipt, status: "PUBLISHED", data: receipt },
       "PUBLISHED",
     ),
   ).toBe(true);
-  for (const payload of [null, { id: "", status: "DRAFT" }, { id: "task-1" }]) {
+  for (const payload of [null, { id: "", status: "DRAFT" }, { id: "task-1" }, { data: receipt }]) {
     expect(isConfirmedLearningTaskCreateResponse(payload, "DRAFT")).toBe(false);
   }
   expect(isConfirmedLearningTaskCreateResponse(receipt, "PUBLISHED")).toBe(false);
@@ -86,13 +88,13 @@ test("teacher assets and publish candidates require exact visibility before open
     expect(view.mode).toBe("ready");
     if (view.mode !== "ready") throw new Error("Missing editable template");
     expect(toTaskTemplateEditDraft(view.task).visibility).toBe(visibility);
-    expect(toLearningTaskListResponse([value]).items[0].visibility).toBe(visibility);
-    expect(toPublishableTaskTemplateListResponse({ items: [value] }).items[0].visibility).toBe(visibility);
+    expect(toLearningTaskListResponse(templatePage(value)).items[0].visibility).toBe(visibility);
+    expect(toPublishableTaskTemplateListResponse(templatePage({ ...candidate, visibility })).items[0].visibility).toBe(visibility);
   }
   for (const visibility of [undefined, null, "", "PUBLIC", " shared "]) {
     const value = { ...receipt, visibility };
-    expect(() => toLearningTaskListResponse([value])).toThrow();
-    expect(() => toPublishableTaskTemplateListResponse({ items: [value] })).toThrow();
+    expect(() => toLearningTaskListResponse(templatePage(value))).toThrow();
+    expect(() => toPublishableTaskTemplateListResponse(templatePage({ ...candidate, visibility }))).toThrow();
     expect(resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity))
       .toMatchObject({ mode: "unavailable" });
     expect(isConfirmedLearningTaskCreateResponse(value, "DRAFT")).toBe(false);
@@ -405,14 +407,58 @@ test("detail, create and update adapters preserve description text through the e
     toLearningTaskCreateResponse,
     toLearningTaskUpdateResponse,
   ]) {
-    for (const payload of [receipt, { data: receipt }]) {
+    for (const payload of [receipt, { ...receipt, taskId: "legacy-id", data: { ...receipt, description: "旧说明" } }]) {
       const task = adapt(payload);
+      expect(task.id).toBe(receipt.id);
       expect(task.description).toBe("  原文第一行\n    内部缩进\n末行\n\n");
       expect(toTaskTemplateEditDraft(task).description).toBe(
         "  原文第一行\n    内部缩进\n末行\n\n",
       );
     }
+    expect(() => adapt({ data: receipt })).toThrow();
+    expect(() => adapt({ ...receipt, id: undefined, taskId: receipt.id })).toThrow();
+    expect(() => adapt({ ...receipt, createdBy: { id: receipt.createdBy } })).toThrow();
   }
+});
+
+test("template and candidate pages require their root pagination and author projections", () => {
+  const publisher = { id: "publisher-1" };
+  const templateRow = { ...receipt, createdById: "legacy-author", publisher };
+  const candidateRow = { ...candidate, createdBy: "other-author", publisher };
+  expect(toLearningTaskListResponse({ ...templatePage(templateRow), data: [candidateRow] }).items[0])
+    .toMatchObject({ createdById: receipt.createdBy, publisher, rubric: receipt.rubric });
+  const projected = toPublishableTaskTemplateListResponse({ ...templatePage(candidateRow), data: templatePage(templateRow) });
+  expect(projected.items[0]).toMatchObject({ createdById: candidate.createdById, publisher });
+  expect(projected.items[0]).not.toHaveProperty("rubric");
+  for (const status of ["DRAFT", "ARCHIVED"]) {
+    expect(() => toPublishableTaskTemplateListResponse(templatePage({ ...candidateRow, status })))
+      .toThrow("Invalid publishable task template response");
+  }
+
+  for (const [read, row] of [
+    [toLearningTaskListResponse, templateRow],
+    [toPublishableTaskTemplateListResponse, candidateRow],
+  ] as const) {
+    for (const payload of [
+      [row],
+      { data: templatePage(row) },
+      { items: [row], pagination: { page: 1, limit: 20, total: 1 } },
+      { ...templatePage(row), items: [row, { ...row, id: undefined, taskId: receipt.id }], total: 2 },
+      { ...templatePage(row), total: "1" },
+    ]) {
+      expect(() => read(payload)).toThrow();
+    }
+    expect(read({ ...templatePage(row), total: 40 }).items).toHaveLength(1);
+    expect(read({ items: [], total: 0, page: 3, limit: 20, data: [row] }).items).toEqual([]);
+  }
+});
+
+test("an old-only template update receipt cannot confirm a save", () => {
+  expect(confirmTaskTemplateEditReceipt(receipt.id, { data: receipt }, {})).toEqual({
+    kind: "invalid",
+    message: "保存结果无法确认，请刷新核对后再操作。",
+  });
+  expect(confirmTaskTemplateEditReceipt(receipt.id, { ...receipt, data: {} }, {}).kind).toBe("valid");
 });
 
 test("complete and candidate templates reject invalid descriptions and classifications without normalizing", () => {
@@ -420,9 +466,9 @@ test("complete and candidate templates reject invalid descriptions and classific
     toLearningTaskDetailResponse,
     toLearningTaskCreateResponse,
     toLearningTaskUpdateResponse,
-    (value: unknown) => toLearningTaskListResponse({ items: [value] }).items[0],
+    (value: unknown) => toLearningTaskListResponse(templatePage(value)).items[0],
     (value: unknown) =>
-      toPublishableTaskTemplateListResponse({ items: [value] }).items[0],
+      toPublishableTaskTemplateListResponse(templatePage(value)).items[0],
   ];
   for (const read of reads) {
     for (const invalid of [
@@ -436,10 +482,10 @@ test("complete and candidate templates reject invalid descriptions and classific
       { courseLabel: "非枚举分类" },
       { courseLabel: ["数据结构"] },
     ]) {
-      expect(() => read({ ...receipt, ...invalid })).toThrow();
+      expect(() => read({ ...candidate, ...invalid })).toThrow();
     }
     for (const courseLabel of [undefined, "未分类", receipt.courseLabel]) {
-      expect(read({ ...newlineReceipt, courseLabel })).toMatchObject({
+      expect(read({ ...newlineReceipt, createdById: candidate.createdById, status: candidate.status, courseLabel })).toMatchObject({
         description: newlineReceipt.description,
         courseLabel,
       });
@@ -449,12 +495,12 @@ test("complete and candidate templates reject invalid descriptions and classific
 
 test("candidate projections omit references and complete template reads enter the existing failure state", () => {
   const malformed = { ...receipt, aiContextRefs: null };
-  const candidate = toPublishableTaskTemplateListResponse({ items: [malformed] });
-  expect(candidate.items[0]).toMatchObject({
+  const projected = toPublishableTaskTemplateListResponse(templatePage({ ...candidate, aiContextRefs: null }));
+  expect(projected.items[0]).toMatchObject({
     description: receipt.description,
     courseLabel: receipt.courseLabel,
   });
-  expect(candidate.items[0]).not.toHaveProperty("aiContextRefs");
+  expect(projected.items[0]).not.toHaveProperty("aiContextRefs");
   const identity = {
     status: "fulfilled",
     value: { id: "000000000000000000000001", roles: ["teacher"] },
@@ -639,18 +685,17 @@ test("an omitted-reference save accepts and adopts the latest complete official 
   const saved = confirmTaskTemplateEditReceipt(
     "task-1",
     {
-      data: {
-        ...receipt,
-        title: "新标题",
-        description: "  另一页的描述\n    保留缩进\n",
-        knowledgeModule: "新模块",
-        courseLabel: "软件工程",
-        visibility: "SHARED",
-        difficulty: "hard",
-        rubric: { notes: "新评阅文字", scoring: { correctness: 80 } },
-        aiContextRefs: latestRefs,
-        status: "PUBLISHED",
-      },
+      ...receipt,
+      title: "新标题",
+      description: "  另一页的描述\n    保留缩进\n",
+      knowledgeModule: "新模块",
+      courseLabel: "软件工程",
+      visibility: "SHARED",
+      difficulty: "hard",
+      rubric: { notes: "新评阅文字", scoring: { correctness: 80 } },
+      aiContextRefs: latestRefs,
+      status: "PUBLISHED",
+      data: receipt,
     },
     { title: "新标题" },
   );
@@ -847,7 +892,7 @@ test("explicit notes replacement confirms only the exact raw notes-only receipt"
   }
 });
 
-test("explicit rubric clear requires the raw empty object despite mapper folding", () => {
+test("explicit rubric clear requires the formal empty object", () => {
   const result = confirmTaskTemplateEditReceipt(
     "task-1",
     { ...receipt, rubric: {} },
@@ -855,7 +900,7 @@ test("explicit rubric clear requires the raw empty object despite mapper folding
   );
   expect(result.kind).toBe("valid");
   if (result.kind !== "valid") throw new Error("Expected a confirmed receipt");
-  expect(result.task.rubric).toBeUndefined();
+  expect(result.task.rubric).toStrictEqual({});
   expect(result.task.raw.rubric).toStrictEqual({});
   expect(result.draft.rubricNotes).toBe("");
   for (const rubric of [

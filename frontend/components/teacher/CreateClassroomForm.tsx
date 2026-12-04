@@ -302,7 +302,7 @@ export function CreateClassroomForm({ creationCourses }: { creationCourses: Clas
     setSuccessMessage(null);
     setErrorState(null);
 
-    let classroomId: string | undefined;
+    let classroomId: string;
     try {
       const payload = await fetchJson<unknown>("classrooms", {
         method: "POST",
@@ -334,12 +334,7 @@ export function CreateClassroomForm({ creationCourses }: { creationCourses: Clas
 
     startNavigation(() => {
       if (isOriginalPage()) {
-        if (classroomId) {
-          router.push(paths.teacher.classroomDashboard(classroomId));
-        } else {
-          router.push(paths.teacher.classrooms);
-          router.refresh();
-        }
+        router.push(paths.teacher.classroomDashboard(classroomId));
       }
       setName("");
       setSuccessMessage("班级已创建。");

@@ -186,7 +186,9 @@ export function CourseLifecycleActions({
         });
       } else {
         setErrorState({
-          summary: `${ACTION_DETAILS[action].label}失败，请稍后重试。`,
+          summary: action === "delete"
+            ? `${ACTION_DETAILS[action].label}失败，请稍后重试。`
+            : `无法确认是否已完成“${ACTION_DETAILS[action].label}”，请核对课程列表后再操作。`,
         });
       }
     } finally {

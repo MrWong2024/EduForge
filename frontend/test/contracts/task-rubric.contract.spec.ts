@@ -2,7 +2,6 @@ import { expect, test } from "@playwright/test";
 import {
   buildCreateTaskRubric,
   buildUpdateTaskRubric,
-  getCandidateRubricSummary,
   getRubricNotes,
   getRubricSummary,
 } from "../../lib/learning-tasks/rubric";
@@ -46,31 +45,29 @@ test("notes reading and summaries use string notes only", () => {
   expect(getRubricNotes({ notes: 1 })).toBe("");
 });
 
-test("candidate field absence remains unknown rather than claiming no notes", () => {
-  expect(getCandidateRubricSummary(undefined)).toBe(
-    "候选列表未提供评阅标准，请到模板详情核对",
-  );
-  expect(getCandidateRubricSummary({})).toBe("未填写");
-  expect(getCandidateRubricSummary({ notes: " \n" })).toBe("未填写");
-  expect(getCandidateRubricSummary({ notes })).toBe("已填写");
-});
-
 test("successful response notes can seed consecutive edit, clear and refill saves", () => {
-  const edited = toLearningTaskUpdateResponse({
+  const template = {
     id: "task",
+    title: "任务",
+    knowledgeModule: "输入与输出",
     visibility: "PRIVATE",
     description: "任务说明",
+    status: "DRAFT",
+    createdBy: "teacher",
+  };
+  const edited = toLearningTaskUpdateResponse({
+    ...template,
     rubric: { notes },
   });
   expect(getRubricNotes(edited.rubric)).toBe(notes);
   expect(buildUpdateTaskRubric("")).toEqual({});
   const cleared = toLearningTaskUpdateResponse({
-    id: "task",
-    visibility: "PRIVATE",
-    description: "任务说明",
+    ...template,
     rubric: {},
   });
-  expect(cleared.rubric).toBeUndefined();
+  expect(cleared.rubric).toEqual({});
+  expect(toLearningTaskUpdateResponse({ ...template, rubric: null }).rubric).toBeNull();
+  expect(toLearningTaskUpdateResponse(template).rubric).toBeUndefined();
   expect(getRubricNotes(cleared.rubric)).toBe("");
   expect(buildUpdateTaskRubric("  重新填写\n保留换行  ")).toEqual({
     notes: "重新填写\n保留换行",

@@ -38,8 +38,8 @@ export async function loadAllClassroomTaskOptions({
     let addedCount = 0;
 
     for (const task of taskList.items) {
-      const id = task.classroomTaskId?.trim();
-      if (!id || seenTaskIds.has(id)) {
+      const id = task.classroomTaskId;
+      if (seenTaskIds.has(id)) {
         continue;
       }
 
@@ -55,8 +55,7 @@ export async function loadAllClassroomTaskOptions({
     }
 
     if (
-      (typeof taskList.total === "number" &&
-        taskOptions.length >= taskList.total) ||
+      taskOptions.length >= taskList.total ||
       taskList.items.length < TASK_OPTION_PAGE_SIZE ||
       addedCount === 0
     ) {

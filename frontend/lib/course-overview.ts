@@ -55,7 +55,7 @@ export const buildCourseOverviewSummary = (
   }
 
   return {
-    classroomsTotal: typeof total === "number" ? total : items.length,
+    classroomsTotal: total,
     classroomsInPage: items.length,
     averageOverallSubmissionCoverageInPage:
       overallSubmissionCoverageCount > 0

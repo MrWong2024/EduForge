@@ -69,7 +69,7 @@
 
 | Component / Module | File | Responsibility / Boundary |
 |---|---|---|
-| CreateCourseForm | `components/teacher/CreateCourseForm.tsx` | 建课表单在原页面仍有效时执行成功导航及所需刷新。提交期间锁住课程代码、名称、学期和分类，失败保留原输入。成功后防止旧表单重复发送，仍留在列表时可发起下一次创建。课程分类复用共享候选，学期示例不自动成为输入值 |
+| CreateCourseForm | `components/teacher/CreateCourseForm.tsx` | 建课表单在原页面仍有效时执行成功导航及所需刷新。提交期间锁住课程代码、名称、学期和分类，失败保留原输入。回执未确认时沿用创建结果核对，保留输入并暂停提交，教师核对列表且明确确认后可继续。成功后防止旧表单重复发送。课程分类复用共享候选，学期示例不自动成为输入值 |
 | CourseLifecycleActions | `components/teacher/CourseLifecycleActions.tsx` | 课程列表“更多”菜单、动作 pending/确认/结果状态，组合 FloatingMoreMenu；负责归档、恢复与删除，保留当前列表视图；空对象删除条件由后端判定 |
 | TeacherLifecycleList | `components/teacher/TeacherLifecycleList.tsx` | 课程与班级列表共享的页面级结果提示及可聚焦摘要。操作后行离开当前视图时，摘要接回仍位于该行的焦点。页面提供有效页链接时执行同路由替换，保留结果提示 |
 | EditCourseForm | `components/teacher/EditCourseForm.tsx` | 课程基础信息编辑，复用 `lib/course-edit.ts` 判断并只提交字段净变化，无净变化不发请求；课程分类未改省略、明确清空发送空串；失败保留草稿，原页面仍有效时成功返回课程总览并刷新，不承担列表加载 |
@@ -85,7 +85,7 @@
 | TeacherLearningTasksPage | `app/teacher/tasks/page.tsx` | 模板列表 SSR 参数解析与数据加载，负责常规分页链接、页码及总数和当前展示数量摘要；根据可信总数纠正越界页，保留列表和来源班级上下文；难度复用共享筛选解析并传给 LearningTaskFilters，不在页面过滤已分页结果 |
 | LearningTaskFilters | `components/teacher/LearningTaskFilters.tsx` | 模板视图/筛选（含难度）的 URL 状态、列表展示与编辑/查看入口；负责空页“返回上一页”及“清空筛选”，清空及活动筛选判断包含难度，导航中的连续筛选以最近选择的组合构造 URL，页面提交或浏览器前进后退后按当前 URL 恢复控件；“评阅标准”列复用纯 helper 显示文字已填写/未填写，“分类”单元格内复用共享难度显示；桌面五列、窄屏纵向条目，无需横向滚动；保留列表返回上下文，筛选后回首屏；复用共享可见性和排序模块，不在当前页伪造完整候选或发起发布/归档 |
 | ClassroomTasksPage | `app/teacher/classrooms/[classroomId]/tasks/page.tsx` | 以班级详情状态决定发布区和学生提交窗口。归档班级保留历史列表与管理入口，跳过候选读取和发布表单，模板导航进入普通模板列表。进行中班级解析并下传候选难度。按权威列表总数计算有效页地址，列表标题作为焦点回退目标 |
-| PublishClassroomTaskForm | `components/teacher/PublishClassroomTaskForm.tsx` | 可见已发布模板的筛选、候选追加加载、选择状态与实例发布；筛选变化重置分页，过期响应不污染新候选。按实际返回的页码、页大小、总数及去重前的条数判断是否继续，展示按 ID 去重，失败可重试同一页。候选取完后才清除确实不存在的选择。发布期间锁住模板、筛选、候选操作、截止和迟交。选模板和修改草稿时保留上一笔成功提示，新请求通过校验并取得提交锁后清除。成功后清空模板选择、保留两项设置，提示使用刚发布实例回执的截止、迟交和详情链接。失败保留本次草稿。课程分类复用共享候选；发布者来源与已选模板摘要由本组件展示，候选及摘要复用共享难度显示；评阅标准摘要复用纯 helper，候选未提供 rubric 时提示到模板详情核对，不宣称未填写。不提供 AI 策略选择，不创建/编辑模板，不自行判定后端候选全集 |
+| PublishClassroomTaskForm | `components/teacher/PublishClassroomTaskForm.tsx` | 可见已发布模板的筛选、候选追加加载、选择状态与实例发布；筛选变化重置分页，过期响应不污染新候选。按实际返回的页码、页大小、总数及去重前的条数判断是否继续，展示按 ID 去重，失败可重试同一页。候选取完后才清除确实不存在的选择。发布期间锁住模板、筛选、候选操作、截止和迟交。选模板和修改草稿时保留上一笔成功提示，新请求通过校验并取得提交锁后清除。成功后清空模板选择、保留两项设置，提示使用刚发布实例回执的截止、迟交和详情链接。失败保留本次草稿。课程分类复用共享候选；发布者来源与已选模板摘要由本组件展示，候选及摘要复用共享难度显示；候选列表提示到模板详情核对评阅标准。不提供 AI 策略选择，不创建/编辑模板，不自行判定后端候选全集 |
 | ClassroomTaskListInteractions | `components/teacher/ClassroomTaskListInteractions.tsx` | 共享同一班级任务页的发布回执及设置，并按课堂任务实例 ID 保存删除在途状态和待核对提示。开始或完成一笔删除只更新匹配实例。删除成功、返回 404 或结果不明时仅清除对应实例的发布提示，非空 409 保留提示。404 提示实例已不可用，结果不明提示核对列表。提示和任务行共用可见的完整实例 ID，列表刷新、暂态读取失败和任务行消失后仍可凭提示区分同名实例。列表页越界时按服务端提供的地址执行客户端同页替换，保留发布草稿和列表标题焦点 |
 | TeacherTaskDetailPage | `app/teacher/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 加载课堂任务正式投影，基础信息展示难度并组合共享 rubric；难度显示复用共享 helper，字段读源见 API Map |
 | ClassroomTaskLifecycleActions | `components/teacher/ClassroomTaskLifecycleActions.tsx` | 展示实例状态，持有本次确认的动作与实例。归档班级对 CLOSED 实例显示「重新开放任务」，确认说明与回执均告知归档期间学生仍不能提交。确认后锁定本次请求并处理结果与刷新；删除行将消失时以列表标题承接行内焦点 |
@@ -168,7 +168,7 @@
 | Task Course Labels | `lib/learning-tasks/course-labels.ts` | 课程分类候选、未分类口径、显示/归一化工具的前端单一来源；不从局部查询结果倒推候选 |
 | Task Template Visibility/Scope | `lib/learning-tasks/template-visibility-scope.ts` | 维护模板可见性与列表 scope 的值域、显示和请求规范化。只按正式值识别共享可见性 |
 | Task Template List Sorting | `lib/learning-tasks/template-list-sorting.ts` | 当前页模板默认排序单一来源：mine 最近更新优先，shared 已发布优先后按时间，all 我的模板优先；不复制多套 compare |
-| Task Rubric | `lib/learning-tasks/rubric.ts` | 字符串 notes 读取、首尾 trim 与创建/编辑请求构造：创建空白省略 rubric，编辑空白发送 {}；不合并旧对象。共享只读/列表按文字判断填写状态，候选缺字段单独提示核对 |
+| Task Rubric | `lib/learning-tasks/rubric.ts` | 字符串 notes 读取、首尾 trim 与创建/编辑请求构造。创建空白省略 rubric，编辑空白发送 {}。共享只读与列表按文字判断填写状态 |
 | Task Difficulty | `lib/learning-tasks/difficulty.ts` | 难度四状态的输入、安全显示和创建/编辑请求构造，以及独立的严格查询解析；未知输入只显示未设置，不生成自定义写入或隐式清理原值。由模板表单、模板选择/筛选 SSR 与组件及师生课堂详情复用，具体口径见 Frontend API Map |
 | Submission Language | `lib/learning-tasks/submission-language.ts` | 提交语言选项目录与师生只读 label 映射，不转换请求值 |
 | UI Format | `lib/ui/format.ts` | query/date/display/safeGet 及共享首次提交迟交时长展示工具；不重复实现同类 parse |

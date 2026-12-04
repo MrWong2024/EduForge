@@ -1,8 +1,10 @@
 import { expect, test } from "@playwright/test";
 import {
+  toCourseCreateResponse,
   toCourseDetailResponse,
   toCourseListResponse,
   toCourseSummary,
+  toCourseUpdateResponse,
 } from "../../lib/api/types-teacher";
 import {
   buildCourseEditPatch,
@@ -23,12 +25,13 @@ const courseResponse = {
 
 const baseline = toCourseEditFields(toCourseDetailResponse(courseResponse));
 
-for (const wrapped of [false, true]) {
-  test(`course detail preserves legal name and term whitespace (${wrapped ? "data envelope" : "direct response"})`, () => {
+for (const conflicting of [false, true]) {
+  test(`course detail preserves legal name and term whitespace${conflicting ? " with a conflicting envelope" : ""}`, () => {
     const detail = toCourseDetailResponse(
-      wrapped ? { data: courseResponse } : courseResponse,
+      conflicting ? { ...courseResponse, data: { ...courseResponse, id: "old-id", name: "旧名称" } } : courseResponse,
     );
 
+    expect(detail.id).toBe("course-edit-contract");
     expect(detail.code).toBe("CS101");
     expect(detail.name).toBe(" 程序设计基础 ");
     expect(detail.term).toBe(" 2026 秋 ");
@@ -43,12 +46,38 @@ for (const wrapped of [false, true]) {
 
 test("course summary and list keep their existing trimmed display values", () => {
   const summary = toCourseSummary(courseResponse);
-  const list = toCourseListResponse({ items: [courseResponse] });
+  const list = toCourseListResponse({ items: [courseResponse], total: 1, page: 1, limit: 100 });
 
   expect(summary.name).toBe("程序设计基础");
   expect(summary.term).toBe("2026 秋");
   expect(list.items[0]?.name).toBe("程序设计基础");
   expect(list.items[0]?.term).toBe("2026 秋");
+});
+
+test("course detail and write receipts require the official root ID and status", () => {
+  const root = { id: "course-a", status: "ACTIVE" };
+  const onlyAlias = { courseId: "course-b", status: "ACTIVE" };
+  for (const parse of [toCourseDetailResponse, toCourseCreateResponse, toCourseUpdateResponse]) {
+    expect(parse({ ...root, ...onlyAlias, data: { id: "course-b", status: "ARCHIVED" } }))
+      .toMatchObject(root);
+    expect(() => parse({ data: root })).toThrow("Invalid course response");
+    expect(() => parse(onlyAlias)).toThrow("Invalid course response");
+    expect(() => parse({ id: [], data: root, status: "ACTIVE" })).toThrow("Invalid course response");
+  }
+});
+
+test("course list reads only official root pagination and never replaces or drops a broken row", () => {
+  const official = { items: [{ ...courseResponse, courseId: "course-b" }], page: 2, total: 150, limit: 100 };
+  const pagination = { page: 75, total: 999, limit: 80 };
+  expect(toCourseListResponse({ ...official, data: { items: [], ...pagination }, pagination }))
+    .toMatchObject({ items: [{ id: "course-edit-contract" }], page: 2, total: 150, limit: 100 });
+  expect(toCourseListResponse({ items: [], page: 5, limit: 100, total: 0, data: official }))
+    .toEqual({ items: [], page: 5, limit: 100, total: 0 });
+  for (const value of [official.items, { data: official }, { items: official.items, pagination }, { ...official, total: null }]) {
+    expect(() => toCourseListResponse(value)).toThrow("Invalid course list response");
+  }
+  expect(() => toCourseListResponse({ ...official, items: [...official.items, { courseId: "course-b", status: "ACTIVE" }] }))
+    .toThrow("Invalid course response");
 });
 
 test("an untouched draft has no PATCH keys", () => {

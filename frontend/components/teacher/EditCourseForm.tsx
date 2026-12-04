@@ -79,7 +79,6 @@ export function EditCourseForm({ courseId, initialCourse }: EditCourseFormProps)
     setSaveStatus("submitting");
     setErrorState(null);
 
-    let nextCourseId: string;
     try {
       const payload = await fetchJson<unknown>(`courses/${encodeURIComponent(courseId)}`, {
         method: "PATCH",
@@ -91,8 +90,9 @@ export function EditCourseForm({ courseId, initialCourse }: EditCourseFormProps)
       });
 
       const response = toCourseUpdateResponse(payload);
-      if (response.status !== "ACTIVE") throw new Error("Unexpected course update response");
-      nextCourseId = response.id?.trim() || courseId;
+      if (response.id !== courseId || response.status !== "ACTIVE") {
+        throw new Error("Unexpected course update response");
+      }
     } catch (error) {
       if (error instanceof BrowserFetchJsonError) {
         const summary = getUpdateErrorSummary(error.status);
@@ -103,7 +103,7 @@ export function EditCourseForm({ courseId, initialCourse }: EditCourseFormProps)
         });
       } else {
         setErrorState({
-          description: "更新课程失败，请稍后重试。",
+          description: "保存结果待核对。草稿已保留，请先查看课程详情。",
         });
       }
       submitLocked.current = false;
@@ -113,7 +113,7 @@ export function EditCourseForm({ courseId, initialCourse }: EditCourseFormProps)
 
     setSaveStatus("saved");
     if (isOriginalPage()) {
-      router.push(paths.teacher.courseOverview(nextCourseId));
+      router.push(paths.teacher.courseOverview(courseId));
       router.refresh();
     }
   };

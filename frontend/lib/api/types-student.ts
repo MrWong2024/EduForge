@@ -93,9 +93,7 @@ export type StudentTaskVisibilityStatus =
 export type StudentTaskParticipationReason =
   | "ACTIVE"
   | "CLASSROOM_NOT_ACTIVE"
-  | "CLASSROOM_TASK_NOT_ACTIVE"
-  // Compatibility only: backend no longer emits this reason.
-  | "TASK_NOT_PUBLISHED";
+  | "CLASSROOM_TASK_NOT_ACTIVE";
 
 export type StudentTaskParticipationStatus = {
   readOnly: boolean;
@@ -106,26 +104,23 @@ export type StudentTaskParticipationStatus = {
 };
 
 export type StudentDashboardLatestSubmission = {
-  submissionId?: string;
+  submissionId: string;
   attemptNo: number;
   createdAt?: string;
-  aiFeedbackStatus?: string;
-  raw: UnknownRecord;
+  aiFeedbackStatus?: AiStatus;
 };
 
 export type StudentDashboardTaskItem = {
-  classroomTaskId?: string;
+  classroomTaskId: string;
   taskId?: string;
-  title?: string;
-  publishedAt?: string;
-  dueAt?: string;
-  myLatestSubmission?: StudentDashboardLatestSubmission | null;
-  mySubmissionsCount?: number;
-  aiFeedbackStatus?: string;
+  title: string;
+  publishedAt?: string | null;
+  dueAt: string | null;
+  myLatestSubmission: StudentDashboardLatestSubmission | null;
+  mySubmissionsCount: number;
   completionStatus?: StudentTaskCompletionStatus;
   studentVisibilityStatus?: StudentTaskVisibilityStatus;
   isHistorical?: boolean;
-  raw: UnknownRecord;
 };
 
 export type StudentDashboardClassroomTeacher = {
@@ -142,22 +137,20 @@ export type StudentDashboardClassroomCourse = {
 };
 
 export type StudentDashboardClassroomItem = {
-  classroomId?: string;
-  classroomName?: string;
+  classroomId: string;
+  classroomName: string;
   courseId?: string;
   status: ClassroomStatus;
   teacher: StudentDashboardClassroomTeacher;
   course: StudentDashboardClassroomCourse;
   tasks: StudentDashboardTaskItem[];
-  raw: UnknownRecord;
 };
 
 export type StudentDashboardResponse = {
   items: StudentDashboardClassroomItem[];
-  total?: number;
-  page?: number;
-  limit?: number;
-  raw: UnknownRecord;
+  total: number;
+  page: number;
+  limit: number;
 };
 
 export type MyTaskDetailResponse = {
@@ -172,7 +165,7 @@ export type MyTaskDetailResponse = {
   me: UnknownRecord;
   submissions: (UnknownRecord & { attemptNo: number })[];
   submissionsAvailable: boolean;
-  latest: UnknownRecord | null;
+  latest: (UnknownRecord & { submissionId: string }) | null | undefined;
   completionStatus?: StudentTaskCompletionStatus;
   participationStatus?: StudentTaskParticipationStatus;
   raw: UnknownRecord;
@@ -257,32 +250,31 @@ const toStudentDashboardTaskItem = (
   value: unknown,
 ): StudentDashboardTaskItem => {
   const record = asRecord(value);
-  const latestSubmission = toStudentDashboardLatestSubmission(
-    safeGet(record, "myLatestSubmission", undefined),
-  );
-  const visibilityStatus = asString(record.studentVisibilityStatus);
+  const classroomTaskId = asString(record.classroomTaskId);
+  const title = asString(record.title);
+  const dueAt = asNullableString(record.dueAt);
+  if (!classroomTaskId || !title || dueAt === undefined) {
+    throw new Error("Invalid student dashboard response");
+  }
 
   return {
-    classroomTaskId: asString(record.classroomTaskId) ?? asString(record.id),
+    classroomTaskId,
     taskId: asString(record.taskId),
-    title: asString(record.title) ?? asString(record.name),
-    publishedAt: asString(record.publishedAt),
-    dueAt: asString(record.dueAt),
-    myLatestSubmission: latestSubmission,
-    mySubmissionsCount: asNumber(record.mySubmissionsCount),
-    aiFeedbackStatus:
-      latestSubmission?.aiFeedbackStatus ?? asString(record.aiFeedbackStatus),
+    title,
+    publishedAt: asNullableString(record.publishedAt),
+    dueAt,
+    myLatestSubmission: toStudentDashboardLatestSubmission(record.myLatestSubmission),
+    mySubmissionsCount: requireStudentDashboardNumber(record.mySubmissionsCount, 0),
     completionStatus: toStudentTaskCompletionStatus(record.completionStatus),
-    studentVisibilityStatus: isStudentTaskVisibilityStatus(visibilityStatus)
-      ? visibilityStatus
+    studentVisibilityStatus: isStudentTaskVisibilityStatus(record.studentVisibilityStatus)
+      ? record.studentVisibilityStatus
       : undefined,
     isHistorical: asNullableBoolean(record.isHistorical) ?? undefined,
-    raw: record,
   };
 };
 
 const isCompletionStatusValue = (
-  value: string | undefined,
+  value: unknown,
 ): value is StudentTaskCompletionStatusValue =>
   value === "NOT_SUBMITTED" ||
   value === "NO_FEEDBACK" ||
@@ -291,42 +283,44 @@ const isCompletionStatusValue = (
   value === "UNQUALIFIED";
 
 const isCompletionSeverity = (
-  value: string | undefined,
+  value: unknown,
 ): value is StudentTaskCompletionSeverity =>
   value === "INFO" || value === "WARN" || value === "ERROR";
 
 const isCompletionSource = (
-  value: string | undefined,
+  value: unknown,
 ): value is StudentTaskCompletionSource =>
   value === "TEACHER" || value === "AI";
 
 const isStudentTaskVisibilityStatus = (
-  value: string | undefined,
+  value: unknown,
 ): value is StudentTaskVisibilityStatus =>
   value === "CURRENT" || value === "RECENTLY_EXPIRED" || value === "HISTORICAL";
 
 const isStudentTaskParticipationReason = (
-  value: string | undefined,
+  value: unknown,
 ): value is StudentTaskParticipationReason =>
   value === "ACTIVE" ||
   value === "CLASSROOM_NOT_ACTIVE" ||
-  value === "CLASSROOM_TASK_NOT_ACTIVE" ||
-  value === "TASK_NOT_PUBLISHED";
+  value === "CLASSROOM_TASK_NOT_ACTIVE";
 
 const toStudentDashboardLatestSubmission = (
   value: unknown,
 ): StudentDashboardLatestSubmission | null => {
-  if (value === null || value === undefined) {
+  if (value === null) {
     return null;
   }
   const record = asRecord(value);
+  const submissionId = asString(record.submissionId);
+  if (!submissionId) {
+    throw new Error("Invalid student dashboard response");
+  }
 
   return {
-    submissionId: asString(record.submissionId) ?? asString(record.id),
+    submissionId,
     attemptNo: requireSubmissionAttemptNo(record.attemptNo),
     createdAt: asString(record.createdAt),
-    aiFeedbackStatus: asString(record.aiFeedbackStatus),
-    raw: record,
+    aiFeedbackStatus: normalizeAiStatus(record.aiFeedbackStatus),
   };
 };
 
@@ -334,14 +328,10 @@ const toStudentTaskCompletionStatus = (
   value: unknown,
 ): StudentTaskCompletionStatus | undefined => {
   const record = asRecord(value);
-  const status = asString(record.status);
+  const { status, severity, source, teacherWorstSeverity, aiWorstSeverity } = record;
   if (!isCompletionStatusValue(status)) {
     return undefined;
   }
-  const severity = asString(record.severity);
-  const source = asString(record.source);
-  const teacherWorstSeverity = asString(record.teacherWorstSeverity);
-  const aiWorstSeverity = asString(record.aiWorstSeverity);
 
   return {
     status,
@@ -363,7 +353,7 @@ const toStudentTaskParticipationStatus = (
   value: unknown,
 ): StudentTaskParticipationStatus | undefined => {
   const record = asRecord(value);
-  const reason = asString(record.reason);
+  const { reason } = record;
   if (!isStudentTaskParticipationReason(reason)) {
     return undefined;
   }
@@ -381,23 +371,20 @@ const toStudentDashboardClassroomItem = (
   value: unknown,
 ): StudentDashboardClassroomItem => {
   const record = asRecord(value);
-  const classroomRecord = asRecord(safeGet(record, "classroom", undefined));
-  const teacherRecord = asRecord(
-    safeGet(classroomRecord, "teacher", undefined),
-  );
-  const courseRecord = asRecord(safeGet(classroomRecord, "course", undefined));
+  const classroomRecord = asRecord(record.classroom);
+  const classroomId = asString(classroomRecord.id);
+  const classroomName = asString(classroomRecord.name);
+  if (!classroomId || !classroomName || !Array.isArray(record.tasks)) {
+    throw new Error("Invalid student dashboard response");
+  }
+  const teacherRecord = asRecord(classroomRecord.teacher);
+  const courseRecord = asRecord(classroomRecord.course);
 
   return {
-    classroomId:
-      asString(classroomRecord.id) ??
-      asString(record.classroomId) ??
-      asString(record.id),
-    classroomName:
-      asString(classroomRecord.name) ?? asString(record.classroomName),
-    courseId: asString(classroomRecord.courseId) ?? asString(record.courseId),
-    status: requireClassroomStatus(
-      Object.keys(classroomRecord).length === 0 ? record.status : classroomRecord.status,
-    ),
+    classroomId,
+    classroomName,
+    courseId: asString(classroomRecord.courseId),
+    status: requireClassroomStatus(classroomRecord.status),
     teacher: {
       id: asString(teacherRecord.id) ?? "",
       name: asNullableString(teacherRecord.name) ?? null,
@@ -409,10 +396,7 @@ const toStudentDashboardClassroomItem = (
       term: asNullableString(courseRecord.term) ?? null,
       code: asNullableString(courseRecord.code) ?? null,
     },
-    tasks: asRecordArray(safeGet(record, "tasks", undefined)).map((item) =>
-      toStudentDashboardTaskItem(item),
-    ),
-    raw: record,
+    tasks: record.tasks.map(toStudentDashboardTaskItem),
   };
 };
 
@@ -462,38 +446,38 @@ export const toJoinClassroomResponse = (
   };
 };
 
-export const toStudentDashboardResponse = (
-  payload: unknown,
-): StudentDashboardResponse => {
-  if (Array.isArray(payload)) {
-    return {
-      items: payload.map((item) => toStudentDashboardClassroomItem(item)),
-      raw: {},
-    };
+const requireStudentDashboardNumber = (value: unknown, min: number): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < min) {
+    throw new Error("Invalid student dashboard response");
+  }
+  return value;
+};
+
+export const toStudentDashboardResponse = (payload: unknown): StudentDashboardResponse => {
+  const record = asRecord(payload);
+  if (!Array.isArray(record.items)) {
+    throw new Error("Invalid student dashboard response");
   }
 
-  const record = asRecord(payload);
-  const candidateItems =
-    safeGet<unknown>(record, "items", undefined) ??
-    safeGet<unknown>(record, "data.items", undefined) ??
-    safeGet<unknown>(record, "data", undefined);
-
   return {
-    items: asRecordArray(candidateItems).map((item) =>
-      toStudentDashboardClassroomItem(item),
-    ),
-    total: asNumber(record.total),
-    page: asNumber(record.page),
-    limit: asNumber(record.limit),
-    raw: record,
+    items: record.items.map(toStudentDashboardClassroomItem),
+    total: requireStudentDashboardNumber(record.total, 0),
+    page: requireStudentDashboardNumber(record.page, 1),
+    limit: requireStudentDashboardNumber(record.limit, 1),
   };
+};
+
+const toMyTaskLatest = (value: unknown): MyTaskDetailResponse["latest"] => {
+  if (value === null) return null;
+  const record = asRecord(value);
+  if (!asString(record.submissionId)) return undefined;
+  return record as UnknownRecord & { submissionId: string };
 };
 
 export const toMyTaskDetailResponse = (
   payload: unknown,
 ): MyTaskDetailResponse => {
   const record = asRecord(payload);
-  const latest = safeGet<unknown>(record, "latest", null);
   const classroom = asRecord(record.classroom);
   const classroomTask = asRecord(record.classroomTask);
   const settings = asRecord(classroomTask.settings);
@@ -535,7 +519,7 @@ export const toMyTaskDetailResponse = (
     submissionsAvailable:
       Array.isArray(rawSubmissions) &&
       rawSubmissions.every((item) => Boolean(asString(asRecord(item).id))),
-    latest: latest && typeof latest === "object" ? asRecord(latest) : null,
+    latest: toMyTaskLatest(record.latest),
     completionStatus: toStudentTaskCompletionStatus(record.completionStatus),
     participationStatus: toStudentTaskParticipationStatus(
       record.participationStatus,

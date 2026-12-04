@@ -1,10 +1,9 @@
 import Link from "next/link";
-import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
-import { toWeeklyReportResponse } from "@/lib/api/types-teacher";
+import { toWeeklyReportResponse, type WeeklyReportResponse } from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
 import { getAiFailureReasonLabel, getCommonErrorSummary } from "@/lib/ui/status";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
@@ -12,7 +11,6 @@ import {
   buildQueryString,
   getSingleSearchParam,
   parseEnum,
-  safeGet,
   toDisplayDate,
   toDisplayText,
 } from "@/lib/ui/format";
@@ -22,314 +20,68 @@ type WeeklyReportPageProps = {
   searchParams: Promise<{ window?: string | string[] }>;
 };
 
+type ReportWindow = WeeklyReportResponse["window"];
 const SUPPORTED_REPORT_WINDOWS = ["24h", "7d", "30d", "all"] as const;
-type ReportWindow = (typeof SUPPORTED_REPORT_WINDOWS)[number];
 const DISPLAY_REPORT_WINDOWS = ["7d", "30d", "all"] as const;
 type DisplayReportWindow = (typeof DISPLAY_REPORT_WINDOWS)[number];
 const REPORT_WINDOW_LABELS: Record<ReportWindow, string> = {
+  "1h": "近1小时",
   "24h": "近24小时",
   "7d": "近7天",
   "30d": "近30天",
   all: "全部",
 };
 
-type UnknownRecord = Record<string, unknown>;
-type MetricKind = "number" | "percent";
-type WeeklyMetricCard = {
-  key: string;
-  label: string;
-  value: string;
-};
-type WeeklyOverviewGroup = {
-  key: string;
-  title: string;
-  rows: Array<{ label: string; value: string }>;
-};
-
-const asRecord = (value: unknown): UnknownRecord =>
-  value && typeof value === "object" && !Array.isArray(value)
-    ? (value as UnknownRecord)
-    : {};
-
-const asRecordArray = (value: unknown): UnknownRecord[] =>
-  Array.isArray(value) ? value.map((item) => asRecord(item)) : [];
-
-const hasMeaningfulValue = (value: unknown): boolean => {
-  if (value === null || value === undefined) {
-    return false;
-  }
-  if (typeof value === "string") {
-    return value.trim().length > 0;
-  }
-  if (Array.isArray(value)) {
-    return value.length > 0;
-  }
-  if (typeof value === "object") {
-    return Object.keys(asRecord(value)).length > 0;
-  }
-  return true;
-};
-
-const toFiniteNumber = (value: unknown): number | null => {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return null;
-};
-
-const toPercentText = (value: unknown): string => {
-  const numeric = toFiniteNumber(value);
-  if (numeric === null) {
-    return "—";
-  }
-  const percent = numeric <= 1 ? numeric * 100 : numeric;
+const toPercentText = (value: number): string => {
+  const percent = value <= 1 ? value * 100 : value;
   const rounded = Math.round(percent * 10) / 10;
   return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
 };
 
-const pickValue = (sources: UnknownRecord[], paths: string[]): unknown => {
-  for (const source of sources) {
-    for (const path of paths) {
-      const value = safeGet(source, path, undefined);
-      if (hasMeaningfulValue(value)) {
-        return value;
-      }
-    }
-  }
-  return undefined;
-};
+const toTopListText = (entries: Array<{ label: string; count: number }>, fallback: string) =>
+  entries.slice(0, 5).map(({ label, count }, index) =>
+    `${label === "—" ? `${fallback}${index + 1}` : label}（${count}）`,
+  ).join("、");
 
-const formatMetricValue = (value: unknown, kind: MetricKind): string => {
-  if (!hasMeaningfulValue(value)) {
-    return "—";
-  }
-  if (kind === "percent") {
-    return toPercentText(value);
-  }
-  const numeric = toFiniteNumber(value);
-  return numeric === null ? toDisplayText(value, "—") : toDisplayText(numeric, "—");
-};
-
-const toTopListText = (
-  records: UnknownRecord[],
-  keyField: "tag" | "code",
-  fallbackLabel: string
-): string => {
-  if (records.length === 0) {
-    return "—";
-  }
-  return records
-    .slice(0, 5)
-    .map((record, index) => {
-      const key = keyField === "tag"
-        ? getFeedbackTagLabel(record[keyField])
-        : getAiFailureReasonLabel(record[keyField]);
-      const count = toDisplayText(record.count, "0");
-      return `${key === "—" ? `${fallbackLabel}${index + 1}` : key}（${count}）`;
-    })
-    .join("、");
-};
-
-const toSummaryCards = (sources: UnknownRecord[]): WeeklyMetricCard[] => {
-  const definitions: Array<{
-    key: string;
-    label: string;
-    kind: MetricKind;
-    paths: string[];
-  }> = [
-    {
-      key: "studentsCount",
-      label: "学生总数",
-      kind: "number",
-      paths: ["studentsCount", "summary.studentsCount", "progress.studentsCount"],
-    },
-    {
-      key: "publishedClassroomTasks",
-      label: "已发布任务数",
-      kind: "number",
-      paths: [
-        "publishedClassroomTasks",
-        "summary.publishedClassroomTasks",
-        "progress.publishedClassroomTasks",
-      ],
-    },
-    {
-      key: "distinctStudentsSubmitted",
-      label: "有提交学生数",
-      kind: "number",
-      paths: [
-        "distinctStudentsSubmitted",
-        "summary.distinctStudentsSubmitted",
-        "progress.distinctStudentsSubmitted",
-      ],
-    },
-    {
-      key: "submissionRate",
-      label: "提交率",
-      kind: "percent",
-      paths: ["submissionRate", "summary.submissionRate", "progress.submissionRate"],
-    },
-    {
-      key: "aiSuccessRate",
-      label: "AI 成功率",
-      kind: "percent",
-      paths: ["aiSuccessRate", "summary.aiSuccessRate", "aiHealth.successRate"],
-    },
-    {
-      key: "notSubmittedStudentsCount",
-      label: "未提交学生数",
-      kind: "number",
-      paths: [
-        "notSubmittedStudentsCount",
-        "summary.notSubmittedStudentsCount",
-        "atRisk.notSubmittedStudentsCount",
-      ],
-    },
-  ];
-
-  return definitions
-    .map((definition) => {
-      const value = pickValue(sources, definition.paths);
-      if (!hasMeaningfulValue(value)) {
-        return null;
-      }
-      return {
-        key: definition.key,
-        label: definition.label,
-        value: formatMetricValue(value, definition.kind),
-      } satisfies WeeklyMetricCard;
-    })
-    .filter((card): card is WeeklyMetricCard => Boolean(card));
-};
-
-const toOverviewGroups = (
-  sources: UnknownRecord[],
-  rawRecord: UnknownRecord
-): WeeklyOverviewGroup[] => {
-  const topTags = asRecordArray(safeGet(rawRecord, "topTags", undefined));
-  const aiErrors = asRecordArray(safeGet(rawRecord, "aiHealth.errors", undefined));
-
-  const progressGroupRows = [
-    {
-      label: "已截止任务数",
-      value: formatMetricValue(
-        pickValue(sources, [
-          "dueClassroomTasks",
-          "summary.dueClassroomTasks",
-          "progress.dueClassroomTasks",
-        ]),
-        "number"
-      ),
-    },
-    {
-      label: "迟交次数",
-      value: formatMetricValue(
-        pickValue(sources, [
-          "lateSubmissionsCount",
-          "summary.lateSubmissionsCount",
-          "progress.lateSubmissionsCount",
-        ]),
-        "number"
-      ),
-    },
-    {
-      label: "迟交学生数",
-      value: formatMetricValue(
-        pickValue(sources, [
-          "lateStudentsCount",
-          "summary.lateStudentsCount",
-          "progress.lateStudentsCount",
-        ]),
-        "number"
-      ),
-    },
-  ].filter((row) => row.value !== "—");
-
-  const aiGroupRows = [
-    {
-      label: "AI 任务总数",
-      value: formatMetricValue(
-        pickValue(sources, ["aiHealth.jobs.total", "jobs.total", "total"]),
-        "number"
-      ),
-    },
-    {
-      label: "成功 / 失败",
-      value: `${formatMetricValue(
-        pickValue(sources, ["aiHealth.jobs.succeeded", "jobs.succeeded", "succeeded"]),
-        "number"
-      )} / ${formatMetricValue(
-        pickValue(sources, ["aiHealth.jobs.failed", "jobs.failed", "failed"]),
-        "number"
-      )}`,
-    },
-    {
-      label: "排队中 / 处理中",
-      value: `${formatMetricValue(
-        pickValue(sources, ["aiHealth.jobs.pending", "jobs.pending", "pending"]),
-        "number"
-      )} / ${formatMetricValue(
-        pickValue(sources, ["aiHealth.jobs.running", "jobs.running", "running"]),
-        "number"
-      )}`,
-    },
-    {
-      label: "终止任务数",
-      value: formatMetricValue(
-        pickValue(sources, ["aiHealth.jobs.dead", "jobs.dead", "dead"]),
-        "number"
-      ),
-    },
-    {
-      label: "限流占比",
-      value: formatMetricValue(
-        pickValue(sources, ["aiHealth.rateLimitRatio", "rateLimitRatio"]),
-        "percent"
-      ),
-    },
-    {
-      label: "超时占比",
-      value: formatMetricValue(
-        pickValue(sources, ["aiHealth.timeoutRatio", "timeoutRatio"]),
-        "percent"
-      ),
-    },
-  ].filter((row) => row.value !== "—");
-
-  const riskGroupRows = [
-    {
-      label: "高频标签",
-      value: toTopListText(topTags, "tag", "标签"),
-    },
-    {
-      label: "高频失败原因",
-      value: toTopListText(aiErrors, "code", "错误"),
-    },
-  ].filter((row) => row.value !== "—");
-
+const toOverviewGroups = ({ progress, aiHealth, topTags }: WeeklyReportResponse) => {
+  const { jobs } = aiHealth;
   return [
     {
       key: "progress",
       title: "学习进度概览",
-      rows: progressGroupRows,
+      rows: [
+        { label: "已截止任务数", value: String(progress.dueClassroomTasks) },
+        { label: "迟交次数", value: String(progress.lateSubmissionsCount) },
+        { label: "迟交学生数", value: String(progress.lateStudentsCount) },
+      ],
     },
     {
       key: "aiHealth",
       title: "AI 运行概览",
-      rows: aiGroupRows,
+      rows: [
+        { label: "AI 任务总数", value: String(jobs.total) },
+        { label: "成功 / 失败", value: `${jobs.succeeded} / ${jobs.failed}` },
+        { label: "排队中 / 处理中", value: `${jobs.pending} / ${jobs.running}` },
+        { label: "终止任务数", value: String(jobs.dead) },
+        { label: "限流占比", value: toPercentText(aiHealth.rateLimitRatio) },
+        { label: "超时占比", value: toPercentText(aiHealth.timeoutRatio) },
+      ],
     },
     {
       key: "risk",
       title: "风险与问题概览",
-      rows: riskGroupRows,
+      rows: [
+        {
+          label: "高频标签",
+          value: toTopListText(topTags.map(({ tag, count }) => ({ label: getFeedbackTagLabel(tag), count })), "标签"),
+        },
+        {
+          label: "高频失败原因",
+          value: toTopListText(aiHealth.errors.map(({ code, count }) => ({ label: getAiFailureReasonLabel(code), count })), "错误"),
+        },
+      ].filter(({ value }) => value.length > 0),
     },
-  ].filter((group) => group.rows.length > 0);
+  ].filter(({ rows }) => rows.length > 0);
 };
 
 const buildWindowHref = (classroomId: string, windowValue: DisplayReportWindow): string => {
@@ -341,8 +93,7 @@ const buildWindowHref = (classroomId: string, windowValue: DisplayReportWindow):
 type WeeklyReportViewModel =
   | {
       mode: "ready";
-      data: ReturnType<typeof toWeeklyReportResponse>;
-      window: ReportWindow;
+      data: WeeklyReportResponse;
     }
   | {
       mode: "error";
@@ -353,8 +104,8 @@ type WeeklyReportViewModel =
 export default async function WeeklyReportPage({ params, searchParams }: WeeklyReportPageProps) {
   const { classroomId } = await params;
   const query = await searchParams;
-  const window = parseEnum(getSingleSearchParam(query.window), SUPPORTED_REPORT_WINDOWS, "all");
-  const queryString = buildQueryString({ window });
+  const requestedWindow = parseEnum(getSingleSearchParam(query.window), SUPPORTED_REPORT_WINDOWS, "all");
+  const queryString = buildQueryString({ window: requestedWindow });
 
   let viewModel: WeeklyReportViewModel = {
     mode: "error",
@@ -373,7 +124,6 @@ export default async function WeeklyReportPage({ params, searchParams }: WeeklyR
     viewModel = {
       mode: "ready",
       data: toWeeklyReportResponse(payload),
-      window,
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {
@@ -397,27 +147,25 @@ export default async function WeeklyReportPage({ params, searchParams }: WeeklyR
     );
   }
 
-  const rawRecord = asRecord(viewModel.data.raw);
-  const classroomName = toDisplayText(safeGet(rawRecord, "classroom.name", undefined), "班级名称暂不可用");
-  const sources: UnknownRecord[] = [
-    asRecord(viewModel.data.summary),
-    asRecord(viewModel.data.overview),
-    rawRecord,
+  const { classroom, window, generatedAt, progress, atRisk, aiHealth } = viewModel.data;
+  const classroomName = toDisplayText(classroom.name, "班级名称暂不可用");
+  const summaryCards = [
+    { label: "学生总数", value: progress.studentsCount },
+    { label: "已发布任务数", value: progress.publishedClassroomTasks },
+    { label: "有提交学生数", value: progress.distinctStudentsSubmitted },
+    { label: "提交率", value: toPercentText(progress.submissionRate) },
+    { label: "AI 成功率", value: toPercentText(aiHealth.successRate) },
+    { label: "未提交学生数", value: atRisk.notSubmittedStudentsCount },
   ];
-  const summaryCards = toSummaryCards(sources);
-  const overviewGroups = toOverviewGroups(sources, rawRecord);
-  const generatedAtText = toDisplayDate(safeGet(rawRecord, "generatedAt", undefined));
-  const compatibilityHint =
-    !DISPLAY_REPORT_WINDOWS.includes(viewModel.window as DisplayReportWindow)
-      ? "（旧链接兼容）"
-      : "";
-  const hasData = summaryCards.length > 0 || overviewGroups.length > 0;
+  const overviewGroups = toOverviewGroups(viewModel.data);
+  const generatedAtText = toDisplayDate(generatedAt);
+  const compatibilityHint = window === "24h" || window === "1h" ? "（旧链接兼容）" : "";
 
   return (
     <section className="space-y-4">
       <PageHeader
         title="班级周报"
-        description={`班级：${classroomName} · 统计窗口：${REPORT_WINDOW_LABELS[viewModel.window]}`}
+        description={`班级：${classroomName} · 统计窗口：${REPORT_WINDOW_LABELS[window]}`}
         actions={
           <div className="flex items-center gap-3 text-sm">
             <Link href={paths.teacher.classroomDashboard(classroomId)} className="text-blue-700 hover:underline">
@@ -436,7 +184,7 @@ export default async function WeeklyReportPage({ params, searchParams }: WeeklyR
           <div className="flex items-center gap-2">
             <span>统计窗口:</span>
             {DISPLAY_REPORT_WINDOWS.map((windowValue) => {
-              const isActive = windowValue === viewModel.window;
+              const isActive = windowValue === window;
               return (
                 <Link
                   key={windowValue}
@@ -448,7 +196,7 @@ export default async function WeeklyReportPage({ params, searchParams }: WeeklyR
               );
             })}
             <span className="text-zinc-500">
-              当前：{REPORT_WINDOW_LABELS[viewModel.window]}
+              当前：{REPORT_WINDOW_LABELS[window]}
               {compatibilityHint}
             </span>
           </div>
@@ -456,47 +204,36 @@ export default async function WeeklyReportPage({ params, searchParams }: WeeklyR
         <p className="mt-2 text-xs text-zinc-500">统计生成于：{generatedAtText}</p>
       </section>
 
-      {!hasData ? (
-        <EmptyState title="暂无周报数据" description="当前窗口下未返回周报可展示内容。" />
-      ) : (
-        <>
-          {summaryCards.length > 0 ? (
-            <section className="rounded-lg border border-zinc-200 bg-white p-4">
-              <h2 className="text-sm font-semibold text-zinc-900">周报摘要</h2>
-              <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {summaryCards.map((card) => (
-                  <article key={card.key} className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
-                    <p className="text-xs text-zinc-500">{card.label}</p>
-                    <p className="mt-1 text-lg font-semibold text-zinc-900">{card.value}</p>
-                  </article>
-                ))}
-              </div>
-            </section>
-          ) : null}
+      <section className="rounded-lg border border-zinc-200 bg-white p-4">
+        <h2 className="text-sm font-semibold text-zinc-900">周报摘要</h2>
+        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          {summaryCards.map((card) => (
+            <article key={card.label} className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
+              <p className="text-xs text-zinc-500">{card.label}</p>
+              <p className="mt-1 text-lg font-semibold text-zinc-900">{card.value}</p>
+            </article>
+          ))}
+        </div>
+      </section>
 
-          {overviewGroups.length > 0 ? (
-            <section className="rounded-lg border border-zinc-200 bg-white p-4">
-              <h2 className="text-sm font-semibold text-zinc-900">周报概览</h2>
-              <div className="mt-3 grid gap-3 md:grid-cols-3">
-                {overviewGroups.map((group) => (
-                  <article key={group.key} className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
-                    <p className="text-xs font-medium text-zinc-600">{group.title}</p>
-                    <dl className="mt-2 space-y-1 text-sm text-zinc-700">
-                      {group.rows.map((row) => (
-                        <div key={`${group.key}-${row.label}`} className="flex items-start justify-between gap-2">
-                          <dt className="text-zinc-600">{row.label}</dt>
-                          <dd className="text-right font-medium text-zinc-800">{row.value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                  </article>
+      <section className="rounded-lg border border-zinc-200 bg-white p-4">
+        <h2 className="text-sm font-semibold text-zinc-900">周报概览</h2>
+        <div className="mt-3 grid gap-3 md:grid-cols-3">
+          {overviewGroups.map((group) => (
+            <article key={group.key} className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
+              <p className="text-xs font-medium text-zinc-600">{group.title}</p>
+              <dl className="mt-2 space-y-1 text-sm text-zinc-700">
+                {group.rows.map((row) => (
+                  <div key={row.label} className="flex items-start justify-between gap-2">
+                    <dt className="text-zinc-600">{row.label}</dt>
+                    <dd className="text-right font-medium text-zinc-800">{row.value}</dd>
+                  </div>
                 ))}
-              </div>
-            </section>
-          ) : null}
-        </>
-      )}
-
+              </dl>
+            </article>
+          ))}
+        </div>
+      </section>
     </section>
   );
 }

@@ -446,22 +446,10 @@ export function confirmTaskTemplateEditReceipt(
   try {
     const task = toLearningTaskUpdateResponse(rawResponse);
     const source = task.raw;
-    // Check the source fields as well as the adapter, which intentionally has
-    // display fallbacks that cannot confirm a successful write.
     if (
       source.id !== taskId ||
-      !task.createdById ||
-      ["title", "knowledgeModule"].some(
-        (field) => typeof source[field] !== "string" || !source[field].trim(),
-      ) ||
-      (source.status !== "DRAFT" &&
-        source.status !== "PUBLISHED" &&
-        source.status !== "ARCHIVED") ||
       (source.difficulty !== undefined &&
-        typeof source.difficulty !== "string") ||
-      (source.rubric !== undefined &&
-        source.rubric !== null &&
-        !isRecord(source.rubric))
+        typeof source.difficulty !== "string")
     ) {
       return invalid;
     }

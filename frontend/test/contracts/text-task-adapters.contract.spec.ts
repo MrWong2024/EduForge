@@ -171,10 +171,20 @@ test("teacher classroom submissions preserve nullable names, zero feedback, gaps
   }
 });
 
+const templateFields = {
+  title: "任务",
+  description: "任务说明",
+  knowledgeModule: "输入与输出",
+  visibility: "PRIVATE",
+  status: "PUBLISHED",
+  createdBy: "publisher-1",
+  createdById: "publisher-1",
+};
+
 test("publishable template pages advance through repeat rows and stop on an empty response", () => {
   const items = [
-    { id: "A", visibility: "PRIVATE", description: "任务 A" },
-    { id: "B", visibility: "SHARED", description: "任务 B" },
+    { ...templateFields, id: "A", visibility: "PRIVATE", description: "任务 A" },
+    { ...templateFields, id: "B", visibility: "SHARED", description: "任务 B" },
   ];
   const first = toPublishableTaskTemplateListResponse({
     items,
@@ -188,44 +198,40 @@ test("publishable template pages advance through repeat rows and stop on an empt
     limit: 2,
     total: 5,
   });
-  const cursor = resolvePublishableTemplatePage(first, {
-    page: 1,
-    limit: 50,
-    total: 2,
-  });
+  const cursor = resolvePublishableTemplatePage(first, 1);
   expect(cursor).toEqual({ page: 1, limit: 2, total: 5, hasMore: true });
-  const next = resolvePublishableTemplatePage(second, { ...cursor, page: 2 });
+  const next = resolvePublishableTemplatePage(second, 2);
   expect(next).toEqual({ page: 2, limit: 2, total: 5, hasMore: true });
   expect(
     mergePublishableTemplates(first.items, second.items).map(({ id }) => id),
   ).toEqual(["A", "B"]);
   expect(
-    resolvePublishableTemplatePage({ items: [], total: 20 }, { ...next, page: 3 }),
+    resolvePublishableTemplatePage({ items: [], total: 20, page: 3, limit: 2 }, 3),
   ).toEqual({ page: 3, limit: 2, total: 20, hasMore: false });
 });
 
 test("publishable template pagination stops on a short or full last page", () => {
-  const { items } = toPublishableTaskTemplateListResponse(
-    ["C", "D"].map((id) => ({ id, visibility: "SHARED", description: `任务 ${id}` })),
-  );
   const expected = { page: 2, limit: 2, total: 5 };
+  const { items } = toPublishableTaskTemplateListResponse({
+    ...expected,
+    items: ["C", "D"].map((id) => ({ ...templateFields, id, visibility: "SHARED", description: `任务 ${id}` })),
+  });
   expect(
-    resolvePublishableTemplatePage({ items: items.slice(0, 1) }, expected),
+    resolvePublishableTemplatePage({ ...expected, items: items.slice(0, 1) }, 2),
   ).toEqual({ ...expected, hasMore: false });
   expect(
-    resolvePublishableTemplatePage({ items, total: 4 }, expected),
+    resolvePublishableTemplatePage({ ...expected, items, total: 4 }, 2),
   ).toEqual({ ...expected, total: 4, hasMore: false });
   expect(
-    resolvePublishableTemplatePage({ items, page: 1 }, expected).hasMore,
+    resolvePublishableTemplatePage({ ...expected, items, page: 1 }, 2).hasMore,
   ).toBe(false);
 });
 
 test("template difficulty comes from the top level without changing raw values", () => {
   for (const difficulty of ["easy", "综合", "  综合\n设计  ", ""]) {
     const payload = Object.freeze({
+      ...templateFields,
       id: "template-1",
-      visibility: "PRIVATE",
-      description: "任务说明",
       difficulty,
       task: Object.freeze({ difficulty: "hard" }),
     });
@@ -235,7 +241,7 @@ test("template difficulty comes from the top level without changing raw values",
   }
   for (const difficulty of [undefined, null, 1, true, {}]) {
     expect(
-      toLearningTaskOption({ difficulty, visibility: "PRIVATE", description: "任务说明" }).difficulty,
+      toLearningTaskOption({ ...templateFields, id: "template-1", difficulty }).difficulty,
     ).toBeUndefined();
   }
 });
@@ -255,13 +261,15 @@ const activeStudentTask = {
 const teacherAuthor = "a".repeat(24);
 
 test("teacher classroom difficulty uses only the formal task projection", () => {
+  const instance = { id: "class-task", taskId: "template-task", status: "ACTIVE" };
   const task = Object.freeze({
     ...publishedTeachingContent,
+    status: "PUBLISHED",
     difficulty: "  综合\n设计  ",
   });
   const payload = Object.freeze({
+    ...instance,
     task,
-    status: "ACTIVE",
     difficulty: "hard",
     taskSnapshot: Object.freeze({ difficulty: "medium" }),
     template: Object.freeze({ difficulty: "easy" }),
@@ -275,7 +283,7 @@ test("teacher classroom difficulty uses only the formal task projection", () => 
     expect(projected.difficulty).toBe(difficulty === "" ? "" : undefined);
   }
   expect(
-    toClassroomTask({ ...payload, task: publishedTeachingContent }).difficulty,
+    toClassroomTask({ ...payload, task: { ...publishedTeachingContent, status: "PUBLISHED" } }).difficulty,
   ).toBeUndefined();
 });
 
@@ -335,7 +343,8 @@ test("teacher list, detail and publish receipt require teaching content in the n
     knowledgeModule: "旧知识模块",
   };
   const valid = { ...instance, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
-  const loadListItem = (item: unknown) => toClassroomTasksResponse({ items: [item] }).items[0];
+  const loadListItem = (item: unknown) =>
+    toClassroomTasksResponse({ items: [item], page: 1, total: 1, limit: 20 }).items[0];
   for (const read of [toClassroomTask, loadListItem, toSubmitTaskResponse]) {
     expect(read(valid)).toMatchObject(publishedTeachingContent);
     for (const task of [
@@ -481,9 +490,15 @@ test("compact submission projections require real attempt numbers while empty re
     toMyTaskDetailResponse({ ...activeStudentTask, submissions: [attempt] }).submissions[0];
   const readLatest = (myLatestSubmission: unknown) =>
     toStudentDashboardResponse({
-      items: [{ classroom: { status: "ACTIVE" }, tasks: [{ myLatestSubmission, mySubmissionsCount: 0 }] }],
+      items: [{
+        classroom: { id: "classroom", name: "测试班级", status: "ACTIVE" },
+        tasks: [{ classroomTaskId: "class-task", title: "测试任务", dueAt: null, myLatestSubmission, mySubmissionsCount: 0 }],
+      }],
+      total: 1,
+      page: 1,
+      limit: 20,
     }).items[0].tasks[0];
-  const compact = { id: "saved", ...firstSubmissionFacts, createdAt: firstSubmissionFacts.submittedAt };
+  const compact = { id: "saved", submissionId: "saved", ...firstSubmissionFacts, createdAt: firstSubmissionFacts.submittedAt };
   const project = [
     readHistory,
     (item: unknown) => readLatest(item).myLatestSubmission,
@@ -1509,6 +1524,7 @@ test("allows an empty note and rejects whitespace-only source", () => {
 test("keeps published teaching content and allowLate without projecting retired classroom settings", () => {
   const payload = {
     id: "instance",
+    taskId: "template",
     status: "ACTIVE",
     publishedAt: "2026-10-01T00:00:00.000Z",
     dueAt: "2026-10-20T00:00:00.000Z",
@@ -1565,32 +1581,33 @@ test("keeps published teaching content and allowLate without projecting retired 
 
 test("course and classroom states require exact official values while brief course summaries can omit state", () => {
   for (const status of ["ACTIVE", "ARCHIVED"]) {
-    expect(toCourseSummary({ status }).status).toBe(status);
-    expect(toClassroomSummary({ status }).status).toBe(status);
+    expect(toCourseSummary({ id: "course-1", status }).status).toBe(status);
+    expect(toClassroomSummary({ id: "class-1", status }).status).toBe(status);
   }
   for (const status of [undefined, null, "", "active", " ACTIVE ", "CLOSED", false]) {
-    expect(() => toCourseSummary({ status })).toThrow("Invalid course response");
-    expect(() => toClassroomSummary({ status })).toThrow("Invalid classroom response");
+    expect(() => toCourseSummary({ id: "course-1", status })).toThrow("Invalid course response");
+    expect(() => toClassroomSummary({ id: "class-1", status })).toThrow("Invalid classroom response");
   }
-  const response = toStudentDashboardResponse({ items: [
-    { classroom: { id: "class-1", status: "ACTIVE", course: { id: "course-1", name: "课程" } } },
+  const pagination = { total: 1, page: 1, limit: 20 };
+  const response = toStudentDashboardResponse({ ...pagination, items: [
+    { classroom: { id: "class-1", name: "班级", status: "ACTIVE", course: { id: "course-1", name: "课程" } }, tasks: [] },
   ] });
   expect(response.items[0]).toMatchObject({ status: "ACTIVE", course: { id: "course-1", name: "课程" } });
   expect(response.items[0].course).not.toHaveProperty("status");
-  expect(() => toStudentDashboardResponse({ items: [
-    { classroom: { id: "class-2", status: " ACTIVE " }, status: "ACTIVE" },
+  expect(() => toStudentDashboardResponse({ ...pagination, items: [
+    { classroom: { id: "class-2", name: "班级", status: " ACTIVE " }, status: "ACTIVE", tasks: [] },
   ] })).toThrow("Invalid classroom response");
 });
 
 test("the instance state is independent from the template state in lists and task details", () => {
   for (const status of ["ACTIVE", "CLOSED", "RECALLED"]) {
-    const instance = { id: "class-task-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+    const instance = { id: "class-task-1", taskId: "template-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
     expect(toClassroomTask(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toClassroomTaskSummary(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance }).classroomTask.status).toBe(status);
   }
   for (const status of [undefined, null, "", "active", " ACTIVE ", "ARCHIVED", "PUBLISHED", false]) {
-    const instance = { id: "class-task-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+    const instance = { id: "class-task-1", taskId: "template-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
     expect(() => toClassroomTask(instance)).toThrow("Invalid classroom task response");
     expect(() => toClassroomTaskSummary(instance)).toThrow("Invalid classroom task response");
     expect(() => toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance })).toThrow("Invalid classroom task response");

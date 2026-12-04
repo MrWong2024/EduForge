@@ -3,7 +3,8 @@
 import { useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
-import { BrowserFetchJsonError } from "@/lib/api/browser-client";
+import { CreateOutcomeReview } from "@/components/teacher/CreateOutcomeReview";
+import { isDefiniteCreateRejection } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import {
@@ -66,6 +67,7 @@ export function CreateCourseForm() {
   const [isNavigating, startNavigation] = useTransition();
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<CreateCourseFormErrorState | null>(null);
+  const [outcomeUncertain, setOutcomeUncertain] = useState(false);
   const isLocked = isSubmitting || isNavigating;
   const termPlaceholder = getTermPlaceholder();
 
@@ -77,7 +79,7 @@ export function CreateCourseForm() {
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitLocked.current || isLocked) {
+    if (submitLocked.current || isLocked || outcomeUncertain) {
       return;
     }
 
@@ -108,7 +110,7 @@ export function CreateCourseForm() {
     setSuccessMessage(null);
     setErrorState(null);
 
-    let courseId: string | undefined;
+    let courseId: string;
     try {
       const payload = await fetchJson<unknown>("courses", {
         method: "POST",
@@ -123,31 +125,24 @@ export function CreateCourseForm() {
       if (response.status !== "ACTIVE") throw new Error("Unexpected course create response");
       courseId = response.id;
     } catch (error) {
-      if (error instanceof BrowserFetchJsonError) {
+      if (isDefiniteCreateRejection(error)) {
         const summary = getCreateErrorSummary(error.status);
         const detail = extractRawDetail(error);
         setErrorState({
           status: error.status,
           description: buildErrorDescription(summary, detail),
         });
+        submitLocked.current = false;
       } else {
-        setErrorState({
-          description: "操作失败，请稍后重试。",
-        });
+        setOutcomeUncertain(true);
       }
-      submitLocked.current = false;
       setIsSubmitting(false);
       return;
     }
 
     startNavigation(() => {
       if (isOriginalPage()) {
-        if (courseId) {
-          router.push(paths.teacher.courseOverview(courseId));
-        } else {
-          router.push(paths.teacher.courses);
-          router.refresh();
-        }
+        router.push(paths.teacher.courseOverview(courseId));
       }
       setCode("");
       setName("");
@@ -219,7 +214,7 @@ export function CreateCourseForm() {
         <div className="md:col-span-4">
           <button
             type="submit"
-            disabled={isLocked}
+            disabled={isLocked || outcomeUncertain}
             className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-zinc-400"
           >
             {isLocked ? "创建中..." : "创建课程"}
@@ -228,6 +223,17 @@ export function CreateCourseForm() {
       </form>
 
       {successMessage ? <p className="mt-3 text-sm text-emerald-700">{successMessage}</p> : null}
+
+      {outcomeUncertain ? (
+        <CreateOutcomeReview
+          listHref={paths.teacher.courses}
+          listLabel="查看课程列表"
+          onConfirm={() => {
+            setOutcomeUncertain(false);
+            submitLocked.current = false;
+          }}
+        />
+      ) : null}
 
       {errorState ? (
         <div className="mt-4">

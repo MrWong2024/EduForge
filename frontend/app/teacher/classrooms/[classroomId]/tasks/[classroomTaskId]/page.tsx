@@ -53,10 +53,15 @@ export default async function ClassroomTaskDetailPage({
       ),
     ]);
 
+    const classroom = toClassroomSummary(classroomPayload);
+    const task = toClassroomTask(taskPayload);
+    if (classroom.id !== classroomId || task.classroomId !== classroomId || task.id !== classroomTaskId) {
+      throw new Error("Unexpected classroom task response");
+    }
     viewModel = {
       mode: "ready",
-      classroomName: toClassroomSummary(classroomPayload).name,
-      task: toClassroomTask(taskPayload),
+      classroomName: classroom.name,
+      task,
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {

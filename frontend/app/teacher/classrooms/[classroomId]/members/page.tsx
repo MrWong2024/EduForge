@@ -44,8 +44,6 @@ const resolveQueryState = (
   page: parsePositiveInt(getSingleSearchParam(query.page), 1, { min: 1 }),
 });
 
-const toStatusUpper = (status?: string): string => (status ?? "").trim().toUpperCase();
-
 const buildMembersHref = (classroomId: string, queryState: MembersQueryState): string => {
   const query = buildQueryString({
     includeRemoved: queryState.includeRemoved ? "1" : "0",
@@ -63,6 +61,7 @@ type MembersViewModel =
       total: number;
       currentPage: number;
       totalPages: number;
+      showPagination: boolean;
       query: MembersQueryState;
       validPageHref?: string;
     }
@@ -109,18 +108,16 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
     ]);
 
     const classroom = toClassroomSummary(classroomPayload);
+    if (classroom.id !== classroomId) throw new Error("Unexpected classroom response");
     const studentsResponse = toClassroomStudentsResponse(studentsPayload);
+    const { total, limit } = studentsResponse;
     const lastValidPage = findLastPageForOutOfRangeRequest(
       queryState.page,
-      MEMBERS_PAGE_SIZE,
-      Array.isArray(studentsPayload) ? undefined : studentsResponse.total,
+      limit,
+      total,
     );
-    const total = studentsResponse.total ?? studentsResponse.items.length;
-    const totalPages = Math.max(1, Math.ceil(total / MEMBERS_PAGE_SIZE));
-    const currentPage = Math.min(
-      Math.max(studentsResponse.page ?? queryState.page, 1),
-      totalPages
-    );
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const currentPage = Math.min(studentsResponse.page, totalPages);
 
     viewModel = {
       mode: "ready",
@@ -129,6 +126,7 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
       total,
       currentPage,
       totalPages,
+      showPagination: total > limit,
       query: queryState,
       validPageHref:
         lastValidPage === undefined
@@ -206,30 +204,27 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
                 </tr>
               </thead>
               <tbody>
-                {viewModel.students.map((student, index) => {
-                  const statusUpper = toStatusUpper(student.status);
-                  const displayName = student.name ?? student.email ?? `成员 ${index + 1}`;
+                {viewModel.students.map((student) => {
+                  const displayName = student.name ?? student.email;
 
                   return (
-                    <tr key={student.userId ?? `member-${index}`} className="border-t border-zinc-100 align-top">
+                    <tr key={student.id} className="border-t border-zinc-100 align-top">
                       <td className="px-4 py-3">
                         <p className="font-medium text-zinc-900">{displayName}</p>
-                        {student.email ? <p className="text-xs text-zinc-500">{student.email}</p> : null}
+                        {student.name !== null ? <p className="text-xs text-zinc-500">{student.email}</p> : null}
                       </td>
                       <td className="px-4 py-3">{toDisplayText(student.studentNo)}</td>
                       <td className="px-4 py-3">{getEnrollmentStatusLabel(student.status)}</td>
-                      <td className="px-4 py-3">{toDisplayDate(student.enrolledAt)}</td>
+                      <td className="px-4 py-3">{toDisplayDate(student.joinedAt)}</td>
                       <td className="px-4 py-3">
-                        {statusUpper === "REMOVED" ? (
-                          <span className="text-zinc-500">已移除</span>
-                        ) : student.userId ? (
+                        {student.status === "ACTIVE" ? (
                           <RemoveStudentButton
                             classroomId={classroomId}
-                            studentUserId={student.userId}
+                            studentUserId={student.id}
                             studentName={displayName}
                           />
                         ) : (
-                          <span className="text-zinc-500">缺少成员标识</span>
+                          <span className="text-zinc-500">已移除</span>
                         )}
                       </td>
                     </tr>
@@ -240,7 +235,7 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
           </div>
         )}
 
-        {viewModel.total > MEMBERS_PAGE_SIZE ? (
+        {viewModel.showPagination ? (
           <div className="flex flex-wrap items-center gap-4 text-sm">
             <span className="text-zinc-600">
               第 {viewModel.currentPage} / {viewModel.totalPages} 页

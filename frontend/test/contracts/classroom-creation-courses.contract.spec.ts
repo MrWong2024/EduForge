@@ -44,7 +44,7 @@ for (const [listName, failedPath] of [
     const read = async (path: string) => {
       requests.push(path);
       if (unavailable && path === failedPath) throw failure;
-      return path.startsWith("classrooms?") ? { items: [], page: 2 } : firstPage;
+      return path.startsWith("classrooms?") ? { items: [], page: 2, limit: 1, total: 0 } : firstPage;
     };
 
     await expect(readClassroomCreationLists(classroomQuery, "course-002", read))
@@ -95,7 +95,7 @@ test("the matching supplemental course is selected and remains unique after the 
   const reads: string[] = [];
   const contextual = await resolveClassroomCreationCourses(firstPage, "course-101", async (id) => {
     reads.push(id);
-    return { data: { id: "course-101", code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA } };
+    return { id: "course-101", code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA };
   });
 
   expect(reads).toEqual(["course-101"]);
@@ -140,9 +140,8 @@ test("a continuation applies options and paging only when every course belongs t
   expect(readPage([own, ownerless, foreign])).toEqual({ status: "mismatch" });
   expect(readPage([own, ownerless])).toEqual({ status: "unverified" });
   expect(readPage([])).toEqual({ status: "empty" });
-  expect(checkClassroomCreationCoursePage(
-    toCourseListResponse({ page: 2, limit: 100, total: 300 }), 2, teacherA,
-  )).toEqual({ status: "unverified" });
+  expect(() => toCourseListResponse({ page: 2, limit: 100, total: 300 }))
+    .toThrow("Invalid course list response");
 });
 
 test("the fixed-course entry discards an exact ID belonging to another account", async () => {
@@ -192,7 +191,7 @@ test("an exact read restores a valid later-page selection and uses the latest co
 
   const checked = await readClassroomCreationCourse(previousSelection, teacherA, async (id) => {
     reads.push(id);
-    return { data: { id: "course-101", code: "C101", name: "后页课程现名", status: "ARCHIVED", createdBy: teacherA } };
+    return { id: "course-101", code: "C101", name: "后页课程现名", status: "ARCHIVED", createdBy: teacherA };
   });
   expect(reads).toEqual(["course-101"]);
   expect(checked).toEqual({
@@ -213,6 +212,9 @@ test("a missing or mismatched exact read cannot restore the absent selection", a
     throw missingCourse;
   })).rejects.toBe(missingCourse);
   await expect(readClassroomCreationCourse("course-101", teacherA, async () => ({
+    data: { id: "course-101", name: "旧包装课程", status: "ACTIVE", createdBy: teacherA },
+  }))).rejects.toThrow("Invalid course response");
+  await expect(readClassroomCreationCourse("course-101", teacherA, async () => ({
     id: "course-201",
     name: "另一门课程",
     status: "ACTIVE",
@@ -232,11 +234,11 @@ test("a missing or mismatched exact read cannot restore the absent selection", a
 });
 
 test("classroom row names take precedence, then use the known-course mapping", () => {
-  const rows = toClassroomListResponse({ items: [
-    { status: "ACTIVE", courseId: "course-101", course: { name: "后页课程" } },
-    { status: "ACTIVE", courseId: "course-001", course: { name: "行内名称" } },
-    { status: "ACTIVE", courseId: "course-001", course: { name: " " } },
-    { status: "ACTIVE", courseId: "course-002" },
+  const rows = toClassroomListResponse({ total: 4, page: 1, limit: 20, items: [
+    { id: "class-1", status: "ACTIVE", courseId: "course-101", course: { name: "后页课程" } },
+    { id: "class-2", status: "ACTIVE", courseId: "course-001", course: { name: "行内名称" } },
+    { id: "class-3", status: "ACTIVE", courseId: "course-001", course: { name: " " } },
+    { id: "class-4", status: "ACTIVE", courseId: "course-002" },
   ] }).items;
   const names = new Map([["course-001", "课程一"], ["course-002", " "]]);
 
@@ -250,15 +252,15 @@ test("an explicit create rejection allows correction while transport and 5xx err
   expect(isDefiniteCreateRejection(new TypeError("connection lost"))).toBe(false);
 });
 
-test("the classroom create receipt may omit its ID for the existing list fallback", () => {
+test("classroom creation requires its returned class identity before navigation", () => {
   expect(toClassroomCreateResponse({ id: "class-1", status: "ACTIVE", name: "班级" }).id).toBe("class-1");
-  expect(toClassroomCreateResponse({ status: "ACTIVE" }).id).toBeUndefined();
+  expect(() => toClassroomCreateResponse({ status: "ACTIVE" })).toThrow("Invalid classroom response");
 });
 
 test("course statuses must be recognized before presenting classroom creation options", () => {
   const course = { id: "course-1", name: "课程一", createdBy: teacherA };
   for (const status of [undefined, null, " active ", "CLOSED"]) {
-    expect(() => toCourseListResponse({ items: [{ ...course, status }] }))
+    expect(() => toCourseListResponse({ items: [{ ...course, status }], page: 1, limit: 100, total: 1 }))
       .toThrow("Invalid course response");
   }
 });

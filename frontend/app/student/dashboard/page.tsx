@@ -296,22 +296,16 @@ export default async function StudentDashboardPage({
     );
   }
 
-  const classroomItems = viewModel.data.items;
-  const totalClassrooms =
-    typeof viewModel.data.total === "number" && viewModel.data.total >= 0
-      ? viewModel.data.total
-      : classroomItems.length;
-  const dashboardLimit =
-    typeof viewModel.data.limit === "number" &&
-    Number.isSafeInteger(viewModel.data.limit) &&
-    viewModel.data.limit > 0 &&
-    viewModel.data.limit <= STUDENT_DASHBOARD_PAGE_SIZE
-      ? viewModel.data.limit
-      : STUDENT_DASHBOARD_PAGE_SIZE;
+  const {
+    items: classroomItems,
+    total: totalClassrooms,
+    page: responsePage,
+    limit: dashboardLimit,
+  } = viewModel.data;
   const lastValidPage = findLastPageForOutOfRangeRequest(
     currentPage,
     dashboardLimit,
-    viewModel.data.total,
+    totalClassrooms,
   );
   if (lastValidPage !== undefined) {
     redirect(getDashboardHref(lastValidPage, includeHistorical));
@@ -405,18 +399,18 @@ export default async function StudentDashboardPage({
         />
       ) : (
         <div className="space-y-4">
-          {classroomItems.map((classroom, classroomIndex) => {
+          {classroomItems.map((classroom) => {
             const classroomId = classroom.classroomId;
             return (
               <section
-                key={classroomId ?? `classroom-${classroomIndex}`}
+                key={classroomId}
                 className="rounded-lg border border-zinc-200 bg-white p-4"
               >
                 <div className="mb-3 flex items-start justify-between gap-4">
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-semibold text-zinc-900">
-                        {toDisplayText(classroom.classroomName, "未命名班级")}
+                        {classroom.classroomName}
                       </h2>
                       <span className={classroomMetaBadgeClassName}>
                         {getClassroomMetaBadgeLabel(
@@ -462,19 +456,16 @@ export default async function StudentDashboardPage({
                         </tr>
                       </thead>
                       <tbody>
-                        {classroom.tasks.map((task, taskIndex) => {
-                          const taskPath =
-                            classroomId && task.classroomTaskId
-                              ? paths.student.taskDetail(
-                                  classroomId,
-                                  task.classroomTaskId,
-                                )
-                              : null;
+                        {classroom.tasks.map((task) => {
+                          const taskPath = paths.student.taskDetail(
+                            classroomId,
+                            task.classroomTaskId,
+                          );
                           const hasLatestSubmission = Boolean(
                             task.myLatestSubmission,
                           );
                           const aiStatusBadge = getAiFeedbackStatusBadge(
-                            task.aiFeedbackStatus,
+                            task.myLatestSubmission?.aiFeedbackStatus,
                             hasLatestSubmission,
                           );
                           const completionStatusBadge =
@@ -490,7 +481,7 @@ export default async function StudentDashboardPage({
 
                           return (
                             <tr
-                              key={task.classroomTaskId ?? `task-${taskIndex}`}
+                              key={task.classroomTaskId}
                               className={`border-t border-zinc-100 ${
                                 isHistoricalTask ? "bg-slate-50/70" : ""
                               }`}
@@ -504,7 +495,7 @@ export default async function StudentDashboardPage({
                               >
                                 <div className="flex flex-wrap items-center gap-2">
                                   <span>
-                                    {toDisplayText(task.title, "未命名任务")}
+                                    {task.title}
                                   </span>
                                   {visibilityBadge ? (
                                     <StatusBadge badge={visibilityBadge} />
@@ -515,7 +506,7 @@ export default async function StudentDashboardPage({
                                 {toDisplayDate(task.dueAt)}
                               </td>
                               <td className="px-4 py-2 text-zinc-700">
-                                {toDisplayText(task.mySubmissionsCount, "0")}
+                                {task.mySubmissionsCount}
                               </td>
                               <td className="px-4 py-2">
                                 <StatusBadge badge={aiStatusBadge} />
@@ -524,18 +515,12 @@ export default async function StudentDashboardPage({
                                 <StatusBadge badge={completionStatusBadge} />
                               </td>
                               <td className="px-4 py-2">
-                                {taskPath ? (
-                                  <Link
-                                    href={taskPath}
-                                    className="text-blue-700 hover:underline"
-                                  >
-                                    查看详情
-                                  </Link>
-                                ) : (
-                                  <span className="text-zinc-500">
-                                    缺少课堂任务标识
-                                  </span>
-                                )}
+                                <Link
+                                  href={taskPath}
+                                  className="text-blue-700 hover:underline"
+                                >
+                                  查看详情
+                                </Link>
                               </td>
                             </tr>
                           );
@@ -551,14 +536,14 @@ export default async function StudentDashboardPage({
           {showPagination ? (
             <section className="flex flex-col gap-3 rounded-lg border border-zinc-200 bg-white px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
               <p className="text-sm text-zinc-600">
-                第 {toDisplayText(currentPage, "1")} /{" "}
+                第 {responsePage} /{" "}
                 {toDisplayText(totalPages, "1")} 页
               </p>
               <div className="flex items-center gap-3 text-sm">
-                {currentPage > 1 ? (
+                {responsePage > 1 ? (
                   <Link
                     href={getDashboardHref(
-                      currentPage - 1,
+                      responsePage - 1,
                       includeHistorical,
                     )}
                     className="text-blue-700 hover:underline"
@@ -566,10 +551,10 @@ export default async function StudentDashboardPage({
                     上一页
                   </Link>
                 ) : null}
-                {currentPage < totalPages ? (
+                {responsePage < totalPages ? (
                   <Link
                     href={getDashboardHref(
-                      currentPage + 1,
+                      responsePage + 1,
                       includeHistorical,
                     )}
                     className="text-blue-700 hover:underline"
