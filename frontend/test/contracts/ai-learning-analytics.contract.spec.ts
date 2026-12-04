@@ -66,20 +66,81 @@ test("report exclusion clear preserves later choices and external navigation reh
   expect(reconcileTaskExclusionSelection(ordered, ["B", "A"])).toBe(ordered);
 });
 
-const methodology = { version: "AI_FEEDBACK_INTERVENTION_V1_2" };
+const classroomId = "65aa0011bb22cc33dd44ee51";
+const courseId = "65aa0011bb22cc33dd44ee52";
+const studentId = "65aa0011bb22cc33dd44ee53";
+const otherId = "65aa0011bb22cc33dd44ee54";
+const excludedId = "65aa0011bb22cc33dd44ee55";
+const classroomTaskId = "65aa0011bb22cc33dd44ee56";
+const taskId = "65aa0011bb22cc33dd44ee57";
+const submissionId = "65aa0011bb22cc33dd44ee58";
+const generatedAt = "2026-11-29T00:00:00.000Z";
+
+const methodology = {
+  scope: "AI_FEEDBACK_INTERVENTION_V1",
+  version: "AI_FEEDBACK_INTERVENTION_V1_2",
+  sampleUnit: "STUDENT_CLASSROOM_TASK",
+  qualityProxy: "ERROR_PLUS_HALF_WARN",
+  disclaimer: "本分析仅反映 EduForge AI 反馈介入后的作品更新与反馈条目负荷变化，不代表 AI 对学习成绩或能力提升的因果贡献。",
+};
 const evidence = {
   sourceUncertainComparableCount: 2,
   modelChangedComparableCount: 1,
   simulatedExcludedSampleCount: 1,
 };
-
+const zeroEvidence = {
+  sourceUncertainComparableCount: 0,
+  modelChangedComparableCount: 0,
+  simulatedExcludedSampleCount: 0,
+};
+const averages = {
+  averageIssueLoadBefore: null,
+  averageIssueLoadAfter: null,
+  averageIssueLoadDelta: null,
+};
+const taskRates = {
+  aiTaskCoverageRate: null,
+  postFeedbackResubmissionRate: null,
+  postFeedbackRevisionRate: null,
+  postFeedbackCodeChangeRate: null,
+  qualityComparableRate: null,
+  improvedRate: null,
+  remainedCleanRate: null,
+  unchangedWithIssuesRate: null,
+  regressedRate: null,
+};
 const reportContext = {
-  classroomId: "class-1",
-  courseId: "course-1",
+  classroomId,
+  classroomName: "V1.2 classroom",
+  courseId,
+  courseName: null,
+  courseCode: null,
+  courseTerm: null,
   window: "30d",
-  generatedAt: "2026-11-29T00:00:00.000Z",
+  generatedAt,
   effectiveTaskCount: 1,
-  excludedTaskIds: [],
+  excludedTaskIds: [excludedId],
+};
+const taskTrend = {
+  classroomTaskId,
+  taskId,
+  taskTitle: "Revision task",
+  publishedAt: generatedAt,
+  submittedStudentCount: 2,
+  aiRequestedStudentCount: 1,
+  aiDeliveredStudentCount: 1,
+  postFeedbackResubmittedStudentCount: 0,
+  postFeedbackRevisedStudentCount: 0,
+  postFeedbackCodeChangedStudentCount: 0,
+  qualityComparableStudentCount: 0,
+  improvedStudentCount: 0,
+  remainedCleanStudentCount: 0,
+  unchangedWithIssuesStudentCount: 0,
+  stableStudentCount: 0,
+  regressedStudentCount: 0,
+  ...taskRates,
+  ...averages,
+  evidenceSummary: zeroEvidence,
 };
 const reportOverview = {
   context: reportContext,
@@ -89,9 +150,43 @@ const reportOverview = {
     submittedStudentTaskCount: 2,
     aiRequestedStudentTaskCount: 1,
     aiDeliveredStudentTaskCount: 1,
+    postFeedbackResubmittedStudentTaskCount: 0,
+    postFeedbackRevisedStudentTaskCount: 0,
+    postFeedbackCodeChangedStudentTaskCount: 0,
     qualityComparableStudentTaskCount: 0,
+    improvedStudentTaskCount: 0,
+    remainedCleanStudentTaskCount: 0,
+    unchangedWithIssuesStudentTaskCount: 0,
+    stableStudentTaskCount: 0,
+    regressedStudentTaskCount: 0,
+    ...taskRates,
+    aiStudentCoverageRate: 1 / 3,
+    aiDeliveryRate: 1,
+    ...averages,
+    evidenceSummary: zeroEvidence,
   },
-  taskTrends: [{ classroomTaskId: "task-1" }],
+  taskTrends: [taskTrend],
+};
+const student = { studentId, studentName: "Ada", studentNo: null };
+const studentMetrics = {
+  submittedTasksCount: 1,
+  aiRequestedTasksCount: 1,
+  aiDeliveredTasksCount: 1,
+  postFeedbackResubmittedTasksCount: 0,
+  postFeedbackRevisedTasksCount: 0,
+  postFeedbackCodeChangedTasksCount: 0,
+  qualityComparableTasksCount: 0,
+  improvedTasksCount: 0,
+  remainedCleanTasksCount: 0,
+  unchangedWithIssuesTasksCount: 0,
+  stableTasksCount: 0,
+  regressedTasksCount: 0,
+  ...averages,
+  evidenceSummary: zeroEvidence,
+  overallOutcome: "INSUFFICIENT_DATA",
+  engagementStatus: "AI_DELIVERED_WITHOUT_REVISION",
+  growthTrend: "INSUFFICIENT_DATA",
+  postFeedbackRevisionRate: 0,
 };
 const reportStudents = {
   context: reportContext,
@@ -100,10 +195,60 @@ const reportStudents = {
   limit: 100,
   total: 1,
   activeStudentsTotal: 3,
-  filters: { q: "Ada", overallOutcome: null, engagementStatus: null },
-  items: [{ studentId: "student-1", studentName: "Ada", aiDeliveredTasksCount: 1 }],
+  filters: {
+    q: "Ada",
+    overallOutcome: "INSUFFICIENT_DATA",
+    engagementStatus: "AI_DELIVERED_WITHOUT_REVISION",
+  },
+  items: [{ ...student, ...studentMetrics }],
 };
 const reportPayload = { overview: reportOverview, students: reportStudents };
+const taskPoint = {
+  classroomTaskId,
+  taskId,
+  taskTitle: "Revision task",
+  publishedAt: generatedAt,
+  attemptsCount: 0,
+  aiRequested: false,
+  aiDelivered: false,
+  postFeedbackResubmitted: false,
+  postFeedbackRevised: false,
+  postFeedbackCodeChanged: false,
+  qualityComparable: false,
+  baselineReview: null,
+  comparisonReview: null,
+  latestRevision: null,
+  hasNewerUncomparedRevision: null,
+  comparisonWarnings: [],
+  issueLoadBefore: null,
+  issueLoadAfter: null,
+  issueLoadDelta: null,
+  detailedOutcome: "NOT_COMPARABLE",
+  outcome: "NOT_COMPARABLE",
+};
+const studentDetail = {
+  context: reportContext,
+  methodology,
+  student,
+  summary: studentMetrics,
+  taskPoints: [taskPoint],
+};
+const reviewEndpoint = {
+  submissionId,
+  attemptNo: 1,
+  contentRevision: 0,
+  submittedAt: "1970-01-01T00:00:00.000Z",
+  lastEditedAt: null,
+  contentVersionAt: null,
+  feedbackCompletedAt: null,
+  provider: null,
+  model: null,
+};
+const readPoint = (changes: Partial<Record<keyof typeof taskPoint, unknown>>) =>
+  toAiLearningAnalyticsStudentDetailResponse({
+    ...studentDetail,
+    taskPoints: [{ ...taskPoint, ...changes }],
+  }).taskPoints[0];
 
 test("report preserves class size, filtered total and visible rows from the same response", () => {
   const report = toAiLearningAnalyticsReportResponse(reportPayload);
@@ -112,7 +257,7 @@ test("report preserves class size, filtered total and visible rows from the same
   expect(report.students.activeStudentsTotal).toBe(3);
   expect(report.students.total).toBe(1);
   expect(report.students.items).toMatchObject([
-    { studentId: "student-1", aiDeliveredTasksCount: 1 },
+    { studentId: studentId, aiDeliveredTasksCount: 1 },
   ]);
   expect(
     toAiLearningAnalyticsReportResponse({
@@ -165,13 +310,12 @@ test("incomplete or inconsistent report data cannot become a successful zero rep
   }
 });
 
-const reportPath = "/classrooms/class-1/ai-learning-analytics";
-const excludedId = "000000000000000000000001";
+const reportPath = `/classrooms/${classroomId}/ai-learning-analytics`;
 const reportQuery = resolveAiLearningAnalyticsQueryState({
   window: "30d",
   page: "1",
   q: "Ada",
-  engagementStatus: "NO_SUBMISSION",
+  engagementStatus: "AI_DELIVERED_WITHOUT_REVISION",
   overallOutcome: "INSUFFICIENT_DATA",
   excludedTaskIds: excludedId,
 });
@@ -181,14 +325,14 @@ test("page reads one main report and preserves its results when task options fai
   const requests: URL[] = [];
   const taskOptionsError = new Error("task options unavailable");
   const [report, taskOptions] = await loadAiLearningAnalyticsPageData(
-    "class-1",
+    classroomId,
     reportQuery,
     async (path) => {
       requests.push(withFixtureOrigin(path));
       return reportPayload;
     },
     async ({ classroomId }) => {
-      expect(classroomId).toBe("class-1");
+      expect(classroomId).toBe(classroomId);
       throw taskOptionsError;
     },
   );
@@ -200,11 +344,11 @@ test("page reads one main report and preserves its results when task options fai
     limit: "100",
     q: "Ada",
     overallOutcome: "INSUFFICIENT_DATA",
-    engagementStatus: "NO_SUBMISSION",
+    engagementStatus: "AI_DELIVERED_WITHOUT_REVISION",
   });
   expect(report).toMatchObject({
     status: "fulfilled",
-    value: { mode: "ready", students: { items: [{ studentId: "student-1" }] } },
+    value: { mode: "ready", students: { items: [{ studentId: studentId }] } },
   });
   expect(taskOptions).toEqual({ status: "rejected", reason: taskOptionsError });
 });
@@ -215,7 +359,7 @@ test("an operational report failure gets a fresh overview and exposes only a stu
   const reportError = fetchError(503);
   const requests: URL[] = [];
   const [report] = await loadAiLearningAnalyticsPageData(
-    "class-1",
+    classroomId,
     reportQuery,
     async (path) => {
       const url = withFixtureOrigin(path);
@@ -245,7 +389,7 @@ test("access and invalid successful report responses go to page error without a 
   for (const status of [400, 401, 403, 404, undefined]) {
     const requests: string[] = [];
     const [report] = await loadAiLearningAnalyticsPageData(
-      "class-1",
+      classroomId,
       reportQuery,
       async (path) => {
         requests.push(withFixtureOrigin(path).pathname);
@@ -260,10 +404,10 @@ test("access and invalid successful report responses go to page error without a 
 });
 
 test("a failed or malformed fallback overview leaves the entire report unavailable", async () => {
-  for (const fallback of [fetchError(503), fetchError(403), {}, null]) {
+  for (const fallback of [fetchError(503), fetchError(403), {}, { data: reportOverview }, { ...reportOverview, context: { ...reportContext, classroomId: otherId } }, null]) {
     const requests: string[] = [];
     const [report] = await loadAiLearningAnalyticsPageData(
-      "class-1",
+      classroomId,
       reportQuery,
       async (path) => {
         const requestPath = withFixtureOrigin(path).pathname;
@@ -282,263 +426,218 @@ test("a failed or malformed fallback overview leaves the entire report unavailab
   }
 });
 
-test("uncompared revision messaging distinguishes absence of a reference from uncertain timing", () => {
-  const cases = [
-    {
-      point: { hasNewerUncomparedRevision: true, latestRevision: null },
-      expected: "存在较新版本未纳入当前比较。",
-    },
-    {
-      point: { hasNewerUncomparedRevision: false },
-      expected: "未发现可确认的较新未纳入版本。",
-    },
-    {
-      point: {
-        hasNewerUncomparedRevision: null,
-        baselineReview: null,
-        comparisonReview: null,
-        latestRevision: {
-          submissionId: "known-latest",
-          attemptNo: 1,
-          contentRevision: 0,
-          submittedAt: "2026-10-01T00:00:00.000Z",
-          lastEditedAt: null,
-          contentVersionAt: "2026-10-01T00:00:00.000Z",
-          feedbackCompletedAt: null,
-          provider: null,
-          model: null,
-        },
-      },
-      expected: "尚无比较基线，暂无法判断较新未纳入版本。",
-    },
-    {
-      point: {
-        hasNewerUncomparedRevision: null,
-        baselineReview: {
-          submissionId: "baseline",
-          attemptNo: 1,
-          contentRevision: 0,
-          submittedAt: "2026-10-01T00:00:00.000Z",
-        },
-      },
-      expected: "时间信息不足，无法确认是否存在较新未纳入版本。",
-    },
-  ];
-  for (const { point: input, expected } of cases) {
-    const point = toAiLearningAnalyticsStudentDetailResponse({
-      taskPoints: [input],
-    }).taskPoints[0];
-    expect(
-      getAiLearningAnalyticsUncomparedRevisionMessage(
-        point.hasNewerUncomparedRevision,
-        Boolean(point.baselineReview || point.comparisonReview),
-      ),
-    ).toBe(expected);
+test("AI query normalization coalesces valid ObjectId case and preserves first occurrence", () => {
+  const query = resolveAiLearningAnalyticsQueryState({
+    excludedTaskIds: [excludedId.toUpperCase() + "," + otherId, excludedId, "illegal"],
+  });
+  expect(query.excludedTaskIds).toEqual([excludedId, otherId, "illegal"]);
+});
+
+test("main read confirms class, scope, page and normalized filters against the request", async () => {
+  const sameClass = { ...reportContext, classroomId: classroomId.toUpperCase() };
+  const valid = {
+    overview: { ...reportOverview, context: sameClass },
+    students: { ...reportStudents, context: sameClass },
+  };
+  const [accepted] = await loadAiLearningAnalyticsPageData(classroomId, reportQuery, async () => valid, async () => []);
+  expect(accepted).toMatchObject({ status: "fulfilled", value: { mode: "ready" } });
+  for (const contextChange of [{ classroomId: otherId }, { window: "7d" }, { excludedTaskIds: [] }]) {
+    const context = { ...reportContext, ...contextChange };
+    let analysisReads = 0;
+    const [rejected] = await loadAiLearningAnalyticsPageData(classroomId, reportQuery, async () => {
+      analysisReads++;
+      return { overview: { ...reportOverview, context }, students: { ...reportStudents, context } };
+    }, async () => []);
+    expect(rejected.status).toBe("rejected");
+    expect(analysisReads).toBe(1);
+  }
+  for (const students of [
+    { ...reportStudents, page: 2 },
+    { ...reportStudents, limit: 50 },
+    { ...reportStudents, filters: { ...reportStudents.filters, q: "Bea" } },
+    { ...reportStudents, filters: { ...reportStudents.filters, overallOutcome: null } },
+    { ...reportStudents, filters: { ...reportStudents.filters, engagementStatus: null } },
+  ]) {
+    let analysisReads = 0;
+    const [rejected] = await loadAiLearningAnalyticsPageData(classroomId, reportQuery, async () => {
+      analysisReads++;
+      return { ...reportPayload, students };
+    }, async () => []);
+    expect(rejected.status).toBe("rejected");
+    expect(analysisReads).toBe(1);
   }
 });
 
-test("all three API adapters accept V1.2 and retain their evidence summaries", () => {
+test("production adapters read only the formal root, including both report sections", () => {
+  const swappedContext = { ...reportContext, classroomName: "Legacy classroom" };
+  const oldOverview = { ...reportOverview, context: swappedContext };
+  const oldStudents = { ...reportStudents, items: [{ ...reportStudents.items[0], studentName: "Legacy Bea" }] };
+  const oldDetail = { ...studentDetail, student: { ...student, studentName: "Legacy Bea" } };
+  const overview = { ...reportOverview, data: oldOverview };
+  const students = { ...reportStudents, data: oldStudents };
+  const detail = { ...studentDetail, data: oldDetail };
+  const report = toAiLearningAnalyticsReportResponse({ overview, students, data: { overview: oldOverview, students: oldStudents } });
+  expect(report.overview.context.classroomName).toBe("V1.2 classroom");
+  expect(report.students.items[0].studentName).toBe("Ada");
+  expect(toAiLearningAnalyticsOverviewResponse(overview).context.classroomName).toBe("V1.2 classroom");
+  expect(toAiLearningAnalyticsStudentsResponse(students).items[0].studentName).toBe("Ada");
+  expect(toAiLearningAnalyticsStudentDetailResponse(detail).student.studentName).toBe("Ada");
+  expect(() => toAiLearningAnalyticsReportResponse({ data: reportPayload })).toThrow();
+  expect(() => toAiLearningAnalyticsReportResponse({ ...reportPayload, students: { data: reportStudents } })).toThrow();
+  expect(() => toAiLearningAnalyticsOverviewResponse({ data: reportOverview })).toThrow();
+  expect(() => toAiLearningAnalyticsStudentsResponse({ data: reportStudents })).toThrow();
+  expect(() => toAiLearningAnalyticsStudentDetailResponse({ data: studentDetail })).toThrow();
+  expect(() => toAiLearningAnalyticsStudentDetailResponse({})).toThrow();
+});
+
+test("required V1.2 facts cannot be supplied by defaults or old fields", () => {
+  const badSummaries = [
+    { ...reportOverview.summary, aiDeliveredStudentTaskCount: undefined },
+    { ...reportOverview.summary, activeStudentsCount: "3" },
+    { ...reportOverview.summary, submittedStudentTaskCount: -1 },
+    { ...reportOverview.summary, averageIssueLoadBefore: -0.5 },
+    { ...reportOverview.summary, aiTaskCoverageRate: -0.00000003 },
+    { ...reportOverview.summary, aiTaskCoverageRate: 75 },
+    { ...reportOverview.summary, evidenceSummary: { ...zeroEvidence, simulatedExcludedSampleCount: undefined } },
+  ];
+  for (const summary of badSummaries) {
+    expect(() => toAiLearningAnalyticsOverviewResponse({ ...reportOverview, summary })).toThrow();
+  }
+  expect(() => toAiLearningAnalyticsOverviewResponse({ ...reportOverview, taskTrends: undefined })).toThrow();
+  expect(() => toAiLearningAnalyticsOverviewResponse({
+    ...reportOverview, methodology: { ...methodology, disclaimer: undefined },
+  })).toThrow();
+  for (const changes of [
+    { engagementStatus: "UNKNOWN" },
+    { overallOutcome: "NOT_COMPARABLE" },
+    { growthTrend: undefined },
+    { postFeedbackRevisionRate: undefined },
+  ]) {
+    const items = [{ ...reportStudents.items[0], ...changes }];
+    expect(() => toAiLearningAnalyticsStudentsResponse({ ...reportStudents, items })).toThrow();
+  }
+  for (const changes of [
+    { attemptsCount: undefined },
+    { aiRequested: "false" },
+    { aiDelivered: undefined },
+    { postFeedbackResubmitted: "false" },
+    { postFeedbackRevised: 0 },
+    { postFeedbackCodeChanged: null },
+    { qualityComparable: [] },
+    { hasNewerUncomparedRevision: "true" },
+    { detailedOutcome: "STABLE" },
+    { outcome: "UNKNOWN" },
+    { comparisonWarnings: undefined },
+    { comparisonWarnings: ["SOURCE_UNKNOWN", "FUTURE"] },
+  ]) expect(() => readPoint(changes)).toThrow();
+});
+
+test("V1.2 keeps overlapping evidence and the official STABLE projections", () => {
+  const stableMetrics = { ...studentMetrics, evidenceSummary: evidence, growthTrend: "STABLE", stableTasksCount: 2 };
   const overview = toAiLearningAnalyticsOverviewResponse({
-    methodology,
-    summary: {
-      evidenceSummary: evidence,
-      postFeedbackRevisedStudentTaskCount: 3,
-    },
-    taskTrends: [
-      { evidenceSummary: evidence, postFeedbackRevisedStudentCount: 2 },
-    ],
+    ...reportOverview,
+    summary: { ...reportOverview.summary, evidenceSummary: evidence, stableStudentTaskCount: 2 },
+    taskTrends: [{ ...taskTrend, evidenceSummary: evidence, stableStudentCount: 2 }],
   });
   const students = toAiLearningAnalyticsStudentsResponse({
-    methodology,
-    items: [{ evidenceSummary: evidence, postFeedbackRevisedTasksCount: 1 }],
+    ...reportStudents,
+    items: [{ ...student, ...stableMetrics }],
   });
-  const detail = toAiLearningAnalyticsStudentDetailResponse({
-    methodology,
-    summary: { evidenceSummary: evidence, postFeedbackRevisedTasksCount: 1 },
-  });
+  const detail = toAiLearningAnalyticsStudentDetailResponse({ ...studentDetail, summary: stableMetrics });
   for (const response of [overview, students, detail]) {
-    expect(response.methodology.version).toBe("AI_FEEDBACK_INTERVENTION_V1_2");
-    expect(
-      getAiLearningAnalyticsMethodologyVersionLabel(
-        response.methodology.version,
-      ),
-    ).toBe("V1.2");
+    expect(response.methodology).toEqual(methodology);
+    expect(getAiLearningAnalyticsMethodologyVersionLabel(response.methodology.version)).toBe("V1.2");
   }
-  for (const summary of [
-    overview.summary,
-    overview.taskTrends[0],
-    students.items[0],
-    detail.summary,
-  ]) {
+  for (const summary of [overview.summary, overview.taskTrends[0], students.items[0], detail.summary]) {
     expect(summary.evidenceSummary).toEqual(evidence);
   }
-  expect(overview.summary.postFeedbackRevisedStudentTaskCount).toBe(3);
-  expect(overview.taskTrends[0].postFeedbackRevisedStudentCount).toBe(2);
-  expect(students.items[0].postFeedbackRevisedTasksCount).toBe(1);
-  expect(detail.summary.postFeedbackRevisedTasksCount).toBe(1);
-});
-
-test("nullable metrics preserve unknown, real zero and small nonzero values at every level", () => {
-  const fields = [
-    "aiStudentCoverageRate",
-    "aiTaskCoverageRate",
-    "aiDeliveryRate",
-    "postFeedbackResubmissionRate",
-    "postFeedbackRevisionRate",
-    "postFeedbackCodeChangeRate",
-    "qualityComparableRate",
-    "improvedRate",
-    "remainedCleanRate",
-    "unchangedWithIssuesRate",
-    "regressedRate",
-    "averageIssueLoadBefore",
-    "averageIssueLoadAfter",
-    "averageIssueLoadDelta",
-  ];
-  for (const value of [null, 0, 0.00000003, -0.00000003]) {
-    const metrics = Object.fromEntries(fields.map((field) => [field, value]));
-    const overview = toAiLearningAnalyticsOverviewResponse({
-      summary: metrics,
-      taskTrends: [metrics],
-    });
-    const students = toAiLearningAnalyticsStudentsResponse({
-      items: [metrics],
-    });
-    const detail = toAiLearningAnalyticsStudentDetailResponse({
-      summary: metrics,
-    });
-    for (const actual of [
-      overview.summary,
-      overview.taskTrends[0],
-      students.items[0],
-      detail.summary,
-    ]) {
-      for (const [key, actualValue] of Object.entries(actual)) {
-        if (fields.includes(key)) expect(actualValue, key).toBe(value);
-      }
-    }
+  expect(overview.summary.stableStudentTaskCount).toBe(2);
+  expect(overview.taskTrends[0].stableStudentCount).toBe(2);
+  expect(students.items[0]).toMatchObject({ growthTrend: "STABLE", stableTasksCount: 2 });
+  for (const detailedOutcome of ["REMAINED_CLEAN", "UNCHANGED_WITH_ISSUES"]) {
+    expect(readPoint({ outcome: "STABLE", detailedOutcome })).toMatchObject({ outcome: "STABLE", detailedOutcome });
   }
-  expect(
-    toAiLearningAnalyticsOverviewResponse({}).summary.averageIssueLoadDelta,
-  ).toBeNull();
-  expect(
-    toAiLearningAnalyticsStudentsResponse({ items: [{}] }).items[0]
-      .postFeedbackRevisionRate,
-  ).toBeNull();
 });
 
-test("task comparison projects safe endpoint metadata and distinguishes unknown from false", () => {
-  const baseline = {
-    submissionId: "before/作品",
-    attemptNo: 2,
-    contentRevision: 1,
-    submittedAt: "2026-10-01T00:00:00.000Z",
-    lastEditedAt: "2026-10-01T01:00:00.000Z",
-    contentVersionAt: "2026-10-01T01:00:00.000Z",
-    feedbackCompletedAt: "2026-10-01T02:00:00.000Z",
-    provider: null,
-    model: null,
-  };
+test("numeric projections preserve explicit null, zero, fractional loads and signed micro deltas", () => {
+  for (const value of [null, 0, 0.00000003, -0.00000003]) {
+    const metrics = {
+      postFeedbackRevisionRate: value === null ? null : Math.abs(value),
+      averageIssueLoadBefore: value === null ? null : Math.abs(value),
+      averageIssueLoadAfter: value === null ? null : 0.25,
+      averageIssueLoadDelta: value,
+    };
+    const overview = toAiLearningAnalyticsOverviewResponse({
+      ...reportOverview,
+      summary: { ...reportOverview.summary, ...metrics },
+      taskTrends: [{ ...taskTrend, ...metrics }],
+    });
+    const students = toAiLearningAnalyticsStudentsResponse({ ...reportStudents, items: [{ ...reportStudents.items[0], ...metrics }] });
+    const detail = toAiLearningAnalyticsStudentDetailResponse({ ...studentDetail, summary: { ...studentMetrics, ...metrics } });
+    for (const actual of [overview.summary, overview.taskTrends[0], students.items[0], detail.summary]) {
+      expect(actual).toMatchObject(metrics);
+    }
+    expect(readPoint({ issueLoadBefore: metrics.averageIssueLoadBefore, issueLoadDelta: value }))
+      .toMatchObject({ issueLoadBefore: metrics.averageIssueLoadBefore, issueLoadDelta: value });
+  }
+  expect(toAiLearningAnalyticsStudentDetailResponse({
+    ...studentDetail,
+    student: { ...student, studentName: "未知学生" },
+    taskPoints: [taskPoint],
+  })).toMatchObject({ student: { studentName: "未知学生", studentNo: null }, taskPoints: [taskPoint] });
+});
+
+test("all six comparison warnings, formal endpoints and newer-version tri-state survive projection", () => {
   const comparison = {
-    ...baseline,
-    submissionId: "after/作品",
-    attemptNo: 1,
-    contentRevision: 3,
+    ...reviewEndpoint,
+    submissionId: "65aa0011bb22cc33dd44ee59",
+    attemptNo: 2,
     provider: "bailian",
     model: "historic-model",
   };
-  const latest = {
-    ...comparison,
-    submissionId: "newest",
-    attemptNo: 4,
-    feedbackCompletedAt: null,
-  };
-  const point = toAiLearningAnalyticsStudentDetailResponse({
-    taskPoints: [
-      {
-        baselineReview: {
-          ...baseline,
-          requests: [{ secret: "synthetic-private" }],
-          codeText: "private-source",
-        },
-        comparisonReview: comparison,
-        latestRevision: latest,
-        hasNewerUncomparedRevision: true,
-        postFeedbackRevised: true,
-        postFeedbackResubmitted: false,
-        comparisonWarnings: [
-          "SOURCE_UNKNOWN",
-          "MODEL_UNKNOWN",
-          "EMPTY_FEEDBACK",
-          "FUTURE",
-        ],
-      },
-    ],
-  }).taskPoints[0];
-  expect(point.baselineReview).toEqual(baseline);
+  const warnings = ["EMPTY_FEEDBACK", "SIMULATED_REVIEW_EXCLUDED", "SOURCE_UNKNOWN", "MODEL_UNKNOWN", "MODEL_CHANGED", "TIME_UNKNOWN"];
+  const point = readPoint({
+    baselineReview: { ...reviewEndpoint, requests: [{ secret: "synthetic-private" }], codeText: "private-source" },
+    comparisonReview: comparison,
+    hasNewerUncomparedRevision: true,
+    comparisonWarnings: warnings,
+    postFeedbackRevised: true,
+  });
+  expect(point.baselineReview).toEqual(reviewEndpoint);
   expect(point.comparisonReview).toEqual(comparison);
-  expect(point.latestRevision).toEqual(latest);
+  expect(point.latestRevision).toBeNull();
   expect(point.hasNewerUncomparedRevision).toBe(true);
   expect(point.postFeedbackRevised).toBe(true);
   expect(point.postFeedbackResubmitted).toBe(false);
-  expect(point.comparisonWarnings).toEqual([
-    "EMPTY_FEEDBACK",
-    "SOURCE_UNKNOWN",
-    "MODEL_UNKNOWN",
-  ]);
-  const uncertain = toAiLearningAnalyticsStudentDetailResponse({
-    taskPoints: [{ hasNewerUncomparedRevision: null }],
-  }).taskPoints[0];
-  expect(uncertain.hasNewerUncomparedRevision).toBeNull();
-  expect(uncertain.baselineReview).toBeNull();
-  expect(uncertain.comparisonReview).toBeNull();
-  expect(uncertain.latestRevision).toBeNull();
-  for (const attemptNo of [undefined, null, 0, -1, 1.5, "2", [2], Number.MAX_SAFE_INTEGER + 1]) {
-    expect(() => toAiLearningAnalyticsStudentDetailResponse({
-      taskPoints: [{
-        baselineReview: {
-          submissionId: "recorded",
-          attemptNo,
-          contentRevision: 0,
-          submittedAt: "2026-10-01T00:00:00.000Z",
-        },
-      }],
-    })).toThrow("Invalid submission attempt number");
-  }
-  expect(
-    toAiLearningAnalyticsStudentDetailResponse({
-      taskPoints: [{ hasNewerUncomparedRevision: false }],
-    }).taskPoints[0].hasNewerUncomparedRevision,
-  ).toBe(false);
+  expect(point.comparisonWarnings).toEqual(warnings);
+  for (const variant of [
+    { submissionId: "bad" },
+    { attemptNo: 0 },
+    { attemptNo: Number.MAX_SAFE_INTEGER + 1 },
+    { contentRevision: -1 },
+    { contentRevision: "0" },
+    { submittedAt: null },
+    { submittedAt: "0" },
+    { lastEditedAt: [] },
+    { provider: "unknown" },
+    { model: 123 },
+  ]) expect(() => readPoint({ baselineReview: { ...reviewEndpoint, ...variant } })).toThrow();
+  expect(() => readPoint({ latestRevision: undefined })).toThrow();
+  expect(readPoint({ latestRevision: { ...reviewEndpoint, attemptNo: Number.MAX_SAFE_INTEGER } }).latestRevision)
+    .toMatchObject({ submittedAt: "1970-01-01T00:00:00.000Z", contentRevision: 0 });
 });
 
-test("a review endpoint must have a valid revision while an absent endpoint stays null", () => {
-  expect(toAiLearningAnalyticsStudentDetailResponse({
-    taskPoints: [{ baselineReview: null }],
-  }).taskPoints[0].baselineReview).toBeNull();
-  for (const contentRevision of [undefined, null, "0", [0], -1]) {
-    expect(() => toAiLearningAnalyticsStudentDetailResponse({
-      taskPoints: [{ baselineReview: { submissionId: "recorded", contentRevision } }],
-    })).toThrow("Invalid AI learning analytics response");
-  }
-});
-
-test("a recorded review preserves its submission date even when comparison times remain unknown", () => {
-  const review = {
-    submissionId: "recorded",
-    attemptNo: Number.MAX_SAFE_INTEGER,
-    contentRevision: 1,
-    submittedAt: "1970-01-01T00:00:00.000Z",
-    lastEditedAt: null,
-    contentVersionAt: null,
-    feedbackCompletedAt: null,
-  };
-  const read = (latestRevision: unknown) =>
-    toAiLearningAnalyticsStudentDetailResponse({ taskPoints: [{ latestRevision }] })
-      .taskPoints[0].latestRevision;
-  expect(read(review)).toMatchObject(review);
-  for (const submittedAt of [undefined, null, "0", [review.submittedAt]]) {
-    expect(() => read({ ...review, submittedAt })).toThrow("Invalid submission timestamp");
+test("uncompared revision messaging distinguishes absence of a reference from uncertain timing", () => {
+  for (const [point, expected] of [
+    [readPoint({ hasNewerUncomparedRevision: true }), "存在较新版本未纳入当前比较。"],
+    [readPoint({ hasNewerUncomparedRevision: false }), "未发现可确认的较新未纳入版本。"],
+    [readPoint({ latestRevision: reviewEndpoint }), "尚无比较基线，暂无法判断较新未纳入版本。"],
+    [readPoint({ baselineReview: reviewEndpoint }), "时间信息不足，无法确认是否存在较新未纳入版本。"],
+  ] as const) {
+    expect(getAiLearningAnalyticsUncomparedRevisionMessage(
+      point.hasNewerUncomparedRevision,
+      Boolean(point.baselineReview || point.comparisonReview),
+    )).toBe(expected);
   }
 });
 
@@ -557,9 +656,10 @@ test("small signed deltas and percentages never masquerade as exact zero", () =>
 
 test("zero events and complete revision produce no invented teaching extreme", () => {
   const task = toAiLearningAnalyticsOverviewResponse({
+    ...reportOverview,
     taskTrends: [
       {
-        classroomTaskId: "complete",
+        ...taskTrend,
         aiDeliveredStudentCount: 5,
         postFeedbackRevisedStudentCount: 5,
         postFeedbackRevisionRate: 1,

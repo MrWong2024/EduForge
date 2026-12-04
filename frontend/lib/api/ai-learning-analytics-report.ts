@@ -6,6 +6,8 @@ import {
   type AiLearningAnalyticsReportResponse,
 } from "@/lib/api/types-teacher";
 import {
+  assertAiLearningAnalyticsRequestContext,
+  parseAiLearningAnalyticsSearchQuery,
   toAiLearningAnalyticsExcludedTaskIdsQueryValue,
   type AiLearningAnalyticsQueryState,
 } from "@/lib/ai-learning-analytics";
@@ -41,27 +43,46 @@ async function loadReport(
     window: query.window,
     excludedTaskIds: toAiLearningAnalyticsExcludedTaskIdsQueryValue(query.excludedTaskIds),
   };
+  const filters = {
+    q: parseAiLearningAnalyticsSearchQuery(query.q),
+    overallOutcome: query.overallOutcome,
+    engagementStatus: query.engagementStatus,
+  };
   const reportQuery = buildQueryString({
     ...sharedQuery,
     page: query.page,
     limit: AI_LEARNING_ANALYTICS_STUDENT_PAGE_SIZE,
-    q: query.q,
-    overallOutcome: query.overallOutcome,
-    engagementStatus: query.engagementStatus,
+    ...filters,
   });
   let payload: unknown;
   try {
     payload = await readPayload(`${path}/report?${reportQuery}`);
   } catch (error) {
     if (!canLoadOverviewAfterReportFailure(error)) throw error;
-    const overview = await readPayload(`${path}?${buildQueryString(sharedQuery)}`);
+    const overview = toRequiredAiLearningAnalyticsOverviewResponse(
+      await readPayload(`${path}?${buildQueryString(sharedQuery)}`),
+    );
+    assertAiLearningAnalyticsRequestContext(overview.context, classroomId, query);
     return {
       mode: "overview-only",
-      overview: toRequiredAiLearningAnalyticsOverviewResponse(overview),
+      overview,
       studentsError: error,
     };
   }
-  return { mode: "ready", ...toAiLearningAnalyticsReportResponse(payload) };
+  const report = toAiLearningAnalyticsReportResponse(payload);
+  assertAiLearningAnalyticsRequestContext(report.overview.context, classroomId, query);
+  assertAiLearningAnalyticsRequestContext(report.students.context, classroomId, query);
+  const { students } = report;
+  if (
+    students.page !== query.page ||
+    students.limit !== AI_LEARNING_ANALYTICS_STUDENT_PAGE_SIZE ||
+    students.filters.q !== (filters.q ?? null) ||
+    students.filters.overallOutcome !== (filters.overallOutcome ?? null) ||
+    students.filters.engagementStatus !== (filters.engagementStatus ?? null)
+  ) {
+    throw new Error("AI learning analytics students page does not match the request");
+  }
+  return { mode: "ready", ...report };
 }
 
 export function loadAiLearningAnalyticsPageData(

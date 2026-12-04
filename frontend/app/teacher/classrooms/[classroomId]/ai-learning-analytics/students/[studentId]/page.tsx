@@ -13,6 +13,7 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
+import { isSameObjectId } from "@/lib/api/object-id";
 import {
   toAiLearningAnalyticsStudentDetailResponse,
   type AiLearningAnalyticsStudentDetailResponse,
@@ -25,6 +26,7 @@ import {
   AI_LEARNING_ANALYTICS_OVERALL_OUTCOME_LABELS,
   AI_LEARNING_ANALYTICS_WINDOW_LABELS,
   AI_LEARNING_ANALYTICS_WARNING_LABELS,
+  assertAiLearningAnalyticsRequestContext,
   buildAiLearningAnalyticsSubmissionHref,
   formatAiLearningAnalyticsPercent,
   formatAiLearningAnalyticsDelta,
@@ -124,9 +126,9 @@ function StudentTaskPointsTable({
           </tr>
         </thead>
         <tbody>
-          {taskPoints.map((task, index) => (
+          {taskPoints.map((task) => (
             <tr
-              key={task.classroomTaskId || `student-task-point-${index}`}
+              key={task.classroomTaskId}
               className="border-t border-zinc-100 align-top"
             >
               <td className="px-3 py-2.5">
@@ -306,6 +308,10 @@ export default async function AiLearningAnalyticsStudentPage({
       { cache: "no-store" },
     );
     detail = toAiLearningAnalyticsStudentDetailResponse(payload);
+    assertAiLearningAnalyticsRequestContext(detail.context, classroomId, queryState);
+    if (!isSameObjectId(detail.student.studentId, studentId)) {
+      throw new Error("AI learning analytics student does not match request");
+    }
   } catch (error) {
     const status = error instanceof FetchJsonError ? error.status : 500;
     const rawDetail =

@@ -1,4 +1,6 @@
+import { isObjectIdString, isSameObjectId } from "@/lib/api/object-id";
 import type {
+  AiLearningAnalyticsContext,
   AiLearningAnalyticsDetailedOutcome,
   AiLearningAnalyticsComparisonWarning,
   AiLearningAnalyticsEvidenceSummary,
@@ -208,10 +210,13 @@ export const parseAiLearningAnalyticsExcludedTaskIds = (
   const seen = new Set<string>();
   const taskIds: string[] = [];
 
-  for (const taskId of rawValues
+  for (const rawTaskId of rawValues
     .flatMap((rawValue) => rawValue.split(","))
     .map((rawValue) => rawValue.trim())
     .filter((rawValue) => rawValue.length > 0)) {
+    const taskId = isObjectIdString(rawTaskId)
+      ? rawTaskId.toLowerCase()
+      : rawTaskId;
     if (!seen.has(taskId)) {
       seen.add(taskId);
       taskIds.push(taskId);
@@ -263,8 +268,32 @@ export const resolveAiLearningAnalyticsQueryState = (
 
 export const toAiLearningAnalyticsExcludedTaskIdsQueryValue = (
   excludedTaskIds: string[],
-): string | undefined =>
-  excludedTaskIds.length > 0 ? excludedTaskIds.join(",") : undefined;
+): string | undefined => {
+  const taskIds = parseAiLearningAnalyticsExcludedTaskIds(excludedTaskIds);
+  return taskIds.length > 0 ? taskIds.join(",") : undefined;
+};
+
+export function assertAiLearningAnalyticsRequestContext(
+  context: AiLearningAnalyticsContext,
+  classroomId: string,
+  query: Pick<AiLearningAnalyticsQueryState, "window" | "excludedTaskIds">,
+): void {
+  const requestedIds = parseAiLearningAnalyticsExcludedTaskIds(
+    query.excludedTaskIds,
+  );
+  const reportedIds = new Set(
+    context.excludedTaskIds.map((id) => id.toLowerCase()),
+  );
+  if (
+    !isSameObjectId(context.classroomId, classroomId) ||
+    context.window !== query.window ||
+    reportedIds.size !== context.excludedTaskIds.length ||
+    reportedIds.size !== requestedIds.length ||
+    requestedIds.some((id) => !isObjectIdString(id) || !reportedIds.has(id))
+  ) {
+    throw new Error("AI learning analytics context does not match the request");
+  }
+}
 
 export const toAiLearningAnalyticsSearchParamEntries = (
   query: AiLearningAnalyticsSearchParams,

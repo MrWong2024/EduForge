@@ -76,7 +76,7 @@ npm run build
 - `task-template-edit.contract.spec.ts` 负责控件换行比较下的逐字段净变化 PATCH、描述真实改动的原文与评阅文字的既有序列化，以及显式 rubric 回执键值的精确确认；同时验证发布成功后的草稿合并共用净变化判断，等价字段采用正式回执，真实改动保留草稿原文。expected 使用独立写定的样例，覆盖换行、缩进、末尾空行、原引用的缺省和显式空数组，以及未改 rubric 整体省略。真实控件改后还原时的请求、创建后重开、旧标签页分别保存、后台更换引用后成功同步，以及三个操作的可见冲突提示由第 8 节 Agent-assisted 验收承担。请求及回执合同见 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)。
 - `task-difficulty.contract.spec.ts` 通过生产表单和展示复用的纯 helper 验证四状态输入、安全显示、异常值归为未设置、创建省略、编辑未变保留与显式清空、未知初值不隐式回写及输入不变；同时通过页面/组件实际使用的解析函数与 buildQueryString 验证严格单值筛选、非法 URL/数组回到全部、全部省略和参数编码。`text-task-adapters.contract.spec.ts` 保留模板上游原值、师生正式 task 投影来源及 raw 引用合同，不代表支持自定义难度写入。expected 来自 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)，不证明真实 Browser 控件、导航竞争或视觉表现；HTTP 写入、查询与快照职责由既有 `classroom-text-task-contract.e2e-spec.ts` 承担。
 - `classroom-task-settings.contract.spec.ts` 通过实际表单复用的纯 helper 验证按本地分钟比较截止、逐字段最小 PATCH、false 与明确清除的 null，以及无净变化和非法非空日期的区分；同时验证正式回执设置成为下次展开基准，包含 allowLate:false 和无截止时间，不用请求体补齐省略字段。expected 使用固定业务样例，不由生产转换函数生成；部分更新与普通 409 的权威合同见 [Backend API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。暂缓列表刷新时成功后立即重开、迟到刷新保留新草稿及后续打开采用更新数据，由第 8 节 Agent-assisted Browser smoke 承担，纯合同不证明该页面时序或可见竞争提示。
-- `ai-learning-analytics.contract.spec.ts` 负责 V1.2 响应、nullable/真实0、比较版本与来源、可见呈现辅助函数和提交链接。组合入口同时覆盖一次主读取、必需载荷、授权概览降级与候选失败独立性。用 `npm.cmd run test:contracts:list -- ai-learning-analytics.contract.spec.ts` 定向发现，再用相同文件执行 `test:contracts`。真实 Browser 与数据库终态由各自验收承担。
+- `ai-learning-analytics.contract.spec.ts` 覆盖组合报告、独立概览、学生列表与详情的正式 V1.2 响应，核对必需字段、指标值域、空值和真实零、版本与警告、显示精度和导航链接。组合入口同时覆盖身份、排除范围、分页筛选回显、每种响应下的分析读取次数、独立授权降级及候选读取失败。用 `npm.cmd run test:contracts:list -- ai-learning-analytics.contract.spec.ts` 定向发现，再用相同文件执行 `test:contracts`。
 - 课程、班级、成员、任务模板与候选、课堂任务、师生看板、周报和过程性评价的正式响应验收使用同一组对照：合法响应、正式值与旧值冲突、仅有旧包装或别名，以及端点允许的空、零、null 或精简投影。先用 `test:contracts:list` 核对相关合约，再执行相同范围。有正式分页的入口分别覆盖短页和越界空页，具体回末页逻辑沿用各页面合同。
 - 资源身份用含十六进制字母的混合大小写路径对照同一资源小写回执与另一合法 ID。迟交和学生状态验收分别覆盖正式缺省、显式值、错误类型和相互矛盾的状态。完整模板时间核对与候选精简投影分别验证。报表使用 0、0.75、1 对照代表百分数单位的 75，同一 75 仍可作为正式评价分数。
 - 文档-only 变化只做文档、链接、diff 与范围门禁，不机械运行 frontend build。
@@ -201,6 +201,8 @@ npm run test:browser
 | 教师查看 AI 成效报表 | `/teacher/classrooms/[classroomId]/ai-learning-analytics`。在 APP 已生成组合响应后暂缓交付，期间由合成学生经正式入口入班，分别核对在途页面和刷新后的两区。另查受权概览降级时学生区错误与旧行退出。任务候选、身份与主分析请求分别计数 |
 | 学生完成任务 | `/login` → `/student/dashboard` → `/student/classrooms/[classroomId]/tasks/[classroomTaskId]` → `/student/submissions/[submissionId]`；证明查看已发布任务、提交代码、查看/请求 AI Feedback，并在产品允许时再次提交 |
 | 教师查看提交与反馈 | `/teacher/classrooms/[classroomId]/tasks/[classroomTaskId]/submissions` → `/teacher/submissions/[submissionId]`；证明教师能进入提交详情并查看或补充反馈 |
+
+AI 学习成效分析响应验收可用真实 Next 和本机内存上游核对排除项 ObjectId 大小写归一、学生详情显示及错误导航、组合读取失败与独立概览降级。分别记录分析 GET 和任务候选 GET，数据库用途为 `none`。
 
 这些是候选 smoke，不是每个任务都要全部执行，也不表示尚未执行的流程已通过。未来产品方向不得提前写成当前 smoke。
 

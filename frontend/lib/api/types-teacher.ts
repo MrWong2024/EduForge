@@ -57,9 +57,6 @@ const asNullableString = (value: unknown): string | null | undefined => {
   return asString(value);
 };
 
-const asBoolean = (value: unknown): boolean | undefined =>
-  typeof value === "boolean" ? value : undefined;
-
 const asNumber = (value: unknown): number | undefined =>
   typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
@@ -72,11 +69,6 @@ const asNullableNumber = (value: unknown): number | null | undefined => {
 
 const asRecordArray = (value: unknown): UnknownRecord[] =>
   Array.isArray(value) ? value.map((item) => asRecord(item)) : [];
-
-const asStringArray = (value: unknown): string[] =>
-  Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string")
-    : [];
 
 const toPublisherSummary = (value: unknown): PublisherSummary | null => {
   const record = asRecord(value);
@@ -694,7 +686,7 @@ export const AI_LEARNING_ANALYTICS_METHODOLOGY_VERSIONS = [
   "AI_FEEDBACK_INTERVENTION_V1_2",
 ] as const;
 export type AiLearningAnalyticsMethodologyVersion =
-  (typeof AI_LEARNING_ANALYTICS_METHODOLOGY_VERSIONS)[number] | "UNKNOWN";
+  (typeof AI_LEARNING_ANALYTICS_METHODOLOGY_VERSIONS)[number];
 
 export const AI_LEARNING_ANALYTICS_GROWTH_TRENDS = [
   "IMPROVING",
@@ -800,7 +792,7 @@ export type AiLearningAnalyticsTaskTrend = {
   classroomTaskId: string;
   taskId: string;
   taskTitle: string;
-  publishedAt: string | null;
+  publishedAt: string;
   submittedStudentCount: number;
   aiRequestedStudentCount: number;
   aiDeliveredStudentCount: number;
@@ -833,7 +825,6 @@ export type AiLearningAnalyticsOverviewResponse = {
   methodology: AiLearningAnalyticsMethodology;
   summary: AiLearningAnalyticsSummary;
   taskTrends: AiLearningAnalyticsTaskTrend[];
-  raw: UnknownRecord;
 };
 
 export type AiLearningAnalyticsStudentMetrics = {
@@ -879,7 +870,6 @@ export type AiLearningAnalyticsStudentsResponse = {
     engagementStatus: AiLearningAnalyticsEngagementStatus | null;
   };
   items: AiLearningAnalyticsStudentItem[];
-  raw: UnknownRecord;
 };
 
 export type AiLearningAnalyticsReportResponse = {
@@ -891,7 +881,7 @@ export type AiLearningAnalyticsTaskPoint = {
   classroomTaskId: string;
   taskId: string;
   taskTitle: string;
-  publishedAt: string | null;
+  publishedAt: string;
   attemptsCount: number;
   aiRequested: boolean;
   aiDelivered: boolean;
@@ -921,7 +911,6 @@ export type AiLearningAnalyticsStudentDetailResponse = {
   };
   summary: AiLearningAnalyticsStudentMetrics;
   taskPoints: AiLearningAnalyticsTaskPoint[];
-  raw: UnknownRecord;
 };
 
 export type ExportSnapshotResponse = {
@@ -1814,177 +1803,114 @@ export const toProcessAssessmentResponse = (payload: unknown): ProcessAssessment
   };
 };
 
-const toAiLearningAnalyticsNullableNumber = (value: unknown): number | null =>
-  typeof value === "number" && Number.isFinite(value) ? value : null;
+const aiLearningAnalyticsResponseError = () =>
+  new Error("Invalid AI learning analytics response");
+
+const requireAiLearningAnalyticsEnum = <Value>(
+  value: unknown,
+  values: readonly Value[],
+): Value => {
+  const match = values.find((candidate) => candidate === value);
+  if (match === undefined) throw aiLearningAnalyticsResponseError();
+  return match;
+};
+
+const requireAiLearningAnalyticsNumber = (
+  value: unknown,
+  accepts?: (value: number) => boolean,
+): number => {
+  if (
+    typeof value !== "number" ||
+    !Number.isFinite(value) ||
+    (accepts && !accepts(value))
+  ) {
+    throw aiLearningAnalyticsResponseError();
+  }
+  return value;
+};
+
+const requireAiLearningAnalyticsNullableNumber = (
+  value: unknown,
+  accepts?: (value: number) => boolean,
+): number | null => value === null ? null : requireAiLearningAnalyticsNumber(value, accepts);
+
+const isAiLearningAnalyticsNonNegativeNumber = (value: number): boolean => value >= 0;
+const isAiLearningAnalyticsCount = (value: number): boolean =>
+  Number.isSafeInteger(value) && value >= 0;
+const isAiLearningAnalyticsPositiveCount = (value: number): boolean =>
+  Number.isSafeInteger(value) && value > 0;
+
+const requireAiLearningAnalyticsRate = (value: unknown): number | null =>
+  requireAiLearningAnalyticsNullableNumber(value, (rate) => rate >= 0 && isUnitRatio(rate));
+
+const requireAiLearningAnalyticsString = (value: unknown): string => {
+  if (typeof value !== "string" || !value.trim()) throw aiLearningAnalyticsResponseError();
+  return value;
+};
+
+const requireAiLearningAnalyticsNullableString = (value: unknown): string | null => {
+  if (value !== null && typeof value !== "string") throw aiLearningAnalyticsResponseError();
+  return value;
+};
+
+const requireAiLearningAnalyticsObjectId = (value: unknown): string => {
+  if (!isObjectIdString(value)) throw aiLearningAnalyticsResponseError();
+  return value;
+};
 
 const toAiLearningAnalyticsEvidenceSummary = (
   value: unknown,
-): AiLearningAnalyticsEvidenceSummary => {
-  const record = asRecord(value);
-  return {
-    sourceUncertainComparableCount: toRequiredNumber(
-      record.sourceUncertainComparableCount,
-    ),
-    modelChangedComparableCount: toRequiredNumber(
-      record.modelChangedComparableCount,
-    ),
-    simulatedExcludedSampleCount: toRequiredNumber(
-      record.simulatedExcludedSampleCount,
-    ),
-  };
-};
+): AiLearningAnalyticsEvidenceSummary => readReportNumbers(value, [
+  "sourceUncertainComparableCount",
+  "modelChangedComparableCount",
+  "simulatedExcludedSampleCount",
+], aiLearningAnalyticsResponseError(), Number.isSafeInteger);
 
 const toAiLearningAnalyticsReviewEndpoint = (
   value: unknown,
 ): AiLearningAnalyticsReviewEndpoint | null => {
-  if (value === undefined || value === null) return null;
+  if (value === null) return null;
   const record = asRecord(value);
-  const submissionId = asString(record.submissionId);
   const revision = record.contentRevision;
-  if (!submissionId || !isValidContentRevision(revision))
-    throw new Error("Invalid AI learning analytics response");
-  const timestamp = (value: unknown): string | null =>
-    typeof value === "string" && Number.isFinite(Date.parse(value))
-      ? value
-      : null;
+  if (!isValidContentRevision(revision)) throw aiLearningAnalyticsResponseError();
+  const nullableTimestamp = (value: unknown): string | null =>
+    value === null ? null : requireSubmissionTimestamp(value);
   return {
-    submissionId,
+    submissionId: requireAiLearningAnalyticsObjectId(record.submissionId),
     attemptNo: requireSubmissionAttemptNo(record.attemptNo),
     contentRevision: revision,
     submittedAt: requireSubmissionTimestamp(record.submittedAt),
-    lastEditedAt: timestamp(record.lastEditedAt),
-    contentVersionAt: timestamp(record.contentVersionAt),
-    feedbackCompletedAt: timestamp(record.feedbackCompletedAt),
+    lastEditedAt: nullableTimestamp(record.lastEditedAt),
+    contentVersionAt: nullableTimestamp(record.contentVersionAt),
+    feedbackCompletedAt: nullableTimestamp(record.feedbackCompletedAt),
     provider:
-      record.provider === "bailian" || record.provider === "stub"
-        ? record.provider
-        : null,
-    model: asNullableString(record.model) ?? null,
+      record.provider === null
+        ? null
+        : requireAiLearningAnalyticsEnum(record.provider, ["bailian", "stub"] as const),
+    model:
+      record.model === null ? null : requireAiLearningAnalyticsString(record.model),
   };
-};
-
-const unwrapAiLearningAnalyticsRecord = (payload: unknown): UnknownRecord => {
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  return Object.keys(dataRecord).length > 0 ? dataRecord : record;
-};
-
-const toRequiredString = (value: unknown, fallback = ""): string =>
-  asString(value) ?? fallback;
-
-const toRequiredNumber = (value: unknown): number => asNumber(value) ?? 0;
-
-const normalizeAiLearningAnalyticsWindow = (
-  value: unknown,
-): AiLearningAnalyticsWindow => {
-  const window = asString(value);
-  return window === "7d" || window === "30d" || window === "all"
-    ? window
-    : "all";
-};
-
-const normalizeAiLearningAnalyticsGrowthTrend = (
-  value: unknown,
-): AiLearningAnalyticsGrowthTrend => {
-  const trend = asString(value);
-  if (
-    trend === "IMPROVING" ||
-    trend === "STABLE" ||
-    trend === "DECLINING" ||
-    trend === "INSUFFICIENT_DATA"
-  ) {
-    return trend;
-  }
-  return "INSUFFICIENT_DATA";
-};
-
-const normalizeAiLearningAnalyticsOutcome = (
-  value: unknown,
-): AiLearningAnalyticsOutcome => {
-  const outcome = asString(value);
-  if (
-    outcome === "IMPROVED" ||
-    outcome === "STABLE" ||
-    outcome === "REGRESSED" ||
-    outcome === "NOT_COMPARABLE"
-  ) {
-    return outcome;
-  }
-  return "NOT_COMPARABLE";
-};
-
-const normalizeAiLearningAnalyticsMethodologyVersion = (
-  value: unknown,
-): AiLearningAnalyticsMethodologyVersion =>
-  asString(value) === "AI_FEEDBACK_INTERVENTION_V1_2"
-    ? "AI_FEEDBACK_INTERVENTION_V1_2"
-    : "UNKNOWN";
-
-const normalizeAiLearningAnalyticsDetailedOutcome = (
-  value: unknown,
-): AiLearningAnalyticsDetailedOutcome => {
-  const outcome = asString(value);
-  if (
-    outcome === "IMPROVED" ||
-    outcome === "REMAINED_CLEAN" ||
-    outcome === "UNCHANGED_WITH_ISSUES" ||
-    outcome === "REGRESSED" ||
-    outcome === "NOT_COMPARABLE"
-  ) {
-    return outcome;
-  }
-  return "NOT_COMPARABLE";
-};
-
-const normalizeAiLearningAnalyticsOverallOutcome = (
-  value: unknown,
-): AiLearningAnalyticsOverallOutcome => {
-  const outcome = asString(value);
-  if (
-    outcome === "INSUFFICIENT_DATA" ||
-    outcome === "IMPROVED_OVERALL" ||
-    outcome === "NO_NET_CHANGE" ||
-    outcome === "REGRESSED_OVERALL"
-  ) {
-    return outcome;
-  }
-  return "INSUFFICIENT_DATA";
-};
-
-const normalizeAiLearningAnalyticsEngagementStatus = (
-  value: unknown,
-): AiLearningAnalyticsEngagementStatus => {
-  const status = asString(value);
-  if (
-    status === "NO_SUBMISSION" ||
-    status === "SUBMITTED_WITHOUT_AI_REQUEST" ||
-    status === "AI_REQUESTED_WITHOUT_DELIVERY" ||
-    status === "AI_DELIVERED_WITHOUT_REVISION" ||
-    status === "REVISED_WITHOUT_COMPARABLE" ||
-    status === "QUALITY_COMPARABLE"
-  ) {
-    return status;
-  }
-  return "NO_SUBMISSION";
 };
 
 const toAiLearningAnalyticsContext = (
   value: unknown,
 ): AiLearningAnalyticsContext => {
   const record = asRecord(value);
+  if (!Array.isArray(record.excludedTaskIds)) throw aiLearningAnalyticsResponseError();
   return {
-    classroomId: toRequiredString(record.classroomId),
-    classroomName: toRequiredString(record.classroomName, "未命名班级"),
-    courseId: toRequiredString(record.courseId),
-    courseName: asNullableString(record.courseName) ?? null,
-    courseCode: asNullableString(record.courseCode) ?? null,
-    courseTerm: asNullableString(record.courseTerm) ?? null,
-    generatedAt: toRequiredString(record.generatedAt),
-    window: normalizeAiLearningAnalyticsWindow(record.window),
-    effectiveTaskCount: toRequiredNumber(record.effectiveTaskCount),
-    excludedTaskIds: asStringArray(record.excludedTaskIds)
-      .map((taskId) => taskId.trim())
-      .filter((taskId) => taskId.length > 0),
+    classroomId: requireAiLearningAnalyticsObjectId(record.classroomId),
+    classroomName: requireAiLearningAnalyticsString(record.classroomName),
+    courseId: requireAiLearningAnalyticsObjectId(record.courseId),
+    courseName: requireAiLearningAnalyticsNullableString(record.courseName),
+    courseCode: requireAiLearningAnalyticsNullableString(record.courseCode),
+    courseTerm: requireAiLearningAnalyticsNullableString(record.courseTerm),
+    generatedAt: requireSubmissionTimestamp(record.generatedAt),
+    window: requireAiLearningAnalyticsEnum(record.window, AI_LEARNING_ANALYTICS_WINDOWS),
+    effectiveTaskCount: requireAiLearningAnalyticsNumber(
+      record.effectiveTaskCount,
+      isAiLearningAnalyticsCount,
+    ),
+    excludedTaskIds: record.excludedTaskIds.map(requireAiLearningAnalyticsObjectId),
   };
 };
 
@@ -1993,94 +1919,63 @@ const toAiLearningAnalyticsMethodology = (
 ): AiLearningAnalyticsMethodology => {
   const record = asRecord(value);
   return {
-    scope: toRequiredString(record.scope, "AI_FEEDBACK_INTERVENTION_V1"),
-    version: normalizeAiLearningAnalyticsMethodologyVersion(record.version),
-    sampleUnit: toRequiredString(record.sampleUnit, "STUDENT_CLASSROOM_TASK"),
-    qualityProxy: toRequiredString(record.qualityProxy, "ERROR_PLUS_HALF_WARN"),
-    disclaimer: toRequiredString(
-      record.disclaimer,
-      "本分析仅反映 EduForge AI 反馈介入后的作品更新与反馈条目负荷变化，不代表 AI 对学习成绩或能力提升的因果贡献。",
-    ),
+    scope: requireAiLearningAnalyticsEnum(record.scope, ["AI_FEEDBACK_INTERVENTION_V1"]),
+    version: requireAiLearningAnalyticsEnum(record.version, AI_LEARNING_ANALYTICS_METHODOLOGY_VERSIONS),
+    sampleUnit: requireAiLearningAnalyticsEnum(record.sampleUnit, ["STUDENT_CLASSROOM_TASK"]),
+    qualityProxy: requireAiLearningAnalyticsEnum(record.qualityProxy, ["ERROR_PLUS_HALF_WARN"]),
+    disclaimer: requireAiLearningAnalyticsString(record.disclaimer),
   };
 };
+
+const readAiLearningAnalyticsAverageLoads = (record: UnknownRecord) => ({
+  averageIssueLoadBefore: requireAiLearningAnalyticsNullableNumber(
+    record.averageIssueLoadBefore,
+    isAiLearningAnalyticsNonNegativeNumber,
+  ),
+  averageIssueLoadAfter: requireAiLearningAnalyticsNullableNumber(
+    record.averageIssueLoadAfter,
+    isAiLearningAnalyticsNonNegativeNumber,
+  ),
+  averageIssueLoadDelta: requireAiLearningAnalyticsNullableNumber(record.averageIssueLoadDelta),
+});
+
+const readAiLearningAnalyticsTaskRates = (record: UnknownRecord) => ({
+  aiTaskCoverageRate: requireAiLearningAnalyticsRate(record.aiTaskCoverageRate),
+  postFeedbackResubmissionRate: requireAiLearningAnalyticsRate(record.postFeedbackResubmissionRate),
+  postFeedbackRevisionRate: requireAiLearningAnalyticsRate(record.postFeedbackRevisionRate),
+  postFeedbackCodeChangeRate: requireAiLearningAnalyticsRate(record.postFeedbackCodeChangeRate),
+  qualityComparableRate: requireAiLearningAnalyticsRate(record.qualityComparableRate),
+  improvedRate: requireAiLearningAnalyticsRate(record.improvedRate),
+  remainedCleanRate: requireAiLearningAnalyticsRate(record.remainedCleanRate),
+  unchangedWithIssuesRate: requireAiLearningAnalyticsRate(record.unchangedWithIssuesRate),
+  regressedRate: requireAiLearningAnalyticsRate(record.regressedRate),
+});
 
 const toAiLearningAnalyticsSummary = (
   value: unknown,
 ): AiLearningAnalyticsSummary => {
   const record = asRecord(value);
   return {
-    activeStudentsCount: toRequiredNumber(record.activeStudentsCount),
-    submittedStudentTaskCount: toRequiredNumber(
-      record.submittedStudentTaskCount,
-    ),
-    aiRequestedStudentTaskCount: toRequiredNumber(
-      record.aiRequestedStudentTaskCount,
-    ),
-    aiDeliveredStudentTaskCount: toRequiredNumber(
-      record.aiDeliveredStudentTaskCount,
-    ),
-    postFeedbackRevisedStudentTaskCount: toRequiredNumber(
-      record.postFeedbackRevisedStudentTaskCount,
-    ),
-    postFeedbackResubmittedStudentTaskCount: toRequiredNumber(
-      record.postFeedbackResubmittedStudentTaskCount,
-    ),
-    postFeedbackCodeChangedStudentTaskCount: toRequiredNumber(
-      record.postFeedbackCodeChangedStudentTaskCount,
-    ),
-    qualityComparableStudentTaskCount: toRequiredNumber(
-      record.qualityComparableStudentTaskCount,
-    ),
-    improvedStudentTaskCount: toRequiredNumber(record.improvedStudentTaskCount),
-    remainedCleanStudentTaskCount: toRequiredNumber(
-      record.remainedCleanStudentTaskCount,
-    ),
-    unchangedWithIssuesStudentTaskCount: toRequiredNumber(
-      record.unchangedWithIssuesStudentTaskCount,
-    ),
-    stableStudentTaskCount: toRequiredNumber(record.stableStudentTaskCount),
-    regressedStudentTaskCount: toRequiredNumber(
-      record.regressedStudentTaskCount,
-    ),
-    aiStudentCoverageRate: toAiLearningAnalyticsNullableNumber(
-      record.aiStudentCoverageRate,
-    ),
-    aiTaskCoverageRate: toAiLearningAnalyticsNullableNumber(
-      record.aiTaskCoverageRate,
-    ),
-    aiDeliveryRate: toAiLearningAnalyticsNullableNumber(record.aiDeliveryRate),
-    postFeedbackResubmissionRate: toAiLearningAnalyticsNullableNumber(
-      record.postFeedbackResubmissionRate,
-    ),
-    postFeedbackRevisionRate: toAiLearningAnalyticsNullableNumber(
-      record.postFeedbackRevisionRate,
-    ),
-    postFeedbackCodeChangeRate: toAiLearningAnalyticsNullableNumber(
-      record.postFeedbackCodeChangeRate,
-    ),
-    qualityComparableRate: toAiLearningAnalyticsNullableNumber(
-      record.qualityComparableRate,
-    ),
-    improvedRate: toAiLearningAnalyticsNullableNumber(record.improvedRate),
-    remainedCleanRate: toAiLearningAnalyticsNullableNumber(
-      record.remainedCleanRate,
-    ),
-    unchangedWithIssuesRate: toAiLearningAnalyticsNullableNumber(
-      record.unchangedWithIssuesRate,
-    ),
-    regressedRate: toAiLearningAnalyticsNullableNumber(record.regressedRate),
-    evidenceSummary: toAiLearningAnalyticsEvidenceSummary(
-      record.evidenceSummary,
-    ),
-    averageIssueLoadBefore: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadBefore,
-    ),
-    averageIssueLoadAfter: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadAfter,
-    ),
-    averageIssueLoadDelta: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadDelta,
-    ),
+    ...readReportNumbers(record, [
+      "activeStudentsCount",
+      "submittedStudentTaskCount",
+      "aiRequestedStudentTaskCount",
+      "aiDeliveredStudentTaskCount",
+      "postFeedbackResubmittedStudentTaskCount",
+      "postFeedbackRevisedStudentTaskCount",
+      "postFeedbackCodeChangedStudentTaskCount",
+      "qualityComparableStudentTaskCount",
+      "improvedStudentTaskCount",
+      "remainedCleanStudentTaskCount",
+      "unchangedWithIssuesStudentTaskCount",
+      "stableStudentTaskCount",
+      "regressedStudentTaskCount",
+    ], aiLearningAnalyticsResponseError(), Number.isSafeInteger),
+    aiStudentCoverageRate: requireAiLearningAnalyticsRate(record.aiStudentCoverageRate),
+    aiDeliveryRate: requireAiLearningAnalyticsRate(record.aiDeliveryRate),
+    ...readAiLearningAnalyticsTaskRates(record),
+    evidenceSummary: toAiLearningAnalyticsEvidenceSummary(record.evidenceSummary),
+    ...readAiLearningAnalyticsAverageLoads(record),
   };
 };
 
@@ -2089,69 +1984,27 @@ const toAiLearningAnalyticsTaskTrend = (
 ): AiLearningAnalyticsTaskTrend => {
   const record = asRecord(value);
   return {
-    classroomTaskId: toRequiredString(record.classroomTaskId),
-    taskId: toRequiredString(record.taskId),
-    taskTitle: toRequiredString(record.taskTitle, "未知任务"),
-    publishedAt: asNullableString(record.publishedAt) ?? null,
-    submittedStudentCount: toRequiredNumber(record.submittedStudentCount),
-    aiRequestedStudentCount: toRequiredNumber(record.aiRequestedStudentCount),
-    aiDeliveredStudentCount: toRequiredNumber(record.aiDeliveredStudentCount),
-    postFeedbackRevisedStudentCount: toRequiredNumber(
-      record.postFeedbackRevisedStudentCount,
-    ),
-    postFeedbackResubmittedStudentCount: toRequiredNumber(
-      record.postFeedbackResubmittedStudentCount,
-    ),
-    postFeedbackCodeChangedStudentCount: toRequiredNumber(
-      record.postFeedbackCodeChangedStudentCount,
-    ),
-    qualityComparableStudentCount: toRequiredNumber(
-      record.qualityComparableStudentCount,
-    ),
-    improvedStudentCount: toRequiredNumber(record.improvedStudentCount),
-    remainedCleanStudentCount: toRequiredNumber(
-      record.remainedCleanStudentCount,
-    ),
-    unchangedWithIssuesStudentCount: toRequiredNumber(
-      record.unchangedWithIssuesStudentCount,
-    ),
-    stableStudentCount: toRequiredNumber(record.stableStudentCount),
-    regressedStudentCount: toRequiredNumber(record.regressedStudentCount),
-    aiTaskCoverageRate: toAiLearningAnalyticsNullableNumber(
-      record.aiTaskCoverageRate,
-    ),
-    postFeedbackResubmissionRate: toAiLearningAnalyticsNullableNumber(
-      record.postFeedbackResubmissionRate,
-    ),
-    postFeedbackRevisionRate: toAiLearningAnalyticsNullableNumber(
-      record.postFeedbackRevisionRate,
-    ),
-    postFeedbackCodeChangeRate: toAiLearningAnalyticsNullableNumber(
-      record.postFeedbackCodeChangeRate,
-    ),
-    qualityComparableRate: toAiLearningAnalyticsNullableNumber(
-      record.qualityComparableRate,
-    ),
-    improvedRate: toAiLearningAnalyticsNullableNumber(record.improvedRate),
-    remainedCleanRate: toAiLearningAnalyticsNullableNumber(
-      record.remainedCleanRate,
-    ),
-    unchangedWithIssuesRate: toAiLearningAnalyticsNullableNumber(
-      record.unchangedWithIssuesRate,
-    ),
-    regressedRate: toAiLearningAnalyticsNullableNumber(record.regressedRate),
-    evidenceSummary: toAiLearningAnalyticsEvidenceSummary(
-      record.evidenceSummary,
-    ),
-    averageIssueLoadBefore: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadBefore,
-    ),
-    averageIssueLoadAfter: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadAfter,
-    ),
-    averageIssueLoadDelta: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadDelta,
-    ),
+    classroomTaskId: requireAiLearningAnalyticsObjectId(record.classroomTaskId),
+    taskId: requireAiLearningAnalyticsObjectId(record.taskId),
+    taskTitle: requireAiLearningAnalyticsString(record.taskTitle),
+    publishedAt: requireSubmissionTimestamp(record.publishedAt),
+    ...readReportNumbers(record, [
+      "submittedStudentCount",
+      "aiRequestedStudentCount",
+      "aiDeliveredStudentCount",
+      "postFeedbackResubmittedStudentCount",
+      "postFeedbackRevisedStudentCount",
+      "postFeedbackCodeChangedStudentCount",
+      "qualityComparableStudentCount",
+      "improvedStudentCount",
+      "remainedCleanStudentCount",
+      "unchangedWithIssuesStudentCount",
+      "stableStudentCount",
+      "regressedStudentCount",
+    ], aiLearningAnalyticsResponseError(), Number.isSafeInteger),
+    ...readAiLearningAnalyticsTaskRates(record),
+    evidenceSummary: toAiLearningAnalyticsEvidenceSummary(record.evidenceSummary),
+    ...readAiLearningAnalyticsAverageLoads(record),
   };
 };
 
@@ -2160,228 +2013,172 @@ const toAiLearningAnalyticsStudentMetrics = (
 ): AiLearningAnalyticsStudentMetrics => {
   const record = asRecord(value);
   return {
-    submittedTasksCount: toRequiredNumber(record.submittedTasksCount),
-    aiRequestedTasksCount: toRequiredNumber(record.aiRequestedTasksCount),
-    aiDeliveredTasksCount: toRequiredNumber(record.aiDeliveredTasksCount),
-    postFeedbackRevisedTasksCount: toRequiredNumber(
-      record.postFeedbackRevisedTasksCount,
-    ),
-    postFeedbackResubmittedTasksCount: toRequiredNumber(
-      record.postFeedbackResubmittedTasksCount,
-    ),
-    postFeedbackCodeChangedTasksCount: toRequiredNumber(
-      record.postFeedbackCodeChangedTasksCount,
-    ),
-    qualityComparableTasksCount: toRequiredNumber(
-      record.qualityComparableTasksCount,
-    ),
-    improvedTasksCount: toRequiredNumber(record.improvedTasksCount),
-    remainedCleanTasksCount: toRequiredNumber(record.remainedCleanTasksCount),
-    unchangedWithIssuesTasksCount: toRequiredNumber(
-      record.unchangedWithIssuesTasksCount,
-    ),
-    stableTasksCount: toRequiredNumber(record.stableTasksCount),
-    regressedTasksCount: toRequiredNumber(record.regressedTasksCount),
-    evidenceSummary: toAiLearningAnalyticsEvidenceSummary(
-      record.evidenceSummary,
-    ),
-    averageIssueLoadBefore: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadBefore,
-    ),
-    averageIssueLoadAfter: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadAfter,
-    ),
-    averageIssueLoadDelta: toAiLearningAnalyticsNullableNumber(
-      record.averageIssueLoadDelta,
-    ),
-    overallOutcome: normalizeAiLearningAnalyticsOverallOutcome(
-      record.overallOutcome,
-    ),
-    engagementStatus: normalizeAiLearningAnalyticsEngagementStatus(
-      record.engagementStatus,
-    ),
-    postFeedbackRevisionRate: toAiLearningAnalyticsNullableNumber(
-      record.postFeedbackRevisionRate,
-    ),
-    growthTrend: normalizeAiLearningAnalyticsGrowthTrend(record.growthTrend),
+    ...readReportNumbers(record, [
+      "submittedTasksCount",
+      "aiRequestedTasksCount",
+      "aiDeliveredTasksCount",
+      "postFeedbackResubmittedTasksCount",
+      "postFeedbackRevisedTasksCount",
+      "postFeedbackCodeChangedTasksCount",
+      "qualityComparableTasksCount",
+      "improvedTasksCount",
+      "remainedCleanTasksCount",
+      "unchangedWithIssuesTasksCount",
+      "stableTasksCount",
+      "regressedTasksCount",
+    ], aiLearningAnalyticsResponseError(), Number.isSafeInteger),
+    evidenceSummary: toAiLearningAnalyticsEvidenceSummary(record.evidenceSummary),
+    ...readAiLearningAnalyticsAverageLoads(record),
+    overallOutcome: requireAiLearningAnalyticsEnum(record.overallOutcome, AI_LEARNING_ANALYTICS_OVERALL_OUTCOMES),
+    engagementStatus: requireAiLearningAnalyticsEnum(record.engagementStatus, AI_LEARNING_ANALYTICS_ENGAGEMENT_STATUSES),
+    postFeedbackRevisionRate: requireAiLearningAnalyticsRate(record.postFeedbackRevisionRate),
+    growthTrend: requireAiLearningAnalyticsEnum(record.growthTrend, AI_LEARNING_ANALYTICS_GROWTH_TRENDS),
   };
 };
+
+const toAiLearningAnalyticsStudentIdentity = (record: UnknownRecord) => ({
+  studentId: requireAiLearningAnalyticsObjectId(record.studentId),
+  studentName: requireAiLearningAnalyticsString(record.studentName),
+  studentNo: requireAiLearningAnalyticsNullableString(record.studentNo),
+});
 
 const toAiLearningAnalyticsStudentItem = (
   value: unknown,
 ): AiLearningAnalyticsStudentItem => {
   const record = asRecord(value);
   return {
-    studentId: toRequiredString(record.studentId),
-    studentName: toRequiredString(record.studentName, "未知学生"),
-    studentNo: asNullableString(record.studentNo) ?? null,
+    ...toAiLearningAnalyticsStudentIdentity(record),
     ...toAiLearningAnalyticsStudentMetrics(record),
   };
+};
+
+const requireAiLearningAnalyticsBoolean = (value: unknown): boolean => {
+  if (typeof value !== "boolean") {
+    throw aiLearningAnalyticsResponseError();
+  }
+  return value;
 };
 
 const toAiLearningAnalyticsTaskPoint = (
   value: unknown,
 ): AiLearningAnalyticsTaskPoint => {
   const record = asRecord(value);
+  if (!Array.isArray(record.comparisonWarnings)) {
+    throw aiLearningAnalyticsResponseError();
+  }
+
   return {
-    classroomTaskId: toRequiredString(record.classroomTaskId),
-    taskId: toRequiredString(record.taskId),
-    taskTitle: toRequiredString(record.taskTitle, "未知任务"),
-    publishedAt: asNullableString(record.publishedAt) ?? null,
-    attemptsCount: toRequiredNumber(record.attemptsCount),
-    aiRequested: asBoolean(record.aiRequested) ?? false,
-    aiDelivered: asBoolean(record.aiDelivered) ?? false,
-    postFeedbackRevised: asBoolean(record.postFeedbackRevised) ?? false,
+    classroomTaskId: requireAiLearningAnalyticsObjectId(record.classroomTaskId),
+    taskId: requireAiLearningAnalyticsObjectId(record.taskId),
+    taskTitle: requireAiLearningAnalyticsString(record.taskTitle),
+    publishedAt: requireSubmissionTimestamp(record.publishedAt),
+    attemptsCount: requireAiLearningAnalyticsNumber(
+      record.attemptsCount,
+      isAiLearningAnalyticsCount,
+    ),
+    aiRequested: requireAiLearningAnalyticsBoolean(record.aiRequested),
+    aiDelivered: requireAiLearningAnalyticsBoolean(record.aiDelivered),
+    postFeedbackResubmitted: requireAiLearningAnalyticsBoolean(
+      record.postFeedbackResubmitted,
+    ),
+    postFeedbackRevised: requireAiLearningAnalyticsBoolean(record.postFeedbackRevised),
+    postFeedbackCodeChanged: requireAiLearningAnalyticsBoolean(
+      record.postFeedbackCodeChanged,
+    ),
+    qualityComparable: requireAiLearningAnalyticsBoolean(record.qualityComparable),
+    issueLoadBefore: requireAiLearningAnalyticsNullableNumber(
+      record.issueLoadBefore,
+      isAiLearningAnalyticsNonNegativeNumber,
+    ),
+    issueLoadAfter: requireAiLearningAnalyticsNullableNumber(
+      record.issueLoadAfter,
+      isAiLearningAnalyticsNonNegativeNumber,
+    ),
+    issueLoadDelta: requireAiLearningAnalyticsNullableNumber(record.issueLoadDelta),
+    detailedOutcome: requireAiLearningAnalyticsEnum(
+      record.detailedOutcome,
+      AI_LEARNING_ANALYTICS_DETAILED_OUTCOMES,
+    ),
+    outcome: requireAiLearningAnalyticsEnum(
+      record.outcome,
+      AI_LEARNING_ANALYTICS_OUTCOMES,
+    ),
     baselineReview: toAiLearningAnalyticsReviewEndpoint(record.baselineReview),
     comparisonReview: toAiLearningAnalyticsReviewEndpoint(
       record.comparisonReview,
     ),
     latestRevision: toAiLearningAnalyticsReviewEndpoint(record.latestRevision),
     hasNewerUncomparedRevision:
-      asBoolean(record.hasNewerUncomparedRevision) ?? null,
-    comparisonWarnings: AI_LEARNING_ANALYTICS_COMPARISON_WARNINGS.filter(
-      (warning) => asStringArray(record.comparisonWarnings).includes(warning),
+      record.hasNewerUncomparedRevision === null
+        ? null
+        : requireAiLearningAnalyticsBoolean(record.hasNewerUncomparedRevision),
+    comparisonWarnings: record.comparisonWarnings.map((warning) =>
+      requireAiLearningAnalyticsEnum(warning, AI_LEARNING_ANALYTICS_COMPARISON_WARNINGS),
     ),
-    postFeedbackResubmitted: asBoolean(record.postFeedbackResubmitted) ?? false,
-    postFeedbackCodeChanged: asBoolean(record.postFeedbackCodeChanged) ?? false,
-    qualityComparable: asBoolean(record.qualityComparable) ?? false,
-    issueLoadBefore: toAiLearningAnalyticsNullableNumber(
-      record.issueLoadBefore,
-    ),
-    issueLoadAfter: toAiLearningAnalyticsNullableNumber(record.issueLoadAfter),
-    issueLoadDelta: toAiLearningAnalyticsNullableNumber(record.issueLoadDelta),
-    detailedOutcome: normalizeAiLearningAnalyticsDetailedOutcome(
-      record.detailedOutcome,
-    ),
-    outcome: normalizeAiLearningAnalyticsOutcome(record.outcome),
   };
 };
 
 export const toAiLearningAnalyticsOverviewResponse = (
   payload: unknown,
 ): AiLearningAnalyticsOverviewResponse => {
-  const source = unwrapAiLearningAnalyticsRecord(payload);
+  const source = asRecord(payload);
+  if (!Array.isArray(source.taskTrends)) throw aiLearningAnalyticsResponseError();
   return {
     context: toAiLearningAnalyticsContext(source.context),
     methodology: toAiLearningAnalyticsMethodology(source.methodology),
     summary: toAiLearningAnalyticsSummary(source.summary),
-    taskTrends: asRecordArray(source.taskTrends).map((item) =>
-      toAiLearningAnalyticsTaskTrend(item),
-    ),
-    raw: source,
+    taskTrends: source.taskTrends.map(toAiLearningAnalyticsTaskTrend),
   };
 };
 
 export const toAiLearningAnalyticsStudentsResponse = (
   payload: unknown,
 ): AiLearningAnalyticsStudentsResponse => {
-  const source = unwrapAiLearningAnalyticsRecord(payload);
-  const filtersRecord = asRecord(source.filters);
+  const source = asRecord(payload);
+  const filters = asRecord(source.filters);
+  const page = requireAiLearningAnalyticsNumber(source.page, isAiLearningAnalyticsPositiveCount);
+  const limit = requireAiLearningAnalyticsNumber(source.limit, isAiLearningAnalyticsPositiveCount);
+  const total = requireAiLearningAnalyticsNumber(source.total, isAiLearningAnalyticsCount);
+  const activeStudentsTotal = requireAiLearningAnalyticsNumber(source.activeStudentsTotal, isAiLearningAnalyticsCount);
+  if (
+    total > activeStudentsTotal ||
+    !Array.isArray(source.items) ||
+    source.items.length > Math.min(limit, total)
+  ) {
+    throw aiLearningAnalyticsResponseError();
+  }
   return {
     methodology: toAiLearningAnalyticsMethodology(source.methodology),
     context: toAiLearningAnalyticsContext(source.context),
-    page: Math.max(1, toRequiredNumber(source.page) || 1),
-    limit: Math.max(1, toRequiredNumber(source.limit) || 20),
-    total: Math.max(0, toRequiredNumber(source.total)),
-    activeStudentsTotal: Math.max(
-      0,
-      toRequiredNumber(source.activeStudentsTotal),
-    ),
+    page,
+    limit,
+    total,
+    activeStudentsTotal,
     filters: {
-      q: asNullableString(filtersRecord.q) ?? null,
-      overallOutcome:
-        filtersRecord.overallOutcome === null ||
-        filtersRecord.overallOutcome === undefined
-          ? null
-          : normalizeAiLearningAnalyticsOverallOutcome(
-              filtersRecord.overallOutcome,
-            ),
-      engagementStatus:
-        filtersRecord.engagementStatus === null ||
-        filtersRecord.engagementStatus === undefined
-          ? null
-          : normalizeAiLearningAnalyticsEngagementStatus(
-              filtersRecord.engagementStatus,
-            ),
+      q: filters.q === null ? null : requireAiLearningAnalyticsString(filters.q),
+      overallOutcome: filters.overallOutcome === null ? null :
+        requireAiLearningAnalyticsEnum(filters.overallOutcome, AI_LEARNING_ANALYTICS_OVERALL_OUTCOMES),
+      engagementStatus: filters.engagementStatus === null ? null :
+        requireAiLearningAnalyticsEnum(filters.engagementStatus, AI_LEARNING_ANALYTICS_ENGAGEMENT_STATUSES),
     },
-    items: asRecordArray(source.items).map((item) =>
-      toAiLearningAnalyticsStudentItem(item),
-    ),
-    raw: source,
+    items: source.items.map(toAiLearningAnalyticsStudentItem),
   };
 };
 
-const isAnalyticsCount = (value: unknown): value is number =>
-  typeof value === "number" && Number.isInteger(value) && value >= 0;
-
-const hasAnalyticsReportContext = (payload: UnknownRecord): boolean => {
-  const context = asRecord(payload.context);
-  return Boolean(
-    asString(context.classroomId) &&
-    asString(context.courseId) &&
-    typeof context.generatedAt === "string" &&
-    Number.isFinite(Date.parse(context.generatedAt)) &&
-    AI_LEARNING_ANALYTICS_WINDOWS.some((window) => window === context.window) &&
-    isAnalyticsCount(context.effectiveTaskCount) &&
-    Array.isArray(context.excludedTaskIds) &&
-    asString(asRecord(payload.methodology).version)
-  );
-};
-
-export const toRequiredAiLearningAnalyticsOverviewResponse = (
-  payload: unknown,
-): AiLearningAnalyticsOverviewResponse => {
-  const source = unwrapAiLearningAnalyticsRecord(payload);
-  const summary = asRecord(source.summary);
-  if (
-    !hasAnalyticsReportContext(source) ||
-    ![
-      summary.activeStudentsCount,
-      summary.submittedStudentTaskCount,
-      summary.aiRequestedStudentTaskCount,
-      summary.aiDeliveredStudentTaskCount,
-      summary.qualityComparableStudentTaskCount,
-    ].every(isAnalyticsCount) ||
-    !Array.isArray(source.taskTrends)
-  ) {
-    throw new Error("Invalid AI learning analytics overview response");
-  }
-  return toAiLearningAnalyticsOverviewResponse(source);
-};
+export const toRequiredAiLearningAnalyticsOverviewResponse = toAiLearningAnalyticsOverviewResponse;
 
 export const toAiLearningAnalyticsReportResponse = (
   payload: unknown,
 ): AiLearningAnalyticsReportResponse => {
-  const source = unwrapAiLearningAnalyticsRecord(payload);
-  const overview = toRequiredAiLearningAnalyticsOverviewResponse(source.overview);
-  const studentPayload = unwrapAiLearningAnalyticsRecord(source.students);
-  const filters = asRecord(studentPayload.filters);
+  const source = asRecord(payload);
+  const overview = toAiLearningAnalyticsOverviewResponse(source.overview);
+  const students = toAiLearningAnalyticsStudentsResponse(source.students);
   if (
-    !hasAnalyticsReportContext(studentPayload) ||
-    !isAnalyticsCount(studentPayload.page) ||
-    studentPayload.page < 1 ||
-    !isAnalyticsCount(studentPayload.limit) ||
-    studentPayload.limit < 1 ||
-    !isAnalyticsCount(studentPayload.total) ||
-    !isAnalyticsCount(studentPayload.activeStudentsTotal) ||
-    studentPayload.total > studentPayload.activeStudentsTotal ||
-    !Object.hasOwn(filters, "q") ||
-    !Object.hasOwn(filters, "overallOutcome") ||
-    !Object.hasOwn(filters, "engagementStatus") ||
-    !Array.isArray(studentPayload.items) ||
-    studentPayload.items.length > Math.min(studentPayload.limit, studentPayload.total) ||
-    !studentPayload.items.every((item) => {
-      const record = asRecord(item);
-      return asString(record.studentId) && isAnalyticsCount(record.aiDeliveredTasksCount);
-    })
-  ) {
-    throw new Error("Invalid AI learning analytics students response");
-  }
-  const students = toAiLearningAnalyticsStudentsResponse(studentPayload);
-  if (
-    overview.context.classroomId !== students.context.classroomId ||
+    !isSameObjectId(overview.context.classroomId, students.context.classroomId) ||
+    !isSameObjectId(overview.context.courseId, students.context.courseId) ||
     overview.context.window !== students.context.window ||
     overview.context.generatedAt !== students.context.generatedAt ||
+    overview.context.effectiveTaskCount !== students.context.effectiveTaskCount ||
     overview.summary.activeStudentsCount !== students.activeStudentsTotal
   ) {
     throw new Error("Inconsistent AI learning analytics report response");
@@ -2392,21 +2189,16 @@ export const toAiLearningAnalyticsReportResponse = (
 export const toAiLearningAnalyticsStudentDetailResponse = (
   payload: unknown,
 ): AiLearningAnalyticsStudentDetailResponse => {
-  const source = unwrapAiLearningAnalyticsRecord(payload);
-  const studentRecord = asRecord(source.student);
+  const source = asRecord(payload);
+  if (!Array.isArray(source.taskPoints)) {
+    throw aiLearningAnalyticsResponseError();
+  }
   return {
     context: toAiLearningAnalyticsContext(source.context),
     methodology: toAiLearningAnalyticsMethodology(source.methodology),
-    student: {
-      studentId: toRequiredString(studentRecord.studentId),
-      studentName: toRequiredString(studentRecord.studentName, "未知学生"),
-      studentNo: asNullableString(studentRecord.studentNo) ?? null,
-    },
+    student: toAiLearningAnalyticsStudentIdentity(asRecord(source.student)),
     summary: toAiLearningAnalyticsStudentMetrics(source.summary),
-    taskPoints: asRecordArray(source.taskPoints).map((item) =>
-      toAiLearningAnalyticsTaskPoint(item),
-    ),
-    raw: source,
+    taskPoints: source.taskPoints.map(toAiLearningAnalyticsTaskPoint),
   };
 };
 

@@ -264,7 +264,7 @@ export default async function AiLearningAnalyticsPage({
       : undefined;
   const taskExclusionPanelTasks: TaskExclusionPanelTask[] = taskOptions.map(
     (taskOption) => ({
-      id: taskOption.id,
+      id: taskOption.id.toLowerCase(),
       title: taskOption.title,
       publishedAt: taskOption.publishedAt ?? null,
       metaText: toTaskOptionMeta(taskOption),

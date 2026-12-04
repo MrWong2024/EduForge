@@ -188,14 +188,13 @@
 - 过程性评价 CSV：`process-assessment/page.tsx` -> `buildProxyPath("classrooms/:id/process-assessment.csv")`。
   - 对应后端：`GET /api/classrooms/:classroomId/process-assessment.csv`。
   - “下载全班 CSV”继续走 `/api/proxy/**`，固定传 `scope=all`，使用页面解析后的 `window` 和 `excludedTaskIds`，不携带页面 `page` 或 `limit`。
-- AI 反馈介入成效分析主页使用 `/api/proxy/classrooms/:id/ai-learning-analytics/report`，对应后端同名 GET。页面验证必需的 `overview`、`students` 后复用 `toAiLearningAnalyticsOverviewResponse` 和 `toAiLearningAnalyticsStudentsResponse`。
-  - 主分析正常只发一次读取，固定 `limit=100` 并按 URL 传入筛选和页码。参数作用范围及人数口径见 [Backend API Classrooms](./handoff-backend-api-map.md#classrooms) 与 [DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。课堂任务候选继续独立读取。
-  - 组合读取暂不可用时可通过独立 overview GET 读取受权概览，仅传 `window` 和 `excludedTaskIds`，学生区显示错误。缺必需部分的成功响应进入页面错误。其他公开错误行为见 [Route Map](./handoff-frontend-route-map.md#2-teacher-路由)。
+- AI 反馈介入成效分析主页使用 `/api/proxy/classrooms/:id/ai-learning-analytics/report`。根对象提供完整的 `overview`、`students`，两区分别复用独立概览和学生列表适配器，并核对同一快照、班级总人数和分页。班级 ID 按 ObjectId 比较。两区都核对本次窗口和排除范围，学生区另核对页码、`limit=100` 和规范化筛选回显。保留筛选前的 `activeStudentsTotal`、筛选后的 `total`、短页和越界空页。
+  - 正常只发一次分析 GET，课堂任务候选独立读取。分析 URL 支持逗号分隔和重复的 `excludedTaskIds`；有效 ObjectId 转为小写并按首次出现去重，候选框、请求和返回链接使用同一身份。非法非空 ID 保留原有请求错误。参数作用范围及人数口径见 [Backend API Classrooms](./handoff-backend-api-map.md#classrooms) 与 [DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
+  - 仅在传输故障或 HTTP 5xx 时另发一次独立授权的 overview GET，只传 `window` 和 `excludedTaskIds`。概览通过正式形状和目标核对后显示，学生区保留读取错误。4xx、畸形或错目标的 200 进入页面错误。其他公开错误行为见 [Route Map](./handoff-frontend-route-map.md#2-teacher-路由)。
 - AI 反馈介入成效分析学生详情：`ai-learning-analytics/students/[studentId]/page.tsx` -> `/api/proxy/classrooms/:id/ai-learning-analytics/students/:studentId` -> `GET /api/classrooms/:classroomId/ai-learning-analytics/students/:studentId`。
-  - 使用 `toAiLearningAnalyticsStudentDetailResponse`；后端请求只传 `window/excludedTaskIds`，URL 中的 `page/q/overallOutcome/engagementStatus` 仅用于返回班级分析时恢复列表状态，绝不传给详情接口。
-  - taskPoint 适配基线、比较端点、最新版本、较新未比较标记和稳定原因。已有端点要求正式 `attemptNo`，缺少对应端点时保留 `null`，未知来源和模型仍按各自字段处理。版本链接使用对应 `submissionId` 及课堂上下文。公开形状与值域见 [Backend DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
-- 三个 mapper 直接消费 `detailedOutcome/overallOutcome/engagementStatus`；legacy `outcome/growthTrend/stable*Count` 继续映射并保留在 raw/兼容类型中。
-- 上述正式请求由 `fetchJson` 经 `/api/proxy/**` 发出。前端直接消费后端分析结果，nullable 比率及均值保持 null，真实零保留为 0。
+  - 使用 `toAiLearningAnalyticsStudentDetailResponse`，核对路由班级、学生 ObjectId 和查询范围。后端请求只传 `window/excludedTaskIds`；`page/q/overallOutcome/engagementStatus` 仅用于恢复班级分析列表导航。详情读取失败保留返回班级分析和班级看板的入口。
+  - 任务点直接读取后端行为标志、结论和比较警告。基线、比较及最新版本是正式对象或显式 `null`。已有端点校验作品 ID、尝试编号、版本和提交时间，链接使用对应 `submissionId` 及课堂上下文。
+- 四类读取只消费正式根对象和 V1.2 投影，必需字段损坏进入对应加载失败。保留仍由后端正式发出的 `outcome`、`growthTrend`、`stable*Count`。前端显示后端方法学原文，保留显式 null、真实零、可重叠的证据计数以及带符号的细微负荷变化。公开形状与值域见 [Backend DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
 - 教学快照预检：`export/snapshot/page.tsx` -> `/api/proxy/classrooms/:id/export/snapshot`。
   - 对应后端：`GET /api/classrooms/:classroomId/export/snapshot`。
   - 身份取正式 `classroom.id`，窗口及字符串数组说明取顶层 `meta`，四组卡片读取顶层 `summary`。保留 `term` 对应 `effectiveWindow=30d`、空说明、关闭任务明细对应的空数组与原始快照 JSON。仅旧包装或损坏的必需响应进入预检加载失败。摘要内缺指标、真实零和空排行按各自语义显示。
