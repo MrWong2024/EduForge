@@ -6,13 +6,13 @@ import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
-import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import {
   type ClassroomDetailResponse,
   toClassroomUpdateResponse,
 } from "@/lib/api/types-teacher";
 import {
   buildClassroomEditPatch,
+  getClassroomUpdateErrorSummary,
   toClassroomNameInputValue,
 } from "@/lib/classroom-edit";
 import { paths } from "@/lib/routes/paths";
@@ -34,28 +34,6 @@ type EditClassroomFormErrorState = {
 type ClassroomCourseDisplay = {
   title: string;
   details: string[];
-};
-
-const getUpdateErrorSummary = (status: number, detail?: string): string => {
-  if (status === 400) {
-    if (detail?.includes("Archived classrooms cannot be updated")) {
-      return "班级已归档，不允许编辑班级基础信息。";
-    }
-    return "更新参数不合法，或当前班级状态不允许更新。";
-  }
-  if (status === 401) {
-    return "登录状态已失效，请重新登录。";
-  }
-  if (status === 403) {
-    return "无权限编辑该班级。";
-  }
-  if (status === 404) {
-    return "班级不存在或功能未启用/不可用。";
-  }
-  if (status >= 500) {
-    return "更新班级失败，请稍后重试。";
-  }
-  return "更新班级失败，请稍后重试。";
 };
 
 const getClassroomCourseDisplay = (
@@ -134,11 +112,10 @@ export function EditClassroomForm({ classroomId, initialClassroom }: EditClassro
       }
     } catch (error) {
       if (error instanceof BrowserFetchJsonError) {
-        const detail = extractRawDetail(error.data);
         setErrorState({
           status: error.status,
           title: "更新班级失败",
-          description: buildErrorDescription(getUpdateErrorSummary(error.status, detail), detail),
+          description: getClassroomUpdateErrorSummary(error.status, error.data),
         });
       } else {
         setErrorState({

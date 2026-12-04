@@ -664,45 +664,6 @@ describe('LearningTasksService task template lifecycle', () => {
     expect(harness.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
     expect(harness.task.save).not.toHaveBeenCalled();
   });
-
-  it('rejects restoring an archived task template with the clone-as-draft message', async () => {
-    const harness = createTaskManagementHarness({
-      taskStatus: TaskStatus.Archived,
-    });
-
-    await expect(
-      harness.service.restoreTask(
-        harness.ids.taskId.toString(),
-        harness.ids.teacherId.toString(),
-      ),
-    ).rejects.toThrow(
-      'Archived task templates cannot be restored to draft; clone as draft instead',
-    );
-    expect(harness.task.save).not.toHaveBeenCalled();
-  });
-
-  it('rejects restoring a task owned by another teacher', async () => {
-    const harness = createTaskManagementHarness({ createdBy: objectId() });
-
-    await expect(
-      harness.service.restoreTask(
-        harness.ids.taskId.toString(),
-        harness.ids.teacherId.toString(),
-      ),
-    ).rejects.toThrow('Not allowed to restore task');
-    expect(harness.task.save).not.toHaveBeenCalled();
-  });
-
-  it('rejects restoring a missing task', async () => {
-    const harness = createTaskManagementHarness({ findByIdResult: null });
-
-    await expect(
-      harness.service.restoreTask(
-        harness.ids.taskId.toString(),
-        harness.ids.teacherId.toString(),
-      ),
-    ).rejects.toThrow('Task not found');
-  });
 });
 
 describe('LearningTasksService task template conditional writes (no database)', () => {
@@ -779,38 +740,26 @@ describe('LearningTasksService task template conditional writes (no database)', 
     },
   );
 
-  it.each(['archive', 'restore'] as const)(
-    '%s keeps an existing foreign template forbidden instead of author-scoped 404',
-    async (operation) => {
-      const h = createTaskManagementHarness({
-        taskStatus: TaskStatus.Published,
-        createdBy: objectId(),
-      });
-      h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
-      const request =
-        operation === 'archive'
-          ? h.service.archiveTask(
-              h.ids.taskId.toString(),
-              h.ids.teacherId.toString(),
-            )
-          : h.service.restoreTask(
-              h.ids.taskId.toString(),
-              h.ids.teacherId.toString(),
-            );
-      await expect(request).rejects.toMatchObject({
-        status: 403,
-        message: `Not allowed to ${operation} task`,
-      });
-      expect(h.task.save).not.toHaveBeenCalled();
-      if (operation === 'archive') {
-        expect(h.taskModel.findOne).toHaveBeenCalledWith({
-          _id: h.ids.taskId.toString(),
-        });
-      } else {
-        expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
-      }
-    },
-  );
+  it('archive keeps an existing foreign template forbidden instead of author-scoped 404', async () => {
+    const h = createTaskManagementHarness({
+      taskStatus: TaskStatus.Published,
+      createdBy: objectId(),
+    });
+    h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
+    await expect(
+      h.service.archiveTask(
+        h.ids.taskId.toString(),
+        h.ids.teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({
+      status: 403,
+      message: 'Not allowed to archive task',
+    });
+    expect(h.task.save).not.toHaveBeenCalled();
+    expect(h.taskModel.findOne).toHaveBeenCalledWith({
+      _id: h.ids.taskId.toString(),
+    });
+  });
 
   it.each(['patch', 'publish', 'archive'] as const)(
     '%s returns the atomic after-document rather than its pre-read object',

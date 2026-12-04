@@ -12,9 +12,9 @@ import {
 } from "@/lib/api/classroom-task-options";
 import { buildProxyPath, fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
+import { readProcessAssessmentClassroomName } from "@/lib/api/process-assessment";
 import {
   PROCESS_ASSESSMENT_WINDOWS,
-  toClassroomDetailResponse,
   toProcessAssessmentResponse,
   type ProcessAssessmentItem,
   type ProcessAssessmentResponse,
@@ -448,12 +448,13 @@ export default async function ProcessAssessmentPage({
         },
       ),
       taskOptionsPromise,
-      fetchJson<unknown>(`classrooms/${encodeURIComponent(classroomId)}`, {
-        cache: "no-store",
-        signal: AbortSignal.timeout(10000),
-      })
-        .then((payload) => toClassroomDetailResponse(payload).name)
-        .catch(() => undefined),
+      readProcessAssessmentClassroomName(
+        classroomId,
+        fetchJson<unknown>(`classrooms/${encodeURIComponent(classroomId)}`, {
+          cache: "no-store",
+          signal: AbortSignal.timeout(10000),
+        }),
+      ),
     ]);
 
     viewModel = {

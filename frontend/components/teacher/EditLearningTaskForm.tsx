@@ -44,6 +44,7 @@ import {
   confirmTaskTemplateEditReceipt,
   describeTaskTemplateReadProblem,
   getTaskTemplateConflictFields,
+  getTaskTemplateUpdateErrorSummary,
   reconcileTaskTemplateEditSession,
   resolveTaskTemplateReviewRead,
   startTaskTemplateEditSession,
@@ -94,52 +95,11 @@ const TASK_LIFECYCLE_CONFIRMATION = {
   },
 };
 
-const USED_PUBLISHED_TEMPLATE_REVERT_DETAIL =
-  "Published task templates used by classrooms cannot be changed back to draft";
-
-const USED_PUBLISHED_TEMPLATE_REVERT_MESSAGE =
-  "该模板已发布到班级，不能改回草稿。若需要停止学生提交，请到对应班级任务中关闭任务。";
-
 const isLearningTaskStatus = (value: string): value is LearningTaskStatus =>
   value === "DRAFT" || value === "PUBLISHED" || value === "ARCHIVED";
 
 const toRawStatusUpper = (value: unknown): string =>
   typeof value === "string" ? value.trim().toUpperCase() : "";
-
-const getUpdateErrorSummary = (status: number): string => {
-  if (status === 400) {
-    return "更新参数不合法，或当前模板状态不允许更新。";
-  }
-  if (status === 401) {
-    return "登录状态已失效，请重新登录。";
-  }
-  if (status === 403) {
-    return "无权限编辑该任务模板。";
-  }
-  if (status === 404) {
-    return "任务模板不存在或功能未启用/不可用。";
-  }
-  if (status === 409) {
-    return "任务模板已变化，请刷新后再操作。";
-  }
-  if (status >= 500) {
-    return "保存结果无法确认，请刷新核对后再操作。草稿已保留。";
-  }
-  return "更新任务模板失败，请稍后重试。";
-};
-
-const buildUpdateErrorDescription = (
-  status: number,
-  detail?: string,
-): string => {
-  if (status === 409) {
-    return getUpdateErrorSummary(status);
-  }
-  if (detail?.includes(USED_PUBLISHED_TEMPLATE_REVERT_DETAIL)) {
-    return USED_PUBLISHED_TEMPLATE_REVERT_MESSAGE;
-  }
-  return buildErrorDescription(getUpdateErrorSummary(status), detail);
-};
 
 const getLifecycleActionErrorSummary = (
   action: TaskLifecycleAction,
@@ -358,10 +318,9 @@ export function EditLearningTaskForm({
       ) {
         setConflict({ expected: requestBody.expected });
       } else if (error instanceof BrowserFetchJsonError) {
-        const detail = extractRawDetail(error);
         setErrorState({
           status: error.status,
-          description: buildUpdateErrorDescription(error.status, detail),
+          description: getTaskTemplateUpdateErrorSummary(error),
         });
       } else {
         setErrorState({

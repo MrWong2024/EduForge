@@ -206,8 +206,6 @@ export class LearningTasksService {
     'Only published task templates can be archived';
   private static readonly TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE =
     '任务模板已变化，请刷新后再操作。';
-  private static readonly RESTORE_TASK_TEMPLATE_DISABLED_MESSAGE =
-    'Archived task templates cannot be restored to draft; clone as draft instead';
   private static readonly LATE_SUBMISSION_NOT_ALLOWED_CODE =
     'LATE_SUBMISSION_NOT_ALLOWED';
   private static readonly INVALID_FEEDBACK_TAGS_MESSAGE =
@@ -518,25 +516,11 @@ export class LearningTasksService {
     this.requireTaskTemplateFields(task);
   }
 
-  async restoreTask(id: string, userId: string) {
-    const task = await this.taskModel.findById(id).exec();
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-    if (task.createdBy.toString() !== userId) {
-      throw new ForbiddenException('Not allowed to restore task');
-    }
-    throw new BadRequestException(
-      LearningTasksService.RESTORE_TASK_TEMPLATE_DISABLED_MESSAGE,
-    );
-  }
-
   async listTasks(query: QueryTaskDto, userId: string) {
     const page = query.page ?? 1;
     const limit = Math.min(query.limit ?? 20, 100);
     const userObjectId = new Types.ObjectId(userId);
     const scope = this.resolveTaskTemplateScope(query.scope);
-    const legacyCreatedBy = query.createdBy?.trim();
     const andFilters: Record<string, unknown>[] = [];
     const baseFilter: Record<string, unknown> = {};
     if (query.status) {
@@ -552,12 +536,6 @@ export class LearningTasksService {
       andFilters.push(taskCourseLabelFilter(query.courseLabel));
     }
     if (scope === TASK_TEMPLATE_SCOPE_MINE) {
-      if (legacyCreatedBy && legacyCreatedBy !== userId) {
-        this.logger.debug(
-          `Ignoring createdBy filter outside current teacher scope: requested=${legacyCreatedBy}, current=${userId}`,
-        );
-      }
-      // createdBy remains for legacy query compatibility, but mine scope is always current teacher.
       baseFilter.createdBy = userObjectId;
     } else if (scope === TASK_TEMPLATE_SCOPE_SHARED) {
       Object.assign(baseFilter, SHARED_TASK_VISIBILITY_FILTER);
@@ -616,13 +594,6 @@ export class LearningTasksService {
     }
     const publisher = await this.getPublisherSummaryById(task.createdBy);
     return this.toTaskResponse(task, publisher);
-  }
-
-  createSubmission(taskId: string, dto: CreateSubmissionDto, userId: string) {
-    void taskId;
-    void dto;
-    void userId;
-    throw new ConflictException('请从班级任务入口提交。');
   }
 
   async createSubmissionForClassroomTask(

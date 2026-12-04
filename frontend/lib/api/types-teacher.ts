@@ -1336,10 +1336,12 @@ export const toLearningTaskCreateResponse = (
 export function isConfirmedLearningTaskCreateResponse(
   payload: unknown,
   status: LearningTaskStatus,
+  viewerId: string,
 ): boolean {
   try {
     const task = toLearningTaskCreateResponse(payload);
-    return task.status === status;
+    return task.status === status && isObjectIdString(task.id) &&
+      isSameObjectId(task.createdById, viewerId);
   } catch {
     return false;
   }

@@ -12,15 +12,15 @@ import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getModelToken } from '@nestjs/mongoose';
-import { type Connection, Model, type mongo, Types } from 'mongoose';
+import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { type Connection, Model, type mongo, STATES, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
@@ -40,6 +40,16 @@ type CreatedTaskResponse = {
   id: string;
   title: string;
   status: string;
+};
+
+type TaskListResponse = {
+  items: (CreatedTaskResponse & {
+    createdBy: string;
+    publisher: { id: string };
+  })[];
+  total: number;
+  page: number;
+  limit: number;
 };
 
 type CreatedSubmissionResponse = {
@@ -94,6 +104,7 @@ type SubmissionDetailResponse = {
 
 describe('LearningTasks (e2e)', () => {
   let app: INestApplication<App>;
+  let businessConnection: Connection | undefined;
   let readbackConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
@@ -146,6 +157,8 @@ describe('LearningTasks (e2e)', () => {
   const studentEmail = `student.${Date.now()}@example.com`;
   const teacherPassword = 'TeacherPass123!';
   const studentPassword = 'StudentPass123!';
+  const scopeKnowledgeModule = `template-retirement-${new Types.ObjectId().toHexString()}`;
+  const httpBudget = { response: 10000, deadline: 15000 };
 
   const login = async (
     agent: ReturnType<typeof request.agent>,
@@ -165,23 +178,19 @@ describe('LearningTasks (e2e)', () => {
   };
 
   beforeAll(async () => {
+    businessConnection = await openAuthTestConnection();
+    readbackConnection = await openAuthTestConnection();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(businessConnection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
-    app.use(cookieParser());
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    await app.init();
-    readbackConnection = await openAuthTestConnection();
+    configureApp(app);
     await assertReportSnapshotE2eConnections(app, readbackConnection);
+    await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
     otherTeacherAgent = request.agent(app.getHttpServer());
@@ -194,6 +203,22 @@ describe('LearningTasks (e2e)', () => {
     feedbackModel = app.get(getModelToken(Feedback.name));
     aiFeedbackJobModel = app.get(getModelToken(AiFeedbackJob.name));
     console.log('[e2e] feedback collection =', feedbackModel.collection.name);
+    const collections = [
+      userModel,
+      sessionModel,
+      taskModel,
+      submissionModel,
+      feedbackModel,
+      aiFeedbackJobModel,
+      app.get<Model<Course>>(getModelToken(Course.name)),
+      app.get<Model<Classroom>>(getModelToken(Classroom.name)),
+      app.get<Model<ClassroomTask>>(getModelToken(ClassroomTask.name)),
+      app.get<Model<Enrollment>>(getModelToken(Enrollment.name)),
+    ].map((model) => model.collection.name);
+    const existing = await independentDatabase()
+      .listCollections({ name: { $in: collections } }, { nameOnly: true })
+      .toArray();
+    expect(existing.map(({ name }) => name).sort()).toEqual(collections.sort());
 
     const [teacherHash, otherTeacherHash, studentHash] = await Promise.all([
       bcrypt.hash(teacherPassword, 10),
@@ -297,7 +322,15 @@ describe('LearningTasks (e2e)', () => {
             if (teacherId) await cleanupOwnedFixtures();
           },
           closeApp: async () => {
-            await app?.close();
+            try {
+              await app?.close();
+            } finally {
+              if (
+                businessConnection &&
+                businessConnection.readyState !== STATES.disconnected
+              )
+                await businessConnection.close();
+            }
             if (exerciseCleanupFault) console.info('58 app closed');
             if (exerciseReadFailure) readFailureEvents.push('app closed');
           },
@@ -375,6 +408,13 @@ describe('LearningTasks (e2e)', () => {
         filter: { _id: new Types.ObjectId(taskId) },
       };
     }
+    targets.scopeTasks = {
+      collection: taskModel.collection.name,
+      filter: {
+        knowledgeModule: scopeKnowledgeModule,
+        createdBy: { $in: userIds },
+      },
+    };
     if (classroomId) {
       const id = new Types.ObjectId(classroomId);
       targets.enrollments = {
@@ -555,6 +595,133 @@ describe('LearningTasks (e2e)', () => {
     await runFixtureSteps(steps, 'serial');
   }
 
+  it('rejects the old template author query and preserves scoped filters and pagination', async () => {
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(otherTeacherAgent, otherTeacherEmail, teacherPassword);
+    const tasksPath = '/api/learning-tasks/tasks';
+    const courseLabel = '算法设计与分析';
+    const create = async (
+      agent: typeof teacherAgent,
+      title: string,
+      visibility: 'PRIVATE' | 'SHARED',
+      status: 'DRAFT' | 'PUBLISHED',
+      createdBy: string,
+    ) => {
+      const res = await agent
+        .post(tasksPath)
+        .timeout(httpBudget)
+        .send({
+          title,
+          description: 'Fixture template description.',
+          knowledgeModule: scopeKnowledgeModule,
+          difficulty: 'easy',
+          courseLabel,
+          visibility,
+          status,
+        })
+        .expect(201);
+      const task = res.body as TaskListResponse['items'][number];
+      expect(task).toMatchObject({ title, status, visibility, createdBy });
+      expect(Types.ObjectId.isValid(task.id)).toBe(true);
+      return task;
+    };
+    const minePrivate = await create(
+      teacherAgent,
+      'Own private draft',
+      'PRIVATE',
+      'DRAFT',
+      teacherId,
+    );
+    const mineShared = await create(
+      teacherAgent,
+      'Own shared template',
+      'SHARED',
+      'PUBLISHED',
+      teacherId,
+    );
+    const othersShared = await create(
+      otherTeacherAgent,
+      'Other shared template',
+      'SHARED',
+      'PUBLISHED',
+      otherTeacherId,
+    );
+    await create(
+      otherTeacherAgent,
+      'Other private template',
+      'PRIVATE',
+      'PUBLISHED',
+      otherTeacherId,
+    );
+
+    const legacy = await teacherAgent
+      .get(tasksPath)
+      .timeout(httpBudget)
+      .query({ createdBy: teacherId })
+      .expect(400);
+    expect(legacy.body).toMatchObject({
+      statusCode: 400,
+      message: 'property createdBy should not exist',
+    });
+    const expectList = async (
+      query: Record<string, string | number>,
+      templates: TaskListResponse['items'],
+    ) => {
+      const response = await teacherAgent
+        .get(tasksPath)
+        .timeout(httpBudget)
+        .query({ knowledgeModule: scopeKnowledgeModule, ...query })
+        .expect(200);
+      const page = response.body as TaskListResponse;
+      expect(page).toMatchObject({
+        total: templates.length,
+        page: 1,
+        limit: 20,
+      });
+      expect(page.items.map(({ id }) => id).sort()).toEqual(
+        templates.map(({ id }) => id).sort(),
+      );
+      for (const template of templates) {
+        expect(page.items.find(({ id }) => id === template.id)).toMatchObject({
+          createdBy: template.createdBy,
+          publisher: { id: template.createdBy },
+        });
+      }
+    };
+    await expectList({}, [minePrivate, mineShared]);
+    await expectList({ scope: 'mine' }, [minePrivate, mineShared]);
+    await expectList({ scope: 'shared' }, [mineShared, othersShared]);
+    await expectList({ scope: 'all' }, [minePrivate, mineShared, othersShared]);
+    await expectList(
+      { scope: 'all', status: 'DRAFT', courseLabel, difficulty: 'easy' },
+      [minePrivate],
+    );
+    await expectList({ scope: 'all', status: 'DRAFT', difficulty: 'hard' }, []);
+    const laterPage = await teacherAgent
+      .get(tasksPath)
+      .timeout(httpBudget)
+      .query({
+        scope: 'shared',
+        knowledgeModule: scopeKnowledgeModule,
+        page: 2,
+        limit: 1,
+      })
+      .expect(200);
+    expect(laterPage.body).toMatchObject({ total: 2, page: 2, limit: 1 });
+    const { items } = laterPage.body as TaskListResponse;
+    expect(items).toHaveLength(1);
+    expect([mineShared.id, othersShared.id]).toContain(items[0]?.id);
+    console.info('Template author query and scopes', {
+      createdBy: legacy.status,
+      defaultTotal: 2,
+      mineTotal: 2,
+      sharedTotal: 2,
+      allTotal: 3,
+      matchingDrafts: 1,
+      sharedPage2Items: items.length,
+    });
+  });
+
   it('teacher creates task, publishes, student submits, teacher feedback, stats', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(otherTeacherAgent, otherTeacherEmail, teacherPassword);
@@ -581,14 +748,86 @@ describe('LearningTasks (e2e)', () => {
     expect(typeof taskBody.title).toBe('string');
     expect(typeof taskBody.status).toBe('string');
     taskId = taskBody.id;
+    const templatePath = `/api/learning-tasks/tasks/${taskId}`;
+    const editedTask = await teacherAgent
+      .patch(templatePath)
+      .timeout(httpBudget)
+      .send({ description: 'Implement quicksort with bounded recursion.' })
+      .expect(200);
+    expect(editedTask.body).toMatchObject({
+      id: taskId,
+      status: 'DRAFT',
+      description: 'Implement quicksort with bounded recursion.',
+    });
 
     const publishedTask = await teacherAgent
-      .post(`/api/learning-tasks/tasks/${taskId}/publish`)
+      .post(`${templatePath}/publish`)
       .send({})
       .expect(201);
 
     const publishedBody = publishedTask.body as PublishedTaskResponse;
     expect(publishedBody.status).toBe('PUBLISHED');
+
+    const independent = independentDatabase();
+    const persistedTemplates = independent.collection<{
+      _id: Types.ObjectId;
+      status: string;
+    }>(taskModel.collection.name);
+    const taskFilter = { _id: new Types.ObjectId(taskId) };
+    const beforeRetiredRoutes = await persistedTemplates.findOne(taskFilter, {
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(beforeRetiredRoutes?.status).toBe('PUBLISHED');
+    const persistedSubmissions = independent.collection(
+      submissionModel.collection.name,
+    );
+    const assignmentScope = {
+      taskId: taskFilter._id,
+      studentId: new Types.ObjectId(studentId),
+    };
+    expect(
+      await persistedSubmissions.countDocuments(assignmentScope, {
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).toBe(0);
+    const retiredRestore = await teacherAgent
+      .post(`${templatePath}/restore`)
+      .timeout(httpBudget)
+      .send({})
+      .expect(404);
+    const retiredDirectSubmit = await studentAgent
+      .post(`${templatePath}/submissions`)
+      .timeout(httpBudget)
+      .send({
+        content: { codeText: 'const probe = 1;', language: 'typescript' },
+      })
+      .expect(404);
+    for (const [result, route] of [
+      [retiredRestore, `${templatePath}/restore`],
+      [retiredDirectSubmit, `${templatePath}/submissions`],
+    ] as const) {
+      expect(result.body).toMatchObject({
+        statusCode: 404,
+        path: route,
+        message: `Cannot POST ${route}`,
+      });
+    }
+    expect(
+      await persistedTemplates.findOne(taskFilter, {
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).toEqual(beforeRetiredRoutes);
+    const afterDirectSubmit = await persistedSubmissions.countDocuments(
+      assignmentScope,
+      { signal: AbortSignal.timeout(5000) },
+    );
+    expect(afterDirectSubmit).toBe(0);
+    console.info('Template retirement routes', {
+      restore: retiredRestore.status,
+      directSubmit: retiredDirectSubmit.status,
+      persistedTemplateUnchanged: true,
+      submissionIncrease: afterDirectSubmit,
+    });
     const course = await teacherAgent
       .post('/api/courses')
       .send({
@@ -630,9 +869,31 @@ describe('LearningTasks (e2e)', () => {
 
     const submissionBody = createdSubmission.body as CreatedSubmissionResponse;
     expect(typeof submissionBody.id).toBe('string');
-    expect(submissionBody.attemptNo).toBe(1);
     submissionId = submissionBody.id;
+    expect(submissionBody.attemptNo).toBe(1);
     expect(submissionBody.aiFeedbackStatus).toBe('NOT_REQUESTED');
+    expect(
+      await persistedSubmissions.findOne(assignmentScope, {
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).toMatchObject({
+      _id: new Types.ObjectId(submissionId),
+      classroomTaskId: new Types.ObjectId(classroomTaskId),
+      attemptNo: 1,
+    });
+    const teacherList = await teacherAgent
+      .get(`${templatePath}/submissions`)
+      .timeout(httpBudget)
+      .expect(200);
+    const studentList = await studentAgent
+      .get(`${templatePath}/submissions/mine`)
+      .timeout(httpBudget)
+      .expect(200);
+    expect(teacherList.body).toMatchObject({
+      total: 1,
+      items: [{ id: submissionId }],
+    });
+    expect(studentList.body).toMatchObject([{ id: submissionId }]);
 
     const teacherDetail = await teacherAgent
       .get(`/api/learning-tasks/submissions/${submissionId}`)
@@ -862,5 +1123,41 @@ describe('LearningTasks (e2e)', () => {
     const statsBody = stats.body as TaskStatsResponse;
     expect(statsBody.submissionsCount).toBeGreaterThanOrEqual(1);
     expect(statsBody.distinctStudentsCount).toBeGreaterThanOrEqual(1);
+
+    const archivedTask = await teacherAgent
+      .post(`${templatePath}/archive`)
+      .timeout(httpBudget)
+      .send({})
+      .expect(201);
+    expect(archivedTask.body).toMatchObject({ id: taskId, status: 'ARCHIVED' });
+    const blockedDraft = await teacherAgent
+      .patch(templatePath)
+      .timeout(httpBudget)
+      .send({ status: 'DRAFT' })
+      .expect(400);
+    expect(
+      await persistedTemplates.findOne(taskFilter, {
+        signal: AbortSignal.timeout(5000),
+      }),
+    ).toMatchObject({ status: 'ARCHIVED' });
+    const archivedCourse = await teacherAgent
+      .post(`/api/courses/${courseId}/archive`)
+      .timeout(httpBudget)
+      .send({})
+      .expect(201);
+    expect(archivedCourse.body).toMatchObject({
+      id: courseId,
+      status: 'ARCHIVED',
+    });
+    console.info('Template and course HTTP positive controls', {
+      edit: editedTask.status,
+      publish: publishedTask.status,
+      classroomSubmit: createdSubmission.status,
+      teacherList: teacherList.status,
+      studentList: studentList.status,
+      templateArchive: archivedTask.status,
+      archivedTemplateDraft: blockedDraft.status,
+      courseArchive: archivedCourse.status,
+    });
   });
 });

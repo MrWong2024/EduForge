@@ -11,8 +11,26 @@ import {
 } from "../../lib/api/types-teacher";
 import {
   buildClassroomEditPatch,
+  getClassroomUpdateErrorSummary,
   toClassroomNameInputValue,
 } from "../../lib/classroom-edit";
+
+test("classroom edit recognizes only the exact root archived message with status 400", () => {
+  const message = "Archived classrooms cannot be updated";
+  expect(getClassroomUpdateErrorSummary(400, { message, data: { message: "Other" } }))
+    .toBe("班级已归档，不允许编辑班级基础信息。");
+  for (const body of [
+    { data: { message } },
+    { code: message },
+    { message: ` ${message}` },
+    { message: `${message} due to status` },
+    message,
+  ]) {
+    expect(getClassroomUpdateErrorSummary(400, body))
+      .toBe("更新参数不合法，或当前班级状态不允许更新。");
+  }
+  expect(getClassroomUpdateErrorSummary(500, { message })).toBe("更新班级失败，请稍后重试。");
+});
 
 test("classroom deletion gives the dedicated message only for its own root code and status", () => {
   expect(getTeacherResourceDeleteError("classroom", 409, {

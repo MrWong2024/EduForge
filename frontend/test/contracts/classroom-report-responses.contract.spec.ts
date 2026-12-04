@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readProcessAssessmentClassroomName } from "../../lib/api/process-assessment";
 import {
   toExportSnapshotResponse,
   toProcessAssessmentResponse,
@@ -107,6 +108,28 @@ const emptyAssessment = {
   generatedAt,
   rubric,
 };
+
+test("process assessment retains accepted scores when the auxiliary name is for another classroom", async () => {
+  const reportPayload = { ...emptyAssessment, total: 1, items: [{ ...assessmentStudent, score: 75 }] };
+  const expected = { classroomId, window: "30d", page: 1, limit: 100 } as const;
+  const read = (namePayload: Promise<unknown>) => Promise.all([
+    Promise.resolve(toProcessAssessmentResponse(reportPayload, expected)),
+    readProcessAssessmentClassroomName(classroomId, namePayload),
+  ]);
+  const classroom = { id: classroomId.toUpperCase(), status: "ACTIVE", name: "正式 A 班" };
+  await expect(read(Promise.resolve(classroom))).resolves.toEqual([
+    expect.objectContaining({ items: [expect.objectContaining({ score: 75 })], page: 1, total: 1 }),
+    "正式 A 班",
+  ]);
+  await expect(read(Promise.resolve({ ...classroom, id: "65aa0011bb22cc33dd44ee52", name: "其他 B 班" }))).resolves.toEqual([
+    expect.objectContaining({ items: [expect.objectContaining({ score: 75 })], page: 1, total: 1 }),
+    undefined,
+  ]);
+  await expect(read(Promise.reject(new Error("Auxiliary read failed")))).resolves.toEqual([
+    expect.objectContaining({ items: [expect.objectContaining({ score: 75 })] }),
+    undefined,
+  ]);
+});
 
 test("report exclusions normalize ObjectIds in first-seen order and preserve values for backend validation", () => {
   const firstId = "65aa0011bb22cc33dd44ee55";

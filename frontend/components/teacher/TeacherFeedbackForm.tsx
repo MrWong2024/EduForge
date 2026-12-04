@@ -20,13 +20,14 @@ import {
 } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
   applyTeacherFeedbackDraftPage,
+  FEEDBACK_RECEIPT_UNCONFIRMED,
   getCheckedFeedbackRevision,
+  getCreateTeacherFeedbackErrorSummary,
   type PendingTeacherFeedbackSave,
   type TeacherFeedbackDraftCheck,
   type TeacherFeedbackReadChanges,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import {
-  getSubmissionRevisionError,
   isDraftRevisionCurrent,
   isValidContentRevision,
 } from "@/lib/learning-tasks/text-submission";
@@ -39,7 +40,6 @@ import {
   type FeedbackSeverityValue,
   type FeedbackTypeValue,
 } from "@/lib/ui/feedback-options";
-import { getCommonErrorSummary } from "@/lib/ui/status";
 import {
   FEEDBACK_TAG_OPTIONS,
   type FeedbackTagValue,
@@ -64,11 +64,6 @@ type FeedbackErrorState = {
   summary: string;
   detail?: string;
 };
-
-const INVALID_TAGS_MESSAGE =
-  "Invalid tag(s), please select from predefined tags";
-const FEEDBACK_RECEIPT_UNCONFIRMED =
-  "反馈提交结果待核对。评语草稿已保留，请读取当前作品和反馈历史，避免重复提交。";
 
 export function TeacherFeedbackForm({
   submissionId,
@@ -218,19 +213,9 @@ export function TeacherFeedbackForm({
           return;
         }
         const detail = extractRawDetail(error.data);
-        const summary = (() => {
-          if (error.status === 409)
-            return getSubmissionRevisionError(error.data);
-          if (error.status >= 500)
-            return FEEDBACK_RECEIPT_UNCONFIRMED;
-          if (error.status === 400 && detail?.includes(INVALID_TAGS_MESSAGE)) {
-            return "标签无效，请从预设标签中选择。";
-          }
-          return getCommonErrorSummary(error.status, "提交教师反馈");
-        })();
         setErrorState({
           status: error.status,
-          summary,
+          summary: getCreateTeacherFeedbackErrorSummary(error.status, error.data),
           detail,
         });
         if (error.status === 409 || error.status >= 500) {

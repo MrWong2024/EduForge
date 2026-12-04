@@ -18,6 +18,7 @@ import {
   findPersistedTeacherFeedback,
   findTeacherFeedbackForReview,
   getCheckedFeedbackRevision,
+  getCreateTeacherFeedbackErrorSummary,
   readTeacherFeedbackForViewer,
   rebaseTeacherFeedbackDraft,
   resolveTeacherFeedbackHistoryItem,
@@ -27,6 +28,22 @@ import {
 } from "../../lib/learning-tasks/teacher-feedback-edit";
 import { SubmissionViewerUnavailableError } from "../../lib/learning-tasks/read-submission-with-feedback";
 import { SubmissionAiOperations } from "../../lib/learning-tasks/submission-ai-operations";
+
+test("teacher feedback creation recognizes only the exact root tag message with status 400", () => {
+  const message = "Invalid tag(s), please select from predefined tags";
+  expect(getCreateTeacherFeedbackErrorSummary(400, { message, data: { message: "Other" } }))
+    .toBe("标签无效，请从预设标签中选择。");
+  for (const body of [
+    { data: { message } },
+    { code: message },
+    { message: ` ${message}` },
+    { message: `${message} for this entry` },
+    message,
+  ]) {
+    expect(getCreateTeacherFeedbackErrorSummary(400, body)).toBe("提交教师反馈失败，请稍后重试。");
+  }
+  expect(getCreateTeacherFeedbackErrorSummary(500, { message })).toContain("反馈提交结果待核对");
+});
 
 const feedbackId = "65aa0011bb22cc33dd44ee71";
 const submissionId = "65aa0011bb22cc33dd44ee72";

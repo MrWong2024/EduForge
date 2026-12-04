@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { BrowserFetchJsonError } from "../../lib/api/browser-client";
 import {
   isConfirmedLearningTaskCreateResponse,
   toLearningTaskCreateResponse,
@@ -15,6 +16,7 @@ import {
   confirmTaskTemplateConflict,
   confirmTaskTemplateEditReceipt,
   getTaskTemplateConflictFields,
+  getTaskTemplateUpdateErrorSummary,
   reconcileTaskTemplateEditSession,
   reconcileTaskTemplatePublishedDraft,
   resolveTaskTemplateEditRead,
@@ -56,6 +58,12 @@ const receipt = {
   createdAt: "2026-11-28T02:50:05.000Z",
   updatedAt: "2026-11-29T02:50:05.100Z",
 };
+const creationActorId = "65cc0011bb22cc33dd44ee51";
+const createReceipt = {
+  ...receipt,
+  id: "65cc0011bb22cc33dd44ee53",
+  createdBy: creationActorId,
+};
 const templatePage = (item: unknown) => ({ items: [item], page: 1, limit: 20, total: 1 });
 const candidate = { ...receipt, createdById: receipt.createdBy, status: "PUBLISHED" };
 const baseline: TaskTemplateEditDraft = {
@@ -69,18 +77,45 @@ const baseline: TaskTemplateEditDraft = {
   aiContextText: JSON.stringify(refs),
 };
 
-test("both create actions require a usable template ID and the requested state", () => {
-  expect(isConfirmedLearningTaskCreateResponse(receipt, "DRAFT")).toBe(true);
-  expect(
-    isConfirmedLearningTaskCreateResponse(
-      { ...receipt, status: "PUBLISHED", data: receipt },
-      "PUBLISHED",
-    ),
-  ).toBe(true);
-  for (const payload of [null, { id: "", status: "DRAFT" }, { id: "task-1" }, { data: receipt }]) {
-    expect(isConfirmedLearningTaskCreateResponse(payload, "DRAFT")).toBe(false);
+test("both create actions confirm the complete receipt, the acting author and the requested status", () => {
+  for (const status of ["DRAFT", "PUBLISHED"] as const) {
+    const expectedReceipt = { ...createReceipt, status };
+    const confirm = (payload: unknown) =>
+      isConfirmedLearningTaskCreateResponse(payload, status, creationActorId);
+    expect(confirm(expectedReceipt)).toBe(true);
+    expect(confirm({
+      ...expectedReceipt,
+      id: createReceipt.id.toUpperCase(),
+      createdBy: creationActorId.toUpperCase(),
+      data: { id: "legacy", status: "ARCHIVED" },
+    })).toBe(true);
+    for (const payload of [
+      null,
+      { id: createReceipt.id, status, createdBy: creationActorId },
+      { ...expectedReceipt, id: "invalid" },
+      { ...expectedReceipt, id: ` ${createReceipt.id}` },
+      { ...expectedReceipt, createdBy: undefined },
+      { ...expectedReceipt, createdBy: "invalid" },
+      { ...expectedReceipt, createdBy: `${creationActorId} ` },
+      { ...expectedReceipt, createdBy: "65cc0011bb22cc33dd44ee52" },
+      { ...expectedReceipt, status: status === "DRAFT" ? "PUBLISHED" : "DRAFT" },
+      { data: expectedReceipt },
+    ]) {
+      expect(confirm(payload)).toBe(false);
+    }
   }
-  expect(isConfirmedLearningTaskCreateResponse(receipt, "PUBLISHED")).toBe(false);
+});
+
+test("template content errors use status even when the body contains the retired text", () => {
+  const message = "Published task templates used by classrooms cannot be changed back to draft";
+  for (const body of [{ message }, { data: { message } }, { message: `Legacy: ${message}` }]) {
+    expect(getTaskTemplateUpdateErrorSummary(new BrowserFetchJsonError(500, body)))
+      .toBe("保存结果无法确认，请刷新核对后再操作。草稿已保留。");
+    expect(getTaskTemplateUpdateErrorSummary(new BrowserFetchJsonError(409, body)))
+      .toBe("任务模板已变化，请刷新后再操作。");
+    expect(getTaskTemplateUpdateErrorSummary(new BrowserFetchJsonError(400, body)))
+      .toBe("更新参数不合法，或当前模板状态不允许更新。");
+  }
 });
 
 test("teacher assets and publish candidates require exact visibility before opening a draft", () => {
@@ -100,7 +135,7 @@ test("teacher assets and publish candidates require exact visibility before open
     expect(() => toPublishableTaskTemplateListResponse(templatePage({ ...candidate, visibility }))).toThrow();
     expect(resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity))
       .toMatchObject({ mode: "unavailable" });
-    expect(isConfirmedLearningTaskCreateResponse(value, "DRAFT")).toBe(false);
+    expect(isConfirmedLearningTaskCreateResponse({ ...createReceipt, visibility }, "DRAFT", creationActorId)).toBe(false);
     expect(confirmTaskTemplateEditReceipt(receipt.id, value, {})).toMatchObject({ kind: "invalid" });
   }
 });
@@ -574,7 +609,7 @@ test("candidate projections omit references and complete template reads enter th
   expect(
     resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value: malformed }, identity),
   ).toMatchObject({ mode: "unavailable" });
-  expect(isConfirmedLearningTaskCreateResponse(malformed, "DRAFT")).toBe(false);
+  expect(isConfirmedLearningTaskCreateResponse({ ...createReceipt, aiContextRefs: null }, "DRAFT", creationActorId)).toBe(false);
   expect(confirmTaskTemplateEditReceipt(receipt.id, malformed, {})).toEqual({
     kind: "invalid",
     message: "保存结果无法确认，请刷新核对后再操作。",

@@ -413,7 +413,9 @@ AI Guards 与 Bailian context 的并发用例同时派发调用，等待本批�
 
 故障验收在外置兜底前，由独立进程按预先已知的精确归属回读业务及认证残留，能发现真实落库却没有登记回执 ID 的记录，并核对不同归属的对照对象仍在。确认原错误抵达 Jest，逐项记录套件清理结果。故意在删除落库前注入失败时记录对应残留，再精确清除残留和对照对象并核验终态。临时屏障须有超时，退出前先释放并等待在途操作。写入或删除结果不明时，先只读核对实际状态再决定后续处理。
 
-`test/learning-tasks.e2e-spec.ts` 在两个独立的 `standard_test` 进程中分别验证以下故障。按第 4 节完成发现和实际连接门禁，再用 `npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/learning-tasks.e2e-spec.ts -t teacher.creates.task` 定向执行。每个进程只设置对应开关，预期 Jest 非零退出。正常轮取消两个开关并完整运行。
+`test/learning-tasks.e2e-spec.ts` 的正常轮验证模板列表范围、筛选与分页，验证旧查询拒绝和两条旧 POST 的普通 404，并独立回读模板状态和作品数量。正式模板发布、课堂提交、师生模板作品查询和归档继续覆盖。使用实际业务、事务与独立回读连接通过门禁，复用既有集合，关闭自动建集合和索引，按夹具归属核对清理。
+
+该套件在两个独立的 `standard_test` 进程中分别验证以下故障。按第 4 节完成发现和实际连接门禁，再用 `npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/learning-tasks.e2e-spec.ts -t teacher.creates.task` 定向执行。每个进程只设置对应开关，预期 Jest 非零退出。正常轮取消两个开关并完整运行。
 
 - `LEARNING_TASKS_E2E_FORCE_FIRST_DELETE_FAILURE=1` 在首项删除派发前明确拒绝。独立连接先核对故意未删的自有反馈及不同归属的合成对照仍在，其余本轮记录为零，再精确清除两个反馈。连接关闭后 Jest 仍应报告原删除错误。需要独立进程兜底时，同一故障参数使用 `external`，先记录该轮生成的两个准确 ID，等 Jest 退出后在独立 `standard_test` 进程逐条核对归属和反馈内容，再按这两个 ID 清理并回读余量。
 - `LEARNING_TASKS_E2E_FORCE_RESIDUAL_READ_FAILURE=1` 使一项计数先拒绝，同时暂停已经派发的另一项回读。释放前核对兜底和关闭均未开始。放行后依次核对回读结束、原错误身份、兜底及残留复核、APP 和独立连接关闭。Jest 报告原回读错误。

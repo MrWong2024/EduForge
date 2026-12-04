@@ -59,6 +59,16 @@ export type TaskTemplateEditView =
   | { mode: "ready"; task: LearningTaskDetailResponse; viewerId: string }
   | (TaskTemplateEditReadProblem & { viewerId?: string });
 
+export function getTaskTemplateUpdateErrorSummary({ status }: { status: number }): string {
+  if (status === 400) return "更新参数不合法，或当前模板状态不允许更新。";
+  if (status === 401) return "登录状态已失效，请重新登录。";
+  if (status === 403) return "无权限编辑该任务模板。";
+  if (status === 404) return "任务模板不存在或功能未启用/不可用。";
+  if (status === 409) return "任务模板已变化，请刷新后再操作。";
+  if (status >= 500) return "保存结果无法确认，请刷新核对后再操作。草稿已保留。";
+  return "更新任务模板失败，请稍后重试。";
+}
+
 function taskTemplateReadProblem(reason: unknown, identity = false): TaskTemplateEditReadProblem {
   const status = isRecord(reason) && typeof reason.status === "number" ? reason.status : 503;
   const denied = status === 401 || status === 403 || status === 404;

@@ -11,17 +11,37 @@ import {
   type UpdateTeacherFeedbackRequest,
 } from "@/lib/api/types-teacher";
 import { toMultilineInputValue } from "@/lib/form-text-values";
+import { safeGet } from "@/lib/ui/format";
+import { getCommonErrorSummary } from "@/lib/ui/status";
 import {
   confirmSubmissionReviewViewer,
   type ReadSubmissionJson,
   type SubmissionWithFeedback,
 } from "./read-submission-with-feedback";
+import { getSubmissionRevisionError } from "./text-submission";
 import type { FeedbackSeverityValue, FeedbackTypeValue } from "@/lib/ui/feedback-options";
 import { isSameObjectId } from "@/lib/api/object-id";
 import {
   FEEDBACK_TAG_OPTIONS,
   type FeedbackTagValue,
 } from "@/lib/ui/feedback-tags";
+
+export const FEEDBACK_RECEIPT_UNCONFIRMED =
+  "反馈提交结果待核对。评语草稿已保留，请读取当前作品和反馈历史，避免重复提交。";
+
+export function getCreateTeacherFeedbackErrorSummary(
+  status: number,
+  body: unknown,
+): string {
+  if (status === 409) return getSubmissionRevisionError(body);
+  if (status >= 500) return FEEDBACK_RECEIPT_UNCONFIRMED;
+  if (status === 400 &&
+    safeGet<unknown>(body, "message", undefined) ===
+      "Invalid tag(s), please select from predefined tags") {
+    return "标签无效，请从预设标签中选择。";
+  }
+  return getCommonErrorSummary(status, "提交教师反馈");
+}
 
 export type TeacherFeedbackEditValues = {
   type: FeedbackTypeValue;

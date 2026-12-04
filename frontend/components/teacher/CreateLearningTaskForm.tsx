@@ -93,7 +93,9 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
   };
 
   const submitCreate = async (action: CreateAction) => {
+    const viewerId = layout?.accountId;
     if (
+      !viewerId ||
       layout?.suspended ||
       submitLocked.current ||
       isSubmitting ||
@@ -156,7 +158,7 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
         body: JSON.stringify(requestBody),
       });
 
-      if (!isConfirmedLearningTaskCreateResponse(payload, requestBody.status)) {
+      if (!isConfirmedLearningTaskCreateResponse(payload, requestBody.status, viewerId)) {
         setOutcomeUncertain(true);
         return;
       }
