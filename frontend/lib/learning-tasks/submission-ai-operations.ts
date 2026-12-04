@@ -61,6 +61,7 @@ export class SubmissionAiOperations {
         !this.needsConfirmation &&
         isValidContentRevision(this.displayedRevision) &&
         this.accepted.contentRevision === this.displayedRevision &&
+        this.accepted.status === "NOT_REQUESTED" &&
         this.accepted.review?.canRequest === true,
     };
   }
@@ -150,22 +151,14 @@ export class SubmissionAiOperations {
   ): boolean | null {
     if (!this.matches(operation, "request")) return null;
     this.active = null;
-    const status =
-      normalizeAiStatus(result?.aiFeedbackStatus) ??
-      normalizeAiStatus(result?.status);
-    if (
-      !result ||
-      result.submissionId !== this.submissionId ||
-      !result.jobId ||
-      !status
-    ) {
+    if (!result || result.submissionId !== this.submissionId) {
       this.needsConfirmation = true;
       return false;
     }
     this.confirmedJob = true;
     // POST is not a full summary: do not reuse pre-request usage/eligibility.
     this.accepted = {
-      status,
+      status: result.status,
       review: undefined,
       contentRevision: operation.expectedRevision,
     };

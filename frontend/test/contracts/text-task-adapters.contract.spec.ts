@@ -71,6 +71,106 @@ const storedContent = {
   content: { language: "typescript", codeText: "const probe = 1;" },
 };
 
+const classroomSubmission = {
+  ...firstSubmissionFacts,
+  id: "a00000000000000000000001",
+  student: { id: "c00000000000000000000001", name: "学生甲" },
+  attemptNo: 3,
+  aiFeedbackStatus: "NOT_REQUESTED",
+  feedbackCount: 0,
+};
+const classroomSubmissionPage = { items: [classroomSubmission], page: 1, limit: 100, total: 1 };
+
+test("teacher classroom submissions use formal row fields over conflicting legacy aliases", () => {
+  const view = toClassroomTaskSubmissionsResponse({
+    ...classroomSubmissionPage,
+    items: [{
+      ...classroomSubmission,
+      submissionId: "a00000000000000000000002",
+      studentId: "c00000000000000000000002",
+      studentName: "学生乙",
+      student: { ...classroomSubmission.student, displayName: "学生乙" },
+      ai: { feedbackStatus: "SUCCEEDED" },
+      feedback: { count: 7 },
+      feedbackItemsCount: 9,
+    }],
+    data: { items: [], page: 2, limit: 1, total: 0 },
+    pagination: { page: 2, limit: 1, total: 0 },
+  });
+  expect(view).toMatchObject({
+    items: [{
+      submissionId: "a00000000000000000000001",
+      studentId: "c00000000000000000000001",
+      studentName: "学生甲",
+      aiFeedbackStatus: "NOT_REQUESTED",
+      feedbackCount: 0,
+      attemptNo: 3,
+    }],
+    page: 1,
+    limit: 100,
+    total: 1,
+  });
+});
+
+test("teacher classroom submissions reject wrapped lists and mixed rows with legacy-only identities", () => {
+  const { id, student, ...otherFields } = classroomSubmission;
+  for (const payload of [
+    [classroomSubmission],
+    { data: classroomSubmissionPage },
+    { ...classroomSubmissionPage, items: null, data: classroomSubmissionPage },
+    { items: [classroomSubmission], pagination: classroomSubmissionPage },
+    { ...classroomSubmissionPage, total: "1" },
+    { ...classroomSubmissionPage, total: 0 },
+    { ...classroomSubmissionPage, page: 0 },
+    { ...classroomSubmissionPage, page: 1.5 },
+    { ...classroomSubmissionPage, limit: 0 },
+    { ...classroomSubmissionPage, limit: 101 },
+  ]) {
+    expect(() => toClassroomTaskSubmissionsResponse(payload))
+      .toThrow("Invalid classroom task submissions response");
+  }
+  for (const badRow of [
+    { ...otherFields, submissionId: id, studentId: student.id, studentName: student.name },
+    { ...classroomSubmission, id: "not-a-submission-id", submissionId: id },
+    { ...classroomSubmission, student: { name: student.name }, studentId: student.id },
+    { ...classroomSubmission, student: { id: student.id, displayName: student.name } },
+    { ...classroomSubmission, aiFeedbackStatus: undefined, ai: { feedbackStatus: "PENDING" } },
+    { ...classroomSubmission, feedbackCount: undefined, feedback: { count: 0 } },
+    { ...classroomSubmission, feedbackCount: -1 },
+    { ...classroomSubmission, feedbackCount: 0.5 },
+  ]) {
+    expect(() => toClassroomTaskSubmissionsResponse({
+      ...classroomSubmissionPage,
+      total: 2,
+      items: [classroomSubmission, badRow],
+    })).toThrow("Invalid classroom task submission row");
+  }
+});
+
+test("teacher classroom submissions preserve nullable names, zero feedback, gaps, and empty pages", () => {
+  const unnamed = {
+    id: "a00000000000000000000003",
+    student: { id: classroomSubmission.student.id, name: null, displayName: "旧姓名" },
+    attemptNo: 8,
+    submittedAt: classroomSubmission.submittedAt,
+    aiFeedbackStatus: "DEAD",
+    feedbackCount: 0,
+  };
+  const { items } = toClassroomTaskSubmissionsResponse({
+    ...classroomSubmissionPage,
+    total: 2,
+    items: [classroomSubmission, unnamed],
+  });
+  expect(items.map((item) => item.attemptNo)).toEqual([3, 8]);
+  expect(items[1]).toMatchObject({ studentName: null, feedbackCount: 0 });
+  for (const page of [
+    { items: [], total: 0, page: 1, limit: 100 },
+    { items: [], total: 1, page: 2, limit: 100 },
+  ]) {
+    expect(toClassroomTaskSubmissionsResponse(page)).toEqual(page);
+  }
+});
+
 test("publishable template pages advance through repeat rows and stop on an empty response", () => {
   const items = [
     { id: "A", visibility: "PRIVATE", description: "任务 A" },
@@ -317,9 +417,16 @@ test("complete submission projections preserve stored dates and reject invented 
     createdAt: "2026-10-28T01:00:00.000Z",
   };
   const readListItem = (item: unknown) =>
-    toClassroomTaskSubmissionsResponse({ items: [item] }).items[0];
+    toClassroomTaskSubmissionsResponse({ ...classroomSubmissionPage, items: [item] }).items[0];
 
-  for (const read of [toSubmissionDetailResponse, toTeacherDetail, readListItem]) {
+  for (const submittedAt of [epoch, "+010000-01-01T00:00:00.000Z"]) {
+    expect(readListItem({ ...classroomSubmission, submittedAt }).submittedAt)
+      .toBe(submittedAt);
+  }
+  expect(() => readListItem({ ...classroomSubmission, submittedAt: "2026-02-30T00:00:00.000Z" }))
+    .toThrow("Invalid submission timestamp");
+
+  for (const read of [toSubmissionDetailResponse, toTeacherDetail]) {
     for (const submittedAt of [epoch, "+010000-01-01T00:00:00.000Z"]) {
       expect(read({ ...submission, submittedAt })).toMatchObject({
         submittedAt, isLate: false, lateBySeconds: 0,
@@ -343,7 +450,6 @@ test("complete submission projections preserve stored dates and reject invented 
     expect(() => read({ ...submission, isLate: false, lateBySeconds: 1 }))
       .toThrow("Invalid submission lateness");
   }
-  expect(toClassroomTaskSubmissionsResponse({ items: [] }).items).toEqual([]);
 });
 
 test("learning trajectory attempts use their own createdAt and require coherent lateness", () => {
@@ -381,7 +487,10 @@ test("compact submission projections require real attempt numbers while empty re
   const project = [
     readHistory,
     (item: unknown) => readLatest(item).myLatestSubmission,
-    (item: unknown) => toClassroomTaskSubmissionsResponse({ items: [item] }).items[0],
+    (item: { attemptNo?: unknown }) => toClassroomTaskSubmissionsResponse({
+      ...classroomSubmissionPage,
+      items: [{ ...classroomSubmission, attemptNo: item.attemptNo }],
+    }).items[0],
     (item: unknown) => toLearningTrajectoryResponse({ items: [{ attempts: [item] }] }).items[0].attempts[0],
     (item: unknown) => toReviewPackResponse({ examples: [item] }).examples[0],
   ];
@@ -728,10 +837,10 @@ test("a refreshed work version invalidates the captured student or teacher draft
   }
   expect(
     getSubmissionRevisionError({ code: "SUBMISSION_REVISION_CONFLICT" }),
-  ).toContain("旧版作品");
+  ).toBe("提交状态已变化。当前输入已保留，请先在本页核对最新详情。");
   expect(
     getSubmissionRevisionError({ code: "SUBMISSION_REVIEW_STARTED" }),
-  ).toContain("已进入评阅");
+  ).toBe("提交状态已变化。当前输入已保留，请先在本页核对最新详情。");
   expect(
     getSubmissionRevisionError({ message: "private stack" }),
   ).not.toContain("private stack");

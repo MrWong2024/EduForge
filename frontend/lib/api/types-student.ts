@@ -17,8 +17,10 @@ import {
 } from "@/lib/classroom-status";
 
 import {
+  normalizeAiStatus,
   toAiReview,
   type AiReview,
+  type AiStatus,
 } from "@/lib/learning-tasks/ai-review";
 import { isValidContentRevision } from "@/lib/learning-tasks/text-submission";
 
@@ -226,11 +228,9 @@ export type ListFeedbackResponse = {
 };
 
 export type RequestAiFeedbackResponse = {
-  submissionId?: string;
-  jobId?: string;
-  status?: string;
-  aiFeedbackStatus?: string;
-  raw: UnknownRecord;
+  submissionId: string;
+  jobId: string;
+  status: Exclude<AiStatus, "NOT_REQUESTED">;
 };
 
 export type CreateSubmissionRequest = {
@@ -644,14 +644,19 @@ export const toListFeedbackResponse = (
 
 export const toRequestAiFeedbackResponse = (
   payload: unknown,
-): RequestAiFeedbackResponse => {
-  const record = asRecord(payload);
-
-  return {
-    submissionId: asString(record.submissionId),
-    jobId: asString(record.jobId),
-    status: asString(record.status),
-    aiFeedbackStatus: asString(record.aiFeedbackStatus),
-    raw: record,
-  };
+): RequestAiFeedbackResponse | undefined => {
+  const { submissionId, jobId, status, aiFeedbackStatus } = asRecord(payload);
+  const jobStatus = normalizeAiStatus(status);
+  if (
+    typeof submissionId !== "string" ||
+    !submissionId ||
+    typeof jobId !== "string" ||
+    !/^[\da-f]{24}$/i.test(jobId) ||
+    !jobStatus ||
+    jobStatus === "NOT_REQUESTED" ||
+    status !== aiFeedbackStatus
+  ) {
+    return undefined;
+  }
+  return { submissionId, jobId, status: jobStatus };
 };

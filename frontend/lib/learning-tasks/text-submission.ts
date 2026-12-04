@@ -168,42 +168,27 @@ export const isSavedSubmissionRevision = (
   isValidContentRevision(returnedRevision) &&
   returnedRevision > baseRevision;
 
+const submissionReviewStartedMessage =
+  "本次提交已进入评阅，不能再修改作品；草稿仍保留，请核对提交详情。";
+
+const readSubmissionConflictMessage = (data: unknown) =>
+  data && typeof data === "object" && "message" in data ? data.message : undefined;
+
 export function isSubmissionReviewStartedError(data: unknown): boolean {
-  const code =
-    data && typeof data === "object" && "code" in data ? data.code : undefined;
-  const message =
-    data && typeof data === "object" && "message" in data
-      ? data.message
-      : undefined;
-  // The public exception filter preserves the message but may omit code.
-  // Match only the complete known public strings; never display raw errors.
-  return (
-    code === "SUBMISSION_REVIEW_STARTED" ||
-    message ===
-      "本次提交已进入评阅，不能再修改作品；草稿仍保留，请核对提交详情。"
-  );
+  return readSubmissionConflictMessage(data) === submissionReviewStartedMessage;
 }
 
 export function getSubmissionRevisionError(data: unknown): string {
-  const code =
-    data && typeof data === "object" && "code" in data ? data.code : undefined;
-  const message =
-    data && typeof data === "object" && "message" in data
-      ? data.message
-      : undefined;
-  if (isSubmissionReviewStartedError(data))
-    return "本次提交已进入评阅，不能再修改作品。未保存的修改已保留，请在本页核对当前作品与反馈。";
-  if (
-    code === "SUBMISSION_REVISION_CONFLICT" ||
-    message === "作品内容已变化，请查看最新提交并核对草稿后明确继续。"
-  )
-    return "作品内容已变化，当前操作依据的是旧版作品。当前输入已保留，请在本页核对最新作品，确认后再继续。";
-  if (
-    code === "SUBMISSION_INVALID_STATE" ||
-    message === "提交的版本或评阅状态无效，当前操作已停止，请联系教师核对。"
-  )
-    return "提交状态暂不可用。当前输入已保留，请在本页核对详情或联系教师。";
-  return "提交状态已变化。当前输入已保留，请先在本页核对最新详情。";
+  switch (readSubmissionConflictMessage(data)) {
+    case submissionReviewStartedMessage:
+      return "本次提交已进入评阅，不能再修改作品。未保存的修改已保留，请在本页核对当前作品与反馈。";
+    case "作品内容已变化，请查看最新提交并核对草稿后明确继续。":
+      return "作品内容已变化，当前操作依据的是旧版作品。当前输入已保留，请在本页核对最新作品，确认后再继续。";
+    case "提交的版本或评阅状态无效，当前操作已停止，请联系教师核对。":
+      return "提交状态暂不可用。当前输入已保留，请在本页核对详情或联系教师。";
+    default:
+      return "提交状态已变化。当前输入已保留，请先在本页核对最新详情。";
+  }
 }
 
 // Network completion does not clear a confirmed save.

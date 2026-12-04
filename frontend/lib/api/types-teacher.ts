@@ -11,6 +11,7 @@ import {
   type ClassroomStatus,
   type ClassroomTaskStatus,
 } from "@/lib/classroom-status";
+import { normalizeAiStatus, type AiStatus } from "@/lib/learning-tasks/ai-review";
 import {
   readAiContextRefs,
   type TaskAiContextRef,
@@ -437,25 +438,20 @@ export type LearningTaskCreateResponse = LearningTaskOption;
 export type LearningTaskUpdateResponse = LearningTaskOption;
 
 export type ClassroomTaskSubmissionItem = {
-  submissionId?: string;
-  classroomTaskId?: string;
-  studentId?: string;
-  studentName?: string;
+  submissionId: string;
+  studentId: string;
+  studentName: string | null;
   submittedAt: string;
-  isLate: boolean;
-  lateBySeconds: number;
-  aiFeedbackStatus?: string;
+  aiFeedbackStatus: AiStatus;
   attemptNo: number;
-  feedbackCount?: number;
-  raw: UnknownRecord;
+  feedbackCount: number;
 };
 
 export type ClassroomTaskSubmissionsResponse = {
   items: ClassroomTaskSubmissionItem[];
-  page?: number;
-  limit?: number;
-  total?: number;
-  raw: unknown;
+  page: number;
+  limit: number;
+  total: number;
 };
 
 export type TeacherFeedbackItem = FeedbackItem;
@@ -2447,71 +2443,64 @@ export const toClassroomStudentsResponse = (
   };
 };
 
+const isClassroomSubmissionId = (value: unknown): value is string =>
+  typeof value === "string" && /^[\da-f]{24}$/i.test(value);
+
+const isClassroomSubmissionCount = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+
 const toClassroomTaskSubmissionItem = (
   value: unknown,
 ): ClassroomTaskSubmissionItem => {
   const record = asRecord(value);
-  const studentRecord = asRecord(safeGet(record, "student", undefined));
+  const { id: submissionId, feedbackCount } = record;
+  const { id: studentId, name: studentName } = asRecord(record.student);
+  const aiFeedbackStatus = normalizeAiStatus(record.aiFeedbackStatus);
+
+  if (
+    !isClassroomSubmissionId(submissionId) ||
+    !isClassroomSubmissionId(studentId) ||
+    (studentName !== null && typeof studentName !== "string") ||
+    aiFeedbackStatus === undefined ||
+    !isClassroomSubmissionCount(feedbackCount)
+  ) {
+    throw new Error("Invalid classroom task submission row");
+  }
 
   return {
-    submissionId: asString(record.submissionId) ?? asString(record.id),
-    classroomTaskId: asString(record.classroomTaskId),
-    studentId: asString(record.studentId) ?? asString(studentRecord.id),
-    studentName:
-      asString(record.studentName) ??
-      asString(studentRecord.name) ??
-      asString(studentRecord.displayName),
+    submissionId,
+    studentId,
+    studentName,
     submittedAt: requireSubmissionTimestamp(record.submittedAt),
-    ...requireSubmissionFirstLateness(record),
-    aiFeedbackStatus:
-      asString(record.aiFeedbackStatus) ??
-      asString(safeGet(record, "ai.feedbackStatus", undefined)),
+    aiFeedbackStatus,
     attemptNo: requireSubmissionAttemptNo(record.attemptNo),
-    feedbackCount:
-      asNumber(record.feedbackCount) ??
-      asNumber(safeGet(record, "feedback.count", undefined)) ??
-      asNumber(safeGet(record, "feedbackItemsCount", undefined)),
-    raw: record,
+    feedbackCount,
   };
 };
 
 export const toClassroomTaskSubmissionsResponse = (
   payload: unknown,
 ): ClassroomTaskSubmissionsResponse => {
-  if (Array.isArray(payload)) {
-    return {
-      items: payload.map((item) => toClassroomTaskSubmissionItem(item)),
-      total: payload.length,
-      page: 1,
-      limit: payload.length,
-      raw: payload,
-    };
+  const { items, total, page, limit } = asRecord(payload);
+  if (
+    !Array.isArray(items) ||
+    !isClassroomSubmissionCount(total) ||
+    !isClassroomSubmissionCount(page) ||
+    page < 1 ||
+    !isClassroomSubmissionCount(limit) ||
+    limit < 1 ||
+    limit > 100 ||
+    items.length > limit ||
+    items.length > total
+  ) {
+    throw new Error("Invalid classroom task submissions response");
   }
 
-  const record = asRecord(payload);
-  const dataRecord = asRecord(safeGet(record, "data", undefined));
-  const candidateItems =
-    safeGet<unknown>(record, "items", undefined) ??
-    safeGet<unknown>(record, "data.items", undefined) ??
-    safeGet<unknown>(record, "data", undefined);
-
   return {
-    items: asRecordArray(candidateItems).map((item) =>
-      toClassroomTaskSubmissionItem(item),
-    ),
-    page:
-      asNumber(record.page) ??
-      asNumber(safeGet(record, "pagination.page", undefined)) ??
-      asNumber(dataRecord.page),
-    limit:
-      asNumber(record.limit) ??
-      asNumber(safeGet(record, "pagination.limit", undefined)) ??
-      asNumber(dataRecord.limit),
-    total:
-      asNumber(record.total) ??
-      asNumber(safeGet(record, "pagination.total", undefined)) ??
-      asNumber(dataRecord.total),
-    raw: payload,
+    items: items.map(toClassroomTaskSubmissionItem),
+    page,
+    limit,
+    total,
   };
 };
 

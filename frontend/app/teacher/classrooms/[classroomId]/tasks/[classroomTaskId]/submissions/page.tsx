@@ -122,34 +122,19 @@ export default async function ClassroomTaskSubmissionsPage({
   }
 
   const routePath = paths.teacher.classroomTaskSubmissions(classroomId, classroomTaskId);
+  const { items: submissions, total, page, limit } = viewModel.submissionsResponse;
   const lastValidPage = findLastPageForOutOfRangeRequest(
     queryState.page,
-    SUBMISSIONS_PAGE_SIZE,
-    Array.isArray(viewModel.submissionsResponse.raw)
-      ? undefined
-      : viewModel.submissionsResponse.total,
+    limit,
+    total,
   );
   if (lastValidPage !== undefined) {
     redirect(buildPageHref(routePath, lastValidPage));
   }
 
-  const submissions = viewModel.submissionsResponse.items;
-  const displayedSubmissionsCount = submissions.length;
-  const totalSubmissionsCount =
-    typeof viewModel.submissionsResponse.total === "number"
-      ? viewModel.submissionsResponse.total
-      : displayedSubmissionsCount;
-  const currentPageSource =
-    typeof viewModel.submissionsResponse.page === "number" &&
-    viewModel.submissionsResponse.page > 0
-      ? viewModel.submissionsResponse.page
-      : queryState.page;
-  const totalPages = Math.max(
-    1,
-    Math.ceil(totalSubmissionsCount / SUBMISSIONS_PAGE_SIZE),
-  );
-  const currentPage = Math.min(currentPageSource, totalPages);
-  const showPagination = totalSubmissionsCount > SUBMISSIONS_PAGE_SIZE;
+  const detailQuery = buildQueryString({ classroomId, classroomTaskId });
+  const totalPages = Math.max(1, Math.ceil(total / limit));
+  const currentPage = Math.min(page, totalPages);
   const hasPrev = currentPage > 1;
   const hasNext = currentPage < totalPages;
 
@@ -190,7 +175,7 @@ export default async function ClassroomTaskSubmissionsPage({
       </section>
 
       <div className="text-sm text-zinc-600">
-        共 {totalSubmissionsCount} 条提交，当前显示 {displayedSubmissionsCount} 条
+        共 {total} 条提交，当前显示 {submissions.length} 条
       </div>
 
       {submissions.length === 0 ? (
@@ -214,24 +199,13 @@ export default async function ClassroomTaskSubmissionsPage({
               </tr>
             </thead>
             <tbody>
-              {submissions.map((submission, index) => {
-                const submissionId = submission.submissionId;
-                const baseDetailPath = submissionId
-                  ? paths.teacher.submissionDetail(submissionId)
-                  : null;
-                const detailQuery = buildQueryString({
-                  classroomId,
-                  classroomTaskId,
-                });
-                const detailHref = baseDetailPath
-                  ? detailQuery
-                    ? `${baseDetailPath}?${detailQuery}`
-                    : baseDetailPath
-                  : null;
+              {submissions.map((submission) => {
+                const detailPath = paths.teacher.submissionDetail(submission.submissionId);
+                const detailHref = `${detailPath}?${detailQuery}`;
 
                 return (
                   <tr
-                    key={submission.submissionId ?? `submission-${index}`}
+                    key={submission.submissionId}
                     className="border-t border-zinc-100 align-top"
                   >
                     <td className="px-4 py-3">
@@ -241,16 +215,12 @@ export default async function ClassroomTaskSubmissionsPage({
                     </td>
                     <td className="px-4 py-3">{toDisplayDate(submission.submittedAt)}</td>
                     <td className="px-4 py-3">{getAiStatusLabel(submission.aiFeedbackStatus)}</td>
-                    <td className="px-4 py-3">{toDisplayText(submission.feedbackCount, "—")}</td>
+                    <td className="px-4 py-3">{submission.feedbackCount}</td>
                     <td className="px-4 py-3">{submission.attemptNo}</td>
                     <td className="px-4 py-3">
-                      {detailHref ? (
-                        <Link href={detailHref} className="text-blue-700 hover:underline">
-                          查看详情 / 批阅
-                        </Link>
-                      ) : (
-                        <span className="text-zinc-500">缺少提交标识</span>
-                      )}
+                      <Link href={detailHref} className="text-blue-700 hover:underline">
+                        查看详情 / 批阅
+                      </Link>
                     </td>
                   </tr>
                 );
@@ -260,7 +230,7 @@ export default async function ClassroomTaskSubmissionsPage({
         </div>
       )}
 
-      {showPagination ? (
+      {totalPages > 1 ? (
         <div className="flex items-center gap-4 text-sm">
           <span className="text-zinc-600">
             第 {currentPage} / {totalPages} 页

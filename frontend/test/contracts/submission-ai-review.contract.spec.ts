@@ -234,17 +234,21 @@ test("polls only active processing or a scheduled FAILED retry", () => {
   ).toBeNull();
   expect(getAutoRefreshPhase("PENDING", undefined)).toBeNull();
 });
+const validRequestReceipt = {
+  submissionId: "s",
+  jobId: "a00000000000000000000002",
+  status: "PENDING",
+  aiFeedbackStatus: "PENDING",
+};
+
 test("uses actual POST status and never assumes requeue or success", () => {
   const result = toRequestAiFeedbackResponse({
-    submissionId: "s",
-    jobId: "j",
+    ...validRequestReceipt,
     status: "DEAD",
     aiFeedbackStatus: "DEAD",
   });
-  expect(normalizeAiStatus(result.aiFeedbackStatus)).toBe("DEAD");
-  expect(
-    normalizeAiStatus(toRequestAiFeedbackResponse({}).status),
-  ).toBeUndefined();
+  expect(result?.status).toBe("DEAD");
+  expect(toRequestAiFeedbackResponse({})).toBeUndefined();
   expect(normalizeAiStatus("FUTURE")).toBeUndefined();
   expect(getAiStatusLabel("FAILED")).toBe("本次处理失败");
   expect(getAiStatusHint("FAILED")).toBe(
@@ -284,11 +288,75 @@ const makeAttemptDetail = (
   });
 const postResult = (status: string) =>
   toRequestAiFeedbackResponse({
-    submissionId: "s",
-    jobId: "j",
+    ...validRequestReceipt,
     status,
     aiFeedbackStatus: status,
   });
+
+for (const [shape, changes] of Object.entries({
+  "two different job statuses": { aiFeedbackStatus: "SUCCEEDED" },
+  "missing status": { status: undefined },
+  "missing aiFeedbackStatus": { aiFeedbackStatus: undefined },
+  "surrounded status": { status: " PENDING " },
+  "trailing aiFeedbackStatus": { aiFeedbackStatus: "PENDING " },
+  "same lowercase statuses": { status: "pending", aiFeedbackStatus: "pending" },
+  "no Job status": { status: "NOT_REQUESTED", aiFeedbackStatus: "NOT_REQUESTED" },
+  "missing Job ID": { jobId: undefined },
+  "malformed Job ID": { jobId: "job-id" },
+  "surrounded Job ID": { jobId: " a00000000000000000000002 " },
+  "missing target": { submissionId: undefined },
+  "wrong target": { submissionId: "other" },
+  "surrounded target": { submissionId: " s " },
+})) {
+  test(`manual AI receipt fails closed with ${shape}`, () => {
+    const operations = makeOperations();
+    const request = operations.beginRequest()!;
+    expect(
+      operations.finishRequest(
+        request,
+        toRequestAiFeedbackResponse({ ...validRequestReceipt, ...changes }),
+      ),
+    ).toBe(false);
+    expect(operations.view).toMatchObject({
+      status: "NOT_REQUESTED",
+      needsConfirmation: true,
+      confirmedJob: false,
+      canRequest: false,
+    });
+    expect(operations.beginRequest()).toBeNull();
+    expect(operations.beginRead(false)).toBeNull();
+  });
+}
+
+test("a conflicting manual AI receipt recovers only through confirmed same-attempt detail", () => {
+  const operations = makeOperations();
+  expect(
+    operations.finishRequest(
+      operations.beginRequest()!,
+      toRequestAiFeedbackResponse({
+        ...validRequestReceipt,
+        aiFeedbackStatus: "SUCCEEDED",
+      }),
+    ),
+  ).toBe(false);
+
+  expect(
+    operations.finishRead(operations.beginRead(true)!, makeAttemptDetail(7), 1),
+  ).toBe("attemptMismatch");
+  expect(operations.view.canRequest).toBe(false);
+  expect(
+    operations.finishRead(
+      operations.beginRead(true)!,
+      makeAttemptDetail(1, "PENDING", known),
+      1,
+    ),
+  ).toBe(true);
+  expect(operations.view).toMatchObject({
+    status: "PENDING",
+    needsConfirmation: false,
+    canRequest: false,
+  });
+});
 
 test("draft attempt mismatch on explicit read cannot unlock an uncertain AI request", () => {
   const operations = makeOperations();
@@ -452,7 +520,7 @@ test("draft confirmation follows the existing AI eligibility and displayed revis
 });
 
 test("orders local reads and POST, and exposes only the real confirmed POST status", () => {
-  for (const status of ["PENDING", "SUCCEEDED", "DEAD"]) {
+  for (const status of ["PENDING", "RUNNING", "FAILED", "SUCCEEDED", "DEAD"]) {
     const operations = makeOperations(),
       request = operations.beginRequest();
     expect(request).not.toBeNull();
@@ -920,7 +988,7 @@ test("invalidated or other-submission operations cannot update a new submission"
       newRequest,
       toRequestAiFeedbackResponse({
         submissionId: "other",
-        jobId: "other-job",
+        jobId: "a00000000000000000000003",
         status: "PENDING",
         aiFeedbackStatus: "PENDING",
       }),

@@ -117,7 +117,7 @@
 - 课堂任务工作区名称：现有 Server `tasks/:classroomTaskId/layout.tsx` 经固定 SSR origin、请求内 Cookie/BFF 与 `no-store` 并行读取 `GET classrooms/:classroomId` 和 `GET classrooms/:classroomId/tasks/:classroomTaskId`，分别由 `toClassroomDetailResponse`、`toClassroomTask` 提取展示名称；任务标题沿用课堂实例正式投影，不另查当前模板。两项辅助读取各自有限超时、独立降级为明确占位，不替换 children 或子页主体错误处理。
 - 课堂任务提交列表：`submissions/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
-  - 注意：只按 `classroomTaskId` 读取，不用 `taskId` 兜底过滤。列表使用正式响应的 `attemptNo`、`submittedAt` 与迟交字段。
+  - 只按 `classroomTaskId` 读取，使用根对象的 `items/total/page/limit`。每行以 `id` 链接作品详情并保留课堂导航参数，以 `student.id` 标识学生，展示 `student.name/submittedAt/aiFeedbackStatus/feedbackCount/attemptNo`。正式分页或任一行不合规时进入列表加载失败，合法空页、可空姓名及零反馈按原样使用。
 - 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 校验正式编号、源码及相等的顶层和内嵌语言，保留源码、语言、独立说明、已有声明原文与 AI 摘要。完整详情的 `taskTitle` 必须为非空白字符串，并要求有效的 `submittedAt`、布尔 `isLate` 和与该标志一致的非负安全整数 `lateBySeconds`。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - Server 首开与错误页重试在数据读取后核对页面角色。页内组合读取在数据读取后核对 `users/me` 返回的账号与角色，核对成功才交付结果。URL query 的班级和课堂任务上下文用于返回导航。
   - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`，与 PATCH 成功回执均从响应根对象读取完整详情。组合接口仍从响应顶层读取 `detail` 和 `feedback`，并校验 `detail` 自身。额外的 `data` 或 `submission` 不参与取值。教师编辑历史反馈的原文核对沿用 `GET /api/learning-tasks/submissions/:id/feedback`。
@@ -144,6 +144,7 @@
 - `student/submissions/:id/page.tsx` 走 [师生共用的作品与反馈组合读取](#33-teacher-任务--提交--反馈)。学生提交详情仅在处理中或已安排重试时发起状态驱动的组合刷新。
   - `EditSubmissionForm` 经同源 BFF PATCH 同一 submission，无净变化时按钮禁用且提交入口不发请求。多行文本仅在比较时将 CRLF/CR 视为 LF，不据此改写发送值；language 保留非空字符串原文，包括纯空白，不 trim 或替换为默认值。真实保存按 [Backend DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 发送与已明确接纳的原文基准绑定的 `expectedRevision` 及完整 `content`：未改字段取该基准原文，改动字段取当前输入，说明仍显式发送。取消不写，成功采用权威详情；完整详情要求合法 revision 和编辑资格。读取失败或详情不完整时沿用页面加载错误流程，写回执不完整时保留草稿并进入核对。
   - 编辑器打开时将正式详情的 `attemptNo` 固定在本地草稿，PATCH 请求体仍只发送 `expectedRevision` 和 `content`。成功回执须与当前作品 ID 和草稿编号一致，并满足版本推进条件。编号不符时保留草稿并暂停保存。显式复读须得到同 ID、同编号的作品，用户确认后才一起推进原文内容基准和 revision。核对过程不重发 PATCH，普通刷新不替换草稿编号或版本基准。
+  - 作品编辑、AI 申请及新增教师反馈共用作品 `409` 提示，只按后端 `throwSubmissionConflict` 的完整公开 `message` 区分版本冲突、已进入评阅和状态无效。编辑器收到正式评阅文案即锁定，其余未识别正文使用通用核对提示。正式详情的 `editing.reason` 与独立公开错误码按各自合同处理。
 
 ### 3.5 AI Feedback / 报表 / 导出
 
@@ -151,7 +152,7 @@
   - 对应后端：`POST /api/learning-tasks/submissions/:submissionId/ai-feedback/request`。
   - 请求携带页面实际展示作品的 `expectedRevision`。轮询发现新版后，用户须确认已经查看该版。有效 revision 和 `aiReview.canRequest=true` 允许申请。POST 回执确认真实 Job 并关闭申请入口。其处理状态可驱动后续学生读取，页面以已接纳组合结果展示状态、摘要与历史。结果未知时，事后显式发起且完整成功的 AI 详情刷新才能重新判断申请资格。操作协调见 [Component Map](./handoff-frontend-component-map.md#7-student-交互组件)。
   - 师生共用 `lib/learning-tasks/ai-review.ts` 的 `toAiReview` 适配及 `SubmissionAiReview` 展示后端用量摘要。完整详情要求 12 项均存在，每项为非负安全整数或显式 `null`。合法零显示“0”，未知显示“未知”。公开字段、计算值含义和包含关系由 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 维护。
-  - AI 申请回执不明确时保持待核对。显式刷新只有取得同作品的正式完整详情才可解除核对。普通详情与核对共用原始摘要校验，`failure`、`requestBlockReason`、`nextRetryAt` 及用量字段须在转换前符合各自的可空合同。正式的精简 POST 回执沿用原契约，核对流程不自动重发申请。
+  - 精简 POST 回执须匹配 `submissionId`，含有效 `jobId`，且 `status` 与 `aiFeedbackStatus` 的原始字符串逐字相同并属于 `PENDING/RUNNING/FAILED/SUCCEEDED/DEAD`。不明确时保持待核对，显式刷新取得同作品的正式完整详情后才更新。普通详情与核对共用原始摘要校验，`failure`、`requestBlockReason`、`nextRetryAt` 及用量字段须在转换前符合各自的可空合同。核对流程不自动重发申请。
   - 学生有编辑草稿时，显式刷新、轮询和页面刷新恢复取得的组合详情须通过草稿固定的 `attemptNo` 核对，才交付编辑器和 AI 面板。当前异编号保留草稿与既有 AI 展示，暂停保存及 AI 申请，等待各自的显式核对。
 - 班级周报：`weekly-report/page.tsx` -> `/api/proxy/classrooms/:id/weekly-report`。
   - 对应后端：`GET /api/classrooms/:classroomId/weekly-report`。

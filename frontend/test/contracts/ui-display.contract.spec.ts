@@ -28,6 +28,7 @@ import {
 import {
   getSubmissionRevisionError,
   getTextSubmissionError,
+  isSubmissionReviewStartedError,
 } from "../../lib/learning-tasks/text-submission";
 
 test("status labels use each domain's meaning and distinguish missing from unknown values", () => {
@@ -412,4 +413,32 @@ test("public revision, submission and cooldown messages survive the final presen
       extractRawDetail(unknown),
     ),
   ).toBe("提交状态已变化。当前输入已保留，请先在本页核对最新详情。");
+});
+
+test("submission 409 recovery follows the exact public message despite conflicting internal codes", () => {
+  const version = "作品内容已变化，请查看最新提交并核对草稿后明确继续。";
+  const review = "本次提交已进入评阅，不能再修改作品；草稿仍保留，请核对提交详情。";
+  const invalid = "提交的版本或评阅状态无效，当前操作已停止，请联系教师核对。";
+  const generic = "提交状态已变化。当前输入已保留，请先在本页核对最新详情。";
+  const cases = [
+    [version, "SUBMISSION_REVIEW_STARTED", false, "当前操作依据的是旧版作品"],
+    [review, "SUBMISSION_REVISION_CONFLICT", true, "不能再修改作品"],
+    [invalid, "SUBMISSION_REVIEW_STARTED", false, "提交状态暂不可用"],
+  ] as const;
+  for (const [message, code, locked, expected] of cases) {
+    const response = { statusCode: 409, message, code };
+    expect(isSubmissionReviewStartedError(response)).toBe(locked);
+    expect(getSubmissionRevisionError(response)).toContain(expected);
+  }
+
+  for (const message of [undefined, null, [review], review + " ", "private stack"]) {
+    for (const code of ["SUBMISSION_REVIEW_STARTED", "SUBMISSION_INVALID_STATE", "SUBMISSION_REVISION_CONFLICT"]) {
+      const response = { statusCode: 409, message, code };
+      expect(isSubmissionReviewStartedError(response)).toBe(false);
+      expect(buildErrorDescription(
+        getSubmissionRevisionError(response),
+        extractRawDetail(response),
+      )).toBe(generic);
+    }
+  }
 });
