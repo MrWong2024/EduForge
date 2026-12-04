@@ -22,6 +22,7 @@ import {
 } from "@/lib/api/types-teacher";
 import { getMe } from "@/lib/auth/session";
 import { getClassroomTaskSubmissionWindowStatus } from "@/lib/classroom-task-settings";
+import { allowsClassroomTaskLateSubmission } from "@/lib/classroom-task-allow-late";
 import { normalizeTaskCourseLabel } from "@/lib/learning-tasks/course-labels";
 import { parseDifficultyFilter } from "@/lib/learning-tasks/difficulty";
 import { paths } from "@/lib/routes/paths";
@@ -166,7 +167,7 @@ export default async function ClassroomTasksPage({
     const classroomPromise = fetchJson<unknown>(
       `classrooms/${encodeURIComponent(classroomId)}`,
       { cache: "no-store" },
-    ).then(toClassroomSummary);
+    ).then((payload) => toClassroomSummary(payload, classroomId));
     const [classroom, tasksPayload, learningTasks, me] = await Promise.all([
       classroomPromise,
       fetchJson<unknown>(
@@ -404,7 +405,7 @@ export default async function ClassroomTasksPage({
               </tr>
             </thead>
             <tbody>
-              {viewModel.taskList.items.map((task, index) => {
+              {viewModel.taskList.items.map((task) => {
                 const classroomTaskId = task.classroomTaskId;
                 const taskTitle = task.title;
                 const dueTimeStatus = getDueTimeStatus(task.dueAt);
@@ -423,7 +424,7 @@ export default async function ClassroomTasksPage({
                 );
                 return (
                   <tr
-                    key={classroomTaskId ?? `classroom-task-${index}`}
+                    key={classroomTaskId}
                     className="border-t border-zinc-100 align-top"
                   >
                     <td className="px-4 py-3">
@@ -431,11 +432,9 @@ export default async function ClassroomTasksPage({
                         <p className="font-medium text-zinc-900">
                           {taskTitle}
                         </p>
-                        {classroomTaskId ? (
-                          <p className="text-xs text-zinc-500">
-                            <ClassroomTaskInstanceLabel classroomTaskId={classroomTaskId} />
-                          </p>
-                        ) : null}
+                        <p className="text-xs text-zinc-500">
+                          <ClassroomTaskInstanceLabel classroomTaskId={classroomTaskId} />
+                        </p>
                         {publisherLabel ? (
                           <div>
                             <span className="inline-flex w-fit items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
@@ -466,11 +465,7 @@ export default async function ClassroomTasksPage({
                       </p>
                     </td>
                     <td className="px-4 py-3">
-                      {typeof task.allowLate === "boolean"
-                        ? task.allowLate
-                          ? "是"
-                          : "否"
-                        : "—"}
+                      {allowsClassroomTaskLateSubmission(task.allowLate) ? "是" : "否"}
                     </td>
                     <td className="px-4 py-3">
                       {task.knowledgeModule}
@@ -494,74 +489,66 @@ export default async function ClassroomTasksPage({
                       />
                     </td>
                     <td className="px-4 py-3">
-                      {classroomTaskId ? (
-                        <div className="space-y-2">
-                          <div className="flex flex-wrap gap-3">
-                            <Link
-                              href={paths.teacher.classroomTaskDetail(
-                                classroomId,
-                                classroomTaskId,
-                              )}
-                              className="text-blue-700 hover:underline"
-                            >
-                              任务详情
-                            </Link>
-                            <Link
-                              href={paths.teacher.classroomTaskSubmissions(
-                                classroomId,
-                                classroomTaskId,
-                              )}
-                              className="text-blue-700 hover:underline"
-                            >
-                              提交管理
-                            </Link>
-                          </div>
-                          <EditClassroomTaskForm
-                            classroomId={classroomId}
-                            classroomTaskId={classroomTaskId}
-                            status={task.status}
-                            dueAt={task.dueAt}
-                            allowLate={task.allowLate}
-                          />
-                        </div>
-                      ) : (
-                        <span className="text-zinc-500">缺少课堂任务标识</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-3">
-                      {classroomTaskId ? (
+                      <div className="space-y-2">
                         <div className="flex flex-wrap gap-3">
                           <Link
-                            href={paths.teacher.classroomTaskTrajectory(
+                            href={paths.teacher.classroomTaskDetail(
                               classroomId,
                               classroomTaskId,
                             )}
                             className="text-blue-700 hover:underline"
                           >
-                            学习轨迹
+                            任务详情
                           </Link>
                           <Link
-                            href={paths.teacher.classroomTaskReviewPack(
+                            href={paths.teacher.classroomTaskSubmissions(
                               classroomId,
                               classroomTaskId,
                             )}
                             className="text-blue-700 hover:underline"
                           >
-                            课堂复盘
-                          </Link>
-                          <Link
-                            href={paths.teacher.classroomTaskAiMetrics(
-                              classroomId,
-                              classroomTaskId,
-                            )}
-                            className="text-blue-700 hover:underline"
-                          >
-                            AI 指标
+                            提交管理
                           </Link>
                         </div>
-                      ) : (
-                        <span className="text-zinc-500">缺少课堂任务标识</span>
-                      )}
+                        <EditClassroomTaskForm
+                          classroomId={classroomId}
+                          classroomTaskId={classroomTaskId}
+                          status={task.status}
+                          dueAt={task.dueAt}
+                          allowLate={task.allowLate}
+                        />
+                      </div>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-3">
+                        <Link
+                          href={paths.teacher.classroomTaskTrajectory(
+                            classroomId,
+                            classroomTaskId,
+                          )}
+                          className="text-blue-700 hover:underline"
+                        >
+                          学习轨迹
+                        </Link>
+                        <Link
+                          href={paths.teacher.classroomTaskReviewPack(
+                            classroomId,
+                            classroomTaskId,
+                          )}
+                          className="text-blue-700 hover:underline"
+                        >
+                          课堂复盘
+                        </Link>
+                        <Link
+                          href={paths.teacher.classroomTaskAiMetrics(
+                            classroomId,
+                            classroomTaskId,
+                          )}
+                          className="text-blue-700 hover:underline"
+                        >
+                          AI 指标
+                        </Link>
+                      </div>
                     </td>
                   </tr>
                 );

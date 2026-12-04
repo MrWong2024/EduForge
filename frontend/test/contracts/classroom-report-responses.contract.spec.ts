@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { toProcessAssessmentResponse, toWeeklyReportResponse } from "../../lib/api/types-teacher";
+import { formatDisplayRatio } from "../../lib/ui/format";
 
 const generatedAt = "2026-12-01T00:00:00.000Z";
 const weeklyProgress = {
@@ -81,7 +82,13 @@ const assessmentStudent = {
   score: 0,
   topTags: [],
 };
-const emptyAssessment = { items: [], page: 1, limit: 100, total: 0, generatedAt };
+const rubric = {
+  submittedTasksRate: 0.45,
+  submissionsCount: 0.15,
+  aiRequestQualityProxy: 0.2,
+  codeQualityProxy: 0.2,
+};
+const emptyAssessment = { items: [], page: 1, limit: 100, total: 0, generatedAt, rubric };
 
 test("process assessment keeps formal empty pages, short pages, and exact zero values", () => {
   const empty = toProcessAssessmentResponse(emptyAssessment);
@@ -121,4 +128,64 @@ test("process assessment rejects old pagination, old rows, and bad formal rows",
     items: [assessmentStudent, { ...assessmentStudent, studentId: undefined, id: "legacy" }],
     total: 2,
   })).toThrow();
+});
+
+test("weekly report accepts ratios on the unit interval and rejects fraction or overflow counts", () => {
+  expect([0, 0.75, 1].map(formatDisplayRatio)).toEqual(["0%", "75%", "100%"]);
+  expect(formatDisplayRatio(75)).toBe("—");
+  for (const rate of [0, 0.75, 1]) {
+    expect(toWeeklyReportResponse({
+      ...weeklyReport,
+      progress: { ...weeklyProgress, submissionRate: rate },
+      aiHealth: { ...weeklyReport.aiHealth, successRate: rate },
+    })).toMatchObject({ progress: { submissionRate: rate }, aiHealth: { successRate: rate } });
+  }
+  for (const invalid of [75, "0.75", -0.25]) {
+    expect(() => toWeeklyReportResponse({
+      ...weeklyReport, progress: { ...weeklyProgress, submissionRate: invalid },
+    })).toThrow();
+    expect(() => toWeeklyReportResponse({
+      ...weeklyReport, aiHealth: { ...weeklyReport.aiHealth, rateLimitRatio: invalid },
+    })).toThrow();
+  }
+  for (const count of [0.75, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(() => toWeeklyReportResponse({
+      ...weeklyReport, progress: { ...weeklyProgress, studentsCount: count },
+    })).toThrow();
+  }
+});
+
+test("process assessment keeps 75 points and fractional means, with independent ratio and count units", () => {
+  const items = [0, 0.75, 1].map((rate) => ({
+    ...assessmentStudent,
+    studentId: `student-${rate}`,
+    submittedTasksRate: rate,
+    score: 75,
+    avgWarnItems: 0.25,
+  }));
+  expect(toProcessAssessmentResponse({ ...emptyAssessment, total: 3, items }).items).toEqual(items);
+  for (const invalid of [
+    { submittedTasksRate: 75 }, { aiRequestedCount: 0.75 },
+    { submittedTasksCount: Number.MAX_SAFE_INTEGER + 1 }, { score: 101 },
+  ]) {
+    expect(() => toProcessAssessmentResponse({
+      ...emptyAssessment, total: 1, items: [{ ...items[0], ...invalid }],
+    })).toThrow();
+  }
+});
+
+test("process assessment requires its formal generation timestamp and numeric rubric weights", () => {
+  for (const weight of [0, 0.75, 1]) {
+    expect(toProcessAssessmentResponse({
+      ...emptyAssessment, rubric: { ...rubric, aiRequestQualityProxy: weight },
+    }).rubric.aiRequestQualityProxy).toBe(weight);
+  }
+  for (const invalid of ["0.2", 75, null, undefined]) {
+    expect(() => toProcessAssessmentResponse({
+      ...emptyAssessment, rubric: { ...rubric, codeQualityProxy: invalid },
+    })).toThrow();
+  }
+  for (const invalid of [undefined, 1796083200000, "invalid timestamp"]) {
+    expect(() => toProcessAssessmentResponse({ ...emptyAssessment, generatedAt: invalid })).toThrow();
+  }
 });

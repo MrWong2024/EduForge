@@ -1,9 +1,11 @@
+import { isSameObjectId } from "./api/object-id";
 import {
   toClassroomTask,
   type ClassroomTask,
   type UpdateClassroomTaskRequest,
 } from "./api/types-teacher";
 import type { ClassroomTaskStatus } from "./classroom-status";
+import { allowsClassroomTaskLateSubmission } from "./classroom-task-allow-late";
 
 export const canEditClassroomTaskSettings = (status: unknown): boolean =>
   status === "ACTIVE" || status === "CLOSED";
@@ -59,7 +61,7 @@ export const getClassroomTaskSubmissionWindowStatus = (
     };
   }
 
-  if (allowLate === true) {
+  if (allowsClassroomTaskLateSubmission(allowLate)) {
     return {
       label: "允许迟交",
       title:
@@ -108,7 +110,7 @@ export function toClassroomTaskSettingsBaseline({
 }: Pick<ClassroomTask, "dueAt" | "allowLate">): ClassroomTaskSettingsDraft {
   return {
     dueAtLocal: toClassroomTaskDueAtLocalValue(dueAt),
-    allowLate: allowLate ?? true,
+    allowLate: allowsClassroomTaskLateSubmission(allowLate),
   };
 }
 
@@ -123,7 +125,8 @@ export function readSavedClassroomTaskSettings(
     ? task.dueAt === undefined
     : task.dueAt !== undefined && Date.parse(task.dueAt) === Date.parse(dueAt));
   if (
-    task.classroomId !== classroomId || task.id !== classroomTaskId ||
+    !isSameObjectId(task.classroomId, classroomId) ||
+    !isSameObjectId(task.id, classroomTaskId) ||
     !canEditClassroomTaskSettings(task.status) ||
     !deadlineMatches || (allowLate !== undefined && task.allowLate !== allowLate)
   ) {

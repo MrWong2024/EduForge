@@ -190,8 +190,8 @@ export function ClassroomTaskLifecycleActions({
           headers: { "content-type": "application/json" },
           body: JSON.stringify(payload),
           signal,
-        }));
-        if (response.classroomId !== classroomId || response.id !== targetId || response.status !== action) {
+        }), { classroomId, classroomTaskId: targetId });
+        if (response.status !== action) {
           throw new Error("Unexpected classroom task status response");
         }
         if (action === "RECALLED" && actionsRef.current?.contains(document.activeElement)) {

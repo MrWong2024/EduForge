@@ -1,5 +1,7 @@
 import { safeGet } from "@/lib/ui/format";
 import { requireClassroomTaskContent } from "@/lib/api/classroom-task-content";
+import { readClassroomTaskAllowLate } from "@/lib/classroom-task-allow-late";
+import { isObjectIdString, isSameObjectId } from "./object-id";
 import {
   requireSubmissionAttemptNo,
   requireSubmissionFirstLateness,
@@ -385,14 +387,13 @@ export type PublishableTaskTemplate = {
   knowledgeModule: string;
   courseLabel?: TaskCourseLabel;
   visibility: TaskTemplateVisibility;
-  createdById?: string;
   publisher?: PublisherSummary | null;
-  createdAt?: string;
-  updatedAt?: string;
 };
 
 export type LearningTaskOption = PublishableTaskTemplate & {
   createdById: string;
+  createdAt: string;
+  updatedAt: string;
   rubric?: Record<string, unknown> | null;
   aiContextRefs?: TaskAiContextRef[];
   raw: UnknownRecord;
@@ -584,16 +585,19 @@ export type AiMetricsResponse = {
 };
 
 const WEEKLY_REPORT_WINDOWS = ["1h", "24h", "7d", "30d", "all"] as const;
-const WEEKLY_PROGRESS_METRICS = [
+const WEEKLY_PROGRESS_COUNTS = [
   "studentsCount", "publishedClassroomTasks", "dueClassroomTasks",
-  "distinctStudentsSubmitted", "submissionRate", "lateSubmissionsCount", "lateStudentsCount",
+  "distinctStudentsSubmitted", "lateSubmissionsCount", "lateStudentsCount",
 ] as const;
-const WEEKLY_JOB_METRICS = ["total", "succeeded", "failed", "pending", "running", "dead"] as const;
-const WEEKLY_AI_METRICS = ["successRate", "rateLimitRatio", "timeoutRatio"] as const;
-const ASSESSMENT_ROW_METRICS = [
-  "submittedTasksCount", "publishedTasksCount", "submittedTasksRate", "iteratedTasksCount",
+const WEEKLY_JOB_COUNTS = ["total", "succeeded", "failed", "pending", "running", "dead"] as const;
+const WEEKLY_AI_RATIOS = ["successRate", "rateLimitRatio", "timeoutRatio"] as const;
+const ASSESSMENT_ROW_COUNTS = [
+  "submittedTasksCount", "publishedTasksCount", "iteratedTasksCount",
   "aiRequestedCount", "aiSucceededCount", "aiRequestedTasksCount", "aiSucceededTasksCount",
-  "avgWarnItems", "avgErrorItems", "score",
+] as const;
+const ASSESSMENT_ROW_MEANS = ["avgWarnItems", "avgErrorItems"] as const;
+const ASSESSMENT_RUBRIC_WEIGHTS = [
+  "submittedTasksRate", "submissionsCount", "aiRequestQualityProxy", "codeQualityProxy",
 ] as const;
 
 type ReportCount<Key extends string> = Record<Key, string> & { count: number };
@@ -602,16 +606,19 @@ export type WeeklyReportResponse = {
   classroom: { name: string };
   window: (typeof WEEKLY_REPORT_WINDOWS)[number];
   generatedAt: string;
-  progress: Record<(typeof WEEKLY_PROGRESS_METRICS)[number], number>;
+  progress: Record<(typeof WEEKLY_PROGRESS_COUNTS)[number] | "submissionRate", number>;
   atRisk: { notSubmittedStudentsCount: number };
-  aiHealth: Record<(typeof WEEKLY_AI_METRICS)[number], number> & {
-    jobs: Record<(typeof WEEKLY_JOB_METRICS)[number], number>;
+  aiHealth: Record<(typeof WEEKLY_AI_RATIOS)[number], number> & {
+    jobs: Record<(typeof WEEKLY_JOB_COUNTS)[number], number>;
     errors: ReportCount<"code">[];
   };
   topTags: ReportCount<"tag">[];
 };
 
-export type ProcessAssessmentItem = Record<(typeof ASSESSMENT_ROW_METRICS)[number], number> & {
+export type ProcessAssessmentItem = Record<
+  (typeof ASSESSMENT_ROW_COUNTS)[number] | (typeof ASSESSMENT_ROW_MEANS)[number] | "submittedTasksRate" | "score",
+  number
+> & {
   studentId: string;
   studentName: string;
   studentNo: string | null;
@@ -624,8 +631,8 @@ export type ProcessAssessmentResponse = {
   limit: number;
   total: number;
   items: ProcessAssessmentItem[];
-  generatedAt: unknown;
-  rubric: UnknownRecord;
+  generatedAt: string;
+  rubric: Record<(typeof ASSESSMENT_RUBRIC_WEIGHTS)[number], number>;
 };
 
 export type AiLearningAnalyticsEvidenceSummary = {
@@ -919,8 +926,8 @@ export type ClassroomStudentsResponse = {
   limit: number;
 };
 
-const requireTeacherEntityId = (value: unknown, errorMessage: string): string => {
-  if (typeof value !== "string" || !value || value !== value.trim()) {
+const requireTeacherEntityId = (value: unknown, errorMessage: string, expectedId?: string): string => {
+  if (!isObjectIdString(value) || (expectedId !== undefined && !isSameObjectId(value, expectedId))) {
     throw new Error(errorMessage);
   }
   return value;
@@ -942,15 +949,15 @@ const readTeacherEntityPage = (record: UnknownRecord, errorMessage: string) => {
   return { items: items as unknown[], total, page, limit };
 };
 
-const readClassroomIdentity = (record: UnknownRecord): ClassroomCreateResponse => ({
-  id: requireTeacherEntityId(record.id, "Invalid classroom response"),
+const readClassroomIdentity = (record: UnknownRecord, expectedId?: string): ClassroomCreateResponse => ({
+  id: requireTeacherEntityId(record.id, "Invalid classroom response", expectedId),
   status: requireClassroomStatus(record.status),
 });
 
-export const toClassroomSummary = (value: unknown): ClassroomSummary => {
+export const toClassroomSummary = (value: unknown, expectedId?: string): ClassroomSummary => {
   const record = asRecord(value);
   return {
-    ...readClassroomIdentity(record),
+    ...readClassroomIdentity(record, expectedId),
     name: asString(record.name),
     joinCode: asString(record.joinCode),
     courseId: asString(record.courseId),
@@ -986,39 +993,42 @@ export const toClassroomCreateResponse = (
 
 export const toClassroomDetailResponse = (
   payload: unknown,
-): ClassroomDetailResponse => toClassroomSummary(payload);
+  expectedId?: string,
+): ClassroomDetailResponse => toClassroomSummary(payload, expectedId);
 
 export const toClassroomEditDetailResponse = (
   payload: unknown,
+  expectedId?: string,
 ): ClassroomDetailResponse => {
   const source = asRecord(payload);
   const name = source.name;
   return {
-    ...toClassroomSummary(source),
+    ...toClassroomSummary(source, expectedId),
     name: typeof name === "string" && name.trim() ? name : undefined,
   };
 };
 
 export const toClassroomUpdateResponse = (
   payload: unknown,
-): ClassroomUpdateResponse => readClassroomIdentity(asRecord(payload));
+  expectedId?: string,
+): ClassroomUpdateResponse => readClassroomIdentity(asRecord(payload), expectedId);
 
 export const toClassroomListResponse = (
   payload: unknown,
 ): ClassroomListResponse => {
   const page = readTeacherEntityPage(asRecord(payload), "Invalid classroom list response");
-  return { ...page, items: page.items.map(toClassroomSummary) };
+  return { ...page, items: page.items.map((item) => toClassroomSummary(item)) };
 };
 
-const readCourseIdentity = (record: UnknownRecord): CourseCreateResponse => ({
-  id: requireTeacherEntityId(record.id, "Invalid course response"),
+const readCourseIdentity = (record: UnknownRecord, expectedId?: string): CourseCreateResponse => ({
+  id: requireTeacherEntityId(record.id, "Invalid course response", expectedId),
   status: requireCourseStatus(record.status),
 });
 
-export const toCourseSummary = (value: unknown): CourseSummary => {
+export const toCourseSummary = (value: unknown, expectedId?: string): CourseSummary => {
   const record = asRecord(value);
   return {
-    ...readCourseIdentity(record),
+    ...readCourseIdentity(record, expectedId),
     code: asString(record.code),
     name: asString(record.name),
     term: asString(record.term),
@@ -1035,11 +1045,12 @@ export const toCourseCreateResponse = (
 
 export const toCourseDetailResponse = (
   payload: unknown,
+  expectedId?: string,
 ): CourseDetailResponse => {
   const source = asRecord(payload);
   const { name, term } = source;
   return {
-    ...toCourseSummary(source),
+    ...toCourseSummary(source, expectedId),
     name: typeof name === "string" && name.trim() ? name : undefined,
     term: typeof term === "string" && term.trim() ? term : undefined,
   };
@@ -1047,7 +1058,8 @@ export const toCourseDetailResponse = (
 
 export const toCourseUpdateResponse = (
   payload: unknown,
-): CourseUpdateResponse => readCourseIdentity(asRecord(payload));
+  expectedId?: string,
+): CourseUpdateResponse => readCourseIdentity(asRecord(payload), expectedId);
 
 const toCourseOverviewErrorItem = (value: unknown): CourseOverviewErrorItem => {
   const record = asRecord(value);
@@ -1083,17 +1095,18 @@ const toCourseOverviewItem = (value: unknown): CourseOverviewItem => {
 
 export const toCourseListResponse = (payload: unknown): CourseListResponse => {
   const page = readTeacherEntityPage(asRecord(payload), "Invalid course list response");
-  return { ...page, items: page.items.map(toCourseSummary) };
+  return { ...page, items: page.items.map((item) => toCourseSummary(item)) };
 };
 
 export const toCourseOverviewResponse = (
   payload: unknown,
+  expectedId?: string,
 ): CourseOverviewResponse => {
   const record = asRecord(payload);
   const page = readTeacherEntityPage(record, "Invalid course overview response");
   return {
     ...page,
-    course: toCourseSummary(record.course),
+    course: toCourseSummary(record.course, expectedId),
     window: asString(record.window),
     generatedAt: asString(record.generatedAt),
     items: page.items.map(toCourseOverviewItem),
@@ -1126,21 +1139,25 @@ export const toClassroomTaskSummary = (value: unknown): ClassroomTaskSummary => 
   };
 };
 
-export const toClassroomTask = (payload: unknown): ClassroomTask => {
+export const toClassroomTask = (
+  payload: unknown,
+  expected?: { classroomId: string; classroomTaskId: string },
+): ClassroomTask => {
   const record = asRecord(payload);
   const status = requireClassroomTaskStatus(record.status);
   const taskRecord = requireClassroomTaskContent(record.task);
-  const id = readTaskId(record.id);
+  const { id, classroomId } = record;
   const taskId = readTaskId(record.taskId);
   const taskStatus = readTemplateStatus(taskRecord.status);
   const { dueAt, settings } = record;
-  const settingsRecord = asRecord(settings);
-  const { allowLate } = settingsRecord;
+  const allowLate = readClassroomTaskAllowLate(settings);
   if (
-    !id || !taskId || !taskStatus ||
-    (dueAt != null && (typeof dueAt !== "string" || !Number.isFinite(Date.parse(dueAt)))) ||
-    (settings !== undefined && settings !== settingsRecord) ||
-    (allowLate !== undefined && typeof allowLate !== "boolean")
+    !isObjectIdString(id) || !taskId || !taskStatus ||
+    (expected !== undefined && (
+      !isSameObjectId(classroomId, expected.classroomId) ||
+      !isSameObjectId(id, expected.classroomTaskId)
+    )) ||
+    (dueAt != null && (typeof dueAt !== "string" || !Number.isFinite(Date.parse(dueAt))))
   ) {
     throw new Error("Invalid classroom task response");
   }
@@ -1157,7 +1174,7 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
         ? asRecord(taskRecord.rubric)
         : undefined,
     id,
-    classroomId: readTaskId(record.classroomId),
+    classroomId: readTaskId(classroomId),
     taskId,
     status,
     title: taskRecord.title,
@@ -1175,9 +1192,30 @@ export const toClassroomTask = (payload: unknown): ClassroomTask => {
 export const toSubmitTaskResponse = (payload: unknown): SubmitTaskResponse =>
   toClassroomTask(payload);
 
+export const readPublishedClassroomTask = (
+  payload: unknown,
+  classroomId: string,
+  request: PublishClassroomTaskRequest,
+): { id: string; dueAt?: string; allowLate: boolean } => {
+  const task = toSubmitTaskResponse(payload);
+  const requestedAllowLate = request.settings?.allowLate;
+  if (
+    !isSameObjectId(task.classroomId, classroomId) ||
+    !isSameObjectId(task.taskId, request.taskId) ||
+    task.status !== "ACTIVE" ||
+    typeof task.allowLate !== "boolean" ||
+    (requestedAllowLate !== undefined && task.allowLate !== requestedAllowLate) ||
+    (request.dueAt !== undefined &&
+      (task.dueAt === undefined || Date.parse(task.dueAt) !== Date.parse(request.dueAt)))
+  ) {
+    throw new Error("Unexpected classroom task publish response");
+  }
+  return { id: task.id, dueAt: task.dueAt, allowLate: task.allowLate };
+};
+
 const toTaskTemplateFields = (
   record: UnknownRecord,
-): Omit<PublishableTaskTemplate, "createdById"> => {
+): PublishableTaskTemplate => {
   const { title, description, knowledgeModule } = requireClassroomTaskContent(record);
   const id = readTaskId(record.id);
   const status = readTemplateStatus(record.status);
@@ -1202,9 +1240,17 @@ const toTaskTemplateFields = (
     courseLabel,
     visibility,
     publisher: toPublisherSummary(record.publisher),
-    createdAt: asString(record.createdAt),
-    updatedAt: asString(record.updatedAt),
   };
+};
+
+const requireTaskTemplateTimestamp = (value: unknown): string => {
+  if (typeof value === "string") {
+    const time = Date.parse(value);
+    if (Number.isFinite(time) && new Date(time).toISOString() === value) {
+      return value;
+    }
+  }
+  throw new Error("Invalid task template timestamp");
 };
 
 export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
@@ -1218,6 +1264,8 @@ export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
   return {
     ...toTaskTemplateFields(record),
     createdById,
+    createdAt: requireTaskTemplateTimestamp(record.createdAt),
+    updatedAt: requireTaskTemplateTimestamp(record.updatedAt),
     rubric: rubric == null ? rubric : rubricRecord,
     aiContextRefs:
       record.aiContextRefs === undefined
@@ -1258,7 +1306,7 @@ export const toPublishableTaskTemplateListResponse = (
     if (template.status !== "PUBLISHED") {
       throw new Error("Invalid publishable task template response");
     }
-    return { ...template, createdById: readTaskId(record.createdById) };
+    return template;
   });
 
 export const toLearningTaskDetailResponse = (
@@ -1598,14 +1646,22 @@ const readReportNumbers = <Key extends string>(
   value: unknown,
   keys: readonly Key[],
   error: Error,
+  accepts: (value: number) => boolean = () => true,
 ): Record<Key, number> => {
   const record = asRecord(value);
   return Object.fromEntries(keys.map((key) => {
     const metric = record[key];
-    if (typeof metric !== "number" || !Number.isFinite(metric) || metric < 0) throw error;
+    if (typeof metric !== "number" || !Number.isFinite(metric) || metric < 0 || !accepts(metric)) {
+      throw error;
+    }
     return [key, metric];
   })) as Record<Key, number>;
 };
+
+const isUnitRatio = (value: number): boolean => value <= 1;
+const isAssessmentScore = (value: number): boolean => value <= 100;
+const isReportTimestamp = (value: unknown): value is string =>
+  typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));
 
 const readReportCounts = (
   value: unknown,
@@ -1630,8 +1686,7 @@ export const toWeeklyReportResponse = (payload: unknown): WeeklyReportResponse =
   const name = asRecord(root.classroom).name;
   const window = WEEKLY_REPORT_WINDOWS.find((candidate) => candidate === root.window);
   const { generatedAt } = root;
-  if (typeof name !== "string" || !window || typeof generatedAt !== "string" ||
-      !Number.isFinite(Date.parse(generatedAt))) {
+  if (typeof name !== "string" || !window || !isReportTimestamp(generatedAt)) {
     throw error;
   }
   const aiHealth = asRecord(root.aiHealth);
@@ -1640,11 +1695,14 @@ export const toWeeklyReportResponse = (payload: unknown): WeeklyReportResponse =
     classroom: { name },
     window,
     generatedAt,
-    progress: readReportNumbers(root.progress, WEEKLY_PROGRESS_METRICS, error),
-    atRisk: readReportNumbers(root.atRisk, ["notSubmittedStudentsCount"], error),
+    progress: {
+      ...readReportNumbers(root.progress, WEEKLY_PROGRESS_COUNTS, error, Number.isSafeInteger),
+      ...readReportNumbers(root.progress, ["submissionRate"], error, isUnitRatio),
+    },
+    atRisk: readReportNumbers(root.atRisk, ["notSubmittedStudentsCount"], error, Number.isSafeInteger),
     aiHealth: {
-      ...readReportNumbers(aiHealth, WEEKLY_AI_METRICS, error),
-      jobs: readReportNumbers(aiHealth.jobs, WEEKLY_JOB_METRICS, error),
+      ...readReportNumbers(aiHealth, WEEKLY_AI_RATIOS, error, isUnitRatio),
+      jobs: readReportNumbers(aiHealth.jobs, WEEKLY_JOB_COUNTS, error, Number.isSafeInteger),
       errors: readReportCounts(aiHealth.errors, "code", error).map(({ label, count }) => ({ code: label, count })),
     },
     topTags: readReportCounts(root.topTags, "tag", error).map(({ label, count }) => ({ tag: label, count })),
@@ -1654,9 +1712,9 @@ export const toWeeklyReportResponse = (payload: unknown): WeeklyReportResponse =
 export const toProcessAssessmentResponse = (payload: unknown): ProcessAssessmentResponse => {
   const root = asRecord(payload);
   const error = new Error("Invalid process assessment response");
-  const { page, limit, total } = readReportNumbers(root, ["page", "limit", "total"], error);
-  if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(limit) || limit < 1 ||
-      !Number.isSafeInteger(total) || total < 0 || !Array.isArray(root.items)) {
+  const { page, limit, total } = readReportNumbers(root, ["page", "limit", "total"], error, Number.isSafeInteger);
+  const { generatedAt } = root;
+  if (page < 1 || limit < 1 || !Array.isArray(root.items) || !isReportTimestamp(generatedAt)) {
     throw error;
   }
   const items = root.items.map((item): ProcessAssessmentItem => {
@@ -1672,11 +1730,17 @@ export const toProcessAssessmentResponse = (payload: unknown): ProcessAssessment
       studentName,
       studentNo,
       riskLevel,
-      ...readReportNumbers(record, ASSESSMENT_ROW_METRICS, error),
+      ...readReportNumbers(record, ASSESSMENT_ROW_COUNTS, error, Number.isSafeInteger),
+      ...readReportNumbers(record, ASSESSMENT_ROW_MEANS, error),
+      ...readReportNumbers(record, ["submittedTasksRate"], error, isUnitRatio),
+      ...readReportNumbers(record, ["score"], error, isAssessmentScore),
       topTags: readReportCounts(record.topTags, "tag", error).map(({ label, count }) => ({ tag: label, count })),
     };
   });
-  return { page, limit, total, items, generatedAt: root.generatedAt, rubric: asRecord(root.rubric) };
+  return {
+    page, limit, total, items, generatedAt,
+    rubric: readReportNumbers(root.rubric, ASSESSMENT_RUBRIC_WEIGHTS, error, isUnitRatio),
+  };
 };
 
 const toAiLearningAnalyticsNullableNumber = (value: unknown): number | null =>
@@ -2306,9 +2370,6 @@ const requireCourseStatus = (value: unknown): CourseStatus => {
   if (status === undefined) throw new Error("Invalid course response");
   return status;
 };
-
-const isObjectIdString = (value: unknown): value is string =>
-  typeof value === "string" && /^[\da-f]{24}$/i.test(value);
 
 const toClassroomStudent = (value: unknown): ClassroomStudent => {
   const record = asRecord(value);

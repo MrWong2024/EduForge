@@ -17,6 +17,7 @@ import {
   toClassroomDetailResponse,
   toProcessAssessmentResponse,
   type ProcessAssessmentItem,
+  type ProcessAssessmentResponse,
 } from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
 import { findLastPageForOutOfRangeRequest } from "@/lib/routes/teacher-list-pagination";
@@ -24,6 +25,7 @@ import { getClassroomTaskStatusLabel, getCommonErrorSummary } from "@/lib/ui/sta
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import {
   buildQueryString,
+  formatDisplayRatio,
   getSingleSearchParam,
   parseEnum,
   parsePositiveInt,
@@ -53,7 +55,6 @@ const REPORT_WINDOW_LABELS: Record<ReportWindow, string> = {
   all: "全部",
 };
 
-type UnknownRecord = Record<string, unknown>;
 type ProcessAssessmentTableRow = {
   key: string;
   studentDisplayName: string;
@@ -84,28 +85,6 @@ type SummaryMetricCard = {
 type TaskOptionsLoadResult = {
   taskOptions: ClassroomTaskOption[];
   taskOptionsLoadError?: string;
-};
-
-const toFiniteNumber = (value: unknown): number | null => {
-  if (typeof value === "number" && Number.isFinite(value)) {
-    return value;
-  }
-  if (typeof value === "string" && value.trim()) {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) {
-      return parsed;
-    }
-  }
-  return null;
-};
-
-const toPercentText = (value: number | null): string => {
-  if (value === null) {
-    return "—";
-  }
-  const percent = value <= 1 ? value * 100 : value;
-  const rounded = Math.round(percent * 10) / 10;
-  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
 };
 
 const toScoreText = (value: number | null): string => {
@@ -176,7 +155,7 @@ const toProcessAssessmentTableRows = (items: ProcessAssessmentItem[]): ProcessAs
       key: studentId,
       studentDisplayName: studentName.trim() || "未知学生",
       studentSecondaryText: studentNo?.trim() ? `学号：${studentNo.trim()}` : "",
-      progressDisplay: toPercentText(submittedTasksRate),
+      progressDisplay: formatDisplayRatio(submittedTasksRate),
       progressSecondaryText: `${submittedTasksCount}/${publishedTasksCount} 个任务有提交`,
       progressRate: submittedTasksRate,
       scoreDisplay: toScoreText(score),
@@ -225,29 +204,17 @@ const toSummaryCards = (rows: ProcessAssessmentTableRow[]): SummaryMetricCard[] 
     {
       key: "averageProgressRate",
       label: "平均任务覆盖率",
-      value: toPercentText(averageProgressRate),
+      value: formatDisplayRatio(averageProgressRate),
     },
     { key: "averageScore", label: "平均得分", value: toScoreText(averageScore) },
-    { key: "aiSuccessRate", label: "AI 请求成功率", value: toPercentText(aiSuccessRate) },
+    { key: "aiSuccessRate", label: "AI 请求成功率", value: formatDisplayRatio(aiSuccessRate) },
   ];
 };
 
-const toRubricSummaryText = (rubric: UnknownRecord): string | null => {
-  const submittedTasksRate = toFiniteNumber(rubric.submittedTasksRate);
-  const submissionsCount = toFiniteNumber(rubric.submissionsCount);
-  const aiRequestQualityProxy = toFiniteNumber(rubric.aiRequestQualityProxy);
-  const codeQualityProxy = toFiniteNumber(rubric.codeQualityProxy);
-
-  if (
-    submittedTasksRate === null ||
-    submissionsCount === null ||
-    aiRequestQualityProxy === null ||
-    codeQualityProxy === null
-  ) {
-    return null;
-  }
-
-  const toPointText = (value: number) => toScoreText((value <= 1 ? value : value / 100) * 100);
+const toRubricSummaryText = ({
+  submittedTasksRate, submissionsCount, aiRequestQualityProxy, codeQualityProxy,
+}: ProcessAssessmentResponse["rubric"]): string => {
+  const toPointText = (value: number) => toScoreText(value * 100);
   return `当前评价口径：任务覆盖率 ${toPointText(submittedTasksRate)} 分，提交迭代质量 ${toPointText(
     submissionsCount
   )} 分，AI 使用质量 ${toPointText(aiRequestQualityProxy)} 分，代码质量代理 ${toPointText(
@@ -561,11 +528,7 @@ export default async function ProcessAssessmentPage({
 
   const rows = toProcessAssessmentTableRows(viewModel.data.items);
   const summaryCards = toSummaryCards(rows);
-  const generatedAtValue = viewModel.data.generatedAt;
-  const generatedAt =
-    typeof generatedAtValue === "string" || typeof generatedAtValue === "number"
-      ? toDisplayDate(String(generatedAtValue))
-      : "—";
+  const generatedAt = toDisplayDate(viewModel.data.generatedAt);
   const compatibilityHint =
     !DISPLAY_REPORT_WINDOWS.includes(viewModel.window as DisplayReportWindow)
       ? "（旧链接兼容）"
@@ -679,9 +642,7 @@ export default async function ProcessAssessmentPage({
         <p className="mt-1 text-xs text-zinc-500">
           表格展示当前窗口内过程性评价明细；超过 100 人时可翻页查看，完整结果可通过 CSV 导出。
         </p>
-        {rubricSummaryText ? (
-          <p className="mt-2 text-xs text-zinc-500">{rubricSummaryText}</p>
-        ) : null}
+        <p className="mt-2 text-xs text-zinc-500">{rubricSummaryText}</p>
         <ProcessAssessmentScoringGuide />
         <div className="mt-2 text-sm text-zinc-600">
           共 {totalStudentsCount} 名学生，当前显示 {displayedStudentsCount} 名

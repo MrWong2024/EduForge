@@ -1,4 +1,5 @@
 import { readPageAccountId } from "./api/page-account";
+import { isSameObjectId } from "./api/object-id";
 import {
   toClassroomListResponse,
   toCourseDetailResponse,
@@ -89,7 +90,7 @@ export function selectClassroomCreationCourseId(
   if (preferredCourseId === undefined) {
     return courses[0]?.id ?? "";
   }
-  return courses.some((course) => course.id === preferredCourseId) ? preferredCourseId : "";
+  return courses.find((course) => isSameObjectId(course.id, preferredCourseId))?.id ?? "";
 }
 
 function checkClassroomCreationCourse(
@@ -100,7 +101,7 @@ function checkClassroomCreationCourse(
   const ownership = courseOwnership([course], expectedUserId);
   if (ownership !== "confirmed") return { status: ownership };
   const { id, code, name } = course;
-  return id === requestedCourseId
+  return isSameObjectId(id, requestedCourseId)
     ? { status: "confirmed", course: { id, code, name } }
     : { status: "unverified" };
 }
@@ -123,7 +124,7 @@ export async function resolveClassroomCreationCourses(
   const page = checkClassroomCreationCoursePage(firstPage, 1, accountId);
   let courses = page.status === "ready" ? page.courses : [];
   const coursesUnverified = page.status === "unverified" || page.status === "mismatch";
-  if (!coursesUnverified && requestedCourseId && !courses.some((course) => course.id === requestedCourseId)) {
+  if (!coursesUnverified && requestedCourseId && !courses.some((course) => isSameObjectId(course.id, requestedCourseId))) {
     try {
       // The server reads both resources with the same incoming request cookie.
       const detail = toCourseDetailResponse(await readCourse(requestedCourseId));
@@ -140,7 +141,7 @@ export async function resolveClassroomCreationCourses(
 
   const initialCourseId = requestedCourseId === undefined
     ? courses[0]?.id
-    : courses.find((course) => course.id === requestedCourseId)?.id;
+    : courses.find((course) => isSameObjectId(course.id, requestedCourseId))?.id;
   return {
     courses,
     accountId,

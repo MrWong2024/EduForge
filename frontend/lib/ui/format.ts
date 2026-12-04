@@ -111,6 +111,14 @@ export const buildQueryString = (
   return search.toString();
 };
 
+export const formatDisplayRatio = (value?: number | null): string => {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+    return "—";
+  }
+  const percent = Math.round(value * 1000) / 10;
+  return Number.isInteger(percent) ? `${percent}%` : `${percent.toFixed(1)}%`;
+};
+
 export const toDisplayDate = (iso?: string | null): string => {
   if (!iso) {
     return "—";

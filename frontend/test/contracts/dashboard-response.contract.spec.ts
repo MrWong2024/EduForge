@@ -1,5 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { toMyTaskDetailResponse, toStudentDashboardResponse } from "../../lib/api/types-student";
+import { allowsClassroomTaskLateSubmission } from "../../lib/classroom-task-allow-late";
+import { getStudentTaskCompletionBadge } from "../../lib/ui/status";
 import { toDashboardResponse } from "../../lib/api/types-teacher";
 
 const classroom = { id: "classroom-a", name: "正式班级", courseId: "course-a", status: "ACTIVE" };
@@ -245,4 +247,111 @@ test("student task detail keeps its own latest projection and exact participatio
   expect(toMyTaskDetailResponse({ ...myTask, latest: undefined, myLatestSubmission: studentTask.myLatestSubmission }).latest)
     .toBeUndefined();
   expect(() => toMyTaskDetailResponse({ data: myTask })).toThrow("Invalid classroom response");
+});
+
+test("student dashboard and detail share complete, source-consistent completion facts", () => {
+  const readBoth = (completionStatus: unknown) => [
+    toMyTaskDetailResponse({ ...myTask, completionStatus }).completionStatus,
+    toStudentDashboardResponse({
+      ...studentDashboard,
+      items: [{ ...studentRow, tasks: [{ ...studentTask, completionStatus }] }],
+    }).items[0].tasks[0].completionStatus,
+  ];
+  const qualified = {
+    ...submittedWithoutFeedback,
+    status: "QUALIFIED",
+    severity: "INFO",
+    source: "TEACHER",
+    teacherFeedbackCount: 1,
+    teacherWorstSeverity: "INFO",
+    aiFeedbackCount: 1,
+    aiWorstSeverity: "ERROR",
+  };
+  for (const status of [
+    qualified,
+    submittedWithoutFeedback,
+    { ...submittedWithoutFeedback, teacherFeedbackCount: 3, aiFeedbackCount: 1 },
+    { ...qualified, source: "AI", teacherWorstSeverity: null, aiWorstSeverity: "INFO" },
+  ]) {
+    expect(readBoth(status)).toEqual([status, status]);
+  }
+  for (const malformed of [
+    { status: "QUALIFIED" },
+    { ...qualified, teacherFeedbackCount: undefined },
+    { ...qualified, teacherFeedbackCount: 0 },
+    { ...qualified, teacherFeedbackCount: 1.5 },
+    { ...qualified, aiFeedbackCount: "1" },
+    { ...qualified, aiWorstSeverity: undefined },
+    { ...qualified, severity: "WARN" },
+    { ...qualified, teacherWorstSeverity: null },
+    { ...qualified, source: "AI", aiWorstSeverity: "INFO" },
+    { ...qualified, latestSubmissionId: "different-submission" },
+    { ...submittedWithoutFeedback, teacherFeedbackCount: 1, teacherWorstSeverity: "INFO" },
+    notSubmitted,
+  ]) {
+    for (const status of readBoth(malformed)) {
+      expect(status).toBeUndefined();
+      expect(getStudentTaskCompletionBadge(status).label).toBe("暂无结论");
+    }
+  }
+  expect(getStudentTaskCompletionBadge(readBoth(qualified)[0]).label).toBe("已合格");
+  expect(getStudentTaskCompletionBadge(readBoth(submittedWithoutFeedback)[0]).label).toBe("暂无反馈");
+  expect(getStudentTaskCompletionBadge(toMyTaskDetailResponse({
+    ...myTask, latest: null, completionStatus: notSubmitted,
+  }).completionStatus).label).toBe("未提交");
+});
+
+test("student dashboard admits only consistent visibility and history flags", () => {
+  const readWithVisibility = (studentVisibilityStatus: unknown, isHistorical: unknown) =>
+    toStudentDashboardResponse({
+      ...studentDashboard,
+      items: [{ ...studentRow, tasks: [{ ...studentTask, studentVisibilityStatus, isHistorical }] }],
+    }).items[0].tasks[0];
+
+  for (const [status, isHistorical] of [
+    ["CURRENT", false], ["RECENTLY_EXPIRED", false], ["HISTORICAL", true],
+  ] as const) {
+    expect(readWithVisibility(status, isHistorical)).toMatchObject({ studentVisibilityStatus: status, isHistorical });
+  }
+  for (const [status, isHistorical] of [
+    ["CURRENT", true], ["RECENTLY_EXPIRED", true], ["HISTORICAL", false],
+    ["CURRENT", null], ["CURRENT", undefined], [undefined, false],
+  ]) {
+    expect(() => readWithVisibility(status, isHistorical)).toThrow("Invalid student dashboard response");
+  }
+});
+
+test("student task detail fails closed on contradictory participation facts", () => {
+  for (const malformed of [
+    { ...myTask.participationStatus, reason: "CLASSROOM_NOT_ACTIVE" },
+    { ...myTask.participationStatus, canRequestAiFeedback: false },
+    { ...myTask.participationStatus, readOnly: true },
+    { ...myTask.participationStatus, message: "只读" },
+  ]) {
+    expect(toMyTaskDetailResponse({ ...myTask, participationStatus: malformed }).participationStatus)
+      .toBeUndefined();
+  }
+  expect(toMyTaskDetailResponse({
+    ...myTask,
+    classroomTask: { ...myTask.classroomTask, status: "CLOSED" },
+  }).participationStatus).toBeUndefined();
+});
+
+test("student task detail distinguishes omitted, boolean, and invalid late settings", () => {
+  const withSettings = (settings: unknown) =>
+    toMyTaskDetailResponse({ ...myTask, classroomTask: { ...myTask.classroomTask, settings } });
+
+  for (const settings of [undefined, {}]) {
+    const { allowLate } = withSettings(settings).classroomTask.settings;
+    expect(allowLate).toBeUndefined();
+    expect(allowsClassroomTaskLateSubmission(allowLate)).toBe(true);
+  }
+  for (const allowLate of [true, false]) {
+    const { allowLate: parsed } = withSettings({ allowLate }).classroomTask.settings;
+    expect(parsed).toBe(allowLate);
+    expect(allowsClassroomTaskLateSubmission(parsed)).toBe(allowLate);
+  }
+  for (const settings of [null, [], { allowLate: null }, { allowLate: "true" }, { allowLate: [true] }]) {
+    expect(() => withSettings(settings)).toThrow("Invalid classroom task response");
+  }
 });

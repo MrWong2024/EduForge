@@ -6,8 +6,13 @@ import {
   resolveCourseOverviewPagination,
 } from "../../lib/course-overview";
 
+const courseId = "64aa0011bb22cc33dd44ee01";
+const firstClassroomId = "64aa0011bb22cc33dd44ce01";
+const secondClassroomId = "64aa0011bb22cc33dd44ce02";
+const thirdClassroomId = "64aa0011bb22cc33dd44ce03";
+
 const overview = {
-  course: { id: "course-overview", code: "CS101", name: "课程", term: "2026 秋", status: "ACTIVE" },
+  course: { id: courseId, code: "CS101", name: "课程", term: "2026 秋", status: "ACTIVE" },
   window: "7d",
   generatedAt: "2026-12-04T02:00:00.000Z",
   page: 1,
@@ -43,7 +48,7 @@ for (const { ratio, display } of singleClassroomCases) {
     const data = toCourseOverviewResponse({
       ...overview,
       total: 1,
-      items: [{ classroomId: "class-1", overallSubmissionCoverage: ratio, ai: { aiSuccessRate: ratio } }],
+      items: [{ classroomId: firstClassroomId, overallSubmissionCoverage: ratio, ai: { aiSuccessRate: ratio } }],
     });
     const [row] = data.items;
     const summary = buildCourseOverviewSummary(data);
@@ -62,9 +67,9 @@ test("course overview excludes missing ratios and includes zero in each current-
     ...overview,
     total: 9,
     items: [
-      { classroomId: "class-1", overallSubmissionCoverage: 0.02, ai: { aiSuccessRate: 0.01 } },
-      { classroomId: "class-2", overallSubmissionCoverage: 0, ai: { aiSuccessRate: 0 } },
-      { classroomId: "class-3", ai: { aiSuccessRate: null } },
+      { classroomId: firstClassroomId, overallSubmissionCoverage: 0.02, ai: { aiSuccessRate: 0.01 } },
+      { classroomId: secondClassroomId, overallSubmissionCoverage: 0, ai: { aiSuccessRate: 0 } },
+      { classroomId: thirdClassroomId, ai: { aiSuccessRate: null } },
     ],
   });
   const summary = buildCourseOverviewSummary(data);
@@ -82,8 +87,8 @@ test("course overview uses a dash for absent samples in the detail rows and summ
     ...overview,
     total: 2,
     items: [
-      { classroomId: "class-1", ai: { aiSuccessRate: null } },
-      { classroomId: "class-2", ai: { aiSuccessRate: null } },
+      { classroomId: firstClassroomId, ai: { aiSuccessRate: null } },
+      { classroomId: secondClassroomId, ai: { aiSuccessRate: null } },
     ],
   });
   const summary = buildCourseOverviewSummary(data);
@@ -107,12 +112,12 @@ test("course overview keeps the formal compact course, pagination and classroom 
   const data = {
     ...overview,
     course: { ...overview.course, courseId: "old-course" },
-    items: [{ classroomId: "class-1", id: "other-class", studentsCount: 0, ai: { aiSuccessRate: null } }],
+    items: [{ classroomId: firstClassroomId, id: "other-class", studentsCount: 0, ai: { aiSuccessRate: null } }],
     total: 8,
   };
   expect(toCourseOverviewResponse({ ...data, data: { ...overview, total: 999 } })).toMatchObject({
-    course: { id: "course-overview" },
-    items: [{ classroomId: "class-1", studentsCount: 0, aiSuccessRate: null }],
+    course: { id: courseId },
+    items: [{ classroomId: firstClassroomId, studentsCount: 0, aiSuccessRate: null }],
     page: 1, limit: 100, total: 8,
   });
   expect(() => toCourseOverviewResponse({ data })).toThrow("Invalid course overview response");
@@ -120,4 +125,10 @@ test("course overview keeps the formal compact course, pagination and classroom 
     .toThrow("Invalid course response");
   expect(() => toCourseOverviewResponse({ ...data, items: [...data.items, { id: "old-class" }] }))
     .toThrow("Invalid course overview row");
+});
+
+test("course overview identifies the same course through a mixed-case ObjectId link", () => {
+  expect(toCourseOverviewResponse(overview, "64Aa0011bB22cC33dD44eE01").course.id).toBe(courseId);
+  expect(() => toCourseOverviewResponse(overview, "64Aa0011bB22cC33dD44eE02"))
+    .toThrow("Invalid course response");
 });

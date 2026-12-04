@@ -224,6 +224,7 @@ export function EditLearningTaskForm({
     useState<EditLearningTaskFormErrorState | null>(null);
   const operationInProgress = useRef(false);
   const readView = useRef<symbol | null>(null);
+  const acceptedTask = useRef(initialTask);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const lifecycleTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -231,6 +232,10 @@ export function EditLearningTaskForm({
     readView.current = Symbol();
     return () => { readView.current = null; };
   }, [currentUserId, observedTask, taskId]);
+
+  useLayoutEffect(() => {
+    acceptedTask.current = lifecycleTask;
+  }, [lifecycleTask]);
 
   if (lastObservedTask !== observedTask) {
     setLastObservedTask(observedTask);
@@ -331,17 +336,15 @@ export function EditLearningTaskForm({
         taskId,
         payload,
         requestBody,
+        acceptedTask.current,
       );
-      if (
-        receipt.kind === "invalid" ||
-        receipt.task.createdById !== lifecycleTask.createdById
-      ) {
+      if (receipt.kind === "invalid") {
         setErrorState({
           description: "保存结果无法确认，请刷新核对后再操作。草稿已保留。",
         });
         return;
       }
-      setLifecycleTask((current) => advanceTaskTemplateLifecycle(taskId, current, receipt.task));
+      setLifecycleTask(receipt.task);
       setSession(startTaskTemplateEditSession(receipt.task));
       setAiContextError(null);
       setSuccessMessage("任务模板更新成功。");
@@ -411,10 +414,9 @@ export function EditLearningTaskForm({
         },
       );
       const nextStatus = action === "publish" ? "PUBLISHED" : "ARCHIVED";
-      const receipt = confirmTaskTemplateEditReceipt(taskId, payload, {});
+      const receipt = confirmTaskTemplateEditReceipt(taskId, payload, {}, acceptedTask.current);
       if (
         receipt.kind === "invalid" ||
-        receipt.task.createdById !== lifecycleTask.createdById ||
         receipt.task.status !== nextStatus
       ) {
         setErrorState({
@@ -426,7 +428,7 @@ export function EditLearningTaskForm({
       if (document.activeElement === lifecycleTriggerRef.current) {
         headingRef.current?.focus();
       }
-      setLifecycleTask((current) => advanceTaskTemplateLifecycle(taskId, current, receipt.task));
+      setLifecycleTask(receipt.task);
       setSession((current) => action === "publish"
         ? reconcileTaskTemplateEditSession(current, receipt.task)
         : startTaskTemplateEditSession(receipt.task));
@@ -492,14 +494,15 @@ export function EditLearningTaskForm({
         setReadProblem(latest);
         return;
       }
-      if (latest.task.createdById !== lifecycleTask.createdById) {
+      const current = acceptedTask.current;
+      if (latest.task.createdById !== current.createdById) {
         onAccessDenied({ mode: "denied", status: 403 });
         return;
       }
+      const refreshed = advanceTaskTemplateLifecycle(taskId, current, latest.task);
+      if (refreshed !== latest.task) return;
       setReadProblem(null);
       setErrorState(null);
-      const refreshed = advanceTaskTemplateLifecycle(taskId, lifecycleTask, latest.task);
-      if (refreshed !== latest.task) return;
       setLifecycleTask(refreshed);
       setSession((current) => reconcileTaskTemplateEditSession(current, refreshed));
       if (conflict) {
@@ -517,6 +520,10 @@ export function EditLearningTaskForm({
   const confirmLatest = () => {
     if (!conflict?.reviewed || operationInProgress.current || effectiveReadOnly) return;
     const { task, fields } = conflict.reviewed;
+    if (advanceTaskTemplateLifecycle(taskId, lifecycleTask, task) !== task) {
+      setConflict({ expected: conflict.expected });
+      return;
+    }
     setSession((current) => confirmTaskTemplateConflict(current, task, fields));
     setConflict(null);
   };

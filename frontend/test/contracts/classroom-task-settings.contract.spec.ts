@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import {
+  readPublishedClassroomTask,
   toClassroomTask,
   toClassroomTasksResponse,
   toSubmitTaskResponse,
@@ -19,6 +20,33 @@ import {
   type ClassroomTaskSettingsDraft,
 } from "../../lib/classroom-task-settings";
 
+test("publish receipt confirms the target and each explicitly sent setting", () => {
+  const classroomId = "64aa0011bb22cc33dd44ee55";
+  const taskId = "64aa0011bb22cc33dd44ee56";
+  const id = "64aa0011bb22cc33dd44ee57";
+  const dueAt = "2026-11-22T01:43:00.000Z";
+  const request = { taskId: taskId.toUpperCase(), dueAt, settings: { allowLate: false } };
+  const receipt = {
+    id, classroomId, taskId, dueAt: "2026-11-22T09:43:00+08:00", status: "ACTIVE",
+    settings: { allowLate: false },
+    task: { title: "新任务", description: "提交答复", knowledgeModule: "数组", status: "PUBLISHED" },
+  };
+  expect(readPublishedClassroomTask(receipt, classroomId.toUpperCase(), request))
+    .toEqual({ id, dueAt: receipt.dueAt, allowLate: false });
+  for (const invalid of [
+    { id: "bad" }, { classroomId: id }, { taskId: id }, { status: "CLOSED" },
+    { settings: {} }, { settings: { allowLate: true } }, { dueAt: undefined },
+    { dueAt: "2026-11-22T01:44:00Z" },
+  ]) {
+    expect(() => readPublishedClassroomTask({ ...receipt, ...invalid }, classroomId, request)).toThrow();
+  }
+  expect(readPublishedClassroomTask(
+    { ...receipt, dueAt: undefined },
+    classroomId,
+    { taskId, settings: { allowLate: false } },
+  )).toEqual({ id, dueAt: undefined, allowLate: false });
+});
+
 const originalTimeZone = process.env.TZ;
 const baseline: ClassroomTaskSettingsDraft = {
   dueAtLocal: "2026-11-21T18:11",
@@ -31,7 +59,10 @@ const task = {
   knowledgeModule: "输入与输出",
   status: "PUBLISHED",
 };
-const classroomTask = { id: "task-1", classroomId: "class-1", taskId: "template-1", status: "ACTIVE", task };
+const classroomTaskId = "64aa0011bb22cc33dd44ae01";
+const classroomId = "64aa0011bb22cc33dd44ce01";
+
+const classroomTask = { id: classroomTaskId, classroomId: classroomId, taskId: "64aa0011bb22cc33dd44ee01", status: "ACTIVE", task };
 
 test("classroom task list, detail and publish receipts take the instance and template from their official fields", () => {
   const instance = {
@@ -49,6 +80,7 @@ test("classroom task list, detail and publish receipts take the instance and tem
     .toMatchObject({ classroomTaskId: instance.id, taskId: instance.taskId, taskStatus: "PUBLISHED", allowLate: false, publishedAt: instance.publishedAt });
   for (const read of [toClassroomTask, toSubmitTaskResponse]) {
     expect(read(instance)).toMatchObject({ id: instance.id, taskId: instance.taskId, taskStatus: "PUBLISHED", allowLate: false });
+    expect(() => read({ ...instance, id: "bad" })).toThrow("Invalid classroom task response");
     expect(() => read(old)).toThrow();
     expect(() => read({ data: instance })).toThrow();
     expect(() => read({ ...instance, task: { ...instance.task, status: undefined } })).toThrow();
@@ -61,6 +93,22 @@ test("classroom task list, detail and publish receipts take the instance and tem
   expect(() => toClassroomTasksResponse({ data: page })).toThrow();
   expect(() => toClassroomTasksResponse({ ...page, items: [instance, old] })).toThrow();
   expect(toClassroomTasksResponse({ ...page, items: [], data: page }).items).toEqual([]);
+});
+
+test("the detail, layout and settings receipt match both mixed-case classroom task IDs", () => {
+  const route = { classroomId: "64Aa0011bB22cC33dD44cE01", classroomTaskId: "64Aa0011bB22cC33dD44aE01" };
+  const receipt = { ...classroomTask, settings: { allowLate: false } };
+  expect(toClassroomTask(receipt, route)).toMatchObject({ id: classroomTaskId, classroomId, title: task.title });
+  expect(readSavedClassroomTaskSettings(receipt, route.classroomId, route.classroomTaskId, { allowLate: false }).allowLate)
+    .toBe(false);
+  for (const separate of [
+    { ...route, classroomId: "64Aa0011bB22cC33dD44cE02" },
+    { ...route, classroomTaskId: "64Aa0011bB22cC33dD44aE02" },
+  ]) {
+    expect(() => toClassroomTask(receipt, separate)).toThrow("Invalid classroom task response");
+    expect(() => readSavedClassroomTaskSettings(receipt, separate.classroomId, separate.classroomTaskId))
+      .toThrow("Unexpected classroom task settings response");
+  }
 });
 
 test.beforeAll(() => {
@@ -98,6 +146,9 @@ test("an active classroom keeps the instance submission window rules", () => {
   ).toBe("可提交");
   expect(
     getClassroomTaskSubmissionWindowStatus(false, "ACTIVE", expired, true).label,
+  ).toBe("允许迟交");
+  expect(
+    getClassroomTaskSubmissionWindowStatus(false, "ACTIVE", expired, undefined).label,
   ).toBe("允许迟交");
   expect(
     getClassroomTaskSubmissionWindowStatus(false, "ACTIVE", expired, false)
@@ -197,8 +248,8 @@ test("reopening uses both values from the saved instance response", () => {
       settings: { allowLate: false },
       task,
     },
-    "class-1",
-    "task-1",
+    classroomId,
+    classroomTaskId,
   );
 
   expect(saved).toStrictEqual({
@@ -216,8 +267,8 @@ test("reopening uses both values from the saved instance response", () => {
 test("an absent deadline in the saved instance becomes an empty opening value", () => {
   const saved = readSavedClassroomTaskSettings(
     { ...classroomTask, settings: { allowLate: false } },
-    "class-1",
-    "task-1",
+    classroomId,
+    classroomTaskId,
   );
 
   expect(saved).toStrictEqual({ dueAtLocal: "", allowLate: false });
@@ -227,7 +278,7 @@ test("an absent deadline in the saved instance becomes an empty opening value", 
 });
 
 test("a settings write confirms a changed switch only from the nested value", () => {
-  const read = (payload: unknown) => readSavedClassroomTaskSettings(payload, "class-1", "task-1", { allowLate: false });
+  const read = (payload: unknown) => readSavedClassroomTaskSettings(payload, classroomId, classroomTaskId, { allowLate: false });
   expect(read({ ...classroomTask, settings: { allowLate: false }, allowLate: true }).allowLate).toBe(false);
   for (const settings of [undefined, {}, { allowLate: true }]) {
     expect(() => read({ ...classroomTask, settings, allowLate: false }))
@@ -238,7 +289,7 @@ test("a settings write confirms a changed switch only from the nested value", ()
 
 test("a settings write confirms the requested cutoff time from its official deadline", () => {
   const dueAt = "2026-11-22T01:43:00.000Z";
-  const read = (payload: unknown) => readSavedClassroomTaskSettings(payload, "class-1", "task-1", { dueAt });
+  const read = (payload: unknown) => readSavedClassroomTaskSettings(payload, classroomId, classroomTaskId, { dueAt });
   expect(read({ ...classroomTask, dueAt: "2026-11-22T09:43:00+08:00" }).dueAtLocal)
     .toBe("2026-11-22T09:43");
   for (const value of [undefined, null, "2026-11-22T01:44:00.000Z", "invalid", { value: dueAt }]) {
@@ -247,7 +298,7 @@ test("a settings write confirms the requested cutoff time from its official dead
 });
 
 test("clearing a classroom deadline accepts null and omission but cannot confirm an existing date", () => {
-  const read = (payload: unknown) => readSavedClassroomTaskSettings(payload, "class-1", "task-1", { dueAt: null });
+  const read = (payload: unknown) => readSavedClassroomTaskSettings(payload, classroomId, classroomTaskId, { dueAt: null });
   expect(read(classroomTask).dueAtLocal).toBe("");
   expect(read({ ...classroomTask, dueAt: null }).dueAtLocal).toBe("");
   expect(() => read({ ...classroomTask, dueAt: "2026-11-22T01:43:00.000Z" }))
@@ -259,14 +310,14 @@ test("a response for a different instance cannot supply the opening baseline", (
     readSavedClassroomTaskSettings(
       {
         ...classroomTask,
-        id: "other-task",
-        classroomId: "class-1",
+        id: "64aa0011bb22cc33dd44ae02",
+        classroomId,
         status: "ACTIVE",
         settings: { allowLate: false },
         task,
       },
-      "class-1",
-      "task-1",
+      classroomId,
+      classroomTaskId,
     ),
   ).toThrow("Unexpected classroom task settings response");
 });
@@ -277,7 +328,7 @@ test("only exact active and closed instances can edit settings and accept settin
   for (const status of [undefined, null, "", " active ", "PUBLISHED", "ARCHIVED", "RECALLED"]) {
     expect(canEditClassroomTaskSettings(status)).toBe(false);
     expect(() => readSavedClassroomTaskSettings(
-      { ...classroomTask, status }, "class-1", "task-1",
+      { ...classroomTask, status }, classroomId, classroomTaskId,
     )).toThrow(status === "RECALLED"
       ? "Unexpected classroom task settings response"
       : "Invalid classroom task response");

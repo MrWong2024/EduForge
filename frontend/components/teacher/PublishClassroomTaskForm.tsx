@@ -8,8 +8,8 @@ import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { buildErrorDescription } from "@/lib/api/error-presenter";
 import {
+  readPublishedClassroomTask,
   toPublishableTaskTemplateListResponse,
-  toSubmitTaskResponse,
   type PublishClassroomTaskRequest,
   type PublishableTaskTemplateListResponse,
 } from "@/lib/api/types-teacher";
@@ -42,6 +42,7 @@ type PublishErrorState = {
   status?: number;
   summary: string;
   detail?: string;
+  unconfirmedTask?: PublishableTaskTemplateListResponse["items"][number];
 };
 
 const extractRawDetail = (data: unknown): string | undefined => {
@@ -192,7 +193,10 @@ export function PublishClassroomTaskForm({
     setKnowledgeModuleFilter(initialKnowledgeModuleFilter ?? "");
     setDifficultyFilter(initialDifficulty);
     setCandidates(getInitialCandidates());
-    if (classroomChanged) setTaskId("");
+    if (classroomChanged) {
+      setTaskId("");
+      setErrorState(null);
+    }
     setLoadMoreError(null);
     setIsLoadingMore(false);
   }
@@ -208,10 +212,12 @@ export function PublishClassroomTaskForm({
     initialDifficulty,
   ]);
 
-  const selectedTask = useMemo(
+  const selectedCandidate = useMemo(
     () => loadedTasks.find((task) => task.id === taskId),
     [loadedTasks, taskId],
   );
+  const unconfirmedTask = errorState?.unconfirmedTask;
+  const selectedTask = selectedCandidate ?? (unconfirmedTask?.id === taskId ? unconfirmedTask : undefined);
   const selectedPublisherLabel = useMemo(
     () => getPublisherLabel(selectedTask?.publisher, currentUserId),
     [currentUserId, selectedTask],
@@ -463,11 +469,7 @@ export function PublishClassroomTaskForm({
       return;
     }
 
-    const publishTaskId = taskId.trim();
-    if (
-      !publishTaskId ||
-      !loadedTasks.some((task) => task.id === publishTaskId)
-    ) {
+    if (!selectedCandidate) {
       if (!hasMoreTasks) setTaskId("");
       setErrorState({
         summary: "请先选择一个已发布任务模板。",
@@ -477,7 +479,7 @@ export function PublishClassroomTaskForm({
 
     const dueAtIso = toIsoDateTime(dueAt);
     const body: PublishClassroomTaskRequest = {
-      taskId: publishTaskId,
+      taskId: selectedCandidate.id,
       settings: { allowLate },
     };
     if (dueAtIso) {
@@ -502,21 +504,7 @@ export function PublishClassroomTaskForm({
         },
       );
 
-      const response = toSubmitTaskResponse(payload);
-      if (
-        !response.id ||
-        response.classroomId !== classroomId ||
-        response.taskId !== publishTaskId ||
-        response.status !== "ACTIVE" ||
-        typeof response.allowLate !== "boolean"
-      ) {
-        throw new Error("Unexpected classroom task publish response");
-      }
-      setPublishReceipt({
-        id: response.id,
-        dueAt: response.dueAt,
-        allowLate: response.allowLate,
-      });
+      setPublishReceipt(readPublishedClassroomTask(payload, classroomId, body));
       setTaskId("");
       router.refresh();
     } catch (error) {
@@ -538,6 +526,7 @@ export function PublishClassroomTaskForm({
       } else {
         setErrorState({
           summary: "发布结果未确认，请先核对课堂任务列表再操作。",
+          unconfirmedTask: selectedCandidate,
         });
         router.refresh();
       }
@@ -892,7 +881,7 @@ export function PublishClassroomTaskForm({
 
         <button
           type="submit"
-          disabled={isSubmitting || isRefreshingCandidates || !selectedTask}
+          disabled={isSubmitting || isRefreshingCandidates || !selectedCandidate}
           className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-zinc-400"
         >
           {isSubmitting ? "发布中..." : "发布任务"}

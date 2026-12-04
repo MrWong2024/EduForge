@@ -12,8 +12,11 @@ import {
   toClassroomNameInputValue,
 } from "../../lib/classroom-edit";
 
+const classroomId = "64aa0011bb22cc33dd44ce01";
+const otherClassroomId = "64aa0011bb22cc33dd44ce02";
+
 const classroomResponse = {
-  id: "classroom-edit-contract",
+  id: classroomId,
   name: " 2026 秋-1 班 ",
   courseId: "course-classroom-edit-contract",
   teacherId: "teacher-classroom-edit-contract",
@@ -29,10 +32,10 @@ const baselineName =
 for (const conflicting of [false, true]) {
   test(`classroom edit detail preserves legal name whitespace${conflicting ? " with a conflicting envelope" : ""}`, () => {
     const detail = toClassroomEditDetailResponse(
-      conflicting ? { ...classroomResponse, data: { ...classroomResponse, id: "class-b", name: "旧班名" } } : classroomResponse,
+      conflicting ? { ...classroomResponse, data: { ...classroomResponse, id: otherClassroomId, name: "旧班名" } } : classroomResponse,
     );
 
-    expect(detail.id).toBe("classroom-edit-contract");
+    expect(detail.id).toBe(classroomId);
     expect(detail.name).toBe(" 2026 秋-1 班 ");
     expect(toClassroomNameInputValue(detail.name ?? "")).toBe(" 2026 秋-1 班 ");
   });
@@ -49,28 +52,38 @@ test("classroom read-only detail, summary and list retain trimmed display names"
 });
 
 test("classroom detail and write receipts confirm only the official root identity", () => {
-  const oldRow = { id: "class-b", name: "旧班级", status: "ARCHIVED" };
+  const oldRow = { id: otherClassroomId, name: "旧班级", status: "ARCHIVED" };
   const conflicting = { ...classroomResponse, classroomId: oldRow.id, data: oldRow };
   for (const parse of [toClassroomDetailResponse, toClassroomEditDetailResponse, toClassroomCreateResponse, toClassroomUpdateResponse]) {
-    expect(parse(conflicting)).toMatchObject({ id: "classroom-edit-contract", status: "ACTIVE" });
+    expect(parse(conflicting)).toMatchObject({ id: classroomId, status: "ACTIVE" });
     expect(() => parse({ data: classroomResponse })).toThrow("Invalid classroom response");
     expect(() => parse({ classroomId: oldRow.id, status: "ACTIVE" })).toThrow("Invalid classroom response");
+    expect(() => parse({ ...classroomResponse, id: "bad" })).toThrow("Invalid classroom response");
   }
   expect(toClassroomDetailResponse(conflicting)).toMatchObject({ courseId: "course-classroom-edit-contract", course: undefined });
   expect(toClassroomDetailResponse({ ...conflicting, course: { id: "course-a", courseId: "course-b", name: "精简课程" } }).course)
     .toMatchObject({ id: "course-a", name: "精简课程" });
 });
 
+test("classroom edit, members and update accept a case variant of the same valid ObjectId", () => {
+  const routeId = "64Aa0011bB22cC33dD44cE01";
+  for (const read of [toClassroomEditDetailResponse, toClassroomSummary, toClassroomUpdateResponse]) {
+    expect(read(classroomResponse, routeId).id).toBe(classroomId);
+    expect(() => read(classroomResponse, otherClassroomId.toUpperCase())).toThrow("Invalid classroom response");
+    expect(() => read({ ...classroomResponse, id: "bad" }, "BAD")).toThrow("Invalid classroom response");
+  }
+});
+
 test("classroom pages accept empty and short official pages without legacy fallbacks", () => {
   const official = { items: [classroomResponse], total: 30, page: 1, limit: 20 };
   expect(toClassroomListResponse({ ...official, data: { items: [], total: 0 } }))
-    .toMatchObject({ items: [{ id: "classroom-edit-contract" }], total: 30, page: 1, limit: 20 });
+    .toMatchObject({ items: [{ id: classroomId }], total: 30, page: 1, limit: 20 });
   expect(toClassroomListResponse({ items: [], total: 0, page: 5, limit: 20, data: official }))
     .toEqual({ items: [], total: 0, page: 5, limit: 20 });
   for (const value of [{ data: official }, official.items, { ...official, page: null }]) {
     expect(() => toClassroomListResponse(value)).toThrow("Invalid classroom list response");
   }
-  expect(() => toClassroomListResponse({ ...official, items: [...official.items, { classroomId: "class-b", status: "ACTIVE" }] }))
+  expect(() => toClassroomListResponse({ ...official, items: [...official.items, { classroomId: otherClassroomId, status: "ACTIVE" }] }))
     .toThrow("Invalid classroom response");
 });
 

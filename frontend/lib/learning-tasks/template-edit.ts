@@ -85,7 +85,7 @@ export function resolveTaskTemplateEditRead(
   if (detail.status === "rejected") return { ...taskTemplateReadProblem(detail.reason), viewerId };
   try {
     const task = toLearningTaskDetailResponse(detail.value);
-    if (task.id === taskId && task.createdById) return { mode: "ready", task, viewerId };
+    if (task.id === taskId) return { mode: "ready", task, viewerId };
   } catch {
     // A successful HTTP response still needs a usable template before it can replace a draft.
   }
@@ -172,9 +172,9 @@ export function toTaskTemplateEditDraft(
   task: LearningTaskDetailResponse,
 ): TaskTemplateEditDraft {
   return {
-    title: task.title ?? "",
+    title: task.title,
     description: task.description,
-    knowledgeModule: task.knowledgeModule ?? "",
+    knowledgeModule: task.knowledgeModule,
     courseLabel:
       task.courseLabel === TASK_COURSE_LABEL_UNCLASSIFIED
         ? ""
@@ -191,16 +191,15 @@ export function advanceTaskTemplateLifecycle(
   current: LearningTaskDetailResponse,
   observed: LearningTaskDetailResponse,
 ): LearningTaskDetailResponse {
-  const states: readonly string[] = LEARNING_TASK_STATUSES;
-  const rank = (task: LearningTaskDetailResponse) =>
-    states.indexOf(task.status?.trim().toUpperCase() ?? "");
+  const observedTime = Date.parse(observed.updatedAt);
 
   // An earlier lookup must not undo a confirmed lifecycle action or newer data.
   if (
     observed.id !== taskId ||
     observed.createdById !== current.createdById ||
-    rank(observed) < rank(current) ||
-    Date.parse(observed.updatedAt ?? "") < Date.parse(current.updatedAt ?? "")
+    LEARNING_TASK_STATUSES.indexOf(observed.status) < LEARNING_TASK_STATUSES.indexOf(current.status) ||
+    !Number.isFinite(observedTime) ||
+    observedTime < Date.parse(current.updatedAt)
   ) return current;
   return observed;
 }
@@ -438,6 +437,7 @@ export function confirmTaskTemplateEditReceipt(
   taskId: string,
   rawResponse: unknown,
   submittedPayload: UpdateLearningTaskRequest,
+  current?: LearningTaskDetailResponse,
 ): TaskTemplateEditReceiptResult {
   const invalid: TaskTemplateEditReceiptResult = {
     kind: "invalid",
@@ -448,6 +448,7 @@ export function confirmTaskTemplateEditReceipt(
     const source = task.raw;
     if (
       source.id !== taskId ||
+      (current && advanceTaskTemplateLifecycle(taskId, current, task) !== task) ||
       (source.difficulty !== undefined &&
         typeof source.difficulty !== "string")
     ) {

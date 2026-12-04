@@ -89,8 +89,8 @@ export function EditCourseForm({ courseId, initialCourse }: EditCourseFormProps)
         body: JSON.stringify(requestBody),
       });
 
-      const response = toCourseUpdateResponse(payload);
-      if (response.id !== courseId || response.status !== "ACTIVE") {
+      const response = toCourseUpdateResponse(payload, courseId);
+      if (response.status !== "ACTIVE") {
         throw new Error("Unexpected course update response");
       }
     } catch (error) {

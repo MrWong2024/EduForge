@@ -9,6 +9,7 @@ import { getAiFailureReasonLabel, getCommonErrorSummary } from "@/lib/ui/status"
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import {
   buildQueryString,
+  formatDisplayRatio,
   getSingleSearchParam,
   parseEnum,
   toDisplayDate,
@@ -30,12 +31,6 @@ const REPORT_WINDOW_LABELS: Record<ReportWindow, string> = {
   "7d": "近7天",
   "30d": "近30天",
   all: "全部",
-};
-
-const toPercentText = (value: number): string => {
-  const percent = value <= 1 ? value * 100 : value;
-  const rounded = Math.round(percent * 10) / 10;
-  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`;
 };
 
 const toTopListText = (entries: Array<{ label: string; count: number }>, fallback: string) =>
@@ -63,8 +58,8 @@ const toOverviewGroups = ({ progress, aiHealth, topTags }: WeeklyReportResponse)
         { label: "成功 / 失败", value: `${jobs.succeeded} / ${jobs.failed}` },
         { label: "排队中 / 处理中", value: `${jobs.pending} / ${jobs.running}` },
         { label: "终止任务数", value: String(jobs.dead) },
-        { label: "限流占比", value: toPercentText(aiHealth.rateLimitRatio) },
-        { label: "超时占比", value: toPercentText(aiHealth.timeoutRatio) },
+        { label: "限流占比", value: formatDisplayRatio(aiHealth.rateLimitRatio) },
+        { label: "超时占比", value: formatDisplayRatio(aiHealth.timeoutRatio) },
       ],
     },
     {
@@ -153,8 +148,8 @@ export default async function WeeklyReportPage({ params, searchParams }: WeeklyR
     { label: "学生总数", value: progress.studentsCount },
     { label: "已发布任务数", value: progress.publishedClassroomTasks },
     { label: "有提交学生数", value: progress.distinctStudentsSubmitted },
-    { label: "提交率", value: toPercentText(progress.submissionRate) },
-    { label: "AI 成功率", value: toPercentText(aiHealth.successRate) },
+    { label: "提交率", value: formatDisplayRatio(progress.submissionRate) },
+    { label: "AI 成功率", value: formatDisplayRatio(aiHealth.successRate) },
     { label: "未提交学生数", value: atRisk.notSubmittedStudentsCount },
   ];
   const overviewGroups = toOverviewGroups(viewModel.data);

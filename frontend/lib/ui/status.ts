@@ -1,3 +1,5 @@
+import type { StudentTaskCompletionStatus } from "@/lib/api/types-student";
+
 export type AiStatusTone =
   | "neutral"
   | "info"
@@ -46,6 +48,29 @@ export const getCourseStatusLabel = (value: unknown): string =>
 
 export const getClassroomStatusLabel = (value: unknown): string =>
   getDomainStatusLabel(value, { ACTIVE: "进行中", ARCHIVED: "已归档" });
+
+export const getStudentTaskCompletionBadge = (
+  completionStatus: StudentTaskCompletionStatus | undefined,
+): { label: string; title: string; tone: "neutral" | "success" | "warning" | "danger" } => {
+  if (!completionStatus) {
+    return { label: "暂无结论", title: "完成情况暂不可用，请稍后刷新或等待反馈生成", tone: "neutral" };
+  }
+
+  const { status, source } = completionStatus;
+  const sourceLabel = source === "TEACHER" ? "教师反馈" : "AI 反馈";
+  switch (status) {
+    case "NOT_SUBMITTED":
+      return { label: "未提交", title: "尚未提交该任务", tone: "neutral" };
+    case "NO_FEEDBACK":
+      return { label: "暂无反馈", title: "最新提交暂无可用于判定的教师或 AI 反馈", tone: "neutral" };
+    case "QUALIFIED":
+      return { label: "已合格", title: `${sourceLabel}判定为合格`, tone: "success" };
+    case "QUALIFIED_WITH_WARNINGS":
+      return { label: "基本合格", title: `${sourceLabel}提示仍有改进点`, tone: "warning" };
+    case "UNQUALIFIED":
+      return { label: "不合格", title: `${sourceLabel}判定为不合格`, tone: "danger" };
+  }
+};
 
 const AI_STATUS_ORDER = [
   "NOT_REQUESTED",

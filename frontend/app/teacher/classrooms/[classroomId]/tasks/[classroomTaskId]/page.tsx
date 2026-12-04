@@ -12,6 +12,7 @@ import { getDifficultyLabel } from "@/lib/learning-tasks/difficulty";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
 import { toDisplayDate, toDisplayText } from "@/lib/ui/format";
+import { allowsClassroomTaskLateSubmission } from "@/lib/classroom-task-allow-late";
 
 type ClassroomTaskDetailPageProps = {
   params: Promise<{ classroomId: string; classroomTaskId: string }>;
@@ -53,11 +54,8 @@ export default async function ClassroomTaskDetailPage({
       ),
     ]);
 
-    const classroom = toClassroomSummary(classroomPayload);
-    const task = toClassroomTask(taskPayload);
-    if (classroom.id !== classroomId || task.classroomId !== classroomId || task.id !== classroomTaskId) {
-      throw new Error("Unexpected classroom task response");
-    }
+    const classroom = toClassroomSummary(classroomPayload, classroomId);
+    const task = toClassroomTask(taskPayload, { classroomId, classroomTaskId });
     viewModel = {
       mode: "ready",
       classroomName: classroom.name,
@@ -125,7 +123,7 @@ export default async function ClassroomTaskDetailPage({
             任务难度：{getDifficultyLabel(task.difficulty)}
           </p>
           <p>截止时间：{toDisplayDate(task.dueAt)}</p>
-          <p>允许迟交：{toDisplayText(task.allowLate)}</p>
+          <p>允许迟交：{allowsClassroomTaskLateSubmission(task.allowLate) ? "是" : "否"}</p>
           <p>发布时间：{toDisplayDate(task.publishedAt)}</p>
         </div>
         <p className="mt-3 whitespace-pre-wrap break-words text-zinc-700">

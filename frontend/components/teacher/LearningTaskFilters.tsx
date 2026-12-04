@@ -8,7 +8,6 @@ import { paths } from "@/lib/routes/paths";
 import {
   getPublisherLabel,
   parsePositiveInt,
-  toDisplayText,
 } from "@/lib/ui/format";
 import {
   type LearningTaskOption,
@@ -73,11 +72,6 @@ const SCOPE_SORT_HINTS: Record<TaskTemplateScope, string> = {
 const toStatusUpper = (value: unknown): string =>
   typeof value === "string" ? value.trim().toUpperCase() : "";
 
-const isKnownLearningTaskStatus = (
-  value: string,
-): value is LearningTaskStatus =>
-  value === "DRAFT" || value === "PUBLISHED" || value === "ARCHIVED";
-
 const toStatusFilter = (value: string | undefined): TaskStatusFilter => {
   const normalized = toStatusUpper(value);
   if (
@@ -90,16 +84,8 @@ const toStatusFilter = (value: string | undefined): TaskStatusFilter => {
   return "ALL";
 };
 
-const getStatusHint = (status: unknown): string => {
-  const normalized = toStatusUpper(status);
-  if (normalized === "PUBLISHED") {
-    return "可发布到班级";
-  }
-  if (normalized === "DRAFT" || normalized === "ARCHIVED") {
-    return "通常不会出现在班级发布可选列表";
-  }
-  return "状态缺失或未知";
-};
+const getStatusHint = (status: LearningTaskStatus): string =>
+  status === "PUBLISHED" ? "可发布到班级" : "通常不会出现在班级发布可选列表";
 
 export function LearningTaskFilters({
   tasks,
@@ -496,20 +482,15 @@ export function LearningTaskFilters({
               </tr>
             </thead>
             <tbody role="rowgroup" className="block lg:table-row-group">
-              {sortedTasks.map((task, index) => {
-                const statusUpper = toStatusUpper(task.status);
+              {sortedTasks.map((task) => {
                 const rubricSummary = getRubricSummary(task.rubric);
-                const titleText = toDisplayText(task.title, "未命名模板");
                 const courseLabel = task.courseLabel ?? TASK_COURSE_LABEL_UNCLASSIFIED;
-                const taskId = task.id;
                 const statusBadgeClass =
-                  statusUpper === "PUBLISHED"
+                  task.status === "PUBLISHED"
                     ? "border-emerald-200 bg-emerald-100 text-emerald-700"
-                    : statusUpper === "DRAFT"
+                    : task.status === "DRAFT"
                       ? "border-amber-200 bg-amber-100 text-amber-700"
-                      : statusUpper === "ARCHIVED"
-                        ? "border-zinc-300 bg-zinc-200 text-zinc-700"
-                        : "border-zinc-200 bg-zinc-100 text-zinc-700";
+                      : "border-zinc-300 bg-zinc-200 text-zinc-700";
                 const rubricBadgeClass = rubricSummary === "已填写"
                   ? "border-sky-200 bg-sky-100 text-sky-700"
                   : "border-zinc-200 bg-zinc-100 text-zinc-700";
@@ -518,14 +499,8 @@ export function LearningTaskFilters({
                   visibility === "SHARED"
                     ? "border-emerald-200 bg-emerald-100 text-emerald-700"
                     : "border-zinc-300 bg-zinc-100 text-zinc-700";
-                const isKnownStatus = isKnownLearningTaskStatus(statusUpper);
-                const isOwner = Boolean(
-                  currentUserId &&
-                  task.createdById &&
-                  task.createdById === currentUserId,
-                );
-                const canEditTask =
-                  isKnownStatus && isOwner && statusUpper !== "ARCHIVED";
+                const isOwner = task.createdById === currentUserId;
+                const canEditTask = isOwner && task.status !== "ARCHIVED";
                 const publisherLabel = getPublisherLabel(
                   task.publisher,
                   currentUserId,
@@ -534,7 +509,7 @@ export function LearningTaskFilters({
                 return (
                   <tr
                     role="row"
-                    key={task.id ?? `learning-task-${index}`}
+                    key={task.id}
                     className="grid min-w-0 grid-cols-2 gap-4 border-t border-zinc-100 px-4 py-5 align-top [overflow-wrap:anywhere] sm:grid-cols-4 lg:table-row lg:p-0"
                   >
                     <td
@@ -543,7 +518,7 @@ export function LearningTaskFilters({
                     >
                       <div className="space-y-2">
                         <p className="break-words text-sm font-semibold leading-6 text-zinc-900">
-                          {titleText}
+                          {task.title}
                         </p>
                         {publisherLabel ? (
                           <span className="inline-flex max-w-full items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
@@ -584,7 +559,7 @@ export function LearningTaskFilters({
                         <div className="space-y-1">
                           <p className="text-xs text-zinc-500">知识模块</p>
                           <p className="text-zinc-700">
-                            {toDisplayText(task.knowledgeModule)}
+                            {task.knowledgeModule}
                           </p>
                         </div>
                         <div className="space-y-1">
@@ -654,23 +629,19 @@ export function LearningTaskFilters({
                       >
                         操作
                       </p>
-                      {taskId ? (
-                        <div className="flex flex-col items-start gap-1">
-                          <Link
-                            href={buildTaskEditHref(taskId)}
-                            className="whitespace-nowrap text-blue-700 hover:underline"
-                          >
-                            {canEditTask ? "编辑" : "查看"}
-                          </Link>
-                          {isOwner && statusUpper === "ARCHIVED" ? (
-                            <p className="text-xs leading-5 text-zinc-500">
-                              已归档，仅可查看
-                            </p>
-                          ) : null}
-                        </div>
-                      ) : (
-                        <span className="text-zinc-500">缺少模板标识</span>
-                      )}
+                      <div className="flex flex-col items-start gap-1">
+                        <Link
+                          href={buildTaskEditHref(task.id)}
+                          className="whitespace-nowrap text-blue-700 hover:underline"
+                        >
+                          {canEditTask ? "编辑" : "查看"}
+                        </Link>
+                        {isOwner && task.status === "ARCHIVED" ? (
+                          <p className="text-xs leading-5 text-zinc-500">
+                            已归档，仅可查看
+                          </p>
+                        ) : null}
+                      </div>
                     </td>
                   </tr>
                 );

@@ -179,6 +179,8 @@ const templateFields = {
   status: "PUBLISHED",
   createdBy: "publisher-1",
   createdById: "publisher-1",
+  createdAt: "2026-11-28T02:50:05.000Z",
+  updatedAt: "2026-11-29T02:50:05.100Z",
 };
 
 test("publishable template pages advance through repeat rows and stop on an empty response", () => {
@@ -261,7 +263,7 @@ const activeStudentTask = {
 const teacherAuthor = "a".repeat(24);
 
 test("teacher classroom difficulty uses only the formal task projection", () => {
-  const instance = { id: "class-task", taskId: "template-task", status: "ACTIVE" };
+  const instance = { id: "64aa0011bb22cc33dd44ae01", taskId: "template-task", status: "ACTIVE" };
   const task = Object.freeze({
     ...publishedTeachingContent,
     status: "PUBLISHED",
@@ -305,7 +307,7 @@ test("student difficulty preserves the formal task and server state without live
       reason: "ACTIVE",
       readOnly: false,
       canSubmit: true,
-      canRequestAiFeedback: false,
+      canRequestAiFeedback: true,
       message: null,
     }),
   });
@@ -321,7 +323,7 @@ test("student difficulty preserves the formal task and server state without live
     reason: "ACTIVE",
     readOnly: false,
     canSubmit: true,
-    canRequestAiFeedback: false,
+    canRequestAiFeedback: true,
     message: null,
   });
   expect(
@@ -332,7 +334,7 @@ test("student difficulty preserves the formal task and server state without live
 
 test("teacher list, detail and publish receipt require teaching content in the nested task", () => {
   const instance = {
-    id: "instance",
+    id: "64aa0011bb22cc33dd44ae01",
     classroomId: "classroom",
     taskId: "template",
     status: "ACTIVE",
@@ -492,7 +494,15 @@ test("compact submission projections require real attempt numbers while empty re
     toStudentDashboardResponse({
       items: [{
         classroom: { id: "classroom", name: "测试班级", status: "ACTIVE" },
-        tasks: [{ classroomTaskId: "class-task", title: "测试任务", dueAt: null, myLatestSubmission, mySubmissionsCount: 0 }],
+        tasks: [{
+          classroomTaskId: "class-task",
+          title: "测试任务",
+          dueAt: null,
+          studentVisibilityStatus: "CURRENT",
+          isHistorical: false,
+          myLatestSubmission,
+          mySubmissionsCount: 0,
+        }],
       }],
       total: 1,
       page: 1,
@@ -1523,7 +1533,7 @@ test("allows an empty note and rejects whitespace-only source", () => {
 
 test("keeps published teaching content and allowLate without projecting retired classroom settings", () => {
   const payload = {
-    id: "instance",
+    id: "64aa0011bb22cc33dd44ae01",
     taskId: "template",
     status: "ACTIVE",
     publishedAt: "2026-10-01T00:00:00.000Z",
@@ -1580,13 +1590,15 @@ test("keeps published teaching content and allowLate without projecting retired 
 });
 
 test("course and classroom states require exact official values while brief course summaries can omit state", () => {
+  const courseId = "64aa0011bb22cc33dd44ee01";
+  const classroomId = "64aa0011bb22cc33dd44ce01";
   for (const status of ["ACTIVE", "ARCHIVED"]) {
-    expect(toCourseSummary({ id: "course-1", status }).status).toBe(status);
-    expect(toClassroomSummary({ id: "class-1", status }).status).toBe(status);
+    expect(toCourseSummary({ id: courseId, status }).status).toBe(status);
+    expect(toClassroomSummary({ id: classroomId, status }).status).toBe(status);
   }
   for (const status of [undefined, null, "", "active", " ACTIVE ", "CLOSED", false]) {
-    expect(() => toCourseSummary({ id: "course-1", status })).toThrow("Invalid course response");
-    expect(() => toClassroomSummary({ id: "class-1", status })).toThrow("Invalid classroom response");
+    expect(() => toCourseSummary({ id: courseId, status })).toThrow("Invalid course response");
+    expect(() => toClassroomSummary({ id: classroomId, status })).toThrow("Invalid classroom response");
   }
   const pagination = { total: 1, page: 1, limit: 20 };
   const response = toStudentDashboardResponse({ ...pagination, items: [
@@ -1600,20 +1612,21 @@ test("course and classroom states require exact official values while brief cour
 });
 
 test("the instance state is independent from the template state in lists and task details", () => {
+  const id = "64aa0011bb22cc33dd44ae01";
   for (const status of ["ACTIVE", "CLOSED", "RECALLED"]) {
-    const instance = { id: "class-task-1", taskId: "template-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+    const instance = { id, taskId: "template-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
     expect(toClassroomTask(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toClassroomTaskSummary(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance }).classroomTask.status).toBe(status);
   }
   for (const status of [undefined, null, "", "active", " ACTIVE ", "ARCHIVED", "PUBLISHED", false]) {
-    const instance = { id: "class-task-1", taskId: "template-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+    const instance = { id, taskId: "template-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
     expect(() => toClassroomTask(instance)).toThrow("Invalid classroom task response");
     expect(() => toClassroomTaskSummary(instance)).toThrow("Invalid classroom task response");
     expect(() => toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance })).toThrow("Invalid classroom task response");
   }
 });
-test("keeps submit permission independent of AI request permission and template status", () => {
+test("uses the formal participation flags while template status stays independent", () => {
   const detail = toMyTaskDetailResponse({
     classroom: activeStudentTask.classroom,
     classroomTask: {
@@ -1625,14 +1638,14 @@ test("keeps submit permission independent of AI request permission and template 
       reason: "ACTIVE",
       readOnly: false,
       canSubmit: true,
-      canRequestAiFeedback: false,
+      canRequestAiFeedback: true,
       message: null,
     },
   });
   expect(detail.classroomTask.settings).toEqual({
     allowLate: true,
   });
-  expect(detail.participationStatus?.canRequestAiFeedback).toBe(false);
+  expect(detail.participationStatus?.canRequestAiFeedback).toBe(true);
   expect(detail.participationStatus?.canSubmit).toBe(true);
   expect(detail.participationStatus?.readOnly).toBe(false);
 });
@@ -1666,9 +1679,7 @@ test("keeps lifecycle read-only participation and closes incomplete participatio
       canRequestAiFeedback: 1,
     },
   });
-  expect(detail.participationStatus?.canSubmit).toBe(false);
-  expect(detail.participationStatus?.canRequestAiFeedback).toBe(false);
-  expect(detail.participationStatus?.readOnly).toBe(true);
+  expect(detail.participationStatus).toBeUndefined();
 });
 
 test("a late empty page history cannot stand in for the explicit check after an uncertain submission", async () => {

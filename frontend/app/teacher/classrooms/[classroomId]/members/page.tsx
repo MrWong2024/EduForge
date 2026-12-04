@@ -107,8 +107,7 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
       }),
     ]);
 
-    const classroom = toClassroomSummary(classroomPayload);
-    if (classroom.id !== classroomId) throw new Error("Unexpected classroom response");
+    const classroom = toClassroomSummary(classroomPayload, classroomId);
     const studentsResponse = toClassroomStudentsResponse(studentsPayload);
     const { total, limit } = studentsResponse;
     const lastValidPage = findLastPageForOutOfRangeRequest(

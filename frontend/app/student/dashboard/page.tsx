@@ -10,8 +10,7 @@ import {
   extractRawDetail,
 } from "@/lib/api/error-presenter";
 import {
-  StudentDashboardTaskItem,
-  StudentTaskCompletionStatus,
+  type StudentDashboardTaskItem,
   toStudentDashboardResponse,
 } from "@/lib/api/types-student";
 import { paths } from "@/lib/routes/paths";
@@ -20,6 +19,7 @@ import {
   getAiStatusLabel,
   getClassroomStatusLabel,
   getCommonErrorSummary,
+  getStudentTaskCompletionBadge,
 } from "@/lib/ui/status";
 import {
   buildQueryString,
@@ -155,69 +155,6 @@ const getAiFeedbackStatusBadge = (
   };
 };
 
-const getCompletionSourceLabel = (
-  source: StudentTaskCompletionStatus["source"],
-) => {
-  if (source === "TEACHER") {
-    return "教师反馈";
-  }
-  if (source === "AI") {
-    return "AI 反馈";
-  }
-  return "反馈";
-};
-
-const getCompletionStatusBadge = (
-  completionStatus?: StudentTaskCompletionStatus | null,
-  hasLatestSubmission = false,
-): StatusBadgeView => {
-  if (!completionStatus) {
-    return hasLatestSubmission
-      ? {
-          label: "暂无结论",
-          title: "完成情况暂不可用，请稍后刷新或等待反馈生成",
-          tone: "neutral",
-        }
-      : {
-          label: "未提交",
-          title: "尚未提交该任务",
-          tone: "neutral",
-        };
-  }
-
-  const sourceLabel = getCompletionSourceLabel(completionStatus.source);
-  if (completionStatus.status === "NOT_SUBMITTED") {
-    return { label: "未提交", title: "尚未提交该任务", tone: "neutral" };
-  }
-  if (completionStatus.status === "NO_FEEDBACK") {
-    return {
-      label: "暂无反馈",
-      title: "最新提交暂无教师或 AI 反馈",
-      tone: "neutral",
-    };
-  }
-  if (completionStatus.status === "QUALIFIED") {
-    return {
-      label: "已合格",
-      title: `${sourceLabel}判定为合格`,
-      tone: "success",
-    };
-  }
-  if (completionStatus.status === "QUALIFIED_WITH_WARNINGS") {
-    return {
-      label: "基本合格",
-      title: `${sourceLabel}提示仍有改进点`,
-      tone: "warning",
-    };
-  }
-
-  return {
-    label: "不合格",
-    title: `${sourceLabel}判定为不合格`,
-    tone: "danger",
-  };
-};
-
 const getTaskVisibilityBadge = (
   task: StudentDashboardTaskItem,
 ): StatusBadgeView | null => {
@@ -229,7 +166,7 @@ const getTaskVisibilityBadge = (
     };
   }
 
-  if (task.studentVisibilityStatus === "HISTORICAL" || task.isHistorical) {
+  if (task.isHistorical) {
     return {
       label: "历史任务",
       title: "打开“显示历史任务”后可查看此任务。",
@@ -468,16 +405,10 @@ export default async function StudentDashboardPage({
                             task.myLatestSubmission?.aiFeedbackStatus,
                             hasLatestSubmission,
                           );
-                          const completionStatusBadge =
-                            getCompletionStatusBadge(
-                              task.completionStatus,
-                              hasLatestSubmission,
-                            );
+                          const completionStatusBadge = getStudentTaskCompletionBadge(task.completionStatus);
                           const visibilityBadge =
                             getTaskVisibilityBadge(task);
-                          const isHistoricalTask =
-                            task.studentVisibilityStatus === "HISTORICAL" ||
-                            task.isHistorical === true;
+                          const isHistoricalTask = task.isHistorical;
 
                           return (
                             <tr

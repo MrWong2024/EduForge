@@ -17,8 +17,8 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
-import type { StudentTaskCompletionStatus } from "@/lib/api/types-student";
 import { toMyTaskDetailResponse } from "@/lib/api/types-student";
+import { allowsClassroomTaskLateSubmission } from "@/lib/classroom-task-allow-late";
 import { normalizeAiStatus } from "@/lib/learning-tasks/ai-review";
 import {
   getStudentTaskDetailPath,
@@ -26,7 +26,12 @@ import {
   getTaskSubmissionHistoryIds,
 } from "@/lib/learning-tasks/read-task-submission-history";
 import { paths } from "@/lib/routes/paths";
-import { getAiStatusHint, getAiStatusLabel, getCommonErrorSummary } from "@/lib/ui/status";
+import {
+  getAiStatusHint,
+  getAiStatusLabel,
+  getCommonErrorSummary,
+  getStudentTaskCompletionBadge,
+} from "@/lib/ui/status";
 import {
   buildQueryString,
   getSingleSearchParam,
@@ -187,69 +192,6 @@ const getAiFeedbackStatusBadge = (
   };
 };
 
-const getCompletionSourceLabel = (
-  source: StudentTaskCompletionStatus["source"],
-): string => {
-  if (source === "TEACHER") {
-    return "教师反馈";
-  }
-  if (source === "AI") {
-    return "AI 反馈";
-  }
-  return "反馈";
-};
-
-const getCompletionStatusBadge = (
-  completionStatus: StudentTaskCompletionStatus | null | undefined,
-  hasLatestSubmission: boolean,
-): StatusBadgeView => {
-  if (!completionStatus) {
-    return hasLatestSubmission
-      ? {
-          label: "暂无结论",
-          title: "完成情况暂不可用，请稍后刷新或等待反馈生成",
-          tone: "neutral",
-        }
-      : {
-          label: "未提交",
-          title: "尚未提交该任务",
-          tone: "neutral",
-        };
-  }
-
-  const sourceLabel = getCompletionSourceLabel(completionStatus.source);
-  if (completionStatus.status === "NOT_SUBMITTED") {
-    return { label: "未提交", title: "尚未提交该任务", tone: "neutral" };
-  }
-  if (completionStatus.status === "NO_FEEDBACK") {
-    return {
-      label: "暂无反馈",
-      title: "最新提交暂无教师或 AI 反馈",
-      tone: "neutral",
-    };
-  }
-  if (completionStatus.status === "QUALIFIED") {
-    return {
-      label: "已合格",
-      title: `${sourceLabel}判定为合格`,
-      tone: "success",
-    };
-  }
-  if (completionStatus.status === "QUALIFIED_WITH_WARNINGS") {
-    return {
-      label: "基本合格",
-      title: `${sourceLabel}提示仍有改进点`,
-      tone: "warning",
-    };
-  }
-
-  return {
-    label: "不合格",
-    title: `${sourceLabel}判定为不合格`,
-    tone: "danger",
-  };
-};
-
 const toDisplayDateOrFallback = (value?: string | null): string => {
   const displayDate = toDisplayDate(value);
   return displayDate === "—" ? "未设置" : displayDate;
@@ -269,16 +211,6 @@ const isPastDue = (
 
 const getServerRenderNowMs = (): number => {
   return Date.now();
-};
-
-const toAllowLateText = (value: boolean | null): string => {
-  if (value === true) {
-    return "允许";
-  }
-  if (value === false) {
-    return "不允许";
-  }
-  return "未设置";
 };
 
 const buildSubmissionFeedbackHref = (
@@ -413,11 +345,7 @@ export default async function StudentTaskDetailPage({
     "dueAt",
     null,
   );
-  const allowLate = safeGet<boolean | null>(
-    viewModel.data.classroomTask,
-    "settings.allowLate",
-    null,
-  );
+  const allowsLate = allowsClassroomTaskLateSubmission(viewModel.data.classroomTask.settings.allowLate);
   const { latest } = viewModel.data;
   const latestRawStatus = normalizeAiStatus(latest?.aiFeedbackStatus);
   const hasLatestSubmission = latest !== null;
@@ -425,10 +353,7 @@ export default async function StudentTaskDetailPage({
     latestRawStatus,
     hasLatestSubmission,
   );
-  const completionStatusBadge = getCompletionStatusBadge(
-    viewModel.data.completionStatus,
-    hasLatestSubmission,
-  );
+  const completionStatusBadge = getStudentTaskCompletionBadge(viewModel.data.completionStatus);
   const participationStatus = viewModel.data.participationStatus;
   const readOnly = viewModel.data.classroom.status !== "ACTIVE" ||
     viewModel.data.classroomTask.status !== "ACTIVE" ||
@@ -436,7 +361,7 @@ export default async function StudentTaskDetailPage({
   const canSubmitByStatus =
     !readOnly && participationStatus?.canSubmit === true;
   const nowMs = getServerRenderNowMs();
-  const isPastDueWithoutLate = isPastDue(dueAt, nowMs) && allowLate !== true;
+  const isPastDueWithoutLate = !allowsLate && isPastDue(dueAt, nowMs);
   const canSubmit = canSubmitByStatus && !isPastDueWithoutLate;
   const canRequestAiByStatus =
     !readOnly && participationStatus?.canRequestAiFeedback === true;
@@ -445,7 +370,7 @@ export default async function StudentTaskDetailPage({
   const submitDisabledMessage =
     readOnly || participationStatus?.canSubmit === false
       ? readOnlyMessage
-      : isPastDueWithoutLate
+      : canSubmitByStatus && isPastDueWithoutLate
         ? PAST_DUE_WITHOUT_LATE_MESSAGE
         : "参与资格信息暂不可用，请刷新核对。";
   const latestStatusDescription = toAiStatusDescription(
@@ -509,7 +434,7 @@ export default async function StudentTaskDetailPage({
           <p>学生或教师可在提交详情主动申请 AI 反馈。</p>
           <p>发布时间：{toDisplayDateOrFallback(publishedAt)}</p>
           <p>截止时间：{toDisplayDateOrFallback(dueAt)}</p>
-          <p>是否允许迟交：{toAllowLateText(allowLate)}</p>
+          <p>是否允许迟交：{allowsLate ? "允许" : "不允许"}</p>
           <p>知识模块：{knowledgeModule}</p>
           <p className="min-w-0 whitespace-pre-wrap break-words">
             任务难度：{getDifficultyLabel(viewModel.data.task.difficulty)}

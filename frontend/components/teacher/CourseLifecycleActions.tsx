@@ -163,8 +163,8 @@ export function CourseLifecycleActions({
             "content-type": "application/json",
           },
           body: JSON.stringify(payload),
-        }));
-        if (response.id !== courseId || response.status !== payload.status) {
+        }), courseId);
+        if (response.status !== payload.status) {
           throw new Error("Unexpected course update response");
         }
       }

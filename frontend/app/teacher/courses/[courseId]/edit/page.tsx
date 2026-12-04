@@ -43,8 +43,7 @@ export default async function EditCoursePage({ params }: EditCoursePageProps) {
     const payload = await fetchJson<unknown>(`courses/${encodeURIComponent(courseId)}`, {
       cache: "no-store",
     });
-    const course = toCourseDetailResponse(payload);
-    if (course.id !== courseId) throw new Error("Unexpected course response");
+    const course = toCourseDetailResponse(payload, courseId);
     viewModel = {
       mode: "ready",
       course,

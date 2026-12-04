@@ -25,10 +25,7 @@ export default async function ClassroomTaskLayout({
         cache: "no-store",
         signal: AbortSignal.timeout(10000),
       })
-        .then((payload) => {
-          const classroom = toClassroomDetailResponse(payload);
-          return classroom.id === classroomId ? classroom.name : undefined;
-        })
+        .then((payload) => toClassroomDetailResponse(payload, classroomId).name)
         .catch(() => undefined),
       fetchJson<unknown>(
         `classrooms/${encodeURIComponent(classroomId)}/tasks/${encodeURIComponent(classroomTaskId)}`,
@@ -37,10 +34,7 @@ export default async function ClassroomTaskLayout({
           signal: AbortSignal.timeout(10000),
         },
       )
-        .then((payload) => {
-          const task = toClassroomTask(payload);
-          return task.classroomId === classroomId && task.id === classroomTaskId ? task.title : undefined;
-        })
+        .then((payload) => toClassroomTask(payload, { classroomId, classroomTaskId }).title)
         .catch(() => undefined),
     ]);
   } catch {

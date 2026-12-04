@@ -163,8 +163,8 @@ export function ClassroomLifecycleActions({
             "content-type": "application/json",
           },
           body: JSON.stringify(payload),
-        }));
-        if (response.id !== classroomId || response.status !== payload.status) {
+        }), classroomId);
+        if (response.status !== payload.status) {
           throw new Error("Unexpected classroom update response");
         }
       }

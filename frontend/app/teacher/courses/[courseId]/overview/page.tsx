@@ -126,8 +126,7 @@ export default async function CourseOverviewPage({ params, searchParams }: Cours
         cache: "no-store",
       }
     );
-    const data = toCourseOverviewResponse(payload);
-    if (data.course.id !== courseId) throw new Error("Unexpected course overview response");
+    const data = toCourseOverviewResponse(payload, courseId);
     const { total: totalClassrooms, limit: responseLimit } = data;
     const totalPages = Math.max(1, Math.ceil(totalClassrooms / responseLimit));
     const currentPage = data.page;

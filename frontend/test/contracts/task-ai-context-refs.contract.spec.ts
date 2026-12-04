@@ -28,6 +28,8 @@ const template = {
   description: "任务说明",
   status: "DRAFT",
   createdBy: "teacher",
+  createdAt: "2026-11-28T02:50:05.000Z",
+  updatedAt: "2026-11-29T02:50:05.100Z",
 };
 
 test("teacher template response adapters retain exact paths and configured order", () => {

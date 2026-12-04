@@ -11,8 +11,10 @@ import {
   toCourseEditFields,
 } from "../../lib/course-edit";
 
+const courseId = "64aa0011bb22cc33dd44ee01";
+
 const courseResponse = {
-  id: "course-edit-contract",
+  id: courseId,
   code: " CS101 ",
   name: " 程序设计基础 ",
   term: " 2026 秋 ",
@@ -31,7 +33,7 @@ for (const conflicting of [false, true]) {
       conflicting ? { ...courseResponse, data: { ...courseResponse, id: "old-id", name: "旧名称" } } : courseResponse,
     );
 
-    expect(detail.id).toBe("course-edit-contract");
+    expect(detail.id).toBe(courseId);
     expect(detail.code).toBe("CS101");
     expect(detail.name).toBe(" 程序设计基础 ");
     expect(detail.term).toBe(" 2026 秋 ");
@@ -55,7 +57,7 @@ test("course summary and list keep their existing trimmed display values", () =>
 });
 
 test("course detail and write receipts require the official root ID and status", () => {
-  const root = { id: "course-a", status: "ACTIVE" };
+  const root = { id: courseId, status: "ACTIVE" };
   const onlyAlias = { courseId: "course-b", status: "ACTIVE" };
   for (const parse of [toCourseDetailResponse, toCourseCreateResponse, toCourseUpdateResponse]) {
     expect(parse({ ...root, ...onlyAlias, data: { id: "course-b", status: "ARCHIVED" } }))
@@ -63,6 +65,16 @@ test("course detail and write receipts require the official root ID and status",
     expect(() => parse({ data: root })).toThrow("Invalid course response");
     expect(() => parse(onlyAlias)).toThrow("Invalid course response");
     expect(() => parse({ id: [], data: root, status: "ACTIVE" })).toThrow("Invalid course response");
+    expect(() => parse({ ...root, id: "bad" })).toThrow("Invalid course response");
+  }
+});
+
+test("course detail and update compare only valid ObjectIds and preserve the returned ID", () => {
+  const mixedCaseRoute = "64Aa0011bB22cC33dD44eE01";
+  for (const read of [toCourseDetailResponse, toCourseUpdateResponse]) {
+    expect(read(courseResponse, mixedCaseRoute).id).toBe(courseId);
+    expect(() => read(courseResponse, "64Aa0011bB22cC33dD44eE02")).toThrow("Invalid course response");
+    expect(() => read({ ...courseResponse, id: "bad" }, "bad")).toThrow("Invalid course response");
   }
 });
 
@@ -70,7 +82,7 @@ test("course list reads only official root pagination and never replaces or drop
   const official = { items: [{ ...courseResponse, courseId: "course-b" }], page: 2, total: 150, limit: 100 };
   const pagination = { page: 75, total: 999, limit: 80 };
   expect(toCourseListResponse({ ...official, data: { items: [], ...pagination }, pagination }))
-    .toMatchObject({ items: [{ id: "course-edit-contract" }], page: 2, total: 150, limit: 100 });
+    .toMatchObject({ items: [{ id: courseId }], page: 2, total: 150, limit: 100 });
   expect(toCourseListResponse({ items: [], page: 5, limit: 100, total: 0, data: official }))
     .toEqual({ items: [], page: 5, limit: 100, total: 0 });
   for (const value of [official.items, { data: official }, { items: official.items, pagination }, { ...official, total: null }]) {
@@ -296,7 +308,7 @@ const unclassifiedResponses = [
 for (const { label, courseLabel } of unclassifiedResponses) {
   test(`${label} uses the empty form option without sending an incidental clear`, () => {
     const detail = toCourseDetailResponse({
-      id: "course-unclassified-contract",
+      id: "64aa0011bb22cc33dd44ee02",
       status: "ACTIVE",
       code: "CS101",
       name: " 程序设计基础 ",

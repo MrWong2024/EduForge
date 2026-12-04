@@ -43,8 +43,7 @@ export default async function EditClassroomPage({ params }: EditClassroomPagePro
     const payload = await fetchJson<unknown>(`classrooms/${encodeURIComponent(classroomId)}`, {
       cache: "no-store",
     });
-    const classroom = toClassroomEditDetailResponse(payload);
-    if (classroom.id !== classroomId) throw new Error("Unexpected classroom response");
+    const classroom = toClassroomEditDetailResponse(payload, classroomId);
     viewModel = {
       mode: "ready",
       classroom,

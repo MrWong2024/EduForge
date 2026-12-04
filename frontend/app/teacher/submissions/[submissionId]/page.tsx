@@ -20,6 +20,7 @@ import {
   type SubmissionDetailResponse,
   type TeacherFeedbackListResponse,
 } from "@/lib/api/types-teacher";
+import { isSameObjectId } from "@/lib/api/object-id";
 import { readSubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
@@ -163,12 +164,11 @@ export default async function TeacherSubmissionDetailPage({
         `classrooms/${encodeURIComponent(viewModel.context.classroomId)}/tasks/${encodeURIComponent(viewModel.detail.classroomTaskId)}`,
         { cache: "no-store" },
       );
-      const task = toClassroomTask(taskPayload);
-      if (
-        task.classroomId === viewModel.context.classroomId &&
-        task.id === viewModel.detail.classroomTaskId &&
-        task.taskId === viewModel.detail.taskId
-      ) {
+      const task = toClassroomTask(taskPayload, {
+        classroomId: viewModel.context.classroomId,
+        classroomTaskId: viewModel.detail.classroomTaskId,
+      });
+      if (isSameObjectId(task.taskId, viewModel.detail.taskId)) {
         rubric = task.rubric;
         rubricAvailable = true;
       }

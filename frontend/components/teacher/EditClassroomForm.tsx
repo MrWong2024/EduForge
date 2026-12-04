@@ -128,8 +128,8 @@ export function EditClassroomForm({ classroomId, initialClassroom }: EditClassro
         body: JSON.stringify(requestBody),
       });
 
-      const response = toClassroomUpdateResponse(payload);
-      if (response.id !== classroomId || response.status !== "ACTIVE") {
+      const response = toClassroomUpdateResponse(payload, classroomId);
+      if (response.status !== "ACTIVE") {
         throw new Error("Unexpected classroom update response");
       }
     } catch (error) {

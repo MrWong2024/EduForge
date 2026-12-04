@@ -24,6 +24,7 @@ import {
   toTaskTemplateEditDraft,
   type TaskTemplateEditDraft,
 } from "../../lib/learning-tasks/template-edit";
+import { sortTaskTemplatesByScope } from "../../lib/learning-tasks/template-list-sorting";
 
 const description = "  原文第一行\n    内部缩进\n末行\n\n";
 const refs = [
@@ -52,6 +53,8 @@ const receipt = {
   aiContextRefs: refs,
   status: "DRAFT",
   createdBy: "author-1",
+  createdAt: "2026-11-28T02:50:05.000Z",
+  updatedAt: "2026-11-29T02:50:05.100Z",
 };
 const templatePage = (item: unknown) => ({ items: [item], page: 1, limit: 20, total: 1 });
 const candidate = { ...receipt, createdById: receipt.createdBy, status: "PUBLISHED" };
@@ -141,6 +144,50 @@ test("a late task snapshot cannot downgrade a confirmed publication or replace n
     updatedAt: "2026-11-29T02:50:05.104Z",
   });
   expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, latest)).toBe(latest);
+});
+
+test("template list requires its formal update time and uses creation time only for a tie", () => {
+  const newest = { ...receipt, id: "newest", updatedAt: "2026-11-29T02:50:05.103Z" };
+  const tied = { ...receipt, id: "tied", createdAt: "2026-11-28T02:50:05.101Z" };
+  const payload = { ...templatePage(receipt), items: [receipt, tied, newest], total: 3 };
+  const list = toLearningTaskListResponse(payload);
+  expect(sortTaskTemplatesByScope(list.items, { scope: "mine" }).map(({ id }) => id))
+    .toEqual(["newest", "tied", receipt.id]);
+  for (const updatedAt of [undefined, null, "bad", "2026-02-30T02:50:05.100Z", 0]) {
+    expect(() => toLearningTaskListResponse(templatePage({ ...receipt, updatedAt }))).toThrow();
+  }
+});
+
+test("missing, invalid and older template times cannot replace a confirmed edit baseline", () => {
+  const confirmed = toLearningTaskDetailResponse({
+    ...receipt,
+    title: "已接受的标题",
+    updatedAt: "2026-11-29T02:50:05.103Z",
+  });
+  const identity = { status: "fulfilled", value: { id: "000000000000000000000001", roles: ["teacher"] } } as const;
+  const generation = Symbol();
+  const scope = { taskId: receipt.id, viewerId: identity.value.id, generation };
+  const draft = { title: "仍保留的草稿" };
+
+  for (const updatedAt of [undefined, null, "bad", "2026-02-30T02:50:05.100Z"]) {
+    const value = { ...receipt, ...draft, updatedAt };
+    expect(resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity).mode)
+      .toBe("unavailable");
+    expect(resolveTaskTemplateReviewRead(scope, generation, { status: "fulfilled", value }, identity)?.mode)
+      .toBe("unavailable");
+    expect(confirmTaskTemplateEditReceipt(receipt.id, value, draft, confirmed).kind).toBe("invalid");
+  }
+
+  const older = { ...receipt, ...draft };
+  expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, toLearningTaskDetailResponse(older)))
+    .toBe(confirmed);
+  expect(confirmTaskTemplateEditReceipt(receipt.id, older, draft, confirmed).kind).toBe("invalid");
+  const next = { ...older, updatedAt: "2026-11-29T02:50:05.104Z" };
+  const latest = toLearningTaskDetailResponse(next);
+  expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, latest)).toBe(latest);
+  expect(confirmTaskTemplateEditReceipt(receipt.id, next, draft, confirmed)).toMatchObject({
+    kind: "valid", task: { title: draft.title, updatedAt: next.updatedAt },
+  });
 });
 
 test("definitive access loss ends the edit session even during a simultaneous identity outage", () => {
@@ -428,7 +475,9 @@ test("template and candidate pages require their root pagination and author proj
   expect(toLearningTaskListResponse({ ...templatePage(templateRow), data: [candidateRow] }).items[0])
     .toMatchObject({ createdById: receipt.createdBy, publisher, rubric: receipt.rubric });
   const projected = toPublishableTaskTemplateListResponse({ ...templatePage(candidateRow), data: templatePage(templateRow) });
-  expect(projected.items[0]).toMatchObject({ createdById: candidate.createdById, publisher });
+  expect(projected.items[0]).toMatchObject({ id: candidate.id, publisher });
+  expect(projected.items[0]).not.toHaveProperty("createdById");
+  expect(projected.items[0]).not.toHaveProperty("updatedAt");
   expect(projected.items[0]).not.toHaveProperty("rubric");
   for (const status of ["DRAFT", "ARCHIVED"]) {
     expect(() => toPublishableTaskTemplateListResponse(templatePage({ ...candidateRow, status })))
@@ -495,12 +544,29 @@ test("complete and candidate templates reject invalid descriptions and classific
 
 test("candidate projections omit references and complete template reads enter the existing failure state", () => {
   const malformed = { ...receipt, aiContextRefs: null };
-  const projected = toPublishableTaskTemplateListResponse(templatePage({ ...candidate, aiContextRefs: null }));
+  const projected = toPublishableTaskTemplateListResponse(templatePage({
+    id: receipt.id,
+    title: receipt.title,
+    description: receipt.description,
+    knowledgeModule: receipt.knowledgeModule,
+    visibility: receipt.visibility,
+    status: "PUBLISHED",
+    courseLabel: receipt.courseLabel,
+    createdById: { id: receipt.createdBy },
+    publisher: null,
+    rubric: { notes: "未消费" },
+    aiContextRefs: null,
+    updatedAt: "不读取",
+  }));
   expect(projected.items[0]).toMatchObject({
     description: receipt.description,
     courseLabel: receipt.courseLabel,
+    publisher: null,
   });
   expect(projected.items[0]).not.toHaveProperty("aiContextRefs");
+  expect(projected.items[0]).not.toHaveProperty("rubric");
+  expect(projected.items[0]).not.toHaveProperty("createdAt");
+  expect(projected.items[0]).not.toHaveProperty("updatedAt");
   const identity = {
     status: "fulfilled",
     value: { id: "000000000000000000000001", roles: ["teacher"] },
