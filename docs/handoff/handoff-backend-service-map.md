@@ -222,6 +222,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 提交详情复用 `buildAiReviewSummary` 对同一 Job 的所有预留请求（含失败尝试）构造用量摘要：各细分独立检查完整性，派生项先逐请求验证再汇总，避免跨请求异常相互抵消；未知及超安全范围不输出失真数值。摘要只读派生，不写回 requests 或升级 budgetVersion；公开字段、包含关系及历史口径见 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - 独立详情 GET 与组合 GET 共用命名连接的只读快照。串行读取作品、课堂关联、作者展示资料、Job、Feedback 及适用的 ACTIVE Enrollment，按同一视图计算编辑和 AI 申请资格，并以快照参考时间判断截止。独立详情只查反馈是否存在，组合 GET 在同一 session 内返回完整反馈。
   - 模板级学生作品列表与教师分页作品列表分别在一笔只读快照内读取作品和 Job 状态。正文、版本、评阅固定时间和 AI 状态按同一时点投影。教师分页计数也在该快照读取。评阅已固定且尚无 Job 时，AI 状态为 `NOT_REQUESTED`。
+  - 完整详情、返回正文的列表与 AI Worker 在各自原查询中用 MongoDB `$type` 投影 `content.codeText` 和 `content.language`。只有 BSON `string` 的值进入非空校验，BSON Symbol 因此走通用持久化异常。投影保留作品行。精简列表沿用原投影，全文替换 PATCH 以本次原子写返回的新正文生成回执。
   - 模板统计和共性问题各自在既有命名连接上开启一笔只读快照。作者、班级与实例范围、作品数、去重学生数及反馈均读取同一时点。模板统计在数据库内关联反馈，保留全来源标签和最多 5 项的口径。共性问题见 [Card 09](#service-card-09)。
 - Isolation: 学生只访问本人 Submission；单条读取及写入复用课堂关联上下文校验，教师管理权仅沿实例定位所属班级 owner。Schema required 不替代运行时异常数据保护，关联失败早于内容更新、评阅固定和关联写入；AI 明细仍在授权之后读取。教师默认提交列表与计数共同过滤当前 Enrollment ACTIVE，移除学生历史记录保留。模板级 list/stats 与 ReportsService 共用 teacherSubmissionScope，在分页/计数/去重/反馈聚合前限定自有班级中属于当前 Task 的实例及标量 ObjectId 关联；listMySubmissions 同样排除无关联和非法类型记录。
 - Side Effects: 写模板、课堂任务版本键、Submission、Feedback；正式手工申请委托 JobService 确保 Job。课堂提交冷却及 AI 执行参数见 [Config Matrix](./handoff-backend-config-matrix.md)。
@@ -357,6 +358,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - V1.2 取代旧“首个后续版本”口径：基线从有效反馈中按可确认的 Job.updatedAt 完成时间取最早项，同刻以稳定提交顺序打破平局。较早 attempt 后补评不能把基线移向更晚。实际保存的 `contentRevision=0` 且没有编辑时间时，使用有效的 `submittedAt` 作为内容形成时间。正版本须有有效且不早于首次提交的 `lastEditedAt`。已选作品的版本与持久化 `submittedAt` 必须通过通用校验。合法作品缺少可靠编辑时间或 Job 完成时间时保留 `TIME_UNKNOWN`，内容形成时间无法确定时为 null。可独立确认的提交、再次提交及反馈交付仍计入。
   - 后续版本必须是基线以外的提交，且内容形成时间严格晚于基线反馈完成时间，不要求 attemptNo 更大；反馈前创建、反馈后修改的旧 attempt 可以入选。从有有效反馈的后续版本中，按内容形成时间取最新比较终点，同刻稳定打破平局，不按 Job 完成先后选择。基线已冻结，不虚构同一提交的历史 revision；每次只读重算，不持久化结果。
   - 新增提交与作品更新分开：resubmitted 只计基线反馈完成后新建的其它 Submission；revised 计可确认的后续作品更新，包括编辑已有提交。代码变化检查所有现存可确认后续版本是否至少一份不同于基线，仅归一 CRLF/LF，不 trim、不删注释或改变大小写；说明/语言更新可算 revised，但不冒充代码变化。未保存完整编辑历史，不能还原全部“改后又改回”过程。
+  - 分析的原查询只为源码保留 BSON string 值，实际比较时才校验投影。语言和本次未比较的坏源码不影响其余可计算统计。
   - 反馈条目负荷按 ERROR + WARN×0.5，以半单位整数累计后计算；可比样本分别按 before>after、before=after=0、before=after>0、before<after 判负荷下降、前后均无 ERROR/WARN、非零负荷持平、负荷上升；不可比时负荷为空，不伪造零。两类持平只向 legacy STABLE 投影，stableCount 等于两类持平计数之和，四类结果之和等于可比样本数。它不是缺陷数、正确率、成绩或能力分数。
   - 学生 overallOutcome 由所有可比样本的 issueLoadDeltaHalfUnitsTotal 决定：无样本为 INSUFFICIENT_DATA，总和正/零/负分别为 IMPROVED_OVERALL/NO_NET_CHANGE/REGRESSED_OVERALL；growthTrend 仅对应映射为 INSUFFICIENT_DATA/IMPROVING/STABLE/DECLINING，不独立重算。净零允许改善与恶化抵消。
   - engagementStatus 按互斥顺序判断：未提交→已提交未请求→已请求未交付可用反馈→已交付但尚无可确认更新→已更新不可比→可比；以 revised 代替 resubmitted 判断参与阶段，不推断态度或能力。

@@ -2,6 +2,7 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { runAuthTestWrite } from './helpers/auth-test-writes';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runConcurrentOperations } from './helpers/run-concurrent-operations';
@@ -2915,6 +2916,135 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .get(submissionUrl(new Types.ObjectId().toString()))
       .expect(404);
   });
+
+  it.each(['codeText', 'language'] as const)(
+    'enforces BSON string for stored submission %s on text-consuming HTTP reads',
+    async (field) => {
+      const instance = await publish();
+      const created = await submit(instance);
+      const url = submissionUrl(created.id);
+      const templateList = `/api/learning-tasks/tasks/${instance.taskId}/submissions`;
+      const compactList = `${instanceUrl(instance.id)}/submissions`;
+      const writer = submissions.db.db;
+      if (!writer) throw new Error('Missing guarded fixture writer');
+      const collection = independentDatabase().collection(
+        submissions.collection.name,
+      );
+      const httpTimeout = { response: 10000, deadline: 15000 };
+      const match = {
+        _id: new Types.ObjectId(created.id),
+        studentId: userIds[1],
+      };
+      const types = () =>
+        collection
+          .aggregate<{ codeText: string; language: string }>(
+            [
+              { $match: match },
+              {
+                $project: {
+                  _id: 0,
+                  codeText: { $type: '$content.codeText' },
+                  language: { $type: '$content.language' },
+                },
+              },
+            ],
+            readOptions(),
+          )
+          .next();
+      const reads = [
+        { label: 'studentDetail', send: () => student.get(url) },
+        { label: 'teacherDetail', send: () => teacher.get(url) },
+        {
+          label: 'studentCombined',
+          send: () => student.get(`${url}/with-feedback`),
+        },
+        {
+          label: 'teacherCombined',
+          send: () => teacher.get(`${url}/with-feedback`),
+        },
+        {
+          label: 'studentList',
+          send: () => student.get(`${templateList}/mine`),
+        },
+        { label: 'teacherList', send: () => teacher.get(templateList) },
+      ];
+      const stringTypes = await types();
+      expect(stringTypes).toEqual({ codeText: 'string', language: 'string' });
+      for (const { send } of reads) {
+        const response = await send().timeout(httpTimeout).expect(200);
+        expect(response.text).toContain(JSON.stringify(original[field]));
+      }
+
+      const mutation = await runAuthTestWrite(
+        writer,
+        {
+          update: collection.collectionName,
+          updates: [
+            {
+              q: match,
+              u: {
+                $set: {
+                  [`content.${field}`]: new mongo.BSONSymbol(original[field]),
+                },
+              },
+              multi: false,
+            },
+          ],
+        },
+        { collection: collection.collectionName, filter: match },
+        5000,
+      );
+      expect(mutation).toMatchObject({ n: 1, nModified: 1 });
+      const symbolTypes = await types();
+      expect(symbolTypes).toEqual({ ...stringTypes, [field]: 'symbol' });
+
+      const compact = await teacher
+        .get(compactList)
+        .timeout(httpTimeout)
+        .expect(200);
+      const { items } = compact.body as { items: unknown[] };
+      expect(items).toHaveLength(1);
+      expect(items[0]).toMatchObject({ id: created.id, attemptNo: 1 });
+      expect(items[0]).not.toHaveProperty('content');
+      expect(compact.text).not.toContain(JSON.stringify(original[field]));
+      await otherStudent.get(url).timeout(httpTimeout).expect(403);
+      await otherStudent
+        .get(`${url}/with-feedback`)
+        .timeout(httpTimeout)
+        .expect(403);
+
+      const responses: request.Response[] = [];
+      for (const { send } of reads)
+        responses.push(await send().timeout(httpTimeout));
+      const receipt = await edit(created.id).timeout(httpTimeout).expect(200);
+      expect(receipt.body).toMatchObject({
+        id: created.id,
+        attemptNo: 1,
+        contentRevision: 1,
+        content: changed,
+        language: changed.language,
+      });
+      expect(await types()).toEqual(stringTypes);
+      expect(await readStoredSubmission(created.id)).toMatchObject({
+        contentRevision: 1,
+        content: changed,
+      });
+      console.info('Submission BSON text HTTP evidence', {
+        field,
+        stringTypes,
+        symbolTypes,
+        statuses: Object.fromEntries(
+          reads.map(({ label }, index) => [label, responses[index].status]),
+        ),
+        compact: compact.status,
+        replacement: receipt.status,
+      });
+      for (const response of responses) {
+        expectPersistedDataError(response);
+        expect(response.text).not.toContain(JSON.stringify(original[field]));
+      }
+    },
+  );
 
   it.each([
     { label: 'missing submittedAt', update: { $unset: { submittedAt: '' } } },

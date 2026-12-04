@@ -48,6 +48,7 @@ import {
 import {
   requireSubmissionAttemptNo,
   requireSubmissionText,
+  submissionTextProjection,
 } from '../submission-persisted-fields';
 import { Feedback, FeedbackSource } from '../schemas/feedback.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
@@ -130,6 +131,25 @@ type TaskWithMeta = Task & WithId & WithTimestamps;
 const TASK_CONTENT_FIELDS = ['description', 'rubric', 'aiContextRefs'] as const;
 type TaskContentField = (typeof TASK_CONTENT_FIELDS)[number];
 type SubmissionWithMeta = Submission & WithId & WithTimestamps;
+const submissionResponseProjection = {
+  _id: 1,
+  taskId: 1,
+  classroomTaskId: 1,
+  studentId: 1,
+  attemptNo: 1,
+  submittedAt: 1,
+  isLate: 1,
+  lateBySeconds: 1,
+  contentRevision: 1,
+  lastEditedAt: 1,
+  lastEditIsLate: 1,
+  reviewStartedAt: 1,
+  meta: 1,
+  status: 1,
+  createdAt: 1,
+  updatedAt: 1,
+  ...submissionTextProjection,
+};
 type SubmissionViewer = Pick<AuthenticatedUser, 'id' | 'roles'>;
 type FeedbackWithMeta = Feedback & WithId & WithTimestamps;
 type ClassroomTaskDeadlineConfig = Pick<
@@ -843,6 +863,7 @@ export class LearningTasksService {
             studentId: new Types.ObjectId(userId),
             $expr: { $eq: [{ $type: '$classroomTaskId' }, 'objectId'] },
           })
+          .select(submissionResponseProjection)
           .sort({ attemptNo: 1 })
           .session(snapshot.session)
           .setOptions(snapshot.readOptions())
@@ -899,6 +920,7 @@ export class LearningTasksService {
     const submissions = snapshot.model(this.submissionModel);
     const items = await submissions
       .find(filter)
+      .select(submissionResponseProjection)
       .sort({ createdAt: -1 })
       .skip((page - 1) * safeLimit)
       .limit(safeLimit)
@@ -1279,6 +1301,7 @@ export class LearningTasksService {
       .lean<SubmissionWithMeta>();
     if (snapshot) {
       submissionQuery
+        .select(submissionResponseProjection)
         .session(snapshot.session)
         .setOptions(snapshot.readOptions());
     }

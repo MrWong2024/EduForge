@@ -55,16 +55,6 @@ const asNullableBoolean = (value: unknown): boolean | null | undefined => {
   return undefined;
 };
 
-const pickFirstNonEmptyRecord = (...candidates: unknown[]): UnknownRecord => {
-  for (const candidate of candidates) {
-    const record = asRecord(candidate);
-    if (Object.keys(record).length > 0) {
-      return record;
-    }
-  }
-  return {};
-};
-
 export type JoinClassroomResponse = {
   id?: string;
   name?: string;
@@ -554,17 +544,8 @@ export const toMyTaskDetailResponse = (
   };
 };
 
-const readSubmissionResponseRecord = (payload: unknown): UnknownRecord => {
-  const record = asRecord(payload);
-  const dataRecord = pickFirstNonEmptyRecord(
-    safeGet(record, "data", undefined),
-    safeGet(record, "submission", undefined),
-  );
-  return Object.keys(dataRecord).length > 0 ? dataRecord : record;
-};
-
 export const readCreatedSubmissionId = (payload: unknown): string | undefined => {
-  const source = readSubmissionResponseRecord(payload);
+  const source = asRecord(payload);
   return isValidContentRevision(source.contentRevision)
     ? asString(source.id)
     : undefined;
@@ -573,7 +554,7 @@ export const readCreatedSubmissionId = (payload: unknown): string | undefined =>
 export const toSubmissionDetailResponse = (
   payload: unknown,
 ): SubmissionDetailResponse => {
-  const source = readSubmissionResponseRecord(payload);
+  const source = asRecord(payload);
   const contentRecord = asRecord(safeGet(source, "content", undefined));
   const meta = asRecord(source.meta);
   const editing = asRecord(source.editing);

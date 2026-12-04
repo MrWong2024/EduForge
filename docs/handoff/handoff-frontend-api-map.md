@@ -120,7 +120,7 @@
   - 注意：只按 `classroomTaskId` 读取，不用 `taskId` 兜底过滤。列表使用正式响应的 `attemptNo`、`submittedAt` 与迟交字段。
 - 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 校验正式编号、源码及相等的顶层和内嵌语言，保留源码、语言、独立说明、已有声明原文与 AI 摘要。完整详情的 `taskTitle` 必须为非空白字符串，并要求有效的 `submittedAt`、布尔 `isLate` 和与该标志一致的非负安全整数 `lateBySeconds`。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - Server 首开与错误页重试在数据读取后核对页面角色。页内组合读取在数据读取后核对 `users/me` 返回的账号与角色，核对成功才交付结果。URL query 的班级和课堂任务上下文用于返回导航。
-  - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`，与 PATCH 成功回执共用完整详情校验。教师编辑历史反馈的原文核对沿用 `GET /api/learning-tasks/submissions/:id/feedback`。
+  - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`，与 PATCH 成功回执均从响应根对象读取完整详情。组合接口仍从响应顶层读取 `detail` 和 `feedback`，并校验 `detail` 自身。额外的 `data` 或 `submission` 不参与取值。教师编辑历史反馈的原文核对沿用 `GET /api/learning-tasks/submissions/:id/feedback`。
   - 新增教师反馈发送撰写时绑定的 `expectedRevision`；刷新 props 不重绑旧评语。409/结果不确定保留评语，显式读取权威作品及反馈列表，用户确认适用后再允许继续。固定、版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
   - 历史反馈 PATCH 提交净变化，真正编辑正文或建议时携带 `expected` 中对应字段的服务端原文。遇 `409 TEACHER_FEEDBACK_TEXT_CONFLICT` 后通过同一作品的反馈列表读取权威原文，保留草稿供核对。读取和确认均无 PATCH。教师确认后再主动保存才发送请求。
   - 历史反馈 PATCH 回执须匹配本页作品、所编辑的反馈及当前教师作者。回执缺作者或作者不符时保留草稿，沿用结果不明的核对流程。
@@ -140,10 +140,10 @@
   - 基础信息难度直接读取正式响应的 `viewModel.data.task.difficulty`，复用上述共享显示规则；沿用后端 task 投影，不查询实时模板补值。
 - 学生提交：`SubmissionForm` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`POST /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
-  - 注意：提交入口使用后端 canSubmit=true，不以模板状态或 AI 发起权限代替提交资格。content 中的源码和可选说明原样发送；说明按 Unicode 码点校验。由正式精简回执确认提交 ID 和 revision 后锁住当前表单并走既有路径进入本次详情，导航恢复只打开该已保存提交，query 只用于返回导航；提交成功不表示 AI 已申请。成功缺 ID 或网络结果未确认时先核对历史，不自动重放。按 AllExceptionsFilter 实际公开 message 局部适配已知冷却等待、关闭和迟交原因，其他异常沿用安全通用提示；迟交、冷却和授权仍由后端最终校验。
+  - 注意：提交入口使用后端 canSubmit=true，不以模板状态或 AI 发起权限代替提交资格。content 中的源码和可选说明原样发送；说明按 Unicode 码点校验。首次提交只用响应根对象中的 `id` 和合法 `contentRevision` 确认成功。确认后锁定当前表单并走既有路径进入本次详情，导航恢复只打开该已保存提交，query 只用于返回导航；提交成功不表示 AI 已申请。回执或网络结果未确认时先核对历史，不自动重放。按 AllExceptionsFilter 实际公开 message 局部适配已知冷却等待、关闭和迟交原因，其他异常沿用安全通用提示；迟交、冷却和授权仍由后端最终校验。
 - `student/submissions/:id/page.tsx` 走 [师生共用的作品与反馈组合读取](#33-teacher-任务--提交--反馈)。学生提交详情仅在处理中或已安排重试时发起状态驱动的组合刷新。
   - `EditSubmissionForm` 经同源 BFF PATCH 同一 submission，无净变化时按钮禁用且提交入口不发请求。多行文本仅在比较时将 CRLF/CR 视为 LF，不据此改写发送值；language 保留非空字符串原文，包括纯空白，不 trim 或替换为默认值。真实保存按 [Backend DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 发送与已明确接纳的原文基准绑定的 `expectedRevision` 及完整 `content`：未改字段取该基准原文，改动字段取当前输入，说明仍显式发送。取消不写，成功采用权威详情；完整详情要求合法 revision 和编辑资格。读取失败或详情不完整时沿用页面加载错误流程，写回执不完整时保留草稿并进入核对。
-  - 冲突或结果未知时保留草稿，不自动换新 attempt、合并或重放。显式读取最新作品并由用户确认继续后，将原文内容基准与 revision 一起推进到同一已核对版本，保留当前输入；普通 props 刷新或仅取得新 revision 不自动推进编辑基准。
+  - 编辑器打开时将正式详情的 `attemptNo` 固定在本地草稿，PATCH 请求体仍只发送 `expectedRevision` 和 `content`。成功回执须与当前作品 ID 和草稿编号一致，并满足版本推进条件。编号不符时保留草稿并暂停保存。显式复读须得到同 ID、同编号的作品，用户确认后才一起推进原文内容基准和 revision。核对过程不重发 PATCH，普通刷新不替换草稿编号或版本基准。
 
 ### 3.5 AI Feedback / 报表 / 导出
 

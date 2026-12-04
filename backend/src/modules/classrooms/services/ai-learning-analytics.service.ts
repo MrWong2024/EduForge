@@ -30,6 +30,7 @@ import {
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { requireSubmissionSubmittedAt } from '../../learning-tasks/submission-first-facts';
 import {
+  projectSubmissionBsonString,
   requireSubmissionAttemptNo,
   requireSubmissionText,
 } from '../../learning-tasks/submission-persisted-fields';
@@ -1168,9 +1169,16 @@ export class AiLearningAnalyticsService {
           $in: studentIds.map((studentId) => new Types.ObjectId(studentId)),
         },
       })
-      .select(
-        '_id classroomTaskId studentId attemptNo submittedAt content.codeText contentRevision lastEditedAt',
-      )
+      .select({
+        _id: 1,
+        classroomTaskId: 1,
+        studentId: 1,
+        attemptNo: 1,
+        submittedAt: 1,
+        'content.codeText': projectSubmissionBsonString('content.codeText'),
+        contentRevision: 1,
+        lastEditedAt: 1,
+      })
       .sort({
         studentId: 1,
         classroomTaskId: 1,

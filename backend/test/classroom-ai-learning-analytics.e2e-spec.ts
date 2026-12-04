@@ -8,7 +8,7 @@ import { INestApplication } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { Connection, Model, Types, type mongo } from 'mongoose';
+import { Connection, Model, Types, mongo } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import request from 'supertest';
 import { App } from 'supertest/types';
@@ -2677,6 +2677,166 @@ describe('Classroom AI learning analytics (e2e)', () => {
       }
     },
   );
+
+  it('checks BSON Symbol only on the source actually compared by analytics', async () => {
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent analytics read connection');
+    const submissions = db.collection<Submission>(
+      submissionModel.collection.name,
+    );
+    const sample = {
+      classroomTaskId: improvedClassroomTaskId,
+      studentId: activeStudentId,
+    };
+    const options = () => ({
+      maxTimeMS: 5000,
+      signal: AbortSignal.timeout(10000),
+    });
+    const earlier = await submissions.findOne(
+      { ...sample, attemptNo: 2 },
+      options(),
+    );
+    const compared = await submissions.findOne(
+      { ...sample, attemptNo: 3 },
+      options(),
+    );
+    if (!earlier || !compared)
+      throw new Error('Missing owned analytics samples');
+    const earlyScope = { ...sample, _id: earlier._id };
+    const comparedScope = { ...sample, _id: compared._id };
+    const raw = db.collection(submissionModel.collection.name);
+    const storedTypes = async (scope: typeof comparedScope) =>
+      raw
+        .aggregate<{ codeText: string; language: string }>(
+          [
+            { $match: scope },
+            {
+              $project: {
+                _id: 0,
+                codeText: { $type: '$content.codeText' },
+                language: { $type: '$content.language' },
+              },
+            },
+          ],
+          options(),
+        )
+        .next();
+    const responseForComparison = () =>
+      teacherAgent
+        .get(
+          `/api/classrooms/${classroomId.toString()}/ai-learning-analytics/students/${activeStudentId.toString()}`,
+        )
+        .query({
+          excludedTaskIds: createdClassroomTaskIds
+            .filter((id) => !id.equals(improvedClassroomTaskId))
+            .map((id) => id.toString())
+            .join(','),
+        })
+        .timeout({ response: 9000, deadline: 12000 });
+    const codeText = compared.content.codeText;
+    const language = compared.content.language;
+    try {
+      expect(await storedTypes(comparedScope)).toEqual({
+        codeText: 'string',
+        language: 'string',
+      });
+      const control = await responseForComparison().expect(200);
+      expect(control.body).toMatchObject({
+        taskPoints: [{ attemptsCount: 3, postFeedbackCodeChanged: true }],
+      });
+
+      expect(
+        await raw.updateOne(
+          earlyScope,
+          {
+            $set: {
+              'content.codeText': new mongo.BSONSymbol(
+                earlier.content.codeText,
+              ),
+            },
+          },
+          options(),
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      expect(
+        await raw.updateOne(
+          comparedScope,
+          { $set: { 'content.language': new mongo.BSONSymbol(language) } },
+          options(),
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      expect(await storedTypes(earlyScope)).toEqual({
+        codeText: 'symbol',
+        language: 'string',
+      });
+      expect(await storedTypes(comparedScope)).toEqual({
+        codeText: 'string',
+        language: 'symbol',
+      });
+      const unconsumed = await responseForComparison().expect(200);
+      expect(unconsumed.body).toMatchObject({
+        taskPoints: [{ attemptsCount: 3, postFeedbackCodeChanged: true }],
+      });
+
+      expect(
+        await raw.updateOne(
+          comparedScope,
+          {
+            $set: {
+              'content.language': language,
+              'content.codeText': new mongo.BSONSymbol(codeText),
+            },
+          },
+          options(),
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      expect(await storedTypes(comparedScope)).toEqual({
+        codeText: 'symbol',
+        language: 'string',
+      });
+      const rejected = await responseForComparison();
+      expect(await storedTypes(comparedScope)).toEqual({
+        codeText: 'symbol',
+        language: 'string',
+      });
+      expect(rejected.status).toBe(500);
+      expect(rejected.body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(Object.keys(rejected.body as object).sort()).toEqual([
+        'message',
+        'path',
+        'statusCode',
+        'timestamp',
+      ]);
+    } finally {
+      await runFixtureSteps(
+        {
+          restoreEarlier: async () => {
+            await raw.updateOne(
+              earlyScope,
+              { $set: { 'content.codeText': earlier.content.codeText } },
+              options(),
+            );
+          },
+          restoreCompared: async () => {
+            await raw.updateOne(
+              comparedScope,
+              {
+                $set: {
+                  'content.codeText': codeText,
+                  'content.language': language,
+                },
+              },
+              options(),
+            );
+          },
+        },
+        'serial',
+      );
+    }
+  });
 
   it('keeps the latest reviewed content endpoint through out-of-order completion and exposes newer unusable versions', async () => {
     const instance = await publishOwnedTask(

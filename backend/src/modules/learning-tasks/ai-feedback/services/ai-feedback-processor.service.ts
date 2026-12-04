@@ -9,6 +9,7 @@ import { Submission } from '../../schemas/submission.schema';
 import {
   requireSubmissionAttemptNo,
   requireSubmissionText,
+  submissionTextProjection,
 } from '../../submission-persisted-fields';
 import { ClassroomTask } from '../../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
@@ -194,6 +195,14 @@ export class AiFeedbackProcessor {
       try {
         const submission = await this.submissionModel
           .findById(job.submissionId)
+          .select({
+            _id: 1,
+            taskId: 1,
+            classroomTaskId: 1,
+            attemptNo: 1,
+            meta: 1,
+            ...submissionTextProjection,
+          })
           .lean<SubmissionAnalysisSource>()
           .exec();
         if (!submission) {

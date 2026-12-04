@@ -1,4 +1,5 @@
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { runAuthTestWrite } from './helpers/auth-test-writes';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { copyFile, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -1528,6 +1529,111 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(await submissions.findOne({ _id: submissionId })).toEqual(
         corrupted,
       );
+    },
+  );
+
+  it.each(['content.codeText', 'content.language'] as const)(
+    'rejects BSON Symbol in Worker input %s',
+    async (field) => {
+      clearCapturedPayloads();
+      setResponses([]);
+      const id = await submitAndRequest();
+      const database = independentConnection.db;
+      if (!database) throw new Error('Independent test database unavailable');
+      const submissionId = new Types.ObjectId(id);
+      const submissions = database.collection<Submission>(
+        submissionModel.collection.name,
+      );
+      const feedback = database.collection(feedbackModel.collection.name);
+      const scope = { _id: submissionId };
+      const stored = await submissions.findOne(scope, {
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!stored) throw new Error('Pending submission fixture unavailable');
+      const text =
+        field === 'content.codeText'
+          ? stored.content.codeText
+          : stored.content.language;
+      const readType = () =>
+        submissions
+          .aggregate<{ fieldType: string }>(
+            [
+              { $match: scope },
+              { $project: { fieldType: { $type: `$${field}` } } },
+            ],
+            { signal: AbortSignal.timeout(5000) },
+          )
+          .next();
+      expect((await readType())?.fieldType).toBe('string');
+      expect(
+        await runAuthTestWrite(
+          database,
+          {
+            update: submissions.collectionName,
+            updates: [
+              {
+                q: scope,
+                u: { $set: { [field]: new mongo.BSONSymbol(text) } },
+              },
+            ],
+          },
+          { collection: submissions.collectionName, filter: scope },
+          5000,
+        ),
+      ).toMatchObject({ n: 1, nModified: 1 });
+      const storedType = (await readType())?.fieldType;
+      expect(storedType).toBe('symbol');
+      expect(await readNativeJob(id)).toMatchObject({
+        status: AiFeedbackJobStatus.Pending,
+        taskId: stored.taskId,
+        studentId: stored.studentId,
+        classroomTaskId: stored.classroomTaskId,
+        requests: [],
+        attempts: 0,
+      });
+      expect(await feedback.countDocuments({ submissionId })).toBe(0);
+
+      const provider = app.get<AiFeedbackProvider>(AI_FEEDBACK_PROVIDER_TOKEN);
+      const analyze = jest.spyOn(provider, 'analyzeSubmission');
+      try {
+        const batch = await processOwned(1);
+        const job = await readNativeJob(id);
+        const sideEffects = {
+          provider: analyze.mock.calls.length,
+          http: getCapturedPayloads().length,
+          reservations: job?.requests?.length,
+          feedback: await feedback.countDocuments({ submissionId }),
+        };
+        console.info('Submission BSON Worker', {
+          field,
+          storedType,
+          status: job?.status,
+          ...sideEffects,
+        });
+        expect(batch).toEqual({
+          processed: 1,
+          succeeded: 0,
+          failed: 0,
+          dead: 1,
+        });
+        expect(job).toMatchObject({
+          status: AiFeedbackJobStatus.Dead,
+          attempts: 1,
+          failureCode: 'INTERNAL_ERROR',
+          lockedAt: null,
+          lockOwner: null,
+          notBefore: null,
+        });
+        expect(sideEffects).toEqual({
+          provider: 0,
+          http: 0,
+          reservations: 0,
+          feedback: 0,
+        });
+        expect((await readType())?.fieldType).toBe('symbol');
+      } finally {
+        analyze.mockRestore();
+      }
     },
   );
 

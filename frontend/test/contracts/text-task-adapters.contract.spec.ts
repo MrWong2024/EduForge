@@ -923,9 +923,72 @@ const reviewedSubmission = {
   aiReview: { ...openSubmission.aiReview, provider: "stub", canRequest: false },
 };
 
+for (const wrapper of ["data", "submission"]) {
+  test(`ordinary and combined work reads use their formal objects instead of ${wrapper}`, async () => {
+    const viewer = { id: "a00000000000000000000002", role: "STUDENT" } as const;
+    const readOrdinary = (payload: unknown) =>
+      readSubmissionDetailForViewer(submissionId, viewer, async (path) =>
+        path === "users/me" ? { id: viewer.id, roles: ["student"] } : payload,
+      );
+    const formal = { detail: openSubmission, feedback: [] };
+    const badDetail = { ...openSubmission, language: null };
+    const badFormal = { detail: badDetail, feedback: [] };
+
+    await expect.soft(readOrdinary({ ...badDetail, [wrapper]: openSubmission }))
+      .rejects.toThrow();
+    await expect.soft(readOrdinary({ [wrapper]: openSubmission })).rejects.toThrow();
+    await expect.soft(readOrdinary({ ...openSubmission, [wrapper]: badDetail }))
+      .resolves.toMatchObject({ id: submissionId, content: openSubmission.content });
+    for (const read of [toSubmissionDetailResponse, toTeacherDetail]) {
+      expect.soft(() => read({ ...badDetail, [wrapper]: openSubmission })).toThrow();
+      expect.soft(() => read({ ...openSubmission, [wrapper]: badDetail })).not.toThrow();
+    }
+
+    await expect.soft(submissionReadFixture({ ...badFormal, [wrapper]: formal }).read)
+      .rejects.toThrow();
+    await expect.soft(submissionReadFixture({ [wrapper]: formal }).read).rejects.toThrow();
+    await expect.soft(submissionReadFixture({ ...formal, [wrapper]: badFormal }).read)
+      .resolves.toMatchObject({ detail: { id: submissionId }, feedback: { items: [] } });
+    await expect.soft(submissionReadFixture({
+      ...formal,
+      detail: { ...badDetail, [wrapper]: openSubmission },
+    }).read).rejects.toThrow();
+    await expect.soft(submissionReadFixture({
+      ...formal,
+      detail: { [wrapper]: openSubmission },
+    }).read).rejects.toThrow();
+    await expect.soft(submissionReadFixture({
+      ...formal,
+      detail: { ...openSubmission, [wrapper]: badDetail },
+    }).read).resolves.toMatchObject({ detail: { attemptNo: 1 } });
+  });
+
+  test(`compact create and edit receipts use the root instead of ${wrapper}`, () => {
+    const created = { id: submissionId, contentRevision: 0 };
+    const badCreated = { ...created, contentRevision: "0" };
+    expect.soft(readCreatedSubmissionId({ ...badCreated, [wrapper]: created })).toBeUndefined();
+    expect.soft(readCreatedSubmissionId({ [wrapper]: created })).toBeUndefined();
+    expect.soft(readCreatedSubmissionId({ ...created, [wrapper]: badCreated })).toBe(submissionId);
+
+    const edited = { ...openSubmission, contentRevision: 3 };
+    const badEdited = { ...edited, language: null };
+    expect.soft(readSubmissionEditReceipt({ ...badEdited, [wrapper]: edited }, submissionId, 2, 1)).toBeNull();
+    expect.soft(readSubmissionEditReceipt({ [wrapper]: edited }, submissionId, 2, 1)).toBeNull();
+    expect.soft(readSubmissionEditReceipt({ ...edited, [wrapper]: badEdited }, submissionId, 2, 1))
+      .toMatchObject({ id: submissionId, attemptNo: 1, contentRevision: 3 });
+  });
+}
+
+test("an edit receipt must keep the draft attempt even for the same id and an advanced revision", () => {
+  const saved = { ...openSubmission, contentRevision: 3 };
+  expect.soft(readSubmissionEditReceipt({ ...saved, attemptNo: 7 }, submissionId, 2, 1)).toBeNull();
+  expect.soft(readSubmissionEditReceipt(saved, submissionId, 2, 1))
+    .toMatchObject({ id: submissionId, attemptNo: 1, contentRevision: 3 });
+});
+
 test("malformed successful work data cannot open or confirm an edit", async () => {
   const valid = { ...openSubmission, contentRevision: 3, attemptNo: Number.MAX_SAFE_INTEGER };
-  const validReceipt = readSubmissionEditReceipt(valid, submissionId, 2);
+  const validReceipt = readSubmissionEditReceipt(valid, submissionId, 2, Number.MAX_SAFE_INTEGER);
   expect(validReceipt).toMatchObject({ attemptNo: Number.MAX_SAFE_INTEGER });
   expect(validReceipt?.content).toEqual(valid.content);
 
@@ -945,7 +1008,7 @@ test("malformed successful work data cannot open or confirm an edit", async () =
   for (const payload of malformed) {
     expect(() => toSubmissionDetailResponse(payload)).toThrow();
     expect(() => toTeacherDetail(payload)).toThrow();
-    expect(readSubmissionEditReceipt(payload, submissionId, 2)).toBeNull();
+    expect(readSubmissionEditReceipt(payload, submissionId, 2, Number.MAX_SAFE_INTEGER)).toBeNull();
     const paths: string[] = [];
     await expect(readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
       paths.push(path);
@@ -955,7 +1018,7 @@ test("malformed successful work data cannot open or confirm an edit", async () =
   }
 });
 
-test("an unconfirmed edit receipt and a failed detail check leave one PATCH and the original draft", async () => {
+test("a mismatched attempt in the edit receipt and detail check leaves one PATCH and the original draft", async () => {
   const viewer = { id: "a00000000000000000000002", role: "STUDENT" } as const;
   const path = `learning-tasks/submissions/${submissionId}`;
   const original = toSubmissionDetailResponse(openSubmission);
@@ -964,9 +1027,9 @@ test("an unconfirmed edit receipt and a failed detail check leave one PATCH and 
   const codeText = "  synthetic unsaved source\n    trailing space  \n";
   const draft = Object.freeze({ ...baseline.content, codeText });
   const request = planSubmissionEdit(baseline, draft);
-  const saved = { ...openSubmission, contentRevision: 3, content: draft };
-  const invalid = { ...saved, language: "contradictory language" };
-  let detail = invalid;
+  const saved = { ...openSubmission, contentRevision: 3 };
+  const wrongAttempt = { ...saved, attemptNo: 7 };
+  let detail = wrongAttempt;
   const requests: string[] = [];
   const priorFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -978,7 +1041,7 @@ test("an unconfirmed edit receipt and a failed detail check leave one PATCH and 
     if (url !== `/api/proxy/${path}`) throw new Error("Unexpected work path");
     if (method === "PATCH") {
       expect(JSON.parse(String(options?.body))).toStrictEqual({ expectedRevision: 2, content: draft });
-      return Response.json(invalid);
+      return Response.json(wrongAttempt);
     }
     return Response.json(detail);
   };
@@ -992,16 +1055,24 @@ test("an unconfirmed edit receipt and a failed detail check leave one PATCH and 
   });
   try {
     const payload = await fetchJson(path, { method: "PATCH", body: JSON.stringify(request) });
-    expect(readSubmissionEditReceipt(payload, submissionId, 2)).toBeNull();
+    expect(baseline.attemptNo).toBe(1);
+    expect(readSubmissionEditReceipt(payload, submissionId, 2, baseline.attemptNo)).toBeNull();
     expect(captureSubmissionEditBaseline(original, true)).toBeNull();
-    await expect(readSubmissionDetailForViewer(submissionId, viewer, fetchJson))
-      .rejects.toThrow("Invalid submission content");
+    const readChecked = () => readSubmissionDetailForViewer(submissionId, viewer, fetchJson, {
+      expectedAttemptNo: baseline.attemptNo,
+    });
+    await expect(readChecked()).rejects.toThrow("Incomplete detail");
     expect(draft.codeText).toBe(codeText);
     detail = saved;
-    const checked = await readSubmissionDetailForViewer(submissionId, viewer, fetchJson);
+    const checked = await readChecked();
     const checkedBaseline = captureSubmissionEditBaseline(checked);
     if (!checkedBaseline) throw new Error("Expected editable work after explicit check");
-    expect(planSubmissionEdit(checkedBaseline, draft)).toBeNull();
+    expect(checkedBaseline).toMatchObject({ attemptNo: 1, expectedRevision: 3 });
+    expect(planSubmissionEdit(checkedBaseline, draft)).toStrictEqual({
+      expectedRevision: 3,
+      content: draft,
+    });
+    expect(draft.codeText).toBe(codeText);
     expect(requests.filter((item) => item.startsWith("PATCH"))).toEqual([`PATCH /api/proxy/${path}`]);
   } finally {
     globalThis.fetch = priorFetch;
@@ -1816,8 +1887,9 @@ const captureEditBaseline = (payload: unknown = submissionEditSource) => {
   });
 };
 
-test("capturing an editable submission keeps the displayed revision and exact raw content whitelist", () => {
+test("capturing an editable submission keeps the displayed attempt, revision, and exact raw content whitelist", () => {
   expect(captureEditBaseline()).toStrictEqual({
+    attemptNo: 1,
     expectedRevision: 7,
     content: {
       language: " CuStOm-Lang ",
@@ -1853,6 +1925,7 @@ test("a nonempty whitespace-only stored language stays exact when captured and c
   });
 
   expect(baseline).toStrictEqual({
+    attemptNo: 1,
     expectedRevision: 7,
     content: {
       language: " \t ",
@@ -2069,6 +2142,7 @@ test("explicitly adopting a checked baseline makes an equivalent preserved draft
     "  first\r\n    second\rtail\n\n",
   );
   expect(checkedBaseline).toStrictEqual({
+    attemptNo: 1,
     expectedRevision: 11,
     content: {
       language: "python",
