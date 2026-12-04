@@ -20,6 +20,9 @@ jest.mock('../../users/password.utils', () => {
 
 const NOW = new Date('2099-01-01T00:00:00.000Z');
 const GENERIC_RESPONSE = { message: '如果邮箱存在，我们将发送密码重置邮件。' };
+const REQUESTED_AT_IS_DATE = {
+  $eq: [{ $type: '$passwordResetRequestedAt' }, 'date'],
+};
 
 type RequestUser = {
   _id: Types.ObjectId;
@@ -219,14 +222,22 @@ describe('PasswordResetService (no I/O)', () => {
         _id: harness.userId,
         status: UserStatus.Active,
         credentialVersion: 3,
-        $or: [
-          { passwordResetRequestedAt: null },
-          {
-            passwordResetRequestedAt: {
-              $lte: new Date(NOW.getTime() - 60_000),
+        $expr: {
+          $or: [
+            { $eq: [{ $type: '$passwordResetRequestedAt' }, 'null'] },
+            {
+              $and: [
+                REQUESTED_AT_IS_DATE,
+                {
+                  $lte: [
+                    '$passwordResetRequestedAt',
+                    new Date(NOW.getTime() - 60_000),
+                  ],
+                },
+              ],
             },
-          },
-        ],
+          ],
+        },
       },
       { $set: { passwordResetRequestedAt: NOW } },
       { returnDocument: 'after', runValidators: true },
@@ -280,14 +291,22 @@ describe('PasswordResetService (no I/O)', () => {
     await harness.service.requestPasswordReset('teacher@example.invalid');
     expect(harness.mocks.occupyUser).toHaveBeenCalledWith(
       expect.objectContaining({
-        $or: [
-          { passwordResetRequestedAt: null },
-          {
-            passwordResetRequestedAt: {
-              $lte: new Date(earlier.getTime() - 60_000),
+        $expr: {
+          $or: [
+            { $eq: [{ $type: '$passwordResetRequestedAt' }, 'null'] },
+            {
+              $and: [
+                REQUESTED_AT_IS_DATE,
+                {
+                  $lte: [
+                    '$passwordResetRequestedAt',
+                    new Date(earlier.getTime() - 60_000),
+                  ],
+                },
+              ],
             },
-          },
-        ],
+          ],
+        },
       }),
       { $set: { passwordResetRequestedAt: earlier } },
       expect.any(Object),
@@ -344,6 +363,7 @@ describe('PasswordResetService (no I/O)', () => {
       status: UserStatus.Active,
       credentialVersion: 3,
       passwordResetRequestedAt: NOW,
+      $expr: REQUESTED_AT_IS_DATE,
     });
     expect(hashPassword).toHaveBeenCalledWith('NextPass123!');
     expect(harness.mocks.claimToken).toHaveBeenCalledWith(
@@ -357,6 +377,7 @@ describe('PasswordResetService (no I/O)', () => {
         status: UserStatus.Active,
         credentialVersion: 3,
         passwordResetRequestedAt: NOW,
+        $expr: REQUESTED_AT_IS_DATE,
       },
       {
         $set: { passwordHash: 'synthetic-password-hash' },
@@ -433,6 +454,7 @@ describe('PasswordResetService (no I/O)', () => {
       status: UserStatus.Active,
       credentialVersion: 3,
       passwordResetRequestedAt: NOW,
+      $expr: REQUESTED_AT_IS_DATE,
     });
     expect(hashPassword).not.toHaveBeenCalled();
     expect(harness.mocks.claimToken).not.toHaveBeenCalled();
@@ -522,6 +544,7 @@ describe('PasswordResetService (no I/O)', () => {
       },
     });
     expect(harness.mocks.claimToken).toHaveBeenCalledTimes(1);
+    expect(harness.mocks.updateUser).toHaveBeenCalledTimes(1);
     expect(harness.mocks.invalidateToken).not.toHaveBeenCalled();
     expect(harness.mocks.invalidateTokens).not.toHaveBeenCalled();
     expect(harness.mocks.clearUserSessionsBeforeVersion).not.toHaveBeenCalled();

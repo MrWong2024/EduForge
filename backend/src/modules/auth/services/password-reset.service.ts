@@ -27,6 +27,11 @@ type ClaimedResetToken = Pick<
   'userId' | 'credentialVersion' | 'requestedAt'
 >;
 
+// Expression $type examines the field itself, including arrays and missing values.
+const resetRequestTimestampType = (type: 'null' | 'date') => ({
+  $eq: [{ $type: '$passwordResetRequestedAt' }, type],
+});
+
 @Injectable()
 export class PasswordResetService {
   private static readonly REQUEST_COOLDOWN_MS = 60 * 1000;
@@ -66,10 +71,17 @@ export class PasswordResetService {
           _id: user._id,
           status: UserStatus.Active,
           credentialVersion: user.credentialVersion,
-          $or: [
-            { passwordResetRequestedAt: null },
-            { passwordResetRequestedAt: { $lte: cooldownSince } },
-          ],
+          $expr: {
+            $or: [
+              resetRequestTimestampType('null'),
+              {
+                $and: [
+                  resetRequestTimestampType('date'),
+                  { $lte: ['$passwordResetRequestedAt', cooldownSince] },
+                ],
+              },
+            ],
+          },
         },
         { $set: { passwordResetRequestedAt: now } },
         { returnDocument: 'after', runValidators: true },
@@ -157,6 +169,7 @@ export class PasswordResetService {
         status: UserStatus.Active,
         credentialVersion: validToken.credentialVersion,
         passwordResetRequestedAt: validToken.requestedAt,
+        $expr: resetRequestTimestampType('date'),
       })
       .select('_id')
       .lean()
@@ -191,6 +204,7 @@ export class PasswordResetService {
           status: UserStatus.Active,
           credentialVersion: resetToken.credentialVersion,
           passwordResetRequestedAt: resetToken.requestedAt,
+          $expr: resetRequestTimestampType('date'),
         },
         {
           $set: { passwordHash: nextPasswordHash },

@@ -87,13 +87,13 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 忘记密码与重置密码入口。
 - Downstream / Dependencies: `UserModel`、`PasswordResetTokenModel`、`MailService`、`SessionService`、`ConfigService` 与共享密码 helper。
 - Consistency / State / Idempotency:
-  - 仅可登录用户进入 token/邮件写链。User 单文档按 active、读取版本及 `passwordResetRequestedAt=null 或 <= now-60秒` 原子占位，设置本次 now；只有成功者创建 token、发送邮件，时钟倒退或占位失败不重复签发、不清理其它 token。
+  - 新用户的 `passwordResetRequestedAt` 默认保存为显式 BSON `null`。申请重置时，User 单文档按 active、读取版本及字段自身的 BSON 类型原子占位。只接受显式 BSON `null`，或不晚于 `now−60 秒` 的标量 BSON `Date`，命中时保存本次 `now`。占位未命中沿用匿名 HTTP `200` 和统一文案，不创建 token、不发送邮件、不作废已有 token，也不补写缺失字段。
   - 数据库只存 `tokenHash`；token 显式保存占位版本和从 User 复制的 `requestedAt`，不从 `createdAt` 推断代次。签发后只使更早 `requestedAt` 的凭据失效；最新 User 时间立即取代旧请求。
-  - 新密码合法性校验后，先只读确认 token 未使用、未过期，并核对 active User 的凭据版本及 `passwordResetRequestedAt=token.requestedAt`；预检通过后才执行 bcrypt 密码哈希，预检不消费 token 或更新 User。哈希成功后重新取得当前时间，按该时间原子消费仍未使用且未过期的同一 token；最终 User CAS 必须再次匹配 `_id/active/token版本/passwordResetRequestedAt=token.requestedAt`，同次写新 hash 并递增版本。只读预检与 claim 均不替代最终 CAS，旧请求晚插入或预检/claim 后暂停均不能绕过该边界。
+  - 新密码合法性校验后，先只读确认 token 未使用、未过期，再核对 active User 的凭据版本与重置请求时间。预检与最终 User CAS 均要求 `passwordResetRequestedAt` 本身为标量 BSON `Date` 且精确等于 `token.requestedAt`。预检通过后执行 bcrypt，哈希成功后重新取得当前时间，原子消费仍未使用且未过期的同一 token，再按 User 的 `_id`、active、token 版本与上述时间条件写新 hash 并递增版本。预检或最终 CAS 未命中都返回 HTTP `400` / `RESET_TOKEN_INVALID`。预检未命中时 token 尚未消费。最终 CAS 未命中时 token 维持已消费，本次请求不改密码或版本，也不执行成功后的 Session 清理。
   - 密码更新后的 Session/token 清理只处理 `< 本次新版本`，不误删之后签发的凭据；旧版本失效由认证版本条件保证。
 - Isolation: 按 `userId` 及占位时间/凭据版本隔离冷却、请求替代和清理。
 - Side Effects: 原子写 User 占位、写 token、发邮件、CAS 更新密码及版本、清理旧凭据；Service 初始化不主动执行索引 DDL。
-- Important Performance / Recovery: TTL 不替代有效性检查。发信失败只失效本次 token，不回退或清空 User 占位时间；改密、重置及导入也不清空该时间。User CAS 失败不恢复已消费 token，须重新申请链接；User 已更新后的后续故障可能部分生效，不自动回滚或重放。
+- Important Performance / Recovery: TTL 不替代有效性检查。发信失败只失效本次 token，不回退或清空 User 占位时间。改密、重置及导入也不清空该时间。最终 User CAS 未命中后须重新申请链接。User 已更新后的后续故障可能部分生效，不自动回滚或重放。
 - SoT: `backend/src/modules/auth/services/password-reset.service.ts`；`backend/src/modules/auth/schemas/password-reset-token.schema.ts`。
 - Boundary / Non-responsibility: 防邮箱枚举的公开响应见 [API Map](./handoff-backend-api-map.md#auth)；输入校验定位该 Service 使用的密码 helper 与 Auth DTO，不在本卡复制消息和字段矩阵。
 

@@ -6,6 +6,10 @@ import {
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import {
+  assertAuthTestWritesConfirmed,
+  runAuthTestWrite,
+} from './helpers/auth-test-writes';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import { createHash, randomUUID } from 'node:crypto';
@@ -153,6 +157,8 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   const forceResetCompanionFailure =
     process.env.AUTH_SECURITY_E2E_FORCE_RESET_COMPANION_FAILURE === '1';
   const ids: Types.ObjectId[] = [];
+  const formalResetEmail = `${namespace}-formal-reset@example.invalid`;
+  let formalResetCreationStarted = false;
   const mail = new Map<string, string[]>();
   const sender = jest.fn((options: { to: string; resetUrl: string }) => {
     const token = new URL(options.resetUrl).searchParams.get('token');
@@ -242,6 +248,100 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     if (!token) throw new Error('AUTH_TEST_MAIL_MISSING');
     return token;
   }
+
+  function resetAccount(user: TestUser) {
+    return independentDatabase()
+      .collection(users.collection.name)
+      .findOne(
+        { _id: user.id },
+        {
+          projection: {
+            _id: 0,
+            requestType: { $type: '$passwordResetRequestedAt' },
+            passwordResetRequestedAt: 1,
+            updatedAt: 1,
+            credentialVersion: 1,
+          },
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+  }
+
+  async function resetPasswordHash(user: TestUser) {
+    const account = await independentDatabase()
+      .collection<Pick<User, 'passwordHash'>>(users.collection.name)
+      .findOne(
+        { _id: user.id },
+        {
+          projection: { _id: 0, passwordHash: 1 },
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+    if (!account?.passwordHash) throw new Error('AUTH_TEST_ACCOUNT_REQUIRED');
+    return account.passwordHash;
+  }
+
+  function resetTokens(user: TestUser) {
+    return independentDatabase()
+      .collection<Pick<PasswordResetToken, 'requestedAt' | 'usedAt'>>(
+        resets.collection.name,
+      )
+      .find(
+        { userId: user.id },
+        {
+          projection: { _id: 1, requestedAt: 1, usedAt: 1 },
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      )
+      .sort({ requestedAt: 1 })
+      .toArray();
+  }
+
+  async function writeResetRequestFixture(
+    user: TestUser,
+    update: mongo.UpdateFilter<mongo.Document>,
+  ) {
+    const collection = users.collection.name;
+    const filter = { _id: user.id };
+    const result = await runAuthTestWrite(
+      independentDatabase(),
+      { update: collection, updates: [{ q: filter, u: update, multi: false }] },
+      { collection, filter },
+      5000,
+    );
+    expect(result).toMatchObject({ n: 1, nModified: 1 });
+  }
+
+  async function expectAnonymousForgot(user: TestUser) {
+    const response = await forgot(user).expect(200);
+    expect(publicResponse(response)).toEqual({
+      message: '如果邮箱存在，我们将发送密码重置邮件。',
+    });
+  }
+
+  function expectInvalidReset(response: request.Response) {
+    expect(response.status).toBe(400);
+    expect(publicResponse(response)).toMatchObject({
+      code: 'RESET_TOKEN_INVALID',
+      message: 'Reset token is invalid',
+    });
+  }
+
+  function lookupFormalResetAccount() {
+    return independentDatabase()
+      .collection<{ _id: Types.ObjectId }>(users.collection.name)
+      .findOne(
+        { email: formalResetEmail },
+        {
+          projection: { _id: 1 },
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+  }
   async function imported(
     user: TestUser,
     status?: string,
@@ -329,13 +429,19 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       await runFixtureSteps(
         {
           cleanup: async () => {
-            if (!users || !ids.length) return;
+            if (!users || (!ids.length && !formalResetCreationStarted)) return;
             await assertAuthTestConnection(users.db);
             const db = users.db.db;
             if (!db) throw new Error('AUTH_TEST_CLEANUP_DATABASE_REQUIRED');
             if (!importConnection?.db)
               throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');
             await assertAuthTestConnection(importConnection);
+            assertAuthTestWritesConfirmed(importConnection.db);
+            if (formalResetCreationStarted) {
+              const account = await lookupFormalResetAccount();
+              if (account && !ids.some((id) => id.equals(account._id)))
+                ids.push(account._id);
+            }
             await cleanupFixtureRows(
               db,
               importConnection.db,
@@ -954,18 +1060,230 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     await login(user, nextPassword).expect(201);
   });
 
-  it('resets once without logging in and invalidates every earlier session', async () => {
-    const user = await makeUser();
+  it('stores an explicit null on formal import and resets after the exact cooldown boundary', async () => {
+    if (!importStore) throw new Error('AUTH_TEST_IMPORT_CONNECTION_REQUIRED');
+    const [header, ...records] = parseCsv(
+      `email,roles,status\n${formalResetEmail},teacher,active`,
+    );
+    formalResetCreationStarted = true;
+    const importedAccount = await importUsers(
+      importStore,
+      records,
+      buildHeaderKeys(header.cells),
+      { dryRun: false, resetPassword: false },
+      {
+        hashPassword: () => passwordUtils.hashPassword(password),
+        now: () => new Date(),
+        error: () => undefined,
+      },
+    );
+    const account = await lookupFormalResetAccount();
+    if (!account) throw new Error('AUTH_TEST_IMPORTED_ACCOUNT_REQUIRED');
+    ids.push(account._id);
+    expect(importedAccount).toMatchObject({ created: 1, failed: 0 });
+    const user = { id: account._id, email: formalResetEmail };
+    expect(await resetAccount(user)).toMatchObject({
+      requestType: 'null',
+      passwordResetRequestedAt: null,
+      credentialVersion: 0,
+    });
     const cookie = cookieFrom(await login(user).expect(201));
-    await forgot(user).expect(200);
-    const token = latestToken(user);
+    const initialHash = await resetPasswordHash(user);
+    const start = Date.now();
+    jest.useFakeTimers({
+      now: start,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    let token: string;
+    try {
+      await expectAnonymousForgot(user);
+      const occupied = await resetAccount(user);
+      expect(occupied).toMatchObject({
+        requestType: 'date',
+        passwordResetRequestedAt: new Date(start),
+      });
+      const initialTokens = await resetTokens(user);
+      expect(initialTokens).toMatchObject([
+        { requestedAt: new Date(start), usedAt: null },
+      ]);
+      expect(mail.get(user.email)?.length).toBe(1);
+
+      jest.setSystemTime(start + 59999);
+      await expectAnonymousForgot(user);
+      expect(await resetAccount(user)).toEqual(occupied);
+      expect(await resetTokens(user)).toEqual(initialTokens);
+      expect(mail.get(user.email)?.length).toBe(1);
+
+      const boundary = start + 60000;
+      jest.setSystemTime(boundary);
+      await expectAnonymousForgot(user);
+      expect(await resetAccount(user)).toMatchObject({
+        requestType: 'date',
+        passwordResetRequestedAt: new Date(boundary),
+      });
+      expect(await resetTokens(user)).toMatchObject([
+        { requestedAt: new Date(start), usedAt: new Date(boundary) },
+        { requestedAt: new Date(boundary), usedAt: null },
+      ]);
+      expect(mail.get(user.email)?.length).toBe(2);
+      token = latestToken(user);
+    } finally {
+      jest.useRealTimers();
+    }
     const response = await reset(token).expect(200);
     expect(response.headers['set-cookie'] === undefined).toBe(true);
+    expect(await resetAccount(user)).toMatchObject({
+      requestType: 'date',
+      passwordResetRequestedAt: new Date(start + 60000),
+      credentialVersion: 1,
+    });
+    expect((await resetPasswordHash(user)) === initialHash).toBe(false);
+    expect(
+      (await resetTokens(user)).every((row) => row.usedAt instanceof Date),
+    ).toBe(true);
+    expect(await readQuotaSessions({ userId: user.id })).toHaveLength(0);
     await probe(cookie).expect(401);
-    expect(publicResponse(await reset(token).expect(400)).code).toBe(
-      'RESET_TOKEN_INVALID',
-    );
+    expectInvalidReset(await reset(token).expect(400));
     await login(user, nextPassword).expect(201);
+  });
+
+  it.each([
+    ['missing field', 'missing', { $unset: { passwordResetRequestedAt: '' } }],
+    [
+      'array containing null',
+      'array',
+      { $set: { passwordResetRequestedAt: [null] } },
+    ],
+    [
+      'array containing an old Date',
+      'array',
+      { $set: { passwordResetRequestedAt: [new Date(0)] } },
+    ],
+    ['string', 'string', { $set: { passwordResetRequestedAt: '1970-01-01' } }],
+  ] as const)(
+    'rejects %s when requesting a cooldown slot',
+    async (_label, type, update) => {
+      const user = await makeUser();
+      await expectAnonymousForgot(user);
+      await writeResetRequestFixture(user, { ...update });
+      const before = await resetAccount(user);
+      expect(before?.requestType).toBe(type);
+      const previousTokens = await resetTokens(user);
+      expect(previousTokens).toMatchObject([{ usedAt: null }]);
+
+      await expectAnonymousForgot(user);
+
+      expect(await resetAccount(user)).toEqual(before);
+      expect(await resetTokens(user)).toEqual(previousTokens);
+      expect(mail.get(user.email)?.length).toBe(1);
+    },
+  );
+
+  it('rejects a reset during precheck when an array contains the exact requestedAt', async () => {
+    const user = await makeUser();
+    const cookie = cookieFrom(await login(user).expect(201));
+    await expectAnonymousForgot(user);
+    const tokens = await resetTokens(user);
+    expect(tokens).toMatchObject([{ usedAt: null }]);
+    expect(tokens[0].requestedAt instanceof Date).toBe(true);
+    await writeResetRequestFixture(user, {
+      $set: { passwordResetRequestedAt: [tokens[0].requestedAt] },
+    });
+    const account = await resetAccount(user);
+    expect(account?.requestType).toBe('array');
+    const hash = await resetPasswordHash(user);
+    const oldSessions = await readQuotaSessions({ userId: user.id });
+    expect(oldSessions).toHaveLength(1);
+    const sessionCleanup = jest.spyOn(
+      sessionService,
+      'clearUserSessionsBeforeVersion',
+    );
+
+    expectInvalidReset(await reset(latestToken(user)));
+
+    expect(await resetTokens(user)).toEqual(tokens);
+    expect(await resetAccount(user)).toEqual(account);
+    expect((await resetPasswordHash(user)) === hash).toBe(true);
+    expect(await readQuotaSessions({ userId: user.id })).toEqual(oldSessions);
+    expect(sessionCleanup).not.toHaveBeenCalled();
+    await probe(cookie).expect(200);
+  });
+
+  it('keeps a token consumed when the final User CAS rejects an array containing its requestedAt', async () => {
+    const user = await makeUser();
+    const cookie = cookieFrom(await login(user).expect(201));
+    await expectAnonymousForgot(user);
+    const [issued] = await resetTokens(user);
+    expect(issued.usedAt).toBeNull();
+    expect((await resetAccount(user))?.requestType).toBe('date');
+    const hash = await resetPasswordHash(user);
+    const oldSessions = await readQuotaSessions({ userId: user.id });
+    expect(oldSessions).toHaveLength(1);
+    const sessionCleanup = jest.spyOn(
+      sessionService,
+      'clearUserSessionsBeforeVersion',
+    );
+    const gate = barrier();
+    const collection = users.collection;
+    const actual = collection.updateOne.bind(
+      collection,
+    ) as typeof collection.updateOne;
+    let finalMatch:
+      Pick<mongo.UpdateResult, 'matchedCount' | 'modifiedCount'> | undefined;
+    jest
+      .spyOn(collection, 'updateOne')
+      .mockImplementationOnce(async (...args) => {
+        await gate.hold();
+        const result = await actual(...args);
+        finalMatch = {
+          matchedCount: result.matchedCount,
+          modifiedCount: result.modifiedCount,
+        };
+        return result;
+      });
+    const { response, result: paused } = await finishPausedRequest(
+      gate,
+      reset(latestToken(user)).then((value) => value),
+      async () => {
+        const claimed = await resetTokens(user);
+        expect(claimed).toMatchObject([
+          {
+            _id: issued._id,
+            requestedAt: issued.requestedAt,
+          },
+        ]);
+        expect(claimed[0].usedAt instanceof Date).toBe(true);
+        await writeResetRequestFixture(user, {
+          $set: { passwordResetRequestedAt: [issued.requestedAt] },
+        });
+        const account = await resetAccount(user);
+        expect(account).toMatchObject({
+          requestType: 'array',
+          credentialVersion: 0,
+        });
+        return { account, claimed };
+      },
+    );
+
+    expectInvalidReset(response);
+    expect(finalMatch).toEqual({ matchedCount: 0, modifiedCount: 0 });
+    expect(await resetTokens(user)).toEqual(paused.claimed);
+    expect(await resetAccount(user)).toEqual(paused.account);
+    expect((await resetPasswordHash(user)) === hash).toBe(true);
+    expect(await readQuotaSessions({ userId: user.id })).toEqual(oldSessions);
+    expect(sessionCleanup).not.toHaveBeenCalled();
+    await probe(cookie).expect(200);
   });
 
   it('rejects a delayed login that verified the previous password', async () => {
