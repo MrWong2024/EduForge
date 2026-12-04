@@ -422,12 +422,7 @@ export type ClassroomTaskSubmissionsResponse = {
 
 export type TeacherFeedbackItem = FeedbackItem;
 
-export type AuthoredTeacherFeedbackItem = TeacherFeedbackItem & {
-  id: string;
-  submissionId: string;
-  source: "TEACHER";
-  createdBy: string;
-};
+export type AuthoredTeacherFeedbackItem = Extract<TeacherFeedbackItem, { source: "TEACHER" }>;
 
 export type TeacherFeedbackListResponse = ListFeedbackResponse;
 
@@ -439,6 +434,7 @@ export type CreateTeacherFeedbackRequest = {
   message: string;
   suggestion?: string;
   tags?: string[];
+  scoreHint?: number;
 };
 
 export type UpdateTeacherFeedbackRequest = {
@@ -447,8 +443,11 @@ export type UpdateTeacherFeedbackRequest = {
   message?: string;
   suggestion?: string;
   tags?: string[];
+  scoreHint?: number;
   expected?: { message?: string; suggestion?: string | null };
 };
+
+export type TeacherFeedbackWriteRequest = CreateTeacherFeedbackRequest | UpdateTeacherFeedbackRequest;
 
 export type SubmissionDetailResponse = StudentSubmissionDetailResponse;
 
@@ -469,7 +468,6 @@ export type TeacherSubmissionContext = {
 export type GroupedTeacherFeedbackItems = {
   teacher: TeacherFeedbackItem[];
   ai: TeacherFeedbackItem[];
-  other: TeacherFeedbackItem[];
 };
 
 export const LEARNING_TRAJECTORY_WINDOWS = ["24h", "7d", "30d", "all"] as const;
@@ -1837,8 +1835,6 @@ const requireAiLearningAnalyticsNullableNumber = (
 const isAiLearningAnalyticsNonNegativeNumber = (value: number): boolean => value >= 0;
 const isAiLearningAnalyticsCount = (value: number): boolean =>
   Number.isSafeInteger(value) && value >= 0;
-const isAiLearningAnalyticsPositiveCount = (value: number): boolean =>
-  Number.isSafeInteger(value) && value > 0;
 
 const requireAiLearningAnalyticsRate = (value: unknown): number | null =>
   requireAiLearningAnalyticsNullableNumber(value, (rate) => rate >= 0 && isUnitRatio(rate));
@@ -2136,8 +2132,14 @@ export const toAiLearningAnalyticsStudentsResponse = (
 ): AiLearningAnalyticsStudentsResponse => {
   const source = asRecord(payload);
   const filters = asRecord(source.filters);
-  const page = requireAiLearningAnalyticsNumber(source.page, isAiLearningAnalyticsPositiveCount);
-  const limit = requireAiLearningAnalyticsNumber(source.limit, isAiLearningAnalyticsPositiveCount);
+  const page = requireAiLearningAnalyticsNumber(
+    source.page,
+    (value) => Number.isInteger(value) && value >= 1,
+  );
+  const limit = requireAiLearningAnalyticsNumber(
+    source.limit,
+    (value) => Number.isInteger(value) && value >= 1 && value <= 100,
+  );
   const total = requireAiLearningAnalyticsNumber(source.total, isAiLearningAnalyticsCount);
   const activeStudentsTotal = requireAiLearningAnalyticsNumber(source.activeStudentsTotal, isAiLearningAnalyticsCount);
   if (
@@ -2334,49 +2336,63 @@ export const toClassroomTaskSubmissionsResponse = (
 
 export const toTeacherFeedbackListResponse = (
   payload: unknown,
-): TeacherFeedbackListResponse => toListFeedbackResponse(payload);
+  submissionId?: string,
+): TeacherFeedbackListResponse => toListFeedbackResponse(payload, submissionId);
 
 export const isTeacherFeedbackByViewer = (
   item: TeacherFeedbackItem,
   submissionId: string,
   viewerId: string,
 ): item is AuthoredTeacherFeedbackItem =>
-  !!item.id &&
-  !!viewerId &&
-  item.submissionId === submissionId &&
   item.source === "TEACHER" &&
-  item.createdBy === viewerId &&
-  item.raw.createdBy === viewerId;
+  isSameObjectId(item.submissionId, submissionId) &&
+  isSameObjectId(item.createdBy, viewerId);
+
+const matchesTeacherFeedbackTags = (actual: string[], requested?: string[]): boolean => {
+  // The write API normalizes the requested tags and treats an empty selection as "other".
+  const expected = new Set(
+    (requested ?? [])
+      .map((tag) => tag.trim().toLowerCase().replace(/[ _]+/g, "-").replace(/-+/g, "-"))
+      .filter(Boolean),
+  );
+  if (expected.size === 0) expected.add("other");
+  return actual.length === expected.size && [...expected].every((tag) => actual.includes(tag));
+};
+
+export const matchesTeacherFeedbackWrite = (
+  item: AuthoredTeacherFeedbackItem,
+  request: TeacherFeedbackWriteRequest,
+): boolean =>
+  (request.type === undefined || item.type === request.type) &&
+  (request.severity === undefined || item.severity === request.severity) &&
+  (request.message === undefined || item.message === request.message) &&
+  (request.suggestion === undefined || item.suggestion === request.suggestion) &&
+  (request.scoreHint === undefined || item.scoreHint === request.scoreHint) &&
+  (!("expectedRevision" in request) && request.tags === undefined ||
+    matchesTeacherFeedbackTags(item.tags, request.tags));
 
 export const toTeacherFeedbackWriteReceipt = (
   payload: unknown,
   submissionId: string,
   viewerId: string,
+  request: TeacherFeedbackWriteRequest,
   feedbackId?: string,
 ): AuthoredTeacherFeedbackItem | null => {
-  if (!viewerId || asRecord(payload).createdBy !== viewerId) return null;
-  const item = toFeedbackItem(payload);
-  return isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
-    item.raw.id === item.id &&
-    item.raw.submissionId === submissionId &&
-    item.raw.source === "TEACHER" &&
-    (feedbackId === undefined || item.id === feedbackId) &&
-    !!item.message?.trim()
-    ? item
-    : null;
+  try {
+    const item = toFeedbackItem(payload, submissionId);
+    return isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
+      (feedbackId === undefined || isSameObjectId(item.id, feedbackId)) &&
+      matchesTeacherFeedbackWrite(item, request)
+      ? item
+      : null;
+  } catch {
+    return null;
+  }
 };
 
 export const toSubmissionDetailResponse = (
   payload: unknown,
 ): SubmissionDetailResponse => toStudentSubmissionDetailResponse(payload);
-
-const toEpochTime = (iso: string | undefined): number => {
-  if (!iso) {
-    return Number.NEGATIVE_INFINITY;
-  }
-  const timestamp = new Date(iso).getTime();
-  return Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY;
-};
 
 export const resolveTeacherFeedbackItem = (
   item: TeacherFeedbackItem,
@@ -2393,8 +2409,8 @@ export const resolveTeacherFeedbackItem = (
   ) {
     return item;
   }
-  const listTime = toEpochTime(item.updatedAt ?? item.createdAt);
-  const confirmationTime = toEpochTime(confirmed.updatedAt ?? confirmed.createdAt);
+  const listTime = Date.parse(item.updatedAt);
+  const confirmationTime = Date.parse(confirmed.updatedAt);
   return listTime > confirmationTime ||
     (listTime === confirmationTime && readAfter === confirmed)
     ? item
@@ -2405,14 +2421,13 @@ export const hasSameTeacherFeedbackTime = (
   item: TeacherFeedbackItem,
   confirmed: TeacherFeedbackItem,
 ): boolean =>
-  toEpochTime(item.updatedAt ?? item.createdAt) ===
-  toEpochTime(confirmed.updatedAt ?? confirmed.createdAt);
+  Date.parse(item.updatedAt) === Date.parse(confirmed.updatedAt);
 
 const sortFeedbackByCreatedAtDesc = (
   items: TeacherFeedbackItem[],
 ): TeacherFeedbackItem[] =>
   [...items].sort(
-    (left, right) => toEpochTime(right.createdAt) - toEpochTime(left.createdAt),
+    (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
   );
 
 export const groupTeacherFeedbackItems = (
@@ -2421,24 +2436,14 @@ export const groupTeacherFeedbackItems = (
   const grouped: GroupedTeacherFeedbackItems = {
     teacher: [],
     ai: [],
-    other: [],
   };
 
   for (const item of items) {
-    if (item.source === "TEACHER") {
-      grouped.teacher.push(item);
-      continue;
-    }
-    if (item.source === "AI") {
-      grouped.ai.push(item);
-      continue;
-    }
-    grouped.other.push(item);
+    grouped[item.source === "TEACHER" ? "teacher" : "ai"].push(item);
   }
 
   return {
     teacher: sortFeedbackByCreatedAtDesc(grouped.teacher),
     ai: sortFeedbackByCreatedAtDesc(grouped.ai),
-    other: sortFeedbackByCreatedAtDesc(grouped.other),
   };
 };

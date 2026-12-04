@@ -128,6 +128,14 @@ export function TeacherFeedbackEditForm({
     onChange((current) => ({ ...current, validationError, errorState }));
   };
 
+  const markReceiptUnconfirmed = () => {
+    onChange((current) => ({
+      ...current,
+      conflict: { state: "required" },
+      errorState: { summary: "无法确认保存结果，请核对已保存反馈。" },
+    }));
+  };
+
   const readLatest = async () => {
     if (!conflict || isBusy || !onOperationStart()) return;
     onChange((current) => ({ ...current, conflict: { state: "required" } }));
@@ -165,7 +173,7 @@ export function TeacherFeedbackEditForm({
     if (isBusy || conflict) {
       return;
     }
-    if (!message.trim()) {
+    if (payload.message !== undefined && !payload.message.trim()) {
       setErrors("反馈内容不能为空。");
       return;
     }
@@ -178,6 +186,9 @@ export function TeacherFeedbackEditForm({
       return;
     }
     setErrors(null);
+    const readReceipt = (response: unknown) =>
+      toTeacherFeedbackWriteReceipt(response, submissionId, viewerId, payload, feedbackId);
+    let waitingForReceiptReview = false;
     try {
       const response = await fetchJson<unknown>(
         `${feedbackPath}/${encodeURIComponent(feedbackId)}`,
@@ -191,27 +202,20 @@ export function TeacherFeedbackEditForm({
           body: JSON.stringify(payload),
         },
         (response) => {
-          const receipt = toTeacherFeedbackWriteReceipt(response, submissionId, viewerId, feedbackId);
-          if (!receipt) return;
-          return (resume) => onSavePending({ receipt, resume });
+          waitingForReceiptReview = true;
+          const receipt = readReceipt(response);
+          markReceiptUnconfirmed();
+          return (resume) => onSavePending({ receipt, request: payload, resume });
         },
       );
-      const savedFeedback = toTeacherFeedbackWriteReceipt(
-        response,
-        submissionId,
-        viewerId,
-        feedbackId,
-      );
+      const savedFeedback = readReceipt(response);
       if (!savedFeedback) {
-        onChange((current) => ({
-          ...current,
-          conflict: { state: "required" },
-          errorState: { summary: "无法确认保存结果，请核对已保存反馈。" },
-        }));
+        markReceiptUnconfirmed();
         return;
       }
       onSaved(savedFeedback);
     } catch (error) {
+      if (waitingForReceiptReview) return;
       if (error instanceof BrowserFetchJsonError && error.status === 401) {
         onAccessDenied(401);
       } else if (
@@ -228,9 +232,7 @@ export function TeacherFeedbackEditForm({
           detail: extractRawDetail(error.data),
         });
       } else {
-        setErrors(null, {
-          summary: "保存失败，请稍后重试。",
-        });
+        markReceiptUnconfirmed();
       }
     } finally {
       onOperationFinish();
@@ -460,7 +462,7 @@ function FeedbackTextComparison({
               <div key={label} className="mt-2">
                 <div className="flex items-center justify-between gap-2">
                   <p>{label}</p>
-                  {text !== undefined ? (
+                  {text != null ? (
                     <button
                       type="button"
                       onClick={() => void copy(text, label)}
@@ -474,7 +476,7 @@ function FeedbackTextComparison({
                   <pre className="whitespace-pre-wrap break-words font-sans">{text}</pre>
                 ) : (
                   <p className="text-zinc-500">
-                    {text === undefined ? "无建议" : "空文本"}
+                    {text == null ? "无建议" : "空文本"}
                   </p>
                 )}
               </div>

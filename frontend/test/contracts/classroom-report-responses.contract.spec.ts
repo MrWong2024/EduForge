@@ -1,5 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { toProcessAssessmentResponse, toWeeklyReportResponse } from "../../lib/api/types-teacher";
+import {
+  parseReportExcludedTaskIds,
+  toReportExcludedTaskIdsQueryValue,
+} from "../../lib/learning-tasks/report-excluded-task-ids";
 import { formatDisplayRatio } from "../../lib/ui/format";
 
 const generatedAt = "2026-12-01T00:00:00.000Z";
@@ -89,6 +93,17 @@ const rubric = {
   codeQualityProxy: 0.2,
 };
 const emptyAssessment = { items: [], page: 1, limit: 100, total: 0, generatedAt, rubric };
+
+test("report exclusions normalize ObjectIds in first-seen order and preserve values for backend validation", () => {
+  const firstId = "65aa0011bb22cc33dd44ee55";
+  const secondId = "65aa0011bb22cc33dd44ee56";
+  const fromQuery = [` ${firstId.toUpperCase()} , ${secondId.toUpperCase()}`, firstId, " ", "bad-ID", secondId];
+  const applied = parseReportExcludedTaskIds(fromQuery);
+  expect(applied).toEqual([firstId, secondId, "bad-ID"]);
+  expect(toReportExcludedTaskIdsQueryValue(applied)).toBe(`${firstId},${secondId},bad-ID`);
+  expect(parseReportExcludedTaskIds(undefined)).toEqual([]);
+  expect(toReportExcludedTaskIdsQueryValue([])).toBeUndefined();
+});
 
 test("process assessment keeps formal empty pages, short pages, and exact zero values", () => {
   const empty = toProcessAssessmentResponse(emptyAssessment);

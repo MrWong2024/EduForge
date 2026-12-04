@@ -1,10 +1,12 @@
 import {
   hasSameTeacherFeedbackTime,
   isTeacherFeedbackByViewer,
+  matchesTeacherFeedbackWrite,
   resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
   type AuthoredTeacherFeedbackItem,
   type TeacherFeedbackItem,
+  type TeacherFeedbackWriteRequest,
   type UpdateTeacherFeedbackRequest,
 } from "@/lib/api/types-teacher";
 import { toMultilineInputValue } from "@/lib/form-text-values";
@@ -13,12 +15,8 @@ import {
   type ReadSubmissionJson,
   type SubmissionWithFeedback,
 } from "./read-submission-with-feedback";
-import {
-  normalizeFeedbackSeverity,
-  normalizeFeedbackType,
-  type FeedbackSeverityValue,
-  type FeedbackTypeValue,
-} from "@/lib/ui/feedback-options";
+import type { FeedbackSeverityValue, FeedbackTypeValue } from "@/lib/ui/feedback-options";
+import { isSameObjectId } from "@/lib/api/object-id";
 import {
   FEEDBACK_TAG_OPTIONS,
   type FeedbackTagValue,
@@ -72,12 +70,7 @@ export async function readTeacherFeedbackForViewer(
     { cache: "no-store", signal },
   );
   await confirmSubmissionReviewViewer({ id: viewerId, role: "TEACHER" }, readJson, signal);
-  const { items } = toTeacherFeedbackListResponse(payload);
-  if (!Array.isArray(payload) || items.length !== payload.length ||
-    items.some((item) => !item.id || item.submissionId !== submissionId)) {
-    throw new Error("Invalid feedback for the current submission");
-  }
-  return payload;
+  return toTeacherFeedbackListResponse(payload, submissionId).raw;
 }
 
 export const sameTeacherFeedbackValues = (
@@ -92,7 +85,8 @@ export const sameTeacherFeedbackValues = (
   left.tags.every((tag, index) => tag === right.tags[index]);
 
 export type PendingTeacherFeedbackSave = {
-  receipt: AuthoredTeacherFeedbackItem;
+  receipt: AuthoredTeacherFeedbackItem | null;
+  request: TeacherFeedbackWriteRequest;
   resume: () => boolean;
 };
 
@@ -100,15 +94,16 @@ export function findPersistedTeacherFeedback(
   work: SubmissionWithFeedback,
   receipt: TeacherFeedbackItem,
   viewerId: string,
+  request: TeacherFeedbackWriteRequest,
 ): TeacherFeedbackItem | undefined {
   const submissionId = work.detail.id;
-  if (!submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId) || !receipt.message) return;
-  const matching = work.feedback.items.filter((item) => item.id === receipt.id);
+  if (!submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId) ||
+    !matchesTeacherFeedbackWrite(receipt, request)) return;
+  const matching = work.feedback.items.filter((item) => isSameObjectId(item.id, receipt.id));
   const [saved] = matching;
   return matching.length === 1 &&
     isTeacherFeedbackByViewer(saved, submissionId, viewerId) &&
-    saved.scoreHint === receipt.scoreHint &&
-    sameTeacherFeedbackValues(saved, receipt)
+    matchesTeacherFeedbackWrite(saved, request)
     ? saved
     : undefined;
 }
@@ -305,9 +300,9 @@ export function toTeacherFeedbackEditValues(
   feedback: TeacherFeedbackItem,
 ): TeacherFeedbackEditValues {
   return {
-    type: normalizeFeedbackType(feedback.type),
-    severity: normalizeFeedbackSeverity(feedback.severity),
-    message: toMultilineInputValue(feedback.message ?? ""),
+    type: feedback.type,
+    severity: feedback.severity,
+    message: toMultilineInputValue(feedback.message),
     suggestion: toMultilineInputValue(feedback.suggestion ?? ""),
     tags: [...new Set(feedback.tags)].filter((tag): tag is FeedbackTagValue =>
       FEEDBACK_TAG_OPTIONS.some((option) => option.value === tag),
@@ -359,7 +354,7 @@ export function buildTeacherFeedbackEditPatch(
     draft,
   );
   const expected: NonNullable<UpdateTeacherFeedbackRequest["expected"]> = {};
-  if (patch.message !== undefined) expected.message = original.message ?? "";
+  if (patch.message !== undefined) expected.message = original.message;
   if (patch.suggestion !== undefined) {
     expected.suggestion = original.suggestion ?? null;
   }
@@ -373,11 +368,10 @@ export function findTeacherFeedbackForReview(
   feedbackId: string,
   viewerId: string,
 ): TeacherFeedbackItem | undefined {
-  return toTeacherFeedbackListResponse(payload).items.find(
+  return toTeacherFeedbackListResponse(payload, submissionId).items.find(
     (item) =>
       isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
-      item.id === feedbackId &&
-      typeof item.message === "string",
+      isSameObjectId(item.id, feedbackId),
   );
 }
 

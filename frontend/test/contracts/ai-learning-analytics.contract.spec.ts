@@ -310,16 +310,65 @@ test("incomplete or inconsistent report data cannot become a successful zero rep
   }
 });
 
+test("student pagination follows the DTO without relaxing analytics counts", () => {
+  for (const page of [2, 9007199254740992]) {
+    for (const limit of [1, 100]) {
+      expect(
+        toAiLearningAnalyticsStudentsResponse({ ...reportStudents, page, limit, items: [] }),
+      ).toMatchObject({ page, limit, items: [] });
+    }
+  }
+  for (const page of [0, 1.5, Number.POSITIVE_INFINITY]) {
+    expect(() => toAiLearningAnalyticsStudentsResponse({ ...reportStudents, page })).toThrow();
+  }
+  for (const limit of [0, 101, 1.5]) {
+    expect(() => toAiLearningAnalyticsStudentsResponse({ ...reportStudents, limit })).toThrow();
+  }
+  expect(() => toAiLearningAnalyticsStudentsResponse({
+    ...reportStudents,
+    activeStudentsTotal: 9007199254740992,
+  })).toThrow();
+});
+
 const reportPath = `/classrooms/${classroomId}/ai-learning-analytics`;
-const reportQuery = resolveAiLearningAnalyticsQueryState({
+const reportSearchParams = {
   window: "30d",
   page: "1",
   q: "Ada",
   engagementStatus: "AI_DELIVERED_WITHOUT_REVISION",
   overallOutcome: "INSUFFICIENT_DATA",
   excludedTaskIds: excludedId,
-});
+};
+const reportQuery = resolveAiLearningAnalyticsQueryState(reportSearchParams);
 const withFixtureOrigin = (path: string) => new URL(path, "http://local.test/");
+
+test("main report retains the overview with a formally echoed overflow page", async () => {
+  for (const page of [2, 9007199254740992]) {
+    const query = resolveAiLearningAnalyticsQueryState({
+      ...reportSearchParams,
+      page: String(page),
+    });
+    const [report] = await loadAiLearningAnalyticsPageData(
+      classroomId,
+      query,
+      async (path) => {
+        const url = withFixtureOrigin(path);
+        expect(url.searchParams.get("page")).toBe(String(page));
+        expect(url.searchParams.get("limit")).toBe("100");
+        return { ...reportPayload, students: { ...reportStudents, page, items: [] } };
+      },
+      async () => [],
+    );
+    expect(report).toMatchObject({
+      status: "fulfilled",
+      value: {
+        mode: "ready",
+        overview: { summary: { activeStudentsCount: 3 } },
+        students: { page, limit: 100, items: [] },
+      },
+    });
+  }
+});
 
 test("page reads one main report and preserves its results when task options fail", async () => {
   const requests: URL[] = [];

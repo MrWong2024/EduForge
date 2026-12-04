@@ -1,4 +1,5 @@
 import { isObjectIdString, isSameObjectId } from "@/lib/api/object-id";
+import { parseReportExcludedTaskIds } from "@/lib/learning-tasks/report-excluded-task-ids";
 import type {
   AiLearningAnalyticsContext,
   AiLearningAnalyticsDetailedOutcome,
@@ -203,28 +204,9 @@ export const parseAiLearningAnalyticsWindow = (
     : "all";
 };
 
-export const parseAiLearningAnalyticsExcludedTaskIds = (
-  value: string | string[] | undefined,
-): string[] => {
-  const rawValues = Array.isArray(value) ? value : value ? [value] : [];
-  const seen = new Set<string>();
-  const taskIds: string[] = [];
-
-  for (const rawTaskId of rawValues
-    .flatMap((rawValue) => rawValue.split(","))
-    .map((rawValue) => rawValue.trim())
-    .filter((rawValue) => rawValue.length > 0)) {
-    const taskId = isObjectIdString(rawTaskId)
-      ? rawTaskId.toLowerCase()
-      : rawTaskId;
-    if (!seen.has(taskId)) {
-      seen.add(taskId);
-      taskIds.push(taskId);
-    }
-  }
-
-  return taskIds;
-};
+export {
+  toReportExcludedTaskIdsQueryValue as toAiLearningAnalyticsExcludedTaskIdsQueryValue,
+} from "@/lib/learning-tasks/report-excluded-task-ids";
 
 export const parseAiLearningAnalyticsSearchQuery = (
   value: string | string[] | undefined,
@@ -256,9 +238,7 @@ export const resolveAiLearningAnalyticsQueryState = (
 ): AiLearningAnalyticsQueryState => ({
   window: parseAiLearningAnalyticsWindow(query.window),
   page: parsePositiveInt(getSingleSearchParam(query.page), 1, { min: 1 }),
-  excludedTaskIds: parseAiLearningAnalyticsExcludedTaskIds(
-    query.excludedTaskIds,
-  ),
+  excludedTaskIds: parseReportExcludedTaskIds(query.excludedTaskIds),
   q: parseAiLearningAnalyticsSearchQuery(query.q),
   overallOutcome: parseAiLearningAnalyticsOverallOutcome(query.overallOutcome),
   engagementStatus: parseAiLearningAnalyticsEngagementStatus(
@@ -266,21 +246,12 @@ export const resolveAiLearningAnalyticsQueryState = (
   ),
 });
 
-export const toAiLearningAnalyticsExcludedTaskIdsQueryValue = (
-  excludedTaskIds: string[],
-): string | undefined => {
-  const taskIds = parseAiLearningAnalyticsExcludedTaskIds(excludedTaskIds);
-  return taskIds.length > 0 ? taskIds.join(",") : undefined;
-};
-
 export function assertAiLearningAnalyticsRequestContext(
   context: AiLearningAnalyticsContext,
   classroomId: string,
   query: Pick<AiLearningAnalyticsQueryState, "window" | "excludedTaskIds">,
 ): void {
-  const requestedIds = parseAiLearningAnalyticsExcludedTaskIds(
-    query.excludedTaskIds,
-  );
+  const requestedIds = parseReportExcludedTaskIds(query.excludedTaskIds);
   const reportedIds = new Set(
     context.excludedTaskIds.map((id) => id.toLowerCase()),
   );

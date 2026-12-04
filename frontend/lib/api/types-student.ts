@@ -1,10 +1,16 @@
-import { readPageAccountId } from "@/lib/api/page-account";
 import { readClassroomTaskAllowLate } from "@/lib/classroom-task-allow-late";
 import {
   requireClassroomTaskContent,
   type ClassroomTaskContent,
 } from "@/lib/api/classroom-task-content";
 import { safeGet } from "@/lib/ui/format";
+import { isObjectIdString, isSameObjectId } from "@/lib/api/object-id";
+import {
+  FEEDBACK_SEVERITIES,
+  FEEDBACK_TYPES,
+  type FeedbackSeverityValue,
+  type FeedbackTypeValue,
+} from "@/lib/ui/feedback-options";
 import {
   requireSubmissionAttemptNo,
   requireSubmissionFirstLateness,
@@ -34,9 +40,6 @@ const asRecord = (value: unknown): UnknownRecord =>
 
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() ? value.trim() : undefined;
-
-const asNumber = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) ? value : undefined;
 
 const asRecordArray = (value: unknown): UnknownRecord[] =>
   Array.isArray(value) ? value.map((item) => asRecord(item)) : [];
@@ -200,25 +203,28 @@ export type SubmissionDetailResponse = {
   raw: UnknownRecord;
 };
 
-export type FeedbackItem = {
-  id?: string;
-  submissionId?: string;
-  createdBy?: string;
-  source?: string;
-  type?: string;
-  severity?: string;
-  message?: string;
-  suggestion?: string;
+type FeedbackItemFields = {
+  id: string;
+  submissionId: string;
+  type: FeedbackTypeValue;
+  severity: FeedbackSeverityValue;
+  message: string;
+  suggestion?: string | null;
   tags: string[];
   scoreHint?: number;
-  createdAt?: string;
-  updatedAt?: string;
+  createdAt: string;
+  updatedAt: string;
   raw: UnknownRecord;
 };
 
+export type FeedbackItem = FeedbackItemFields & (
+  | { source: "TEACHER"; createdBy: string }
+  | { source: "AI"; createdBy?: string }
+);
+
 export type ListFeedbackResponse = {
   items: FeedbackItem[];
-  raw: UnknownRecord | UnknownRecord[];
+  raw: UnknownRecord[];
 };
 
 export type RequestAiFeedbackResponse = {
@@ -442,36 +448,55 @@ const toStudentDashboardClassroomItem = (
   };
 };
 
-const toStringArray = (value: unknown): string[] =>
-  Array.isArray(value)
-    ? value.filter((item): item is string => typeof item === "string")
-    : [];
+function readFeedbackTimestamp(value: unknown): string {
+  if (typeof value === "string") {
+    const instant = Date.parse(value);
+    if (Number.isFinite(instant) && new Date(instant).toISOString() === value) {
+      return value;
+    }
+  }
+  throw new Error("Invalid feedback timestamp");
+}
 
-export const toFeedbackItem = (value: unknown): FeedbackItem => {
+export const toFeedbackItem = (
+  value: unknown,
+  expectedSubmissionId?: string,
+): FeedbackItem => {
   const record = asRecord(value);
-  const source = asString(record.source);
-  const createdBy =
-    source === "TEACHER"
-      ? readPageAccountId(record.createdBy) ?? undefined
-      : asString(record.createdBy);
-  if (source === "TEACHER" && !createdBy)
-    throw new Error("Invalid teacher feedback response");
-
-  return {
-    id: asString(record.id),
-    submissionId: asString(record.submissionId),
-    createdBy,
-    source,
-    type: asString(record.type),
-    severity: asString(record.severity),
-    message: typeof record.message === "string" ? record.message : undefined,
-    suggestion: typeof record.suggestion === "string" ? record.suggestion : undefined,
-    tags: toStringArray(record.tags),
-    scoreHint: asNumber(record.scoreHint),
-    createdAt: asString(record.createdAt),
-    updatedAt: asString(record.updatedAt),
+  const { id, submissionId, source, createdBy, message, suggestion, tags, scoreHint } = record;
+  const type = FEEDBACK_TYPES.find((value) => record.type === value);
+  const severity = FEEDBACK_SEVERITIES.find((value) => record.severity === value);
+  if (
+    !isObjectIdString(id) ||
+    !isObjectIdString(submissionId) ||
+    (expectedSubmissionId !== undefined && !isSameObjectId(submissionId, expectedSubmissionId)) ||
+    (source !== "TEACHER" && source !== "AI") ||
+    !type || !severity ||
+    typeof message !== "string" || message.length === 0 ||
+    (suggestion !== undefined && suggestion !== null && typeof suggestion !== "string") ||
+    (tags !== undefined && (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string"))) ||
+    (scoreHint !== undefined && (
+      typeof scoreHint !== "number" || !Number.isFinite(scoreHint) || scoreHint < 0 || scoreHint > 100
+    ))
+  ) {
+    throw new Error("Invalid feedback response");
+  }
+  const fields: FeedbackItemFields = {
+    id: id.toLowerCase(),
+    submissionId: submissionId.toLowerCase(),
+    type,
+    severity,
+    message,
+    suggestion,
+    tags: tags ?? [],
+    scoreHint,
+    createdAt: readFeedbackTimestamp(record.createdAt),
+    updatedAt: readFeedbackTimestamp(record.updatedAt),
     raw: record,
   };
+  if (isObjectIdString(createdBy)) return { ...fields, source, createdBy: createdBy.toLowerCase() };
+  if (source === "TEACHER" || createdBy !== undefined) throw new Error("Invalid feedback author");
+  return { ...fields, source };
 };
 
 export const toJoinClassroomResponse = (
@@ -654,24 +679,11 @@ export const toSubmissionDetailResponse = (
 
 export const toListFeedbackResponse = (
   payload: unknown,
+  expectedSubmissionId?: string,
 ): ListFeedbackResponse => {
-  if (Array.isArray(payload)) {
-    return {
-      items: payload.map((item) => toFeedbackItem(item)),
-      raw: payload.map((item) => asRecord(item)),
-    };
-  }
-
-  const record = asRecord(payload);
-  const candidateItems =
-    safeGet<unknown>(record, "items", undefined) ??
-    safeGet<unknown>(record, "data.items", undefined) ??
-    safeGet<unknown>(record, "data", undefined);
-
-  return {
-    items: asRecordArray(candidateItems).map((item) => toFeedbackItem(item)),
-    raw: record,
-  };
+  if (!Array.isArray(payload)) throw new Error("Invalid feedback list response");
+  const items = payload.map((item) => toFeedbackItem(item, expectedSubmissionId));
+  return { items, raw: items.map((item) => item.raw) };
 };
 
 export const toRequestAiFeedbackResponse = (

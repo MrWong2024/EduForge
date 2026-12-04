@@ -32,7 +32,7 @@ import {
   type TeacherFeedbackHistoryState,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import { SubmissionViewerUnavailableError } from "@/lib/learning-tasks/read-submission-with-feedback";
-import { toDisplayDate, toDisplayText } from "@/lib/ui/format";
+import { toDisplayDate } from "@/lib/ui/format";
 import {
   getFeedbackSourceLabel,
   getFeedbackTypeLabel,
@@ -55,28 +55,14 @@ type TeacherFeedbackHistoryProps = {
   onFeedbackReadChanged: (changes: TeacherFeedbackReadChanges) => void;
 };
 
-const hasUpdatedAtChanged = (item: TeacherFeedbackItem): boolean => {
-  if (!item.updatedAt) {
-    return false;
-  }
-  if (!item.createdAt) {
-    return true;
-  }
-  return item.updatedAt !== item.createdAt;
-};
-
 const FeedbackReadonlyBody = ({ item }: { item: TeacherFeedbackItem }) => (
   <>
     <p className="mt-3 whitespace-pre-wrap break-words text-sm text-zinc-900">
-      {item.source === "TEACHER"
-        ? item.message || "—"
-        : toDisplayText(item.message)}
+      {item.message}
     </p>
     <p className="mt-2 whitespace-pre-wrap break-words text-sm text-zinc-700">
       建议：
-      {item.source === "TEACHER"
-        ? item.suggestion || "—"
-        : toDisplayText(item.suggestion)}
+      {item.suggestion || "—"}
     </p>
     <p className="mt-1 break-words text-sm text-zinc-700">
       标签：
@@ -86,7 +72,7 @@ const FeedbackReadonlyBody = ({ item }: { item: TeacherFeedbackItem }) => (
     </p>
     <div className="mt-1 space-y-1 text-xs text-zinc-500">
       <p>创建于：{toDisplayDate(item.createdAt)}</p>
-      {hasUpdatedAtChanged(item) ? (
+      {item.updatedAt !== item.createdAt ? (
         <p>更新于：{toDisplayDate(item.updatedAt)}</p>
       ) : null}
     </div>
@@ -185,7 +171,7 @@ export function TeacherFeedbackHistory({
           controller.signal,
         );
         if (controller.signal.aborted || !payload) return;
-        const latest = toTeacherFeedbackListResponse(payload).items;
+        const latest = toTeacherFeedbackListResponse(payload, submissionId).items;
         setHistory((current) =>
           applyAutomaticTeacherFeedbackRead(current, items, candidates, latest, submissionId, viewerId),
         );
@@ -285,15 +271,6 @@ export function TeacherFeedbackHistory({
   const groupedSections = [
     { key: "teacher", title: "教师反馈", items: groupedFeedback.teacher },
     { key: "ai", title: "AI 辅助反馈", items: groupedFeedback.ai },
-    ...(groupedFeedback.other.length > 0
-      ? [
-          {
-            key: "other",
-            title: "其他反馈（来源未识别）",
-            items: groupedFeedback.other,
-          },
-        ]
-      : []),
   ] as const;
 
   return (
@@ -317,14 +294,14 @@ export function TeacherFeedbackHistory({
               <p className="mt-2 text-sm text-zinc-500">暂无该来源反馈。</p>
             ) : (
               <ul className="mt-3 space-y-3">
-                {section.items.map((item, index) => {
+                {section.items.map((item) => {
                   const canEdit = isTeacherFeedbackByViewer(item, submissionId, viewerId);
                   const session =
                     canEdit && editing?.feedbackId === item.id ? editing : null;
 
                   return (
                     <li
-                      key={item.id ?? `${section.key}-${index}`}
+                      key={item.id}
                       className="rounded-md border border-zinc-200 bg-zinc-50 p-3"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">

@@ -6,7 +6,7 @@ import {
   getFeedbackTypeLabel,
 } from "@/lib/ui/feedback-options";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
-import { toDisplayDate, toDisplayText } from "@/lib/ui/format";
+import { toDisplayDate } from "@/lib/ui/format";
 
 export function SubmissionFeedbackHistory({ items }: { items: FeedbackItem[] }) {
   return (
@@ -18,9 +18,9 @@ export function SubmissionFeedbackHistory({ items }: { items: FeedbackItem[] }) 
         />
       ) : (
         <ul className="min-w-0 space-y-4">
-          {items.map((item, index) => (
+          {items.map((item) => (
             <li
-              key={item.id ?? `feedback-${index}`}
+              key={item.id}
               className="min-w-0 rounded-lg border border-zinc-200 bg-white p-4 sm:p-5"
             >
               <div className="flex min-w-0 flex-wrap items-start justify-between gap-x-6 gap-y-2 text-sm [overflow-wrap:anywhere]">
@@ -55,7 +55,7 @@ export function SubmissionFeedbackHistory({ items }: { items: FeedbackItem[] }) 
                     反馈内容
                   </dt>
                   <dd className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-900">
-                    {toDisplayText(item.message)}
+                    {item.message}
                   </dd>
                 </div>
                 <div className="mt-5 border-t border-zinc-100 pt-4">
@@ -63,7 +63,7 @@ export function SubmissionFeedbackHistory({ items }: { items: FeedbackItem[] }) 
                     修改建议
                   </dt>
                   <dd className="mt-2 whitespace-pre-wrap text-sm leading-6 text-zinc-700">
-                    {toDisplayText(item.suggestion, "暂无")}
+                    {item.suggestion || "暂无"}
                   </dd>
                 </div>
                 <div className="mt-4 flex min-w-0 items-start gap-2 text-sm">

@@ -644,66 +644,99 @@ test("compact submission projections require real attempt numbers while empty re
 });
 
 test("teacher feedback groups keep teacher and AI records in descending creation time without mutating input", () => {
+  const newerTeacherId = "f00000000000000000000003";
+  const newerAiId = "f00000000000000000000004";
   const items = toTeacherFeedbackListResponse([
-    {
-      id: "teacher-older",
-      source: "TEACHER",
-      createdBy: teacherAuthor,
-      createdAt: "2026-11-01T01:00:00Z",
-    },
-    { id: "ai-older", source: "AI", createdAt: "2026-11-01T02:00:00Z" },
-    {
-      id: "teacher-newer",
-      source: "TEACHER",
-      createdBy: teacherAuthor,
-      createdAt: "2026-11-01T03:00:00Z",
-    },
-    { id: "ai-newer", source: "AI", createdAt: "2026-11-01T04:00:00Z" },
-  ]).items;
+    teacherFeedback,
+    aiFeedback,
+    { ...teacherFeedback, id: newerTeacherId, createdAt: "2026-11-01T03:00:00.000Z" },
+    { ...aiFeedback, id: newerAiId, createdAt: "2026-11-01T04:00:00.000Z" },
+  ], submissionId).items;
   const before = JSON.stringify(items);
   Object.freeze(items);
   for (const item of items) Object.freeze(item);
   const grouped = groupTeacherFeedbackItems(items);
   expect(grouped.teacher.map((item) => item.id)).toEqual([
-    "teacher-newer",
-    "teacher-older",
+    newerTeacherId,
+    teacherFeedback.id,
   ]);
-  expect(grouped.ai.map((item) => item.id)).toEqual(["ai-newer", "ai-older"]);
-  expect(grouped.other).toEqual([]);
+  expect(grouped.ai.map((item) => item.id)).toEqual([newerAiId, aiFeedback.id]);
   expect(grouped.teacher[0]).toBe(items[2]);
   expect(grouped.ai[0]).toBe(items[3]);
   expect(JSON.stringify(items)).toBe(before);
 });
 
-test("unknown and missing feedback sources retain the original records only in the other group", () => {
-  const items = toTeacherFeedbackListResponse([
-    { id: "unknown", source: "UNRECOGNIZED", message: "保留未知来源反馈" },
-    { id: "missing", message: "保留缺失来源反馈" },
-    { id: "lowercase", source: "teacher", message: "不推断正式来源" },
-  ]).items;
-  const grouped = groupTeacherFeedbackItems(items);
-  expect(grouped.teacher).toEqual([]);
-  expect(grouped.ai).toEqual([]);
-  expect(grouped.other).toEqual(items);
-  for (const [index, item] of grouped.other.entries()) {
-    expect(item).toBe(items[index]);
+test("full feedback requires the official bare array; an invalid row invalidates the full read", async () => {
+  const oldShapes = [
+    { items: [teacherFeedback] },
+    { data: { items: [teacherFeedback] } },
+    { data: [teacherFeedback] },
+  ];
+  for (const feedback of oldShapes) {
+    expect(() => toTeacherFeedbackListResponse(feedback, submissionId)).toThrow();
+    await expect(submissionReadFixture({ detail: reviewedSubmission, feedback }).read).rejects.toThrow();
   }
+  for (const badFields of [
+    { id: "bad-id" },
+    { submissionId: "a000000000000000000000ff" },
+    { source: "UNRECOGNIZED" },
+    { source: undefined },
+    { source: "teacher" },
+    { type: "NOTICE" },
+    { type: undefined },
+    { severity: "warn" },
+    { severity: undefined },
+    { createdBy: undefined },
+    { createdBy: "bad-id" },
+    { message: "" },
+    { message: null },
+    { suggestion: 1 },
+    { tags: ["correctness", 2] },
+    { tags: null },
+    { scoreHint: -1 },
+    { scoreHint: 100.01 },
+    { createdAt: undefined },
+    { updatedAt: undefined },
+    { updatedAt: "1000" },
+  ]) {
+    const feedback = [aiFeedback, { ...teacherFeedback, ...badFields }];
+    expect(() => toTeacherFeedbackListResponse(feedback, submissionId)).toThrow();
+    await expect(submissionReadFixture({ detail: reviewedSubmission, feedback }).read).rejects.toThrow();
+  }
+  expect(groupTeacherFeedbackItems(toTeacherFeedbackListResponse([], submissionId).items))
+    .toEqual({ teacher: [], ai: [] });
 });
 
-test("no feedback remains distinguishable from feedback with only an unrecognized source", () => {
-  expect(groupTeacherFeedbackItems([])).toEqual({
-    teacher: [],
-    ai: [],
-    other: [],
-  });
-  const items = toTeacherFeedbackListResponse([
-    { id: "unknown-only", source: "UNRECOGNIZED" },
-  ]).items;
-  const grouped = groupTeacherFeedbackItems(items);
-  expect(grouped.teacher).toEqual([]);
-  expect(grouped.ai).toEqual([]);
-  expect(grouped.other).toHaveLength(1);
-  expect(grouped.other[0]).toBe(items[0]);
+test("full feedback preserves original text, optional facts and epoch timestamps", async () => {
+  const epochTime = "1970-01-01T00:00:00.000Z";
+  const teacher = {
+    ...teacherFeedback,
+    message: "   ",
+    suggestion: "  第一行\n第二行  ",
+    scoreHint: 0,
+    tags: ["performance", "security"],
+    createdAt: epochTime,
+    updatedAt: epochTime,
+  };
+  const ai = {
+    ...aiFeedback,
+    message: "  原文\n保留尾部空格  ",
+    suggestion: null,
+    scoreHint: 97.25,
+    tags: [],
+  };
+  const blankSuggestion = { ...ai, id: "f00000000000000000000005", suggestion: "" };
+  const feedback = [teacher, ai, blankSuggestion];
+  const standalone = toTeacherFeedbackListResponse(feedback, submissionId.toUpperCase()).items;
+  const combined = (await submissionReadFixture({ detail: reviewedSubmission, feedback }).read).feedback.items;
+  for (const items of [standalone, combined]) {
+    expect(items).toMatchObject(feedback);
+    expect(items[1].createdBy).toBeUndefined();
+  }
+  const [omitted] = toTeacherFeedbackListResponse([aiFeedback], submissionId).items;
+  expect(omitted.suggestion).toBeUndefined();
+  expect(omitted.scoreHint).toBeUndefined();
+  expect(omitted.tags).toEqual([]);
 });
 
 test("student task history uses actual createdAt instants and keeps equal-time input order", () => {
@@ -1327,18 +1360,25 @@ test("a mismatched attempt in the edit receipt and detail check leaves one PATCH
 });
 
 const teacherFeedback = {
-  id: "feedback-1",
+  id: "f00000000000000000000001",
   submissionId,
   source: "TEACHER",
   createdBy: teacherAuthor,
+  type: "OTHER",
+  severity: "INFO",
   message: "teacher feedback for version B",
+  createdAt: "2026-11-01T01:00:00.000Z",
+  updatedAt: "2026-11-01T01:00:00.000Z",
 };
 const aiFeedback = {
-  id: "feedback-2",
+  id: "f00000000000000000000002",
   submissionId,
   source: "AI",
+  type: "BUG",
   severity: "ERROR",
   message: "AI feedback for version B",
+  createdAt: "2026-11-01T02:00:00.000Z",
+  updatedAt: "2026-11-01T02:00:00.000Z",
 };
 
 function submissionReadFixture(payload: unknown) {

@@ -218,12 +218,14 @@ function TeacherSubmissionReviewContent({
     try {
       const work = await readSubmissionForViewer(submissionId, { id: viewerId, role: "TEACHER" }, fetchJson);
       if (!mayAccept()) return;
-      const saved = findPersistedTeacherFeedback(work, pending.receipt, viewerId);
-      if (!saved || !pending.resume()) {
+      const saved = pending.receipt === null ? null :
+        findPersistedTeacherFeedback(work, pending.receipt, viewerId, pending.request);
+      if (saved === undefined || !pending.resume()) {
         setFeedbackRecoveryFailed(true);
         return;
       }
-      pending.acceptSaved(saved);
+      // An invalid receipt cannot clear a draft even after account verification.
+      if (saved) pending.acceptSaved(saved);
       acceptSnapshot(work);
       setFeedbackSaveRecovery(null);
       refreshPage();
@@ -265,10 +267,12 @@ function TeacherSubmissionReviewContent({
         <>
           <ErrorState
             status={503}
-            title="历史评语保存结果待核对"
+            title={"expectedRevision" in feedbackSaveRecovery.request
+              ? "反馈提交结果待核对"
+              : "历史评语保存结果待核对"}
             description={feedbackRecoveryFailed
-              ? "当前账号或已保存的历史评语仍未核实，请重试。"
-              : "请确认当前账号和已保存的历史评语后继续。"}
+              ? "当前账号或已保存的反馈仍未核实，请重试。"
+              : "请确认当前账号和已保存的反馈后继续。"}
           />
           <button
             type="button"
@@ -276,7 +280,8 @@ function TeacherSubmissionReviewContent({
             onClick={context === null ? refreshPage : () => void confirmFeedbackSave()}
             className="text-sm text-blue-700 underline disabled:text-zinc-500"
           >
-            {context === null ? "重试加载提交详情" : "核对已保存的历史评语"}
+            {context === null ? "重试加载提交详情" :
+              "expectedRevision" in feedbackSaveRecovery.request ? "核对已保存反馈" : "核对已保存的历史评语"}
           </button>
         </>
       ) : suspended ? (
@@ -348,6 +353,7 @@ function TeacherSubmissionReviewContent({
             isHistoryReadCurrent();
         }}
         onRefresh={refreshPage}
+        onSavePending={pauseForFeedbackSave}
         onAccessDenied={endReview}
         onViewerUnavailable={suspendViewer}
       />

@@ -21,6 +21,7 @@ import {
 import {
   applyTeacherFeedbackDraftPage,
   getCheckedFeedbackRevision,
+  type PendingTeacherFeedbackSave,
   type TeacherFeedbackDraftCheck,
   type TeacherFeedbackReadChanges,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
@@ -53,6 +54,7 @@ type TeacherFeedbackFormProps = {
   historyReads?: TeacherFeedbackReadChanges;
   captureRead: () => () => boolean;
   onRefresh: () => void;
+  onSavePending: (pending: PendingTeacherFeedbackSave, acceptSaved: () => void) => void;
   onAccessDenied: (status: 401 | 403) => void;
   onViewerUnavailable: () => void;
 };
@@ -65,6 +67,8 @@ type FeedbackErrorState = {
 
 const INVALID_TAGS_MESSAGE =
   "Invalid tag(s), please select from predefined tags";
+const FEEDBACK_RECEIPT_UNCONFIRMED =
+  "反馈提交结果待核对。评语草稿已保留，请读取当前作品和反馈历史，避免重复提交。";
 
 export function TeacherFeedbackForm({
   submissionId,
@@ -75,6 +79,7 @@ export function TeacherFeedbackForm({
   historyReads,
   captureRead,
   onRefresh,
+  onSavePending,
   onAccessDenied,
   onViewerUnavailable,
 }: TeacherFeedbackFormProps) {
@@ -118,6 +123,25 @@ export function TeacherFeedbackForm({
     );
   };
 
+  const markReceiptUnconfirmed = () => {
+    setNeedsReview(true);
+    setChecked(null);
+    setErrorState({ summary: FEEDBACK_RECEIPT_UNCONFIRMED });
+  };
+
+  const acceptSaved = () => {
+    setNeedsReview(false);
+    setChecked(null);
+    setCheckOutdated(false);
+    setErrorState(null);
+    setSuccessText("已添加教师反馈。");
+    setType("OTHER");
+    setMessage("");
+    setSuggestion("");
+    setSeverity("INFO");
+    setSelectedTags([]);
+  };
+
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (
@@ -142,6 +166,7 @@ export function TeacherFeedbackForm({
     setIsSubmitting(true);
     inFlight.current = true;
 
+    let waitingForReceiptReview = false;
     try {
       const payload: CreateTeacherFeedbackRequest = {
         expectedRevision: baseRevision,
@@ -157,6 +182,8 @@ export function TeacherFeedbackForm({
         payload.tags = selectedTags;
       }
 
+      const readReceipt = (response: unknown) =>
+        toTeacherFeedbackWriteReceipt(response, submissionId, viewerId, payload);
       const response = await fetchJson<unknown>(
         `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`,
         {
@@ -168,25 +195,23 @@ export function TeacherFeedbackForm({
           },
           body: JSON.stringify(payload),
         },
+        (response) => {
+          waitingForReceiptReview = true;
+          const receipt = readReceipt(response);
+          markReceiptUnconfirmed();
+          return (resume) => onSavePending({ receipt, request: payload, resume }, acceptSaved);
+        },
       );
 
-      if (!toTeacherFeedbackWriteReceipt(response, submissionId, viewerId)) {
-        setNeedsReview(true);
-        setChecked(null);
-        setErrorState({
-          summary: "反馈提交结果待核对。评语草稿已保留，请读取当前作品和反馈历史，避免重复提交。",
-        });
+      if (!readReceipt(response)) {
+        markReceiptUnconfirmed();
         return;
       }
 
-      setSuccessText("已添加教师反馈。");
-      setType("OTHER");
-      setMessage("");
-      setSuggestion("");
-      setSeverity("INFO");
-      setSelectedTags([]);
+      acceptSaved();
       onRefresh();
     } catch (error) {
+      if (waitingForReceiptReview) return;
       if (error instanceof BrowserFetchJsonError) {
         if (error.status === 401 || error.status === 403) {
           onAccessDenied(error.status);
@@ -197,7 +222,7 @@ export function TeacherFeedbackForm({
           if (error.status === 409)
             return getSubmissionRevisionError(error.data);
           if (error.status >= 500)
-            return "反馈提交结果待核对。评语草稿已保留，请读取当前作品和反馈历史，避免重复提交。";
+            return FEEDBACK_RECEIPT_UNCONFIRMED;
           if (error.status === 400 && detail?.includes(INVALID_TAGS_MESSAGE)) {
             return "标签无效，请从预设标签中选择。";
           }
@@ -306,7 +331,7 @@ export function TeacherFeedbackForm({
                 {currentCheck.result.feedback.items.length === 0
                   ? "当前尚无反馈。"
                   : "当前反馈：\n" + currentCheck.result.feedback.items
-                    .map((item) => `${getFeedbackSourceLabel(item.source)}：${item.message ?? "（无内容）"}`)
+                    .map((item) => `${getFeedbackSourceLabel(item.source)}：${item.message}`)
                     .join("\n")}
               </p>
               <button

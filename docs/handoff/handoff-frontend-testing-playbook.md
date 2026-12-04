@@ -67,7 +67,7 @@ npm run build
 - 教学快照预检的 `classroom-export-snapshot-query.contract.spec.ts` 核对正式页面使用的查询默认值、合法上限、明细开关和链接参数保留。`classroom-export-snapshot-summary.contract.spec.ts` 核对正式根响应、错层与旧包装拒绝，以及四组摘要的零值、缺失值和空榜。真实页面控件、导航及可见结果由第 8 节 Agent-assisted smoke 验证。
 - 教师三件套的正式响应合约使用 `text-task-adapters`、`review-pack-student-groups` 和 `ui-display`。轨迹核对正式学生身份、趋势和反馈口径。复盘核对正式比率、分布、分组与建议。AI 指标核对正式状态、标签冲突和有反馈无标签的显示语义。课堂发布回执由 `classroom-task-settings` 核对快照状态、无截止和等价时区截止。
 - `ui-display.contract.spec.ts` 负责按领域划分的中文状态、问题类型/严重程度/预设反馈标签的“英文 value - 中文”双语及来源中文显示、空缺/非法/未知值、选项 value/顺序和输入不变、标签 helper 与 label 一致且无重复前缀，以及原始错误内部提取与最终业务 summary 的边界；复用公开消息适配验证版本冲突、迟交与冷却等提示保留，不证明 Browser 页面流程。
-- `text-task-adapters.contract.spec.ts` 负责同次提交的严格详情/资格解析、首次提交时间和迟交组合以及精简创建回执、language 原文、多行比较下的净变化及无变化不请求、真实保存完整 content 的逐字段原文来源和白名单，以及显式核对后内容基准与 revision 同步推进且草稿不变；expected 使用独立写定的样例。该 spec 同时保留教师/AI 反馈分类、各组时间倒序与输入不变、未知/缺失来源保留和空集合区分；AI 展示版本与未知结果资格由 `submission-ai-review.contract.spec.ts` 负责。真实页面的无变化零 PATCH、完整内容保真、显式核对后继续保存及师生草稿在刷新/冲突中的保护，由第 8 节 Agent-assisted smoke 负责；权限、真实竞争与持久终态引用后端 `submission-edit.e2e-spec.ts`，不新增 scripted UI 回归或组件快照。
+- `text-task-adapters.contract.spec.ts` 负责同次提交的详情与资格、精简创建回执、迟交字段和原文处理、净变化及显式核对后的基准推进。完整反馈合约核对组合数组与独立裸数组、逐条身份和正式字段、原文、合法缺省和坏行整体拒绝，也保留教师与 AI 的现行分组顺序及合法空数组。AI 展示版本与未知结果资格由 `submission-ai-review.contract.spec.ts` 负责，学生任务精简反馈预览由 `task-submission-feedback-preview.contract.spec.ts` 负责。真实页面的草稿、显式重读和写入次数由第 8 节 Agent-assisted smoke 验证。
 - 作品组合读取可用 `npm.cmd run test:contracts:list -- text-task-adapters.contract.spec.ts submission-ai-review.contract.spec.ts teacher-feedback-edit.contract.spec.ts task-submission-feedback-preview.contract.spec.ts` 发现范围，再用 `test:contracts` 执行相同四个文件。合同覆盖组合载荷、读后身份校验、较新操作优先、结果未知门禁、历史编辑回执与课堂预览。第 8 节 Agent-assisted smoke 核对真实页面和原标签恢复。
 - `course-edit.contract.spec.ts` 通过生产课程详情解析器和 `lib/course-edit.ts` 的 `buildCourseEditPatch` 验证单行控件 CR/LF 比较等价、name/term 的合法首尾空格与实际请求原文、必填校验、逐字段净变化请求及分类省略/清空，并区分非法输入与无净变化；expected 使用独立写定的样例，比较转换不得改变详情或提交值。真实输入框初值、按钮及 Enter 不发无变化请求、旧页面分别保存后保留另一字段与成功导航，由第 8 节 Agent-assisted Browser smoke 承担，不能由纯合同或直接 API 调用替代。
 - `classroom-edit.contract.spec.ts` 通过编辑入口的正式详情解析与共用纯逻辑验证班名原文、单行控件 CR/LF 显示差异下的净变化、空白拒绝及仅含 name 的请求；expected 使用独立写定的样例。旧页面未改或改后还原时按钮禁用、Enter 零 PATCH、另一页保存的名称与首尾空格保留及成功导航，由第 8 节 Agent-assisted Browser smoke 承担。
@@ -76,7 +76,7 @@ npm run build
 - `task-template-edit.contract.spec.ts` 负责控件换行比较下的逐字段净变化 PATCH、描述真实改动的原文与评阅文字的既有序列化，以及显式 rubric 回执键值的精确确认；同时验证发布成功后的草稿合并共用净变化判断，等价字段采用正式回执，真实改动保留草稿原文。expected 使用独立写定的样例，覆盖换行、缩进、末尾空行、原引用的缺省和显式空数组，以及未改 rubric 整体省略。真实控件改后还原时的请求、创建后重开、旧标签页分别保存、后台更换引用后成功同步，以及三个操作的可见冲突提示由第 8 节 Agent-assisted 验收承担。请求及回执合同见 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)。
 - `task-difficulty.contract.spec.ts` 通过生产表单和展示复用的纯 helper 验证四状态输入、安全显示、异常值归为未设置、创建省略、编辑未变保留与显式清空、未知初值不隐式回写及输入不变；同时通过页面/组件实际使用的解析函数与 buildQueryString 验证严格单值筛选、非法 URL/数组回到全部、全部省略和参数编码。`text-task-adapters.contract.spec.ts` 保留模板上游原值、师生正式 task 投影来源及 raw 引用合同，不代表支持自定义难度写入。expected 来自 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)，不证明真实 Browser 控件、导航竞争或视觉表现；HTTP 写入、查询与快照职责由既有 `classroom-text-task-contract.e2e-spec.ts` 承担。
 - `classroom-task-settings.contract.spec.ts` 通过实际表单复用的纯 helper 验证按本地分钟比较截止、逐字段最小 PATCH、false 与明确清除的 null，以及无净变化和非法非空日期的区分；同时验证正式回执设置成为下次展开基准，包含 allowLate:false 和无截止时间，不用请求体补齐省略字段。expected 使用固定业务样例，不由生产转换函数生成；部分更新与普通 409 的权威合同见 [Backend API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。暂缓列表刷新时成功后立即重开、迟到刷新保留新草稿及后续打开采用更新数据，由第 8 节 Agent-assisted Browser smoke 承担，纯合同不证明该页面时序或可见竞争提示。
-- `ai-learning-analytics.contract.spec.ts` 覆盖组合报告、独立概览、学生列表与详情的正式 V1.2 响应，核对必需字段、指标值域、空值和真实零、版本与警告、显示精度和导航链接。组合入口同时覆盖身份、排除范围、分页筛选回显、每种响应下的分析读取次数、独立授权降级及候选读取失败。用 `npm.cmd run test:contracts:list -- ai-learning-analytics.contract.spec.ts` 定向发现，再用相同文件执行 `test:contracts`。
+- `ai-learning-analytics.contract.spec.ts` 覆盖四种正式 V1.2 响应、指标与版本、身份和筛选回显、正式页码与 limit 边界，以及各失败场景的读取次数。`classroom-report-responses.contract.spec.ts` 覆盖过程性评价的正式字段和共用排除参数解析，包括大小写去重、首次出现顺序、非法非空值和空选择。过程性评价的勾选、分页与 CSV 请求使用第 8 节 Agent-assisted smoke 验证。按第 4 节先定向发现，再执行同范围合约。
 - 课程、班级、成员、任务模板与候选、课堂任务、师生看板、周报和过程性评价的正式响应验收使用同一组对照：合法响应、正式值与旧值冲突、仅有旧包装或别名，以及端点允许的空、零、null 或精简投影。先用 `test:contracts:list` 核对相关合约，再执行相同范围。有正式分页的入口分别覆盖短页和越界空页，具体回末页逻辑沿用各页面合同。
 - 资源身份用含十六进制字母的混合大小写路径对照同一资源小写回执与另一合法 ID。迟交和学生状态验收分别覆盖正式缺省、显式值、错误类型和相互矛盾的状态。完整模板时间核对与候选精简投影分别验证。报表使用 0、0.75、1 对照代表百分数单位的 75，同一 75 仍可作为正式评价分数。
 - 文档-only 变化只做文档、链接、diff 与范围门禁，不机械运行 frontend build。
@@ -224,7 +224,7 @@ AI 学习成效分析响应验收可用真实 Next 和本机内存上游核对�
 
 师生顶栏退出的合同覆盖页面账号请求头、缺账号时停住及退出成功后直接使用回执。Browser 用同源双标签先建立一个旧页，再换号，核对旧页退出提示及另一标签仍已登录。正常退出另查首页和会话失效。
 
-`teacher-feedback-edit.contract.spec.ts` 覆盖字段级预期原文、换行比较和冲突核对。Browser 用同一教师双标签打开同一反馈，分别验证同字段冲突和不同字段保存。冲突后核对双方可复制文字、查读失败后重试、上方新增评语保留，并比较核对前后 PATCH 次数和最终回执。按第 4 节先定向发现，再实跑合同，正式页面和临时受控读取故障分别记入当次报告。
+`teacher-feedback-edit.contract.spec.ts` 覆盖字段级预期原文、换行比较和冲突核对，以及完整 POST/PATCH 回执确认、纯空白正文的非正文编辑、并发未改字段和同毫秒复读。真实 Next 页面使用可见教师会话核对待确认回执、草稿保留、显式读取和写请求次数。同字段冲突与不同字段保存可沿用同一教师双标签验收。
 
 正式页面按 Agent-assisted Browser smoke 验证教师创建、学生提交或入班，并以同账号多标签正常保存作对照。使用隔离的 Browser APP 和合成账号，填写前刷新核对身份。在同一网页登录上下文保留原标签，另一标签换号后从旧标签提交，记录页面提示、浏览器与 APP 请求数、原草稿结束及独立回读的资源归属。若工具能精确延迟一次真实成功回执，可在 APP 接受原账号写入后换号，验证原响应不会驱动新账号页面。迟到登出回执另行记录。证据、未执行场景及精确清理由当次报告记载。
 

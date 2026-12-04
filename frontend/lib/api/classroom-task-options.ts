@@ -38,7 +38,7 @@ export async function loadAllClassroomTaskOptions({
     let addedCount = 0;
 
     for (const task of taskList.items) {
-      const id = task.classroomTaskId;
+      const id = task.classroomTaskId.toLowerCase();
       if (seenTaskIds.has(id)) {
         continue;
       }

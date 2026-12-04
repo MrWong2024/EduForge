@@ -19,6 +19,10 @@ import {
   type ProcessAssessmentItem,
   type ProcessAssessmentResponse,
 } from "@/lib/api/types-teacher";
+import {
+  parseReportExcludedTaskIds,
+  toReportExcludedTaskIdsQueryValue,
+} from "@/lib/learning-tasks/report-excluded-task-ids";
 import { paths } from "@/lib/routes/paths";
 import { findLastPageForOutOfRangeRequest } from "@/lib/routes/teacher-list-pagination";
 import { getClassroomTaskStatusLabel, getCommonErrorSummary } from "@/lib/ui/status";
@@ -318,33 +322,6 @@ type ProcessAssessmentQueryState = {
   excludedTaskIds: string[];
 };
 
-const parseExcludedTaskIds = (
-  value: string | string[] | null | undefined,
-): string[] => {
-  if (value === undefined || value === null) {
-    return [];
-  }
-
-  const rawValues = Array.isArray(value) ? value : [value];
-  const seen = new Set<string>();
-  const parsed: string[] = [];
-  for (const taskId of rawValues
-    .flatMap((rawValue) => rawValue.split(","))
-    .map((rawValue) => rawValue.trim())
-    .filter((rawValue) => rawValue.length > 0)) {
-    if (!seen.has(taskId)) {
-      seen.add(taskId);
-      parsed.push(taskId);
-    }
-  }
-  return parsed;
-};
-
-const toExcludedTaskIdsQueryValue = (
-  excludedTaskIds: string[],
-): string | undefined =>
-  excludedTaskIds.length > 0 ? excludedTaskIds.join(",") : undefined;
-
 const toSearchParamEntries = (
   query: ProcessAssessmentSearchParams,
 ): Array<[string, string]> => {
@@ -366,7 +343,7 @@ const resolveQueryState = (
 ): ProcessAssessmentQueryState => ({
   window: parseEnum(getSingleSearchParam(query.window), SUPPORTED_REPORT_WINDOWS, "all"),
   page: parsePositiveInt(getSingleSearchParam(query.page), 1, { min: 1 }),
-  excludedTaskIds: parseExcludedTaskIds(query.excludedTaskIds),
+  excludedTaskIds: parseReportExcludedTaskIds(query.excludedTaskIds),
 });
 
 const buildWindowHref = (
@@ -377,7 +354,7 @@ const buildWindowHref = (
   const query = buildQueryString({
     window: windowValue,
     page: 1,
-    excludedTaskIds: toExcludedTaskIdsQueryValue(excludedTaskIds),
+    excludedTaskIds: toReportExcludedTaskIdsQueryValue(excludedTaskIds),
   });
   const basePath = paths.teacher.classroomProcessAssessment(classroomId);
   return query ? `${basePath}?${query}` : basePath;
@@ -392,7 +369,7 @@ const buildPageHref = (
   const query = buildQueryString({
     window: windowValue,
     page,
-    excludedTaskIds: toExcludedTaskIdsQueryValue(excludedTaskIds),
+    excludedTaskIds: toReportExcludedTaskIdsQueryValue(excludedTaskIds),
   });
   const basePath = paths.teacher.classroomProcessAssessment(classroomId);
   return query ? `${basePath}?${query}` : basePath;
@@ -431,12 +408,13 @@ export default async function ProcessAssessmentPage({
   const { classroomId } = await params;
   const rawQuery = await searchParams;
   const queryState = resolveQueryState(rawQuery);
-  const currentQueryEntries = toSearchParamEntries(rawQuery);
+  const excludedTaskIds = toReportExcludedTaskIdsQueryValue(queryState.excludedTaskIds);
+  const currentQueryEntries = toSearchParamEntries({ ...rawQuery, excludedTaskIds });
   const queryString = buildQueryString({
     window: queryState.window,
     page: String(queryState.page),
     limit: String(PROCESS_ASSESSMENT_PAGE_SIZE),
-    excludedTaskIds: toExcludedTaskIdsQueryValue(queryState.excludedTaskIds),
+    excludedTaskIds,
   });
   const csvBasePath = buildProxyPath(
     `classrooms/${encodeURIComponent(classroomId)}/process-assessment.csv`
@@ -444,7 +422,7 @@ export default async function ProcessAssessmentPage({
   const csvQuery = buildQueryString({
     scope: "all",
     window: queryState.window,
-    excludedTaskIds: toExcludedTaskIdsQueryValue(queryState.excludedTaskIds),
+    excludedTaskIds,
   });
   const csvHref = `${csvBasePath}?${csvQuery}`;
 

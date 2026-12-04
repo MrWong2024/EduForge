@@ -41,14 +41,13 @@ export async function readSubmissionWithFeedback(
     !payload ||
     typeof payload !== "object" ||
     !("detail" in payload) ||
-    !("feedback" in payload) ||
-    !Array.isArray(payload.feedback)
+    !("feedback" in payload)
   ) {
     throw new Error("Incomplete submission and feedback");
   }
 
   const detail = toSubmissionDetailResponse(payload.detail);
-  const feedback = toListFeedbackResponse(payload.feedback);
+  const feedback = toListFeedbackResponse(payload.feedback, expectedId);
   const { content, editing } = detail.raw;
   if (
     detail.id !== expectedId ||
@@ -58,7 +57,6 @@ export async function readSubmissionWithFeedback(
     !("canEdit" in editing) ||
     typeof editing.canEdit !== "boolean" ||
     !hasCompleteAiReview(detail) ||
-    feedback.items.some((item) => !item.id || item.submissionId !== expectedId) ||
     (feedback.items.length > 0 && editing.canEdit)
   ) {
     throw new Error("Submission and feedback are inconsistent");
