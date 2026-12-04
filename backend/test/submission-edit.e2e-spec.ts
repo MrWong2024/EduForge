@@ -1681,7 +1681,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       AiFeedbackJobStatus.Dead,
       AiFeedbackJobStatus.Succeeded,
     ]) {
-      await jobs.updateOne(filter, { $set: { status, attempts: 2 } });
+      const succeeded = status === AiFeedbackJobStatus.Succeeded;
+      await jobs.updateOne(filter, {
+        $set: {
+          status,
+          attempts: 2,
+          lastError: succeeded ? null : 'AI_FEEDBACK: TIMEOUT',
+          failureCode: succeeded ? null : 'UPSTREAM_UNAVAILABLE',
+        },
+      });
       const existing = await jobs.findOne(filter).lean().exec();
       const repeated = (await askAi(created.id).expect(200)).body as {
         jobId: string;
@@ -2362,15 +2370,33 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   });
 
   it('fails closed for historical feedback or any historical job state even without reviewStartedAt', async () => {
-    // Internal historical fixtures cannot be constructed through the new review endpoints.
+    // Bypass the review endpoints to exercise existing records without a review pin.
     for (const status of Object.values(AiFeedbackJobStatus)) {
       const created = await submit(await publish());
+      const terminal =
+        status === AiFeedbackJobStatus.Succeeded ||
+        status === AiFeedbackJobStatus.Dead;
+      const failed =
+        status === AiFeedbackJobStatus.Failed ||
+        status === AiFeedbackJobStatus.Dead;
       await jobs.create({
         submissionId: new Types.ObjectId(created.id),
         taskId: new Types.ObjectId(created.taskId),
         classroomTaskId: new Types.ObjectId(created.classroomTaskId),
         studentId: userIds[1],
         status,
+        budgetVersion: terminal ? null : 1,
+        requests: terminal ? null : [],
+        attempts: status === AiFeedbackJobStatus.Pending ? 0 : 1,
+        maxAttempts: 3,
+        ...(failed
+          ? {
+              lastError: 'AI_FEEDBACK: TIMEOUT',
+              failureCode: 'UPSTREAM_UNAVAILABLE',
+            }
+          : terminal
+            ? { lastError: null, failureCode: null }
+            : {}),
       });
       const before = await raw(created.id);
       expect((await detail(student, created.id)).editing.reason).toBe(

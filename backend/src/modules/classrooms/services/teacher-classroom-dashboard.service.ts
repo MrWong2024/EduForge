@@ -33,6 +33,7 @@ import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
 } from '../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
+import { requireAiJobStatus } from '../../learning-tasks/ai-feedback/lib/ai-job-persistence';
 import {
   Feedback,
   FeedbackSource,
@@ -82,7 +83,7 @@ type SubmissionStats = {
 };
 
 type AiFeedbackStats = {
-  _id: { classroomTaskId: Types.ObjectId; status: AiFeedbackJobStatus };
+  _id: { classroomTaskId: Types.ObjectId; status: unknown };
   count: number;
 };
 
@@ -327,6 +328,7 @@ export class TeacherClassroomDashboardService {
       .aggregate<AiFeedbackStats>(aiFeedbackStatsPipeline, {
         session: snapshot.session,
         ...snapshot.readOptions(),
+        collation: { locale: 'simple' },
       })
       .exec();
     const tagStats = await snapshot
@@ -354,6 +356,7 @@ export class TeacherClassroomDashboardService {
     >();
     for (const stat of aiFeedbackStats) {
       const classroomTaskId = stat._id.classroomTaskId.toString();
+      const status = requireAiJobStatus(stat._id.status);
       const current = aiFeedbackMap.get(classroomTaskId) ?? {
         pending: 0,
         running: 0,
@@ -361,15 +364,15 @@ export class TeacherClassroomDashboardService {
         failed: 0,
         dead: 0,
       };
-      if (stat._id.status === AiFeedbackJobStatus.Pending) {
+      if (status === AiFeedbackJobStatus.Pending) {
         current.pending += stat.count;
-      } else if (stat._id.status === AiFeedbackJobStatus.Running) {
+      } else if (status === AiFeedbackJobStatus.Running) {
         current.running += stat.count;
-      } else if (stat._id.status === AiFeedbackJobStatus.Succeeded) {
+      } else if (status === AiFeedbackJobStatus.Succeeded) {
         current.succeeded += stat.count;
-      } else if (stat._id.status === AiFeedbackJobStatus.Failed) {
+      } else if (status === AiFeedbackJobStatus.Failed) {
         current.failed += stat.count;
-      } else if (stat._id.status === AiFeedbackJobStatus.Dead) {
+      } else if (status === AiFeedbackJobStatus.Dead) {
         current.dead += stat.count;
       }
       aiFeedbackMap.set(classroomTaskId, current);

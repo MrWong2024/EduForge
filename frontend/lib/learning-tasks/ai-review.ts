@@ -9,6 +9,23 @@ export const AI_STATUSES = [
 export type AiStatus = (typeof AI_STATUSES)[number];
 export const normalizeAiStatus = (value: unknown): AiStatus | undefined =>
   AI_STATUSES.find((status) => status === value);
+
+const aiUsageFields = [
+  "reservedRequests",
+  "reportedRequests",
+  "unreportedRequests",
+  "promptTokens",
+  "inputTextTokens",
+  "cachedInputTokens",
+  "uncachedInputTokens",
+  "completionTokens",
+  "outputTextTokens",
+  "reasoningTokens",
+  "answerTokens",
+  "totalTokens",
+] as const;
+type AiUsage = Record<(typeof aiUsageFields)[number], number | null>;
+
 export type AiReview = {
   provider: "bailian" | "stub" | null;
   canRequest: boolean | null;
@@ -17,20 +34,7 @@ export type AiReview = {
   retryScheduled: boolean | null;
   nextRetryAt: string | null;
   inputCoverage: "FULL" | "NOT_SENT" | "UNKNOWN" | null;
-  usage: {
-    reservedRequests: number | null;
-    reportedRequests: number | null;
-    unreportedRequests: number | null;
-    promptTokens: number | null;
-    inputTextTokens: number | null;
-    cachedInputTokens: number | null;
-    uncachedInputTokens: number | null;
-    completionTokens: number | null;
-    outputTextTokens: number | null;
-    reasoningTokens: number | null;
-    answerTokens: number | null;
-    totalTokens: number | null;
-  };
+  usage: AiUsage;
 };
 const asRecord = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value)
@@ -38,14 +42,21 @@ const asRecord = (value: unknown): Record<string, unknown> =>
     : {};
 const stringOrNull = (value: unknown): string | null =>
   typeof value === "string" && value.trim() ? value : null;
-const countOrNull = (value: unknown): number | null =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0
-    ? value
-    : null;
+const isUsageValue = (value: unknown): value is number | null =>
+  value === null ||
+  (typeof value === "number" && Number.isSafeInteger(value) && value >= 0);
+
+export function hasCompleteAiUsage(value: unknown): value is AiUsage {
+  const usage = asRecord(value);
+  return aiUsageFields.every(
+    (field) => Object.hasOwn(usage, field) && isUsageValue(usage[field]),
+  );
+}
+
 export function toAiReview(value: unknown): AiReview | undefined {
   const record = asRecord(value);
-  if (Object.keys(record).length === 0) return undefined;
-  const usage = asRecord(record.usage);
+  const usage = record.usage;
+  if (!hasCompleteAiUsage(usage)) return undefined;
   const failure = asRecord(record.failure);
   const code = stringOrNull(failure.code),
     message = stringOrNull(failure.message);
@@ -71,20 +82,7 @@ export function toAiReview(value: unknown): AiReview | undefined {
       record.inputCoverage === "UNKNOWN"
         ? record.inputCoverage
         : null,
-    usage: {
-      reservedRequests: countOrNull(usage.reservedRequests),
-      reportedRequests: countOrNull(usage.reportedRequests),
-      unreportedRequests: countOrNull(usage.unreportedRequests),
-      promptTokens: countOrNull(usage.promptTokens),
-      inputTextTokens: countOrNull(usage.inputTextTokens),
-      cachedInputTokens: countOrNull(usage.cachedInputTokens),
-      uncachedInputTokens: countOrNull(usage.uncachedInputTokens),
-      completionTokens: countOrNull(usage.completionTokens),
-      outputTextTokens: countOrNull(usage.outputTextTokens),
-      reasoningTokens: countOrNull(usage.reasoningTokens),
-      answerTokens: countOrNull(usage.answerTokens),
-      totalTokens: countOrNull(usage.totalTokens),
-    },
+    usage,
   };
 }
 export function getAutoRefreshPhase(
@@ -97,7 +95,5 @@ export function getAutoRefreshPhase(
     ? "FAILED"
     : null;
 }
-export const displayAiUsage = (value: number | null | undefined): string => {
-  const count = countOrNull(value);
-  return count === null ? "未知" : String(count);
-};
+export const displayAiUsage = (value: number | null | undefined): string =>
+  value === null || value === undefined ? "未知" : String(value);

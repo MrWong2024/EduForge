@@ -1054,8 +1054,12 @@ describe('Classroom Task Submissions List (e2e)', () => {
               .updateOne(
                 claim,
                 {
-                  $set: { status: AiFeedbackJobStatus.Succeeded },
-                  $unset: { lockOwner: 1, lockedAt: 1, lastError: 1 },
+                  $set: {
+                    status: AiFeedbackJobStatus.Succeeded,
+                    lastError: null,
+                    failureCode: null,
+                  },
+                  $unset: { lockOwner: 1, lockedAt: 1 },
                 },
                 { session: transaction.session, ...transaction.readOptions() },
               )

@@ -387,6 +387,8 @@ describe('Classroom AI learning analytics (e2e)', () => {
       classroomTaskId: params.classroomTaskId,
       studentId: params.studentId,
       status: params.status,
+      budgetVersion: params.status === AiFeedbackJobStatus.Succeeded ? null : 1,
+      requests: params.status === AiFeedbackJobStatus.Succeeded ? null : [],
       attempts: params.status === AiFeedbackJobStatus.Failed ? 1 : 0,
       maxAttempts: 3,
       notBefore: null,
@@ -524,6 +526,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
             $set: {
               status: AiFeedbackJobStatus.Succeeded,
               provider: 'bailian',
+              budgetVersion: 1,
               attempts: 1,
               updatedAt: completedAt,
               requests: [
@@ -2319,6 +2322,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
           $set: {
             status: AiFeedbackJobStatus.Succeeded,
             provider: 'bailian',
+            budgetVersion: 1,
             attempts: 1,
             updatedAt: at,
             requests: [
@@ -2568,8 +2572,19 @@ describe('Classroom AI learning analytics (e2e)', () => {
         {
           $set: {
             provider: 'bailian',
+            budgetVersion: 1,
             attempts: 1,
-            requests: [{ claimNo: 1, provider: 'bailian', model }],
+            requests: [
+              {
+                claimNo: 1,
+                provider: 'bailian',
+                model,
+                reservedAt: at(completion),
+                inputBytes: 10,
+                maxOutputTokens: 10,
+                usage: null,
+              },
+            ],
           },
         },
       );
@@ -2962,6 +2977,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
       lockOwner,
       lockedAt: new Date(),
       budgetVersion: 1,
+      requests: [],
     });
     const db = independentConnection.db;
     if (!db) throw new Error('Missing independent analytics read connection');

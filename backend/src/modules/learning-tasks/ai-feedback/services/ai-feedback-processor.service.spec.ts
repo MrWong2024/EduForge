@@ -81,9 +81,7 @@ async function harness() {
     updateOne: jest.fn().mockReturnValue(query({ matchedCount: 1 })),
     exists: jest.fn().mockResolvedValue({ _id: job._id }),
   };
-  jobModel.findOneAndUpdate
-    .mockReturnValueOnce(query(null))
-    .mockReturnValueOnce(query(job));
+  jobModel.findOneAndUpdate.mockReturnValueOnce(query(job));
   const transactionJob = {
     updateOne: jest.fn().mockReturnValue(query({ matchedCount: 1 })),
   };
@@ -305,7 +303,7 @@ describe('claim and paid request persistence gates (no database)', () => {
         expect(fetch).not.toHaveBeenCalled();
         expect(h.jobModel.updateOne).not.toHaveBeenCalled();
         expect(h.feedback.insertMany).not.toHaveBeenCalled();
-        expect(h.jobModel.findOneAndUpdate.mock.calls[2][1]).toMatchObject({
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
           $set: {
             status: 'DEAD',
             failureCode: 'INTERNAL_ERROR',
@@ -319,11 +317,32 @@ describe('claim and paid request persistence gates (no database)', () => {
     },
   );
 
-  it('does not hydrate historical jobs with budgetVersion=1', () => {
+  it('preserves explicit null in historical terminal Job ledgers without defaulting malformed records', async () => {
     const model = new Mongoose().model(AiFeedbackJob.name, AiFeedbackJobSchema);
-    const historical = new model({ status: 'SUCCEEDED' });
-    expect(historical.budgetVersion).toBeUndefined();
-    expect(historical.requests).toBeUndefined();
+    const fields = {
+      status: 'SUCCEEDED',
+      submissionId: new Types.ObjectId(),
+      studentId: new Types.ObjectId(),
+      taskId: new Types.ObjectId(),
+      attempts: 0,
+      maxAttempts: 3,
+    };
+    const historical = new model({
+      ...fields,
+      budgetVersion: null,
+      requests: null,
+    });
+    await expect(historical.validate()).resolves.toBeUndefined();
+    expect(historical.toObject()).toMatchObject({
+      budgetVersion: null,
+      requests: null,
+    });
+    const missing = new model(fields);
+    expect(missing.budgetVersion).toBeUndefined();
+    expect(missing.requests).toBeUndefined();
+    await expect(missing.validate()).rejects.toThrow('Invalid AI Job ledger');
+    const notAnArray = new model({ ...fields, budgetVersion: 1, requests: {} });
+    await expect(notAnArray.validate()).rejects.toThrow();
   });
   it.each(['unmatched', 'database failure'])(
     'blocks fetch when reservation is %s and never schedules a paid replay',
@@ -345,17 +364,25 @@ describe('claim and paid request persistence gates (no database)', () => {
           dead: 1,
         });
         expect(fetchMock).not.toHaveBeenCalled();
-        const claim = h.jobModel.findOneAndUpdate.mock.calls[1];
+        const claim = h.jobModel.findOneAndUpdate.mock.calls[0];
         expect(claim[0]).toMatchObject({
           budgetVersion: 1,
           status: { $in: ['PENDING', 'FAILED'] },
-          $expr: { $lt: ['$attempts', '$maxAttempts'] },
+          $expr: {
+            $and: [
+              { $eq: ['$budgetVersion', 1] },
+              { $isArray: '$requests' },
+              { $in: ['$status', ['PENDING', 'FAILED']] },
+              { $eq: ['$maxAttempts', 3] },
+              { $in: ['$attempts', [0, 1, 2]] },
+            ],
+          },
         });
         expect(claim[1]).toMatchObject({
           $inc: { attempts: 1 },
           $set: { status: 'RUNNING' },
         });
-        const final = h.jobModel.findOneAndUpdate.mock.calls[2];
+        const final = h.jobModel.findOneAndUpdate.mock.calls[1];
         expect(final[0]).toMatchObject({
           _id: h.job._id,
           status: 'RUNNING',
@@ -400,7 +427,7 @@ describe('claim and paid request persistence gates (no database)', () => {
           failed: 0,
         });
         expect(fetchMock).toHaveBeenCalledTimes(1);
-        expect(h.jobModel.findOneAndUpdate.mock.calls[2][1]).toMatchObject({
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
           $set: { failureCode: 'INTERNAL_ERROR', status: 'DEAD' },
         });
         expect(h.session.abortTransaction).toHaveBeenCalledTimes(
@@ -422,7 +449,7 @@ describe('claim and paid request persistence gates (no database)', () => {
       expect(await h.processor.processOnce(1)).toMatchObject({ failed: 1 });
       expect(fetchMock).not.toHaveBeenCalled();
       expect(h.jobModel.updateOne).toHaveBeenCalledTimes(1);
-      expect(h.jobModel.findOneAndUpdate.mock.calls[2][1]).toMatchObject({
+      expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
         $set: { status: 'FAILED', failureCode: 'RATE_LIMITED' },
       });
     } finally {
@@ -456,7 +483,7 @@ describe('claim and paid request persistence gates (no database)', () => {
       });
       expect(h.guards.tryConsume).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
-      expect(h.jobModel.findOneAndUpdate.mock.calls[2][1]).toMatchObject({
+      expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
         $set: { failureCode: 'INPUT_BUDGET_EXCEEDED' },
       });
     } finally {
@@ -494,7 +521,7 @@ describe('claim-scoped result commit (no database)', () => {
       ]);
       expect(h.feedback.find).not.toHaveBeenCalled();
       expect(h.feedback.insertMany).not.toHaveBeenCalled();
-      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
       expect(fetch).toHaveBeenCalledTimes(1);
       expect(h.release).toHaveBeenCalledTimes(1);
     } finally {
@@ -524,7 +551,7 @@ describe('claim-scoped result commit (no database)', () => {
           failed: 0,
           dead: 0,
         });
-        expect(h.jobModel.findOneAndUpdate.mock.calls[2]).toMatchObject([
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1]).toMatchObject([
           {
             _id: h.job._id,
             status: 'RUNNING',
@@ -594,7 +621,7 @@ describe('claim-scoped result commit (no database)', () => {
         ],
         expect.objectContaining({ session: h.session }),
       );
-      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
       expect(h.release).toHaveBeenCalledTimes(1);
     } finally {
       await h.module.close();
@@ -654,7 +681,7 @@ describe('claim-scoped result commit (no database)', () => {
         expect(h.session.endSession).toHaveBeenCalledTimes(1);
         expect(h.transactionJob.updateOne).toHaveBeenCalledTimes(1);
         expect(h.feedback.insertMany).toHaveBeenCalledTimes(1);
-        expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+        expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
         expect(fetch).toHaveBeenCalledTimes(1);
         expect(h.release).toHaveBeenCalledTimes(1);
       } finally {
@@ -677,46 +704,41 @@ describe('shutdown of shared AI feedback processing (no database)', () => {
     return { promise, resolve, reject };
   }
 
-  it.each([false, true])(
-    'does not issue a normal claim after shutdown while legacy handling was pending (retired=%s)',
-    async (retired) => {
-      const h = await harness();
-      const pendingLegacy = held<typeof h.job | null>();
-      const legacy = query(null);
-      legacy.exec.mockReturnValueOnce(pendingLegacy.promise);
-      h.jobModel.findOneAndUpdate.mockReset().mockReturnValueOnce(legacy);
-      const batch = h.processor.processOnce(2);
-
-      try {
-        expect(legacy.exec).toHaveBeenCalledTimes(1);
-        const shutdown = h.processor.stopAndDrain();
-        const closed = jest.fn();
-        void shutdown.then(closed);
-
-        await expect(h.processor.processOnce(2)).resolves.toEqual({
-          processed: 0,
-          succeeded: 0,
-          failed: 0,
-          dead: 0,
-        });
-        expect(closed).not.toHaveBeenCalled();
-        pendingLegacy.resolve(retired ? h.job : null);
-        await expect(batch).resolves.toEqual({
-          processed: retired ? 1 : 0,
-          succeeded: 0,
-          failed: 0,
-          dead: retired ? 1 : 0,
-        });
-        await shutdown;
-        expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-        expect(h.session.startTransaction).not.toHaveBeenCalled();
-      } finally {
-        pendingLegacy.resolve(null);
-        await Promise.allSettled([batch, h.processor.stopAndDrain()]);
-        await h.module.close();
-      }
-    },
-  );
+  it('does not issue a second claim after shutdown while an empty claim is pending', async () => {
+    const h = await harness();
+    const pendingClaim = held<null>();
+    const claim = query(null);
+    claim.exec.mockReturnValueOnce(pendingClaim.promise);
+    h.jobModel.findOneAndUpdate.mockReset().mockReturnValueOnce(claim);
+    const batch = h.processor.processOnce(2);
+    try {
+      expect(claim.exec).toHaveBeenCalledTimes(1);
+      const shutdown = h.processor.stopAndDrain();
+      const closed = jest.fn();
+      void shutdown.then(closed);
+      await expect(h.processor.processOnce(2)).resolves.toEqual({
+        processed: 0,
+        succeeded: 0,
+        failed: 0,
+        dead: 0,
+      });
+      expect(closed).not.toHaveBeenCalled();
+      pendingClaim.resolve(null);
+      await expect(batch).resolves.toEqual({
+        processed: 0,
+        succeeded: 0,
+        failed: 0,
+        dead: 0,
+      });
+      await shutdown;
+      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(h.session.startTransaction).not.toHaveBeenCalled();
+    } finally {
+      pendingClaim.resolve(null);
+      await Promise.allSettled([batch, h.processor.stopAndDrain()]);
+      await h.module.close();
+    }
+  });
 
   it('finishes a claim issued before shutdown even when the Job returns afterward', async () => {
     const h = await harness();
@@ -727,10 +749,7 @@ describe('shutdown of shared AI feedback processing (no database)', () => {
       claimIssued.resolve();
       return pendingClaim.promise;
     });
-    h.jobModel.findOneAndUpdate
-      .mockReset()
-      .mockReturnValueOnce(query(null))
-      .mockReturnValueOnce(claim);
+    h.jobModel.findOneAndUpdate.mockReset().mockReturnValueOnce(claim);
     const model = mockModelHttp([]);
     const batch = h.processor.processOnce(2);
 
@@ -747,7 +766,7 @@ describe('shutdown of shared AI feedback processing (no database)', () => {
       await shutdown;
       expect(model).toHaveBeenCalledTimes(1);
       expect(h.session.commitTransaction).toHaveBeenCalledTimes(1);
-      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
     } finally {
       pendingClaim.resolve(null);
       await Promise.allSettled([batch, h.processor.stopAndDrain()]);
@@ -762,8 +781,6 @@ describe('shutdown of shared AI feedback processing (no database)', () => {
     failedClaim.exec.mockReturnValueOnce(pendingClaim.promise);
     h.jobModel.findOneAndUpdate
       .mockReset()
-      .mockReturnValueOnce(query(null))
-      .mockReturnValueOnce(query(null))
       .mockReturnValueOnce(query(h.job))
       .mockReturnValueOnce(failedClaim);
     const modelEntered = held<void>();
@@ -798,7 +815,7 @@ describe('shutdown of shared AI feedback processing (no database)', () => {
       await shutdown;
       expect(closed).toHaveBeenCalledTimes(1);
       expect(analyze).toHaveBeenCalledTimes(1);
-      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(4);
+      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
     } finally {
       pendingClaim.resolve(null);
       releaseModel.resolve([]);
@@ -1046,7 +1063,7 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
         });
         expect(h.feedback.insertMany).not.toHaveBeenCalled();
         expect(h.release).toHaveBeenCalledTimes(1);
-        expect(h.jobModel.findOneAndUpdate.mock.calls[2][1]).toMatchObject({
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
           $set: {
             failureCode:
               stage === 'provider' ? 'UPSTREAM_UNAVAILABLE' : 'INTERNAL_ERROR',
@@ -1112,6 +1129,15 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
           status: 'RUNNING',
           attempts: h.job.attempts,
           lockOwner: h.job.lockOwner,
+          $expr: {
+            $and: [
+              { $eq: ['$budgetVersion', 1] },
+              { $isArray: '$requests' },
+              { $eq: ['$status', 'RUNNING'] },
+              { $eq: ['$attempts', h.job.attempts] },
+              { $eq: ['$lockOwner', h.job.lockOwner] },
+            ],
+          },
         },
         {
           $set: {
@@ -1244,7 +1270,7 @@ describe('reference failures are terminal before every provider, including stub'
         expect(fetch).not.toHaveBeenCalled();
         expect(h.jobModel.updateOne).not.toHaveBeenCalled();
         expect(h.feedback.insertMany).not.toHaveBeenCalled();
-        expect(h.jobModel.findOneAndUpdate.mock.calls[2][1]).toMatchObject({
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
           $set: {
             status: 'DEAD',
             failureCode: code,

@@ -309,6 +309,13 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       content: { codeText: string; submissionNote: string };
     };
   };
+  const readNativeJob = async (id: string) => {
+    const database = independentConnection.db;
+    if (!database) throw new Error('Independent test database unavailable');
+    return database
+      .collection<AiFeedbackJob>(aiFeedbackJobModel.collection.name)
+      .findOne({ submissionId: new Types.ObjectId(id) });
+  };
   const submitAndRequest = async (
     codeText = 'console.log("saved");',
     submissionNote = '完整说明',
@@ -1063,7 +1070,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         { _id: claim._id },
         {
           $set: {
-            lastError: 'Previous failure',
+            lastError: 'AI_FEEDBACK: INTERNAL_ERROR',
             failureCode: 'INTERNAL_ERROR',
           },
         },
@@ -1547,10 +1554,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
           answerTokens: reported ? 8 : null,
         },
       });
-      const failedJob = await aiFeedbackJobModel
-        .findOne({ submissionId: new Types.ObjectId(id) })
-        .lean()
-        .exec();
+      const failedJob = await readNativeJob(id);
       expect(failedJob?.requests).toHaveLength(1);
       expect(failedJob?.requests?.[0].usage).toEqual(
         reported ? expectedValidRequestUsage : null,
@@ -1574,6 +1578,9 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     });
     const student = await readReview(id),
       teacher = await readReview(id, teacherAgent);
+    expect((await readNativeJob(id))?.requests).toMatchObject([
+      { claimNo: 1, usage: null },
+    ]);
     expect(student.aiReview).toEqual(teacher.aiReview);
     expect(student.aiReview).toMatchObject({
       inputCoverage: 'FULL',
@@ -1689,10 +1696,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(await processOwned(1)).toMatchObject({
         processed: 0,
       });
-      const job = await aiFeedbackJobModel
-        .findOne({ submissionId: new Types.ObjectId(id) })
-        .lean()
-        .exec();
+      const job = await readNativeJob(id);
       expect(job).toMatchObject({
         budgetVersion: 1,
         attempts: 3,
@@ -1833,52 +1837,228 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     );
   });
 
-  it('terminates legacy nonterminal jobs without calls and leaves terminal history untouched', async () => {
+  it('keeps historical terminal jobs untouched while processing a due v1 job', async () => {
     clearCapturedPayloads();
-    setResponses([]);
-    const id = await submitAndRequest();
-    await aiFeedbackJobModel.updateOne(
-      { submissionId: new Types.ObjectId(id) },
-      { $unset: { budgetVersion: 1, requests: 1 } },
-    );
-    expect(await processOwned(1)).toMatchObject({ dead: 1 });
-    expect((await readReview(id)).aiReview).toMatchObject({
-      inputCoverage: 'UNKNOWN',
-      failure: { code: 'LEGACY_JOB_UNSUPPORTED' },
-      usage: {
-        reservedRequests: null,
-        reportedRequests: null,
-        unreportedRequests: null,
-        totalTokens: null,
-      },
-    });
-    const historyId = await submitAndRequest();
-    await aiFeedbackJobModel.updateOne(
-      { submissionId: new Types.ObjectId(historyId) },
+    setResponses([{}]);
+    const database = independentConnection.db;
+    if (!database) throw new Error('Independent test database unavailable');
+    const jobs = database.collection(aiFeedbackJobModel.collection.name);
+    const feedback = database.collection(feedbackModel.collection.name);
+    const historical = [
+      { status: 'SUCCEEDED', lastError: null, failureCode: null },
       {
-        $set: { status: 'SUCCEEDED' },
-        $unset: { budgetVersion: 1, requests: 1 },
+        status: 'DEAD',
+        lastError: 'AI_FEEDBACK: TIMEOUT',
+        failureCode: 'UPSTREAM_UNAVAILABLE',
       },
-    );
-    const before = await aiFeedbackJobModel
-      .findOne({ submissionId: new Types.ObjectId(historyId) })
-      .lean()
-      .exec();
+      {
+        status: 'DEAD',
+        lastError: 'AI_FEEDBACK: LEGACY_JOB_UNSUPPORTED',
+        failureCode: 'LEGACY_JOB_UNSUPPORTED',
+      },
+    ] as const;
+    const fixtures: {
+      filter: { submissionId: Types.ObjectId };
+      before: unknown;
+      feedbackCount: number;
+    }[] = [];
+    for (const outcome of historical) {
+      const id = await submitAndRequest();
+      const filter = { submissionId: new Types.ObjectId(id) };
+      expect(await jobs.findOne(filter)).toMatchObject({
+        budgetVersion: 1,
+        requests: [],
+        attempts: 0,
+        maxAttempts: 3,
+      });
+      await jobs.updateOne(filter, {
+        $set: { ...outcome, budgetVersion: null, requests: null },
+      });
+      const before = await jobs.findOne(filter);
+      const feedbackCount = await feedback.countDocuments(filter);
+      const student = await readReview(id);
+      const teacher = await readReview(id, teacherAgent);
+      expect(student.aiReview).toEqual(teacher.aiReview);
+      expect(student.aiFeedbackStatus).toBe(outcome.status);
+      expect(student.aiReview).toMatchObject({
+        inputCoverage: 'UNKNOWN',
+        canRequest: false,
+      });
+      expect(Object.values(student.aiReview.usage)).toEqual(
+        Array(12).fill(null),
+      );
+      if (outcome.failureCode)
+        expect(student.aiReview.failure?.code).toBe(outcome.failureCode);
+      expect((await requestContext(id)).body).toMatchObject({
+        status: outcome.status,
+      });
+      fixtures.push({ filter, before, feedbackCount });
+    }
+    const due = await submitAndRequest();
+    expect((await readReview(due)).aiReview.usage.reservedRequests).toBe(0);
+    expect(await processOwned(1)).toMatchObject({
+      processed: 1,
+      succeeded: 1,
+      dead: 0,
+    });
     expect(await processOwned(1)).toMatchObject({
       processed: 0,
     });
-    const after = await aiFeedbackJobModel
-      .findOne({ submissionId: new Types.ObjectId(historyId) })
-      .lean()
-      .exec();
-    expect(after).toEqual(before);
-    expect(after).not.toHaveProperty('budgetVersion');
-    expect((await readReview(historyId)).aiReview.usage.totalTokens).toBeNull();
-    expect(getCapturedPayloads()).toHaveLength(0);
+    for (const { filter, before, feedbackCount } of fixtures) {
+      expect(await jobs.findOne(filter)).toEqual(before);
+      expect(await feedback.countDocuments(filter)).toBe(feedbackCount);
+    }
+    expect((await readReview(due)).aiFeedbackStatus).toBe('SUCCEEDED');
+    expect(getCapturedPayloads()).toHaveLength(1);
     console.info(
-      'A2 legacy: zero mock requests; terminal document unchanged; usage null',
+      'AI Job history: three unchanged double-null terminals, one v1 claim and one Provider request.',
     );
   });
+  it('rejects damaged Job fields on detail and keeps invalid status from pinning review', async () => {
+    const id = await submitAndRequest();
+    const database = independentConnection.db;
+    if (!database) throw new Error('Independent test database unavailable');
+    const jobs = database.collection(aiFeedbackJobModel.collection.name);
+    const submissions = database.collection(submissionModel.collection.name);
+    const filter = { submissionId: new Types.ObjectId(id) };
+    const owned = await jobs.findOne(filter);
+    if (!owned) throw new Error('Expected the formally created Job');
+    const rejectDetail = () =>
+      studentAgent
+        .get('/api/learning-tasks/submissions/' + id)
+        .expect(500)
+        .expect(({ body }: { body: unknown }) => {
+          expect(body).toMatchObject({ message: 'Internal Server Error' });
+          expect(JSON.stringify(body)).not.toMatch(
+            /AiFeedbackJob|BAD_RESPONSE|BSON/,
+          );
+        });
+
+    await jobs.updateOne(filter, { $unset: { budgetVersion: 1, requests: 1 } });
+    await rejectDetail();
+    await jobs.updateOne(filter, {
+      $set: { budgetVersion: 1, requests: null },
+    });
+    await rejectDetail();
+    await jobs.updateOne(filter, {
+      $set: { budgetVersion: [1], requests: [] },
+    });
+    await rejectDetail();
+    await jobs.updateOne(filter, {
+      $set: {
+        budgetVersion: 1,
+        attempts: 1,
+        requests: [
+          {
+            claimNo: 1,
+            provider: 'bailian',
+            model: 'synthetic-invalid-usage',
+            inputBytes: 1,
+            maxOutputTokens: 1,
+            reservedAt: new Date(),
+            usage: { ...expectedValidRequestUsage, totalTokens: 1 },
+          },
+        ],
+      },
+    });
+    await rejectDetail();
+    await jobs.replaceOne({ _id: owned._id }, owned);
+    await jobs.updateOne(filter, { $set: { status: ['PENDING'] } });
+    await submissions.updateOne(
+      { _id: filter.submissionId },
+      { $unset: { reviewStartedAt: 1 } },
+    );
+    const before = await submissions.findOne({ _id: filter.submissionId });
+    await studentAgent
+      .post('/api/learning-tasks/submissions/' + id + '/ai-feedback/request')
+      .send({ expectedRevision: 0 })
+      .expect(500)
+      .expect(({ body }: { body: unknown }) => {
+        expect(body).toMatchObject({ message: 'Internal Server Error' });
+      });
+    expect(await submissions.findOne({ _id: filter.submissionId })).toEqual(
+      before,
+    );
+    expect(await jobs.countDocuments(filter)).toBe(1);
+    expect(await jobs.findOne(filter)).toMatchObject({
+      _id: owned._id,
+      status: ['PENDING'],
+    });
+    await jobs.replaceOne(
+      { _id: owned._id },
+      {
+        ...owned,
+        status: 'DEAD',
+        lastError: 'AI_FEEDBACK: INTERNAL_ERROR',
+        failureCode: 'INTERNAL_ERROR',
+      },
+    );
+  });
+
+  it('does not reserve or fetch when the claimed Job loses its request array', async () => {
+    clearCapturedPayloads();
+    setResponses([{}]);
+    const id = await submitAndRequest();
+    const database = independentConnection.db;
+    if (!database) throw new Error('Independent test database unavailable');
+    const jobs = database.collection(aiFeedbackJobModel.collection.name);
+    const filter = { submissionId: new Types.ObjectId(id) };
+    const owned = await jobs.findOne(filter);
+    if (!owned) throw new Error('Expected the formally created Job');
+    const collection = aiFeedbackJobModel.collection;
+    const update = collection.updateOne.bind(
+      collection,
+    ) as typeof collection.updateOne;
+    let reservationMatches: number | undefined;
+    const spy = jest
+      .spyOn(collection, 'updateOne')
+      .mockImplementation(async (...args) => {
+        const [predicate, mutation] = args;
+        if (
+          !(predicate._id instanceof Types.ObjectId) ||
+          !predicate._id.equals(owned._id) ||
+          !('$push' in mutation)
+        ) {
+          return update(...args);
+        }
+        const damaged = await jobs.updateOne(
+          { _id: owned._id, status: 'RUNNING' },
+          { $unset: { requests: 1 } },
+        );
+        expect(damaged.modifiedCount).toBe(1);
+        const result = await update(...args);
+        reservationMatches = result.matchedCount;
+        return result;
+      });
+    try {
+      expect(await processOwned(1)).toMatchObject({
+        processed: 1,
+        succeeded: 0,
+      });
+      expect(reservationMatches).toBe(0);
+      expect(getCapturedPayloads()).toHaveLength(0);
+      const after = await jobs.findOne(filter);
+      expect(after).toMatchObject({ attempts: 1 });
+      expect(after).not.toHaveProperty('requests');
+      expect(
+        await database
+          .collection(feedbackModel.collection.name)
+          .countDocuments(filter),
+      ).toBe(0);
+    } finally {
+      spy.mockRestore();
+      await jobs.replaceOne(
+        { _id: owned._id },
+        {
+          ...owned,
+          status: 'DEAD',
+          lastError: 'AI_FEEDBACK: INTERNAL_ERROR',
+          failureCode: 'INTERNAL_ERROR',
+        },
+      );
+    }
+  });
+
   it('persists nested references through HTTP, preserves omission, clears [], and rejects invalid saves atomically', async () => {
     const id = await contextTask(refs, 'DRAFT');
     const detail = () =>

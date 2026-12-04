@@ -1,4 +1,5 @@
 import 'reflect-metadata';
+import { InternalServerErrorException } from '@nestjs/common';
 import { plainToInstance } from 'class-transformer';
 import { validate } from 'class-validator';
 import { mongo, Types } from 'mongoose';
@@ -76,15 +77,23 @@ const job = (params: {
   provider?: 'bailian' | 'stub';
   attempts?: number;
   requests?: Array<{ claimNo: number; provider: 'bailian'; model: string }>;
-}) => ({
-  _id: objectId(),
-  submissionId: params.submissionId,
-  status: params.status,
-  updatedAt: params.updatedAt ? new Date(params.updatedAt) : undefined,
-  provider: params.provider,
-  attempts: params.attempts,
-  requests: params.requests,
-});
+}) => {
+  const isHistorical =
+    (params.status === AiFeedbackJobStatus.Succeeded ||
+      params.status === AiFeedbackJobStatus.Dead) &&
+    !params.provider &&
+    !params.requests;
+  return {
+    _id: objectId(),
+    submissionId: params.submissionId,
+    status: params.status,
+    updatedAt: params.updatedAt ? new Date(params.updatedAt) : undefined,
+    provider: params.provider,
+    attempts: params.attempts ?? 0,
+    budgetVersion: isHistorical ? null : 1,
+    requests: isHistorical ? null : (params.requests ?? []),
+  };
+};
 
 const feedback = (params: {
   submissionId: Types.ObjectId;
@@ -760,6 +769,7 @@ describe('V1.2 independently specified timelines (no database)', () => {
     expect(historical.comparisonWarnings).toEqual(
       expect.arrayContaining(['SOURCE_UNKNOWN', 'MODEL_UNKNOWN']),
     );
+    expect(historical).toMatchObject({ aiRequested: true, aiDelivered: true });
     const firstClaim = t.reviewed(a, 1);
     const [missing] = buildAiLearningAnalyticsStandardSamples(
       [a, b],
@@ -808,6 +818,51 @@ describe('V1.2 independently specified timelines (no database)', () => {
     );
     expect(invalidAttempt.baselineReview?.attemptNo).toBeNull();
     expect(invalidAttempt.baselineReview).not.toHaveProperty('requests');
+  });
+
+  it('rejects a corrupt ledger or matched model when deriving review evidence', () => {
+    const t = timeline();
+    const a = t.draft(1, 0);
+    const reviewed = t.reviewed(a, 1);
+    const feedbackItems = [t.item(a)];
+
+    for (const invalid of [
+      { ...reviewed, budgetVersion: [1] },
+      { ...reviewed, requests: null },
+      { ...reviewed, budgetVersion: undefined, requests: undefined },
+      {
+        ...reviewed,
+        requests: [{ claimNo: 1, provider: 'bailian', model: ' ' }],
+      },
+    ]) {
+      expect(() =>
+        buildAiLearningAnalyticsStandardSamples([a], [invalid], feedbackItems),
+      ).toThrow(InternalServerErrorException);
+    }
+  });
+
+  it('validates job status without reading a pending job ledger for a model', () => {
+    const t = timeline();
+    const a = t.draft(1, 0);
+    const pending = job({
+      submissionId: a._id,
+      status: AiFeedbackJobStatus.Pending,
+    });
+    const [sample] = buildAiLearningAnalyticsStandardSamples(
+      [a],
+      [{ ...pending, budgetVersion: undefined, requests: undefined }],
+      [],
+    );
+
+    expect(sample).toMatchObject({ aiRequested: true, aiDelivered: false });
+    expect(sample.latestRevision?.model).toBeNull();
+    expect(() =>
+      buildAiLearningAnalyticsStandardSamples(
+        [a],
+        [{ ...pending, status: [AiFeedbackJobStatus.Pending] }],
+        [],
+      ),
+    ).toThrow(InternalServerErrorException);
   });
 
   it('confirms a known newer unreviewed version despite an unrelated historical revision with unknown timing', () => {

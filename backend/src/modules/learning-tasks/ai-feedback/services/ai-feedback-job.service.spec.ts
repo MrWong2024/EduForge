@@ -7,10 +7,7 @@ import {
 } from '../schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from './ai-feedback-job.service';
 
-function stubJobRead(
-  submissionId: Types.ObjectId,
-  status: AiFeedbackJobStatus,
-) {
+function stubJobRead(submissionId: Types.ObjectId, status: unknown) {
   const query = {
     select: jest.fn().mockReturnThis(),
     lean: jest.fn().mockReturnThis(),
@@ -92,4 +89,17 @@ describe('AiFeedbackJobService.getStatusMapBySubmissionIds', () => {
     expect(snapshotRead.query.session).toHaveBeenCalledWith(session);
     expect(snapshotRead.query.setOptions).toHaveBeenCalledWith(readOptions);
   });
+
+  it.each([undefined, ['DEAD'], 'NOT_REQUESTED'])(
+    'rejects a selected Job with an invalid status (%p)',
+    async (status) => {
+      const submissionId = new Types.ObjectId();
+      const { model } = stubJobRead(submissionId, status);
+      await expect(
+        new AiFeedbackJobService(model).getStatusMapBySubmissionIds([
+          submissionId,
+        ]),
+      ).rejects.toThrow('Internal Server Error');
+    },
+  );
 });

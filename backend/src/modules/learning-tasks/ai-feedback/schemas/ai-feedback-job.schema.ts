@@ -1,6 +1,12 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose';
 import { HydratedDocument, Types } from 'mongoose';
 import type { AiTokenUsage } from '../interfaces/ai-feedback-provider.interface';
+import { AiFeedbackJobStatus } from '../interfaces/ai-feedback-status.enum';
+import {
+  AI_JOB_MAX_ATTEMPTS,
+  isStoredAiJobUsage,
+  isTerminalAiJobStatus,
+} from '../lib/ai-job-persistence';
 import type { AiReviewFailureCode } from '../lib/ai-review-summary';
 import { Submission } from '../../schemas/submission.schema';
 import { Task } from '../../schemas/task.schema';
@@ -9,13 +15,7 @@ import { ClassroomTask } from '../../../classrooms/classroom-tasks/schemas/class
 
 export type AiFeedbackJobDocument = HydratedDocument<AiFeedbackJob>;
 
-export enum AiFeedbackJobStatus {
-  Pending = 'PENDING',
-  Running = 'RUNNING',
-  Succeeded = 'SUCCEEDED',
-  Failed = 'FAILED',
-  Dead = 'DEAD',
-}
+export { AiFeedbackJobStatus } from '../interfaces/ai-feedback-status.enum';
 
 @Schema({ _id: false })
 export class AiRequestRecord {
@@ -31,26 +31,31 @@ export class AiRequestRecord {
   maxOutputTokens!: number;
   @Prop({ type: Date, required: true })
   reservedAt!: Date;
-  @Prop({ type: Object, default: null })
+  @Prop({ type: Object, validate: isStoredAiJobUsage })
   usage!: AiTokenUsage | null;
 }
 const AiRequestRecordSchema = SchemaFactory.createForClass(AiRequestRecord);
+AiRequestRecordSchema.pre('validate', function () {
+  if (this.usage === undefined) this.invalidate('usage', 'Usage is required');
+});
 
 @Schema({ timestamps: true })
 export class AiFeedbackJob {
-  // No default: old jobs must not hydrate as current budget records.
-  @Prop({ type: Number })
-  budgetVersion?: number;
+  // Don't coerce a nonnumeric version or default a missing ledger.
+  @Prop({ type: Number, cast: false })
+  budgetVersion!: 1 | null;
   @Prop({ type: String, enum: ['bailian', 'stub'] })
   provider?: 'bailian' | 'stub';
   @Prop({ type: String })
-  failureCode?: AiReviewFailureCode;
+  failureCode?: AiReviewFailureCode | null;
   @Prop({
     type: [AiRequestRecordSchema],
     default: undefined,
-    validate: (records: AiRequestRecord[]) => records.length <= 3,
+    castNonArrays: false,
+    validate: (records: AiRequestRecord[] | null) =>
+      records === null || records.length <= AI_JOB_MAX_ATTEMPTS,
   })
-  requests?: AiRequestRecord[];
+  requests!: AiRequestRecord[] | null;
   @Prop({ type: Types.ObjectId, ref: Submission.name, required: true })
   submissionId!: Types.ObjectId;
 
@@ -65,16 +70,28 @@ export class AiFeedbackJob {
 
   @Prop({
     type: String,
+    cast: false,
     required: true,
     enum: AiFeedbackJobStatus,
-    default: AiFeedbackJobStatus.Pending,
   })
   status!: AiFeedbackJobStatus;
 
-  @Prop({ required: true, min: 0, default: 0 })
+  @Prop({
+    type: Number,
+    cast: false,
+    required: true,
+    min: 0,
+    validate: Number.isSafeInteger,
+  })
   attempts!: number;
 
-  @Prop({ required: true, min: 1, default: 3 })
+  @Prop({
+    type: Number,
+    cast: false,
+    required: true,
+    min: 1,
+    validate: Number.isSafeInteger,
+  })
   maxAttempts!: number;
 
   @Prop()
@@ -86,11 +103,20 @@ export class AiFeedbackJob {
   @Prop()
   lockOwner?: string;
 
-  @Prop()
-  lastError?: string;
+  @Prop({ type: String })
+  lastError?: string | null;
 }
 
 export const AiFeedbackJobSchema = SchemaFactory.createForClass(AiFeedbackJob);
+AiFeedbackJobSchema.pre('validate', function () {
+  const valid =
+    this.budgetVersion === 1
+      ? Array.isArray(this.requests)
+      : this.budgetVersion === null &&
+        this.requests === null &&
+        isTerminalAiJobStatus(this.status);
+  if (!valid) this.invalidate('requests', 'Invalid AI Job ledger');
+});
 AiFeedbackJobSchema.index({ submissionId: 1 }, { unique: true });
 // Indexes below optimize job polling/listing; add write overhead on job writes.
 AiFeedbackJobSchema.index({ createdAt: -1 });

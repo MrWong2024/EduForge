@@ -2072,11 +2072,7 @@ describe('Classroom Dashboards (e2e)', () => {
           ).toMatchObject({ status: AiFeedbackJobStatus.Running });
         } else {
           expect(rows).toMatchObject(
-            listSubmissions
-              ? [studentId.toHexString()]
-              : report === 'ai-metrics'
-                ? [{ statusCounts: [statusRow] }]
-                : [statusRow],
+            listSubmissions ? [studentId.toHexString()] : [statusRow],
           );
         }
         await runClassroomTaskTransaction(
@@ -2097,6 +2093,8 @@ describe('Classroom Dashboards (e2e)', () => {
               {
                 $set: {
                   status: AiFeedbackJobStatus.Succeeded,
+                  lastError: null,
+                  failureCode: null,
                   updatedAt: completedAt,
                 },
                 $unset: { lockedAt: 1, lockOwner: 1 },

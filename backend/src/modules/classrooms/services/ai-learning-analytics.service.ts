@@ -18,6 +18,12 @@ import {
   AiFeedbackJobStatus,
 } from '../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import {
+  AI_JOB_MAX_ATTEMPTS,
+  requireAiJobAttempts,
+  requireAiJobLedger,
+  requireAiJobStatus,
+} from '../../learning-tasks/ai-feedback/lib/ai-job-persistence';
+import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
@@ -108,15 +114,18 @@ type AnalyticsSubmissionLean = Omit<
   'contentRevision' | 'submittedAt'
 > &
   Pick<Submission, 'contentRevision' | 'submittedAt'>;
-type AnalyticsJobLean = Pick<
-  AiFeedbackJob,
-  'submissionId' | 'status' | 'provider'
-> &
+type AnalyticsJobLean = Pick<AiFeedbackJob, 'submissionId'> &
   WithId & {
     updatedAt?: Date;
-    attempts?: number;
-    requests?: Array<{ claimNo: number; provider: 'bailian'; model: string }>;
+    status?: unknown;
+    provider?: unknown;
+    budgetVersion?: unknown;
+    attempts?: unknown;
+    requests?: unknown;
   };
+type AnalyticsJob = Omit<AnalyticsJobLean, 'status'> & {
+  status: AiFeedbackJobStatus;
+};
 type AnalyticsFeedbackLean = Pick<
   Feedback,
   'submissionId' | 'source' | 'severity'
@@ -338,60 +347,104 @@ const compareContentVersions = (
     (contentVersionTimestamp(right) ?? 0) ||
   compareAnalyticsSubmissions(left, right);
 
+const analyticsJobProvider = (value: unknown) =>
+  value === undefined || value === null
+    ? null
+    : requirePersistedField(
+        'AiJob.provider',
+        value,
+        (candidate): candidate is 'bailian' | 'stub' =>
+          candidate === 'bailian' || candidate === 'stub',
+      );
+
 const successfulRequestModel = (
-  job: AnalyticsJobLean | undefined,
+  job: AnalyticsJob | undefined,
+  provider: ReturnType<typeof analyticsJobProvider>,
 ): string | null => {
-  if (
-    job?.status !== AiFeedbackJobStatus.Succeeded ||
-    job.provider !== 'bailian' ||
-    !Number.isSafeInteger(job.attempts) ||
-    (job.attempts ?? 0) < 1
-  )
-    return null;
-  const matching = (job.requests ?? []).filter(
-    (record) => record.claimNo === job.attempts,
+  if (job?.status !== AiFeedbackJobStatus.Succeeded) return null;
+  const requests = requireAiJobLedger(
+    job.status,
+    job.budgetVersion,
+    job.requests,
   );
-  if (matching.length !== 1 || matching[0].provider !== 'bailian') return null;
-  const model = matching[0].model;
-  return typeof model === 'string' && model.trim().length > 0 ? model : null;
+  if (requests === null || requests.length === 0 || provider !== 'bailian') {
+    return null;
+  }
+  const attempts = requireAiJobAttempts(job.attempts);
+  const matching = requests
+    .map((record) =>
+      requirePersistedField(
+        'AiJob.requests',
+        record,
+        (
+          value,
+        ): value is {
+          claimNo: number;
+          provider?: unknown;
+          model?: unknown;
+        } =>
+          typeof value === 'object' &&
+          value !== null &&
+          'claimNo' in value &&
+          typeof value.claimNo === 'number' &&
+          Number.isSafeInteger(value.claimNo) &&
+          value.claimNo >= 1 &&
+          value.claimNo <= AI_JOB_MAX_ATTEMPTS,
+      ),
+    )
+    .filter((record) => record.claimNo === attempts);
+  if (matching.length !== 1) return null;
+  const record = requirePersistedField(
+    'AiJob.requests',
+    matching[0],
+    (value): value is { provider: 'bailian'; model: string } =>
+      typeof value === 'object' &&
+      value !== null &&
+      'provider' in value &&
+      value.provider === 'bailian' &&
+      'model' in value &&
+      typeof value.model === 'string' &&
+      value.model.trim().length > 0,
+  );
+  return record.model;
 };
 
 const timestampIso = (value: number | null) =>
   value === null ? null : new Date(value).toISOString();
 const reviewProjection = (
   submission: AnalyticsSubmissionLean,
-  job: AnalyticsJobLean | undefined,
-): AiLearningAnalyticsReview => ({
-  submissionId: submission._id.toString(),
-  attemptNo:
-    Number.isSafeInteger(submission.attemptNo) && submission.attemptNo > 0
-      ? submission.attemptNo
-      : null,
-  contentRevision: submission.contentRevision,
-  submittedAt: submission.submittedAt.toISOString(),
-  lastEditedAt: timestampIso(toValidTimestamp(submission.lastEditedAt)),
-  contentVersionAt: timestampIso(contentVersionTimestamp(submission)),
-  feedbackCompletedAt:
-    job?.status === AiFeedbackJobStatus.Succeeded
-      ? timestampIso(toValidTimestamp(job.updatedAt))
-      : null,
-  provider:
-    job?.provider === 'bailian' || job?.provider === 'stub'
-      ? job.provider
-      : null,
-  model: successfulRequestModel(job),
-});
+  job: AnalyticsJob | undefined,
+): AiLearningAnalyticsReview => {
+  const provider = analyticsJobProvider(job?.provider);
+  return {
+    submissionId: submission._id.toString(),
+    attemptNo:
+      Number.isSafeInteger(submission.attemptNo) && submission.attemptNo > 0
+        ? submission.attemptNo
+        : null,
+    contentRevision: submission.contentRevision,
+    submittedAt: submission.submittedAt.toISOString(),
+    lastEditedAt: timestampIso(toValidTimestamp(submission.lastEditedAt)),
+    contentVersionAt: timestampIso(contentVersionTimestamp(submission)),
+    feedbackCompletedAt:
+      job?.status === AiFeedbackJobStatus.Succeeded
+        ? timestampIso(toValidTimestamp(job.updatedAt))
+        : null,
+    provider,
+    model: successfulRequestModel(job, provider),
+  };
+};
 
 export const buildAiLearningAnalyticsStandardSamples = (
   submissions: RawAnalyticsSubmissionLean[],
   jobs: AnalyticsJobLean[],
   feedbackItems: AnalyticsFeedbackLean[],
 ): AiLearningAnalyticsStandardSample[] => {
-  const jobsBySubmissionId = new Map<string, AnalyticsJobLean[]>();
+  const jobsBySubmissionId = new Map<string, AnalyticsJob[]>();
   for (const job of jobs) {
     const key = job.submissionId.toString();
     const bucket = jobsBySubmissionId.get(key) ?? [];
-    bucket.push(job);
+    bucket.push({ ...job, status: requireAiJobStatus(job.status) });
     jobsBySubmissionId.set(key, bucket);
   }
   for (const bucket of jobsBySubmissionId.values())
@@ -434,7 +487,7 @@ export const buildAiLearningAnalyticsStandardSamples = (
     const warnings = new Set<AiLearningAnalyticsComparisonWarning>();
     const available: Array<{
       submission: AnalyticsSubmissionLean;
-      job: AnalyticsJobLean;
+      job: AnalyticsJob;
     }> = [];
     let aiRequested = false;
     for (const submission of bucket) {
@@ -443,9 +496,12 @@ export const buildAiLearningAnalyticsStandardSamples = (
       const submissionJobs =
         jobsBySubmissionId.get(submission._id.toString()) ?? [];
       aiRequested ||= submissionJobs.length > 0;
-      const succeeded = submissionJobs.filter(
-        (job) => job.status === AiFeedbackJobStatus.Succeeded,
-      );
+      const succeeded = submissionJobs
+        .filter((job) => job.status === AiFeedbackJobStatus.Succeeded)
+        .map((job) => ({
+          ...job,
+          provider: analyticsJobProvider(job.provider),
+        }));
       const feedbacks =
         feedbackBySubmissionId.get(submission._id.toString()) ?? [];
       if (succeeded.length > 0 && feedbacks.length === 0)
@@ -1143,9 +1199,41 @@ export class AiLearningAnalyticsService {
       .model(this.aiFeedbackJobModel)
       .find({ submissionId: { $in: submissionIds } })
       .read('primary')
-      .select(
-        '_id submissionId status updatedAt provider attempts requests.claimNo requests.provider requests.model',
-      )
+      .select({
+        _id: 1,
+        submissionId: 1,
+        status: 1,
+        updatedAt: 1,
+        provider: 1,
+        attempts: 1,
+        budgetVersion: 1,
+        // Keep ledger shape while selecting only the metadata needed for model evidence.
+        requests: {
+          $switch: {
+            branches: [
+              {
+                case: { $isArray: '$requests' },
+                then: {
+                  $map: {
+                    input: '$requests',
+                    as: 'request',
+                    in: {
+                      claimNo: '$$request.claimNo',
+                      provider: '$$request.provider',
+                      model: '$$request.model',
+                    },
+                  },
+                },
+              },
+              {
+                case: { $in: [{ $type: '$requests' }, ['missing', 'null']] },
+                then: '$requests',
+              },
+            ],
+            default: false,
+          },
+        },
+      })
       .sort({ submissionId: 1, _id: 1 })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())

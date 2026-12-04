@@ -97,6 +97,7 @@ import {
   AiReviewJob,
   AiReviewSummary,
 } from '../ai-feedback/lib/ai-review-summary';
+import { requireAiJobStatus } from '../ai-feedback/lib/ai-job-persistence';
 import { AiFeedbackJobService } from '../ai-feedback/services/ai-feedback-job.service';
 import { AiFeedbackJobStatus } from '../ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackStatus } from '../ai-feedback/interfaces/ai-feedback-status.enum';
@@ -614,7 +615,7 @@ export class LearningTasksService {
     user: SubmissionViewer,
     dto: RequestAiFeedbackDto,
   ) {
-    const submission = await runClassroomReadSnapshot(
+    const { submission, existingJob } = await runClassroomReadSnapshot(
       this.classroomTaskTransactionConnection,
       async (snapshot) => {
         const candidate = await snapshot
@@ -632,7 +633,13 @@ export class LearningTasksService {
           snapshot,
         );
         requireClassroomTaskSnapshot(classroomTask.taskSnapshot);
-        return candidate;
+        this.assertSubmissionReviewAdmission(candidate, dto.expectedRevision);
+        const existingJob =
+          await this.aiFeedbackJobService.findJobBySubmissionId(
+            candidate._id,
+            snapshot,
+          );
+        return { submission: candidate, existingJob };
       },
     );
     const pinned = await this.acceptSubmissionReview(
@@ -640,7 +647,8 @@ export class LearningTasksService {
       dto.expectedRevision,
     );
     const ensured =
-      await this.aiFeedbackJobService.ensureJobForSubmission(pinned);
+      existingJob ??
+      (await this.aiFeedbackJobService.ensureJobForSubmission(pinned));
 
     if (dto.reason) {
       this.logger.debug(
@@ -1894,16 +1902,23 @@ export class LearningTasksService {
     this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
   }
 
-  private async acceptSubmissionReview(
+  private assertSubmissionReviewAdmission(
     submission: SubmissionWithMeta,
     expectedRevision: number,
-  ): Promise<SubmissionWithMeta> {
+  ): void {
     this.assertExpectedRevision(expectedRevision);
     const revision = this.requireSubmissionRevision(submission);
     if (!this.hasValidSubmissionState(submission))
       this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
     if (revision !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
+  }
+
+  private async acceptSubmissionReview(
+    submission: SubmissionWithMeta,
+    expectedRevision: number,
+  ): Promise<SubmissionWithMeta> {
+    this.assertSubmissionReviewAdmission(submission, expectedRevision);
     // This single-document update competes with content PATCH. Existing valid
     // review dates are preserved so retrying the same revision cannot unlock or
     // replace the original acceptance time. It is not a cross-collection txn.
@@ -2452,15 +2467,15 @@ export class LearningTasksService {
     );
   }
 
-  private toAiFeedbackStatus(status: AiFeedbackJobStatus) {
+  private toAiFeedbackStatus(status: unknown) {
     const mapped = {
       [AiFeedbackJobStatus.Pending]: AiFeedbackStatus.Pending,
       [AiFeedbackJobStatus.Running]: AiFeedbackStatus.Running,
       [AiFeedbackJobStatus.Succeeded]: AiFeedbackStatus.Succeeded,
       [AiFeedbackJobStatus.Failed]: AiFeedbackStatus.Failed,
       [AiFeedbackJobStatus.Dead]: AiFeedbackStatus.Dead,
-    }[status];
-    return mapped ?? AiFeedbackStatus.NotRequested;
+    }[requireAiJobStatus(status)];
+    return mapped;
   }
 
   private readTeacherFeedbackAuthor(

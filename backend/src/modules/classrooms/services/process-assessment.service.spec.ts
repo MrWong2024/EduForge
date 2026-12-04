@@ -180,6 +180,7 @@ const createAssessmentHarness = () => {
       return makeAggregate([
         {
           _id: submittedStudentId,
+          hasInvalidAiJobStatus: false,
           aiRequestedCount,
           aiSucceededCount: hasIncludedSubmission ? 1 : 0,
           aiRequestedTasksCount: aiRequestedCount,
@@ -356,6 +357,7 @@ const createTaskDimensionHarness = (scenario: TaskDimensionScenario) => {
           ? [
               {
                 _id: studentId,
+                hasInvalidAiJobStatus: false,
                 aiRequestedCount: scenario.aiRequestedCount,
                 aiSucceededCount: scenario.aiSucceededCount,
                 aiRequestedTasksCount: scenario.aiRequestedTasksCount,
@@ -760,6 +762,36 @@ describe('ProcessAssessmentService getProcessAssessment', () => {
       avgErrorItems: 2.5,
       score: 76,
     });
+  });
+
+  it('fails when a scoped Job status cannot be used for the success count', async () => {
+    const {
+      classroomId,
+      teacherId,
+      submittedStudentId,
+      service,
+      aiFeedbackJobModel,
+    } = createAssessmentHarness();
+    aiFeedbackJobModel.aggregate.mockReturnValueOnce(
+      makeAggregate([
+        {
+          _id: submittedStudentId,
+          hasInvalidAiJobStatus: true,
+          aiRequestedCount: 1,
+          aiSucceededCount: 0,
+          aiRequestedTasksCount: 1,
+          aiSucceededTasksCount: 0,
+        },
+      ]),
+    );
+
+    await expect(
+      service.getProcessAssessment(
+        classroomId.toString(),
+        {},
+        teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({ status: 500 });
   });
 
   it('recalculates all metrics from effectiveTaskIds when one task is excluded', async () => {

@@ -887,7 +887,11 @@ describe('Classroom Student Task Detail (e2e)', () => {
           .updateOne(
             claim,
             {
-              $set: { status: AiFeedbackJobStatus.Succeeded },
+              $set: {
+                status: AiFeedbackJobStatus.Succeeded,
+                lastError: null,
+                failureCode: null,
+              },
               $unset: { lockedAt: '', lockOwner: '' },
             },
             { session: txn.session, ...txn.readOptions() },

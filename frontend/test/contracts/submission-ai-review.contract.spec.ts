@@ -40,23 +40,33 @@ const known = {
     totalTokens: 16625,
   },
 };
-const usageDetailFields = [
-  "inputTextTokens",
-  "cachedInputTokens",
-  "outputTextTokens",
-  "reasoningTokens",
-  "answerTokens",
-  "uncachedInputTokens",
-  "unreportedRequests",
-] as const;
-const unknownUsageDetails = {
+const unknownUsage = {
+  reservedRequests: null,
+  reportedRequests: null,
+  unreportedRequests: null,
+  promptTokens: null,
   inputTextTokens: null,
   cachedInputTokens: null,
+  uncachedInputTokens: null,
+  completionTokens: null,
   outputTextTokens: null,
   reasoningTokens: null,
   answerTokens: null,
-  uncachedInputTokens: null,
-  unreportedRequests: null,
+  totalTokens: null,
+};
+const zeroUsage = {
+  reservedRequests: 0,
+  reportedRequests: 0,
+  unreportedRequests: 0,
+  promptTokens: 0,
+  inputTextTokens: 0,
+  cachedInputTokens: 0,
+  uncachedInputTokens: 0,
+  completionTokens: 0,
+  outputTextTokens: 0,
+  reasoningTokens: 0,
+  answerTokens: 0,
+  totalTokens: 0,
 };
 test("adapts all public AI fields and retains reported usage", () => {
   expect(
@@ -89,40 +99,29 @@ test("maps nonzero cached input and all reported breakdown fields independently"
 });
 
 test("retains reported calculated values without computing them from other fields", () => {
-  expect(
-    toAiReview({
-      ...known,
-      usage: {
-        answerTokens: 402,
-        uncachedInputTokens: 12993,
-        unreportedRequests: 2,
-      },
-    })?.usage,
-  ).toEqual({
-    reservedRequests: null,
-    reportedRequests: null,
-    unreportedRequests: 2,
-    promptTokens: null,
-    inputTextTokens: null,
-    cachedInputTokens: null,
-    uncachedInputTokens: 12993,
-    completionTokens: null,
-    outputTextTokens: null,
-    reasoningTokens: null,
+  const usage = {
+    ...unknownUsage,
     answerTokens: 402,
-    totalTokens: null,
-  });
+    uncachedInputTokens: 12993,
+    unreportedRequests: 2,
+  };
+  expect(
+    toAiReview({ ...known, usage })?.usage,
+  ).toEqual(usage);
 });
 
-test("preserves explicit zero and isolates invalid or missing usage details", () => {
-  for (const field of usageDetailFields) {
-    expect(
-      toAiReview({ ...known, usage: { ...known.usage, [field]: 0 } })?.usage,
-    ).toEqual({ ...known.usage, [field]: 0 });
+test("rejects any missing or invalid public usage field", () => {
+  for (const field of Object.keys(known.usage) as (keyof typeof known.usage)[]) {
+    const partialUsage: Partial<typeof known.usage> = { ...known.usage };
+    delete partialUsage[field];
+    expect(toAiReview({ ...known, usage: partialUsage })).toBeUndefined();
+
     for (const value of [
       undefined,
-      null,
       "0",
+      false,
+      [],
+      {},
       -1,
       0.5,
       NaN,
@@ -131,56 +130,37 @@ test("preserves explicit zero and isolates invalid or missing usage details", ()
       Number.MAX_SAFE_INTEGER + 1,
     ]) {
       expect(
-        toAiReview({ ...known, usage: { ...known.usage, [field]: value } })
-          ?.usage,
-      ).toEqual({ ...known.usage, [field]: null });
+        toAiReview({ ...known, usage: { ...known.usage, [field]: value } }),
+      ).toBeUndefined();
     }
   }
-  for (const value of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])
-    expect(displayAiUsage(value)).toBe("未知");
+  for (const usage of [undefined, null, {}, []]) {
+    expect(toAiReview({ ...known, usage })).toBeUndefined();
+  }
 });
-test("keeps unknown totals distinct from known zero without fabricating history", () => {
-  const review = toAiReview({
+
+test("retains a complete historical unknown summary, real zeros and partial unknowns", () => {
+  const historicalReview = toAiReview({
     ...known,
+    provider: null,
     inputCoverage: "UNKNOWN",
-    usage: {
-      reservedRequests: 2,
-      reportedRequests: 1,
-      promptTokens: null,
-      completionTokens: null,
-      totalTokens: null,
-    },
+    usage: unknownUsage,
   });
-  expect(review?.usage).toEqual({
-    ...unknownUsageDetails,
-    reservedRequests: 2,
-    reportedRequests: 1,
-    promptTokens: null,
-    completionTokens: null,
-    totalTokens: null,
-  });
-  expect(displayAiUsage(review?.usage.totalTokens)).toBe("未知");
+  expect(historicalReview?.usage).toEqual(unknownUsage);
+  expect(displayAiUsage(historicalReview?.usage.totalTokens)).toBe("未知");
+
+  expect(toAiReview({ ...known, usage: zeroUsage })?.usage).toEqual(zeroUsage);
   expect(displayAiUsage(0)).toBe("0");
+
+  const partiallyKnown = {
+    ...known.usage,
+    inputTextTokens: null,
+    reasoningTokens: null,
+    answerTokens: null,
+  };
   expect(
-    toAiReview({
-      ...known,
-      usage: {
-        reservedRequests: 0,
-        reportedRequests: 0,
-        promptTokens: 0,
-        completionTokens: 0,
-        totalTokens: 0,
-      },
-    })?.usage.totalTokens,
-  ).toBe(0);
-  expect(toAiReview({ ...known, usage: {} })?.usage).toEqual({
-    ...unknownUsageDetails,
-    reservedRequests: null,
-    reportedRequests: null,
-    promptTokens: null,
-    completionTokens: null,
-    totalTokens: null,
-  });
+    toAiReview({ ...known, usage: partiallyKnown })?.usage,
+  ).toEqual(partiallyKnown);
 });
 test("accepts only strict boolean eligibility and closes missing summary", () => {
   for (const canRequest of ["true", 1, null, undefined])
@@ -189,32 +169,19 @@ test("accepts only strict boolean eligibility and closes missing summary", () =>
   expect(toAiReview({ ...known, canRequest: false })?.canRequest).toBe(false);
   expect(toSubmissionDetailResponse({ ...firstSubmissionFacts, taskTitle: "已发布任务", contentRevision: 0 }).aiReview).toBeUndefined();
 });
-test("invalid provider, coverage, date and usage stay unknown", () => {
+test("invalid provider, coverage and date stay unavailable", () => {
   expect(
     toAiReview({
       ...known,
       provider: "other",
       inputCoverage: "PARTIAL",
       nextRetryAt: "bad",
-      usage: {
-        reservedRequests: -1,
-        reportedRequests: 0.5,
-        promptTokens: NaN,
-        completionTokens: "0",
-        totalTokens: Infinity,
-      },
     }),
   ).toMatchObject({
     provider: null,
     inputCoverage: null,
     nextRetryAt: null,
-    usage: {
-      reservedRequests: null,
-      reportedRequests: null,
-      promptTokens: null,
-      completionTokens: null,
-      totalTokens: null,
-    },
+    usage: known.usage,
   });
 });
 test("preserves stub and budget rejection semantics", () => {
@@ -280,13 +247,7 @@ const requestable = {
   canRequest: true,
   requestBlockReason: null,
   inputCoverage: "NOT_SENT",
-  usage: {
-    reservedRequests: 0,
-    reportedRequests: 0,
-    promptTokens: null,
-    completionTokens: null,
-    totalTokens: null,
-  },
+  usage: zeroUsage,
 };
 const makeDetail = (status = "NOT_REQUESTED", canRequest: unknown = true) =>
   toSubmissionDetailResponse({
@@ -409,7 +370,7 @@ test("an uncertain POST can only be recovered by a subsequent explicit successfu
   expect(operations.beginRequest()).not.toBeNull();
 });
 
-test("legacy complete details without new usage fields can confirm an uncertain POST", () => {
+test("legacy five-field usage cannot confirm an uncertain POST even after an explicit read", () => {
   const legacyUsage = {
     reservedRequests: 0,
     reportedRequests: 0,
@@ -417,8 +378,6 @@ test("legacy complete details without new usage fields can confirm an uncertain 
     completionTokens: 0,
     totalTokens: 0,
   };
-  for (const field of usageDetailFields)
-    expect(legacyUsage).not.toHaveProperty(field);
   const detail = toSubmissionDetailResponse({
     id: "s",
     ...firstSubmissionFacts,
@@ -427,23 +386,37 @@ test("legacy complete details without new usage fields can confirm an uncertain 
     aiFeedbackStatus: "NOT_REQUESTED",
     aiReview: { ...requestable, usage: legacyUsage },
   });
-  expect(detail.aiReview?.usage).toEqual({
-    ...legacyUsage,
-    ...unknownUsageDetails,
-  });
+  expect(detail.aiReview).toBeUndefined();
   const operations = makeOperations();
   expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
   expect(operations.view.needsConfirmation).toBe(true);
   expect(operations.beginRead(false)).toBeNull();
   expect(operations.beginRequest()).toBeNull();
-  expect(operations.finishRead(operations.beginRead(true)!, detail)).toBe(true);
-  expect(operations.view.needsConfirmation).toBe(false);
-  expect(operations.view.review?.usage).toEqual({
-    ...legacyUsage,
-    ...unknownUsageDetails,
+  expect(operations.finishRead(operations.beginRead(true)!, detail)).toBe(false);
+  expect(operations.view.needsConfirmation).toBe(true);
+  expect(operations.view.canRequest).toBe(false);
+  expect(operations.beginRequest()).toBeNull();
+  expect(operations.beginRead(false)).toBeNull();
+
+  const complete = toSubmissionDetailResponse({
+    ...detail.raw,
+    aiFeedbackStatus: "SUCCEEDED",
+    aiReview: {
+      ...requestable,
+      canRequest: false,
+      requestBlockReason: "已有任务",
+      inputCoverage: "UNKNOWN",
+      usage: unknownUsage,
+    },
   });
-  expect(operations.view.canRequest).toBe(true);
-  expect(operations.view.busy).toBeNull();
+  expect(operations.finishRead(operations.beginRead(true)!, complete)).toBe(true);
+  expect(operations.view).toMatchObject({
+    status: "SUCCEEDED",
+    needsConfirmation: false,
+    canRequest: false,
+    busy: null,
+    review: { usage: unknownUsage },
+  });
 });
 test("failed, incomplete or non-true confirmation cannot unlock an uncertain request", () => {
   for (const detail of [

@@ -100,6 +100,7 @@ export class AiMetricsService {
               lowerBound,
               'updatedAt',
               snapshot,
+              { includeAvgAttempts: true },
             );
           const [feedbackAggregate] = await snapshot
             .model(this.feedbackModel)

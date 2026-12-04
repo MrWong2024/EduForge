@@ -25,6 +25,10 @@ import type {
 } from '../interfaces/ai-feedback-provider.interface';
 import { AiFeedbackProviderError } from '../interfaces/ai-feedback-provider.error';
 import { AI_FEEDBACK_ERROR_CODES } from '../interfaces/ai-feedback-provider.error-codes';
+import {
+  AI_JOB_MAX_ATTEMPTS,
+  requireAiJobUsage,
+} from '../lib/ai-job-persistence';
 import { AiFeedbackGuardsService } from './ai-feedback-guards.service';
 import { WithId } from '../../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
@@ -63,6 +67,14 @@ type TaskAnalysisSource = Pick<
 type FeedbackIdentity = Pick<Feedback, 'type' | 'severity' | 'message'>;
 const feedbackIdentity = ({ type, severity, message }: FeedbackIdentity) =>
   JSON.stringify([type, severity, message]);
+const claimableStatuses = [
+  AiFeedbackJobStatus.Pending,
+  AiFeedbackJobStatus.Failed,
+];
+const currentLedger = [
+  { $eq: ['$budgetVersion', 1] },
+  { $isArray: '$requests' },
+];
 
 @Injectable()
 export class AiFeedbackProcessor {
@@ -119,13 +131,6 @@ export class AiFeedbackProcessor {
 
   private async processBatch(batchSize: number, results: ProcessResult) {
     for (let index = 0; index < batchSize && !this.shutdown; index += 1) {
-      const retired = await this.terminateUnsupportedJob();
-      if (retired) {
-        results.processed += 1;
-        results.dead += 1;
-        continue;
-      }
-      if (this.shutdown) break;
       const job = await this.claimNextJob();
       if (!job) {
         break;
@@ -323,9 +328,14 @@ export class AiFeedbackProcessor {
       .findOneAndUpdate(
         {
           budgetVersion: 1,
-          $expr: { $lt: ['$attempts', '$maxAttempts'] },
-          status: {
-            $in: [AiFeedbackJobStatus.Pending, AiFeedbackJobStatus.Failed],
+          status: { $in: claimableStatuses },
+          $expr: {
+            $and: [
+              ...currentLedger,
+              { $in: ['$status', claimableStatuses] },
+              { $eq: ['$maxAttempts', AI_JOB_MAX_ATTEMPTS] },
+              { $in: ['$attempts', [0, 1, 2]] },
+            ],
           },
           $and: [
             {
@@ -357,6 +367,7 @@ export class AiFeedbackProcessor {
           sort: { createdAt: 1 },
         },
       )
+      .lean<AiFeedbackJobWithMeta>()
       .exec();
   }
 
@@ -466,12 +477,24 @@ export class AiFeedbackProcessor {
     await feedbackModel.insertMany(docs, { session: transaction.session });
   }
 
-  private claimFilter(job: AiFeedbackJobWithMeta) {
+  private claimFilter(
+    job: AiFeedbackJobWithMeta,
+    ...guards: Record<string, unknown>[]
+  ) {
     return {
       _id: job._id,
       status: AiFeedbackJobStatus.Running,
       attempts: job.attempts,
       lockOwner: job.lockOwner,
+      $expr: {
+        $and: [
+          ...currentLedger,
+          { $eq: ['$status', AiFeedbackJobStatus.Running] },
+          { $eq: ['$attempts', job.attempts] },
+          { $eq: ['$lockOwner', job.lockOwner] },
+          ...guards,
+        ],
+      },
     };
   }
 
@@ -522,10 +545,14 @@ export class AiFeedbackProcessor {
         const result = await this.aiFeedbackJobModel
           .updateOne(
             {
-              ...this.claimFilter(job),
-              budgetVersion: 1,
+              ...this.claimFilter(job, {
+                $cond: [
+                  { $isArray: '$requests' },
+                  { $lt: [{ $size: '$requests' }, AI_JOB_MAX_ATTEMPTS] },
+                  false,
+                ],
+              }),
               'requests.claimNo': { $ne: job.attempts },
-              $expr: { $lt: [{ $size: { $ifNull: ['$requests', []] } }, 3] },
             },
             {
               $push: {
@@ -544,43 +571,13 @@ export class AiFeedbackProcessor {
               ...this.claimFilter(job),
               'requests.claimNo': job.attempts,
             },
-            { $set: { 'requests.$.usage': usage } },
+            { $set: { 'requests.$.usage': requireAiJobUsage(usage) } },
           )
           .exec();
         if (result.matchedCount !== 1)
           throw new Error('Request usage not persisted');
       },
     };
-  }
-
-  private async terminateUnsupportedJob() {
-    // Legacy RUNNING is terminated, never taken over or replayed. Terminal jobs
-    // remain untouched, including documents without budgetVersion.
-    return this.aiFeedbackJobModel
-      .findOneAndUpdate(
-        {
-          budgetVersion: { $ne: 1 },
-          status: {
-            $in: [
-              AiFeedbackJobStatus.Pending,
-              AiFeedbackJobStatus.Failed,
-              AiFeedbackJobStatus.Running,
-            ],
-          },
-        },
-        {
-          $set: {
-            status: AiFeedbackJobStatus.Dead,
-            failureCode: 'LEGACY_JOB_UNSUPPORTED',
-            lastError: 'AI_FEEDBACK: LEGACY_JOB_UNSUPPORTED',
-            notBefore: null,
-            lockedAt: null,
-            lockOwner: null,
-          },
-        },
-        { returnDocument: 'after' },
-      )
-      .exec();
   }
 
   private async handleJobFailure(job: AiFeedbackJobWithMeta, error: unknown) {

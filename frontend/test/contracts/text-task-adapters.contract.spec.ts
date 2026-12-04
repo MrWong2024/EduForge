@@ -857,9 +857,16 @@ const openSubmission = {
     usage: {
       reservedRequests: 0,
       reportedRequests: 0,
-      promptTokens: null,
-      completionTokens: null,
-      totalTokens: null,
+      unreportedRequests: 0,
+      promptTokens: 0,
+      inputTextTokens: 0,
+      cachedInputTokens: 0,
+      uncachedInputTokens: 0,
+      completionTokens: 0,
+      outputTextTokens: 0,
+      reasoningTokens: 0,
+      answerTokens: 0,
+      totalTokens: 0,
     },
   },
 };
@@ -1035,6 +1042,19 @@ test("failed, incomplete and contradictory combination reads do not display empt
     { detail: { ...reviewedSubmission, contentRevision: undefined }, feedback: [] },
     { detail: { ...reviewedSubmission, taskTitle: undefined }, feedback: [] },
     { detail: { ...reviewedSubmission, aiReview: {} }, feedback: [] },
+    {
+      detail: {
+        ...reviewedSubmission,
+        aiReview: {
+          ...reviewedSubmission.aiReview,
+          usage: {
+            ...reviewedSubmission.aiReview.usage,
+            reasoningTokens: undefined,
+          },
+        },
+      },
+      feedback: [],
+    },
     { detail: { ...reviewedSubmission, editing: {} }, feedback: [] },
     { detail: openSubmission, feedback: [teacherFeedback] },
     { detail: reviewedSubmission, feedback: [{ ...teacherFeedback, createdBy: null }] },
@@ -1114,6 +1134,16 @@ test("the saved work check hands over detail only after confirming the same stud
   await expect(readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
     expect(path).not.toBe("users/me");
     return { ...openSubmission, id: "another-submission" };
+  })).rejects.toThrow("Incomplete detail");
+  await expect(readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
+    expect(path).not.toBe("users/me");
+    return {
+      ...openSubmission,
+      aiReview: {
+        ...openSubmission.aiReview,
+        usage: { ...openSubmission.aiReview.usage, reservedRequests: "0" },
+      },
+    };
   })).rejects.toThrow("Incomplete detail");
 });
 

@@ -176,8 +176,7 @@ export class TeacherClassroomWeeklyReportService {
     //    createdAt is immutable and avoids reclassification when records are later updated.
     // 2) Task scope is strictly classroomId-constrained before any downstream aggregation.
     // 4) atRisk (v1) means students with zero submissions in-window across all in-window classroomTasks.
-    // 5) AI error code extraction is delegated to shared aggregator:
-    //    prefer `lastError.code`, fallback to known code tokens only (no long-message parsing).
+    // 5) The shared AI aggregator validates and counts persisted error codes once per Job.
     const classroomTaskMatch: Record<string, unknown> = {
       classroomId: classroomObjectId,
     };

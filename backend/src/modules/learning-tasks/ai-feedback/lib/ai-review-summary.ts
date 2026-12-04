@@ -1,5 +1,13 @@
-import type { AiRequestRecord } from '../schemas/ai-feedback-job.schema';
-import { AiFeedbackJobStatus } from '../schemas/ai-feedback-job.schema';
+import { requirePersistedField } from '../../../../common/persistence/require-persisted-field';
+import type { AiTokenUsage } from '../interfaces/ai-feedback-provider.interface';
+import { AiFeedbackJobStatus } from '../interfaces/ai-feedback-status.enum';
+import {
+  requireAiJobAttempts,
+  requireAiJobLedger,
+  requireAiJobMaxAttempts,
+  requireAiJobStatus,
+  requireAiJobUsage,
+} from './ai-job-persistence';
 export const AI_REVIEW_FAILURE_MESSAGES = {
   AI_CONTEXT_UNAVAILABLE:
     '作业已保存，任务参考资料暂不可用，本次未生成 AI 反馈，请联系教师。',
@@ -18,14 +26,14 @@ export const AI_REVIEW_FAILURE_MESSAGES = {
 } as const;
 export type AiReviewFailureCode = keyof typeof AI_REVIEW_FAILURE_MESSAGES;
 export type AiReviewJob = {
-  status: AiFeedbackJobStatus;
-  budgetVersion?: number;
-  provider?: 'bailian' | 'stub';
-  failureCode?: AiReviewFailureCode;
-  attempts: number;
-  maxAttempts: number;
-  notBefore?: Date | null;
-  requests?: AiRequestRecord[];
+  status: unknown;
+  budgetVersion?: unknown;
+  provider?: unknown;
+  failureCode?: unknown;
+  attempts?: unknown;
+  maxAttempts?: unknown;
+  notBefore?: unknown;
+  requests?: unknown;
 };
 export type AiReviewSummary = {
   provider: 'bailian' | 'stub' | null;
@@ -50,116 +58,110 @@ export type AiReviewSummary = {
     totalTokens: number | null;
   };
 };
+function readRequestUsage(record: unknown): AiTokenUsage | null {
+  const usage =
+    record && typeof record === 'object' && 'usage' in record
+      ? record.usage
+      : undefined;
+  return requireAiJobUsage(usage);
+}
+
 export function buildAiReviewSummary(
   job: AiReviewJob | null,
   eligibilityReason: string | null,
   workerEnabled: boolean,
 ): AiReviewSummary {
-  const current = job?.budgetVersion === 1;
-  const records = current ? (job.requests ?? []) : [];
-  const known = !job || current;
-  const reported = records.filter(
-    (record) => record.usage !== null && record.usage !== undefined,
-  );
-  const complete = known && reported.length === records.length;
-  const sum = (field: 'promptTokens' | 'completionTokens' | 'totalTokens') =>
-    complete
-      ? reported.reduce(
-          (total, record) => total + (record.usage?.[field] ?? 0),
-          0,
-        )
-      : null;
-  // New totals require every reservation's own value; unknowns are not zero.
-  const sumKnown = (read: (record: AiRequestRecord) => number | null) => {
-    if (!known) return null;
+  const status = job ? requireAiJobStatus(job.status) : null;
+  const records =
+    status && job
+      ? requireAiJobLedger(status, job.budgetVersion, job.requests)
+      : [];
+  const current = job !== null && records !== null;
+  const usages = records?.map(readRequestUsage) ?? [];
+  const reported = usages.filter((usage) => usage !== null).length;
+  const sumKnown = (read: (usage: AiTokenUsage) => number | null) => {
+    if (records === null) return null;
     let total = 0;
-    for (const record of records) {
-      const value = read(record);
+    for (const usage of usages) {
+      const value = usage === null ? null : read(usage);
       if (value === null || !Number.isSafeInteger(total + value)) return null;
       total += value;
     }
     return total;
   };
-  type DetailField =
-    | 'inputTextTokens'
-    | 'cachedInputTokens'
-    | 'outputTextTokens'
-    | 'reasoningTokens';
-  const detail = (record: AiRequestRecord, field: DetailField) => {
-    const usage = record.usage;
-    if (!usage) return null;
-    const value = usage[field];
-    const maximum =
-      field === 'inputTextTokens' || field === 'cachedInputTokens'
-        ? usage.promptTokens
-        : usage.completionTokens;
-    return typeof value === 'number' &&
-      Number.isSafeInteger(value) &&
-      value >= 0 &&
-      value <= maximum
-      ? value
-      : null;
-  };
+
   const retryDate =
+    job &&
     current &&
-    job.status === AiFeedbackJobStatus.Failed &&
-    job.attempts < job.maxAttempts &&
-    workerEnabled
-      ? (job.notBefore ?? null)
+    status === AiFeedbackJobStatus.Failed &&
+    workerEnabled &&
+    requireAiJobAttempts(job.attempts) <
+      requireAiJobMaxAttempts(job.maxAttempts)
+      ? requirePersistedField(
+          'AiJob.notBefore',
+          job.notBefore ?? null,
+          (value): value is Date | null =>
+            value === null ||
+            (value instanceof Date && Number.isFinite(value.getTime())),
+        )
       : null;
-  const retryScheduled = retryDate !== null;
-  const failureCode = job?.failureCode;
-  const safeCode =
-    failureCode && Object.hasOwn(AI_REVIEW_FAILURE_MESSAGES, failureCode)
-      ? failureCode
-      : null;
+  const failureCode = requirePersistedField(
+    'AiJob.failureCode',
+    job?.failureCode ?? null,
+    (value): value is AiReviewFailureCode | null =>
+      value === null ||
+      (typeof value === 'string' &&
+        Object.hasOwn(AI_REVIEW_FAILURE_MESSAGES, value)),
+  );
+  const provider = current
+    ? requirePersistedField(
+        'AiJob.provider',
+        job.provider ?? null,
+        (value): value is AiReviewSummary['provider'] =>
+          value === null || value === 'bailian' || value === 'stub',
+      )
+    : null;
   return {
-    provider: current ? (job.provider ?? null) : null,
+    provider,
     canRequest: !job && eligibilityReason === null,
     requestBlockReason:
       eligibilityReason ??
       (job ? '该提交已有 AI 评阅任务，不能重复创建。' : null),
-    failure: safeCode
-      ? { code: safeCode, message: AI_REVIEW_FAILURE_MESSAGES[safeCode] }
+    failure: failureCode
+      ? { code: failureCode, message: AI_REVIEW_FAILURE_MESSAGES[failureCode] }
       : null,
-    retryScheduled,
+    retryScheduled: retryDate !== null,
     nextRetryAt: retryDate?.toISOString() ?? null,
     inputCoverage:
-      !job || (current && records.length === 0)
+      !job || (records !== null && records.length === 0)
         ? 'NOT_SENT'
-        : current &&
-            job.provider === 'bailian' &&
-            job.status === AiFeedbackJobStatus.Succeeded
+        : provider === 'bailian' && status === AiFeedbackJobStatus.Succeeded
           ? 'FULL'
           : 'UNKNOWN',
     usage: {
-      reservedRequests: known ? records.length : null,
-      reportedRequests: known ? reported.length : null,
-      unreportedRequests: known ? records.length - reported.length : null,
-      promptTokens: sum('promptTokens'),
-      inputTextTokens: sumKnown((record) => detail(record, 'inputTextTokens')),
-      cachedInputTokens: sumKnown((record) =>
-        detail(record, 'cachedInputTokens'),
-      ),
-      uncachedInputTokens: sumKnown((record) => {
-        const cached = detail(record, 'cachedInputTokens');
-        return cached === null || !record.usage
+      reservedRequests: records === null ? null : records.length,
+      reportedRequests: records === null ? null : reported,
+      unreportedRequests: records === null ? null : records.length - reported,
+      promptTokens: sumKnown((usage) => usage.promptTokens),
+      inputTextTokens: sumKnown((usage) => usage.inputTextTokens),
+      cachedInputTokens: sumKnown((usage) => usage.cachedInputTokens),
+      uncachedInputTokens: sumKnown((usage) =>
+        usage.cachedInputTokens === null
           ? null
-          : record.usage.promptTokens - cached;
-      }),
-      completionTokens: sum('completionTokens'),
-      outputTextTokens: sumKnown((record) =>
-        detail(record, 'outputTextTokens'),
+          : usage.promptTokens - usage.cachedInputTokens,
       ),
-      reasoningTokens: sumKnown((record) => detail(record, 'reasoningTokens')),
-      answerTokens: sumKnown((record) => {
-        const output = detail(record, 'outputTextTokens');
-        const reasoning = detail(record, 'reasoningTokens');
-        return output === null || reasoning === null || reasoning > output
+      completionTokens: sumKnown((usage) => usage.completionTokens),
+      outputTextTokens: sumKnown((usage) => usage.outputTextTokens),
+      reasoningTokens: sumKnown((usage) => usage.reasoningTokens),
+      answerTokens: sumKnown((usage) => {
+        const { outputTextTokens, reasoningTokens } = usage;
+        return outputTextTokens === null ||
+          reasoningTokens === null ||
+          reasoningTokens > outputTextTokens
           ? null
-          : output - reasoning;
+          : outputTextTokens - reasoningTokens;
       }),
-      totalTokens: sum('totalTokens'),
+      totalTokens: sumKnown((usage) => usage.totalTokens),
     },
   };
 }

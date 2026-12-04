@@ -186,7 +186,9 @@ export function assertSmokeRole(
 }
 export function assertExclusiveJob(
   targetId: string,
-  jobs: Pick<JobRow, '_id' | 'status' | 'budgetVersion' | 'attempts'>[],
+  jobs: (Pick<JobRow, '_id' | 'status' | 'attempts'> & {
+    budgetVersion?: unknown;
+  })[],
 ): void {
   if (
     jobs.length !== 1 ||

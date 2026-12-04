@@ -2,7 +2,12 @@ import type {
   RequestAiFeedbackResponse,
   SubmissionDetailResponse,
 } from "../api/types-student";
-import { normalizeAiStatus, type AiReview, type AiStatus } from "./ai-review";
+import {
+  hasCompleteAiUsage,
+  normalizeAiStatus,
+  type AiReview,
+  type AiStatus,
+} from "./ai-review";
 import { isValidContentRevision } from "./text-submission";
 
 type Operation = {
@@ -214,10 +219,7 @@ const record = (value: unknown): Record<string, unknown> =>
     ? (value as Record<string, unknown>)
     : {};
 export function hasCompleteAiReview(detail: SubmissionDetailResponse): boolean {
-  const summary = record(detail.raw.aiReview),
-    usage = record(summary.usage);
-  // The mapper preserves unknowns. A recovery read must contain the public
-  // summary fields, rather than turning omitted fields into a confirmation.
+  const summary = record(detail.raw.aiReview);
   return (
     normalizeAiStatus(detail.aiFeedbackStatus) !== undefined &&
     typeof detail.aiReview?.canRequest === "boolean" &&
@@ -236,12 +238,6 @@ export function hasCompleteAiReview(detail: SubmissionDetailResponse): boolean {
       "inputCoverage",
       "usage",
     ].every((key) => Object.hasOwn(summary, key)) &&
-    [
-      "reservedRequests",
-      "reportedRequests",
-      "promptTokens",
-      "completionTokens",
-      "totalTokens",
-    ].every((key) => Object.hasOwn(usage, key))
+    hasCompleteAiUsage(summary.usage)
   );
 }

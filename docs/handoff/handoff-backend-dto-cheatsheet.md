@@ -192,7 +192,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
   - answerTokens 为逐请求 `outputTextTokens - reasoningTokens`，只在两项明确合法且前者不小于后者时可得；缺少 text_tokens 不以 completionTokens 替代，负差不归零、不取绝对值。它表示模型原始最终回答的非思考文本用量，包含返回 JSON 结构等内容，不是页面反馈文字单独消耗的 Token；反馈解析失败也可能已产生该用量。uncachedInputTokens 为逐请求 `promptTokens - cachedInputTokens`；这两项仅在后端摘要派生，不持久化。
   - 汇总范围是同一 Job 的全部预留请求，包含失败尝试。主三项仍要求全部请求已报告才返回合计，否则三个合计均 null。四项实报细分各自独立判断：全部请求对应字段均有效、已知才求和，任一未知仅使该项合计为 null。answerTokens、uncachedInputTokens 必须先逐请求校验并计算再求和，任一请求缺依据或关系非法，对应合计为 null，不对跨请求汇总值直接相减；新增合计超安全整数范围也为 null。
   - completionTokens 已包含思考，totalTokens 仍为输入加输出，不再叠加 reasoningTokens；outputTextTokens 是包含思考的文本输出分类。文本与缓存属于不同分类，不能将所有展示条目相加。
-  - 无 Job、当前预算版本零请求及 stub 等既有确定零用量情形，所有合计和未报告请求数均为 0；历史预算未知时所有用量字段均为 null。当前版本旧记录缺少细分时，已有主计数与请求计数保持，缺失细分及依赖它的派生项为 null，其他完整合计仍可用。budgetVersion 保持 1，不迁移、不回填，也不读取诊断文件补历史。
+  - 无 Job 或 v1 账本零预留时，所有用量字段均为 `0`。历史终态以显式 `budgetVersion:null` 和 `requests:null` 表示未知账本，公开的 12 项用量均为 `null`，`inputCoverage=UNKNOWN`。v1 的每项预留都显式存储 `usage:null` 或含主三项与四项细分的规范对象。显式未知细分只影响依赖它的指标。缺失或形状非法的持久化数据走通用异常。
   - 只暴露摘要，不含执行记录、prompt、源码副本、原始响应、密钥或请求头；客户端不可写预算版本、用量、覆盖、次数和失败来源。轻量列表不含 aiReview.
 - `QueryClassroomTaskSubmissionsDto` 只有分页校验，默认 `page=1,limit=20`；返回 `{items,total,page,limit}`。item 为 `{id,taskId,classroomTaskId,student,attemptNo,submittedAt,isLate,lateBySeconds,status,aiFeedbackStatus,feedbackCount}`。
 - 列表 `student={id,email,roles,status,name,studentNo,employeeNo}`，后三项文本可为 null。`attemptNo` 是该学生在当前 classroomTaskId 下的独立序号，从 1 递增。
@@ -489,5 +489,5 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 - `RequestAiFeedbackDto`：必填 `expectedRevision`，规则同 Submission PATCH；可选 `reason:string`，最长 200。已有 Job 也必须校验本次 expectedRevision，不自动补最新版。
 - `QueryAiFeedbackJobsDto`：可选 `status:PENDING | RUNNING | SUCCEEDED | FAILED | DEAD`；`limit` 转整数，1..100，默认 20。
 - `ProcessAiFeedbackJobsDto`：可选 `batchSize`，整数 1..50，body 不声明数值字符串转换；省略时使用 Processor 的默认批次设置，配置入口见 [Config Matrix](./handoff-backend-config-matrix.md)。
-- 诊断 Job item：`{id,submissionId,status,attempts,maxAttempts,notBefore,lockedAt,lockOwner,lastError?,createdAt,updatedAt}`；新版 attempts 为已持久化认领次数，maxAttempts 固定 3；历史诊断缺省 attempts=0、maxAttempts=3，notBefore/lockedAt/lockOwner/createdAt/updatedAt 可为 null。来源：[AiFeedbackJobService.listJobs](../../backend/src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service.ts)。
+- 诊断 Job item：`{id,submissionId,status,attempts,maxAttempts,notBefore,lockedAt,lockOwner,lastError?,createdAt,updatedAt}`。`attempts` 和 `maxAttempts` 取实际持久值，v1 的上限为 3。`lastError` 取精确的 `AI_FEEDBACK: <已定义码>` 或清错后的 `null`，尚未产生错误时可以缺省。`notBefore/lockedAt/lockOwner/createdAt/updatedAt` 可为 `null`。来源：[AiFeedbackJobService.listJobs](../../backend/src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service.ts)。
 - 产品请求与 debug/ops 门禁分别见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks) 和 [API Debug / Ops](./handoff-backend-api-map.md#ai-feedback-debug--ops门禁接口)，不在数据 family 复制角色矩阵。

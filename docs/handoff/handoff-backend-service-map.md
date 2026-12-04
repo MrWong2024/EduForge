@@ -393,7 +393,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 手工确保 Job、诊断查询与批量状态映射。
 - Upstream: `LearningTasksService` 手工请求，诊断读取入口及看板/提交查询。
 - Downstream / Dependencies: `AiFeedbackJobModel`。
-- Consistency / State / Idempotency: `unique(submissionId)` 防重复；新建 PENDING Job 显式保存 budgetVersion=1、空请求记录、attempts=0 和 maxAttempts=3；预算版本无 Schema 默认值，历史文档不水合为新版。`ensureJobForSubmission` 先查既有 Job，创建遇并发重复键时回查返回；无 Job 由调用方回落 NOT_REQUESTED，未知 Job 状态映射 FAILED 并记录诊断日志。
+- Consistency / State / Idempotency: `unique(submissionId)` 防重复。新建 PENDING Job 显式保存 `budgetVersion=1`、空请求数组、`attempts=0` 和 `maxAttempts=3`。历史终态使用显式双 `null` 记录未知账本。在申请受理固定作品版本前校验已存在 Job 的状态。创建遇并发重复键时按真实 Job 回查。无 Job 时由调用方返回 `NOT_REQUESTED`；读到不合规状态走通用持久化异常。
 - Isolation: Job 绑定 submissionId 并保留课堂任务关联；资源归属由 LearningTasksService 请求入口先行校验。
 - Side Effects: 写 Job，记录重复或异常日志。
 - Important Performance / Recovery: 显式 ensure 不吞掉非重复键错误。状态映射按 submissionIds 的 `$in` 批量读取，避免逐提交查询。
@@ -406,7 +406,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 聚合实例 AI Job、错误及 AI 反馈运行指标。
 - Upstream: 课堂任务 AI metrics 入口。
 - Downstream / Dependencies: 直接依赖 `ClassroomModel`、`ClassroomTaskModel`、`FeedbackModel`、`AiFeedbackMetricsAggregator`；Job 数量、状态、attempts 与 error 聚合通过 `AiFeedbackMetricsAggregator` 完成，后者直接持有 `AiFeedbackJobModel`。
-- Consistency / State / Idempotency: Job 和 AI 反馈在命名连接的同一只读快照串行聚合，分别按 updatedAt 和 createdAt 过滤窗口。反馈总数、作品均值和热门标签由同一次 Feedback 聚合产生，均值分母为该范围内实际有 AI 反馈的作品数。共享聚合器从 lastError 为每条 Job 归类一次，识别 Worker 持久化的失败码并保留 Provider 的细分码。当前 schema 缺少延迟计算所需数据，不以伪造值填充延迟指标。
+- Consistency / State / Idempotency: Job 和 AI 反馈在命名连接的同一只读快照串行聚合，分别按 `updatedAt` 和 `createdAt` 过滤窗口。反馈总数、作品均值和热门标签由同一次 Feedback 聚合产生，均值分母为该范围内实际有 AI 反馈的作品数。共享聚合器校验范围内实际参与统计的状态、认领次数和错误字段，按精确规范 `lastError` 为每条 Job 归类一次，并保留 Provider 细分码。当前 schema 缺少延迟计算所需数据，不以伪造值填充延迟指标。
 - Isolation: 校验 classroom.teacherId 与实例归属；所有统计按 classroomTaskId，反馈必要时通过 submissions 关联隔离。
 - Side Effects: 只读 aggregate。
 - Important Performance / Recovery: 前置 `$match`。Job 与 Feedback 分别聚合，仅反馈标签分支展开数组，关闭 includeTags 时省略标签分支。
@@ -439,10 +439,10 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 可选诊断 handle 由 Provider 经当前 execution 回调传入，仅保留于本次 Processor 局部变量，不进入模型请求、headers 或数据库。Processor 记录 Job/claim 标识、是否到达 compactor 及其 input/output；失败或 claim 失效未到达时如实标记，未产生的阶段值为 null，合法空结果仍为 `[]`。合并输出是持久化前候选，不证明已经落库；独立 Provider 调用不伪造 Processor 合并文件。
   - Job/Processor 是唯一重试负责人：仅本地/上游限流、上游 5xx 和超时可在剩余机会内 FAILED，并按既有 30 秒起指数退避（最大 10 分钟）；其他不可重试失败和耗尽次数直接 DEAD，清理锁与调度时间，保留安全失败代码。数据库记录/反馈/终态写入异常不能成为再次调用模型的理由。
   - 结果事务先按同一认领条件更新 Job，再按 `submissionId/source/type/severity/message` 查询已有反馈并批量插入缺项。已有同键记录保留原内容和时间戳，教师来源独立；空反馈也经认领校验提交成功。完成态与本次新增反馈共享同一 session，ZIP、Provider、预留、usage、压缩和诊断留在可重试事务之外。
-  - `processOnce` 按已认领或旧 Job 终止计 processed，成功事务确认后计 succeeded，FAILED/DEAD 条件写命中后才计对应终态。失效认领不覆盖后来者。提交回执不明时先用事务工具在原事务内确认；仍不明时，只有主节点多数派读得到同 Job、同 attempts 的 SUCCEEDED 才计成功，否则传播未确认错误，不补写失败或重放。
-  - 正常关闭时，Processor 停止接受新批次并在旧 Job 检查返回后再次检查关闭状态。已经发出的认领若返回了 Job，按原处理链完成该 Job 后退出批次。Nest 等待所有已受理的手工及定时处理结束后才关闭连接，单个批次失败也会等待其余批次收尾。
+  - `processOnce` 按已认领计 `processed`，成功事务确认后计 `succeeded`，FAILED/DEAD 条件写命中后才计对应终态。失效认领不覆盖后来者。提交回执不明时先用事务工具在原事务内确认。仍不明时，只有主节点多数派读得到同 Job、同 `attempts` 的 SUCCEEDED 才计成功，否则传播未确认错误，不补写失败或重放。
+  - 正常关闭时，Processor 停止接受新批次和发起新认领。已经发出的认领若返回了 Job，按原处理链完成该 Job 后退出批次。Nest 等待所有已受理的手工及定时处理结束后才关闭连接，单个批次失败也会等待其余批次收尾。
   - 每次真实 HTTP 前通过回调在当前 claim 持久化预留，以 claimNo 标识，最多三条；包含 provider、model、完整输入 bytes、输出 token 上限、reservedAt、usage=null。预留失败或未匹配禁止 fetch；供应商可能已收到的未知预留不归零、不删除。reportUsage 沿现有 `requests.$.usage` 整对象写入实报及可选数值明细，落库先于反馈处理；数据库不保存 prompt/源码副本/完整请求正文/原始响应/密钥/请求头。可选本地诊断副作用见 [Provider Card B](#provider-card-b)。
-  - 缺当前版本的 PENDING/FAILED/RUNNING Job 原子终止为 LEGACY_JOB_UNSUPPORTED，不调用 Provider、不补造预算版本或用量；旧 SUCCEEDED/DEAD 只读保持。无迁移、回填、RUNNING 崩溃恢复、租约接管或自动重放。
+  - 双 `null` 账本仅用于历史 SUCCEEDED/DEAD，不参与认领或占用批次。`LEGACY_JOB_UNSUPPORTED` 继续作为已保存的历史失败事实读取。预留条件要求标量版本 1 和实际请求数组，账本条件失配时不发出请求。
 - Isolation: 沿 Job 的 classroomTaskId 进入限流桶；成功条件写回校验认领者，不把 Worker 防重入当成 Job 跨入口互斥。
 - Side Effects: 外部 Provider 调用、反馈写库、Job 状态/锁/错误/重试时间更新；Provider 调用及反馈持久化使用的信号量在 finally 释放。
 - Important Performance / Recovery: 事务内按完整键跳过已有项，插入失败按事务结果处理。Submission 缺失作为 INTERNAL_ERROR 终止，实例关联/资格失败不调用 Provider 或反复重试。Provider BAD_RESPONSE 进入现有失败分类。

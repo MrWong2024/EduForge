@@ -89,7 +89,8 @@ describe('B1-2 thin smoke support gates (no database)', () => {
     submissionId,
     status: AiFeedbackJobStatus.Pending,
     attempts: 0,
-    budgetVersion: 1,
+    budgetVersion: 1 as const,
+    requests: [],
   };
   const submission = {
     _id: submissionId,

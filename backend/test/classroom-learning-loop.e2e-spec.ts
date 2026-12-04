@@ -531,6 +531,7 @@ describe('Classroom Learning Loop (e2e)', () => {
           attempts: 0,
           maxAttempts: 3,
           budgetVersion: 1,
+          requests: [],
         },
         { timeoutMS: 5000 },
       );

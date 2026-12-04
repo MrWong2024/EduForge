@@ -21,6 +21,7 @@ import {
   SubmissionViewerUnavailableError,
   type SubmissionWithFeedback,
 } from "@/lib/learning-tasks/read-submission-with-feedback";
+import { hasCompleteAiReview } from "@/lib/learning-tasks/submission-ai-operations";
 import {
   acceptSubmissionEditingRead,
   acceptSubmissionEditingSnapshot,
@@ -353,6 +354,7 @@ function SubmissionEditor({
       );
       if (
         result.id !== submissionId ||
+        !hasCompleteAiReview(result) ||
         !isSavedSubmissionRevision(
           request.expectedRevision,
           result.contentRevision,

@@ -663,6 +663,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
       status: AiFeedbackJobStatus.Succeeded,
       attempts: 2,
       maxAttempts: 3,
+      lastError: null,
       createdAt: outsideWindow,
       updatedAt: now,
     });
@@ -978,7 +979,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
       attempts: number,
       failure?: {
         failureCode: AiFeedbackJob['failureCode'];
-        lastError: string | { code: string };
+        lastError: string;
       },
     ) => {
       const submissionId = await createSubmissionForClassroomTask(
@@ -987,8 +988,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
         `export const metricsFixture = ${submissionIds.length};`,
       );
       const now = new Date();
-      // Direct insert also exercises the legacy structured lastError reader.
-      await aiFeedbackJobModel.collection.insertOne({
+      return aiFeedbackJobModel.collection.insertOne({
         submissionId: new Types.ObjectId(submissionId),
         classroomTaskId: new Types.ObjectId(classroomTaskSyntheticId),
         taskId: new Types.ObjectId(taskId),
@@ -996,6 +996,11 @@ describe('Classrooms AI Metrics (e2e)', () => {
         status,
         attempts,
         maxAttempts: 3,
+        budgetVersion: status === AiFeedbackJobStatus.Pending ? 1 : null,
+        requests: status === AiFeedbackJobStatus.Pending ? [] : null,
+        ...(status === AiFeedbackJobStatus.Succeeded
+          ? { lastError: null }
+          : {}),
         createdAt: now,
         updatedAt: now,
         ...failure,
@@ -1034,11 +1039,11 @@ describe('Classrooms AI Metrics (e2e)', () => {
     });
     await insertOwnedJob(AiFeedbackJobStatus.Dead, 1, {
       failureCode: 'RATE_LIMITED',
-      lastError: '{"code":"RATE_LIMIT_UPSTREAM"}',
+      lastError: 'AI_FEEDBACK: RATE_LIMIT_UPSTREAM',
     });
-    await insertOwnedJob(AiFeedbackJobStatus.Dead, 1, {
+    const timeoutJob = await insertOwnedJob(AiFeedbackJobStatus.Dead, 1, {
       failureCode: 'UPSTREAM_UNAVAILABLE',
-      lastError: { code: 'TIMEOUT' },
+      lastError: 'AI_FEEDBACK: TIMEOUT',
     });
 
     const metrics = await readMetrics();
@@ -1063,5 +1068,39 @@ describe('Classrooms AI Metrics (e2e)', () => {
       { code: 'TIMEOUT', count: 1 },
     ]);
     expect(aiHealth.errors).toEqual(metrics.errors);
+
+    const filter = { _id: timeoutJob.insertedId };
+    const database = readbackConnection?.db;
+    if (!database) throw new Error('Independent test database unavailable');
+    const jobs = database.collection(aiFeedbackJobModel.collection.name);
+    const stored = await jobs.findOne(filter);
+    const readInvalid = () =>
+      teacherAgent
+        .get(
+          `/api/classrooms/${classroomSyntheticId}/tasks/${classroomTaskSyntheticId}/ai-metrics`,
+        )
+        .query({ window: '24h' })
+        .expect(500)
+        .expect(({ body }: { body: unknown }) => {
+          expect(body).toMatchObject({ message: 'Internal Server Error' });
+        });
+    try {
+      for (const value of [
+        'AI_FEEDBACK_BAILIAN: TIMEOUT',
+        { code: 'TIMEOUT' },
+      ]) {
+        await jobs.updateOne(filter, { $set: { lastError: value } });
+        await readInvalid();
+      }
+      await jobs.updateOne(filter, {
+        $set: { lastError: 'AI_FEEDBACK: TIMEOUT' },
+        $unset: { attempts: 1 },
+      });
+      await readInvalid();
+      await jobs.updateOne(filter, { $set: { updatedAt: new Date(0) } });
+      expect((await readMetrics()).summary.jobs.total).toBe(9);
+    } finally {
+      if (stored) await jobs.replaceOne(filter, stored);
+    }
   });
 });

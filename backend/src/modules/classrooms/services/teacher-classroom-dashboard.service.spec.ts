@@ -47,7 +47,7 @@ type SubmissionFixture = {
 type AiJobFixture = {
   classroomTaskId: Types.ObjectId;
   submissionId?: Types.ObjectId;
-  status: AiFeedbackJobStatus;
+  status: string;
 };
 
 type FeedbackFixture = {
@@ -250,7 +250,7 @@ const createHarness = (data: HarnessData = {}) => {
       string,
       {
         classroomTaskId: Types.ObjectId;
-        status: AiFeedbackJobStatus;
+        status: string;
         count: number;
       }
     >();
@@ -703,6 +703,38 @@ describe('TeacherClassroomDashboardService', () => {
           publishedAt: new Date('2026-01-03T00:00:00.000Z'),
         },
       ],
+    });
+
+    await expect(
+      harness.service.getDashboard(
+        classroomId.toString(),
+        harness.ids.teacherId.toString(),
+      ),
+    ).rejects.toMatchObject({ status: 500 });
+  });
+
+  it('fails when the scoped dashboard counts consume an invalid stored Job status', async () => {
+    const classroomId = objectId();
+    const classroomTaskId = objectId();
+    const studentId = objectId();
+    const submissionId = objectId();
+    const harness = createHarness({
+      activeStudentIds: [studentId],
+      classroomTasks: [
+        {
+          _id: classroomTaskId,
+          taskId: objectId(),
+          classroomId,
+          status: CLASSROOM_TASK_STATUS_ACTIVE,
+          title: 'Task',
+          knowledgeModule: 'module',
+          publishedAt: new Date('2026-01-03T00:00:00.000Z'),
+        },
+      ],
+      submissions: [
+        { _id: submissionId, classroomTaskId, studentId, isLate: false },
+      ],
+      aiJobs: [{ classroomTaskId, submissionId, status: 'NOT_REQUESTED' }],
     });
 
     await expect(

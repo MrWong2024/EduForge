@@ -1,40 +1,31 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types } from 'mongoose';
+import { requirePersistedField } from '../../../../common/persistence/require-persisted-field';
 import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
 import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
 } from '../../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import {
-  AI_FEEDBACK_ERROR_CODES,
-  AiFeedbackProviderErrorCode,
-} from '../../../learning-tasks/ai-feedback/interfaces/ai-feedback-provider.error-codes';
+  readAiJobErrorCode,
+  requireAiJobAttempts,
+  requireAiJobStatus,
+} from '../../../learning-tasks/ai-feedback/lib/ai-job-persistence';
 import {
   Feedback,
   FeedbackSource,
 } from '../../../learning-tasks/schemas/feedback.schema';
 
-type AiJobSummaryAgg = {
-  _id: Types.ObjectId;
-  total: number;
-  avgAttempts: number | null;
-};
-
-type AiJobStatusAgg = {
-  _id: { classroomTaskId: Types.ObjectId; status: unknown };
+type AiJobMetricsBucket = {
+  _id: {
+    classroomTaskId: Types.ObjectId;
+    status: unknown;
+    attempts?: unknown;
+    lastErrorType: unknown;
+    lastError?: unknown;
+  };
   count: number;
-};
-
-type AiJobErrorAgg = {
-  _id: { classroomTaskId: Types.ObjectId; lastError: unknown };
-  count: number;
-};
-
-type AiJobsAggregationResult = {
-  summary: AiJobSummaryAgg[];
-  statusCounts: AiJobStatusAgg[];
-  errors: AiJobErrorAgg[];
 };
 
 type TopTagAgg = {
@@ -44,6 +35,16 @@ type TopTagAgg = {
 
 type NormalizedJobStatus =
   'pending' | 'running' | 'succeeded' | 'failed' | 'dead';
+
+type JobMetricSelection = { includeAvgAttempts?: boolean };
+
+const STATUS_BUCKET: Record<AiFeedbackJobStatus, NormalizedJobStatus> = {
+  [AiFeedbackJobStatus.Pending]: 'pending',
+  [AiFeedbackJobStatus.Running]: 'running',
+  [AiFeedbackJobStatus.Succeeded]: 'succeeded',
+  [AiFeedbackJobStatus.Failed]: 'failed',
+  [AiFeedbackJobStatus.Dead]: 'dead',
+};
 
 export type AiFeedbackAggregatedJobMetrics = {
   jobs: {
@@ -60,18 +61,6 @@ export type AiFeedbackAggregatedJobMetrics = {
 
 @Injectable()
 export class AiFeedbackMetricsAggregator {
-  private static readonly KNOWN_ERROR_CODES: AiFeedbackProviderErrorCode[] =
-    Object.values(AI_FEEDBACK_ERROR_CODES);
-  private static readonly WORKER_CODES_BY_LAST_ERROR = new Map<string, string>(
-    [
-      'AI_CONTEXT_UNAVAILABLE',
-      'AI_CONTEXT_LIMIT_EXCEEDED',
-      'TASK_INELIGIBLE',
-      'LEGACY_JOB_UNSUPPORTED',
-      'INTERNAL_ERROR',
-    ].map((code) => [`AI_FEEDBACK: ${code}`, code] as const),
-  );
-
   constructor(
     @InjectModel(AiFeedbackJob.name)
     private readonly aiFeedbackJobModel: Model<AiFeedbackJob>,
@@ -84,6 +73,7 @@ export class AiFeedbackMetricsAggregator {
     lowerBound: Date | null,
     timeField: 'createdAt' | 'updatedAt' = 'createdAt',
     snapshot?: ClassroomReadSnapshot,
+    selection?: JobMetricSelection,
   ) {
     const grouped = await this.aggregateJobsGroupedByClassroomTaskIds(
       classroomTaskIds,
@@ -91,6 +81,7 @@ export class AiFeedbackMetricsAggregator {
       timeField,
       undefined,
       snapshot,
+      selection,
     );
     const jobs = this.createEmptyJobs();
     let weightedAttempts = 0;
@@ -128,6 +119,7 @@ export class AiFeedbackMetricsAggregator {
     timeField: 'createdAt' | 'updatedAt' = 'createdAt',
     topErrorsLimit?: number,
     snapshot?: ClassroomReadSnapshot,
+    { includeAvgAttempts = false }: JobMetricSelection = {},
   ) {
     const result = new Map<string, AiFeedbackAggregatedJobMetrics>();
     if (classroomTaskIds.length === 0) {
@@ -150,37 +142,19 @@ export class AiFeedbackMetricsAggregator {
 
     const pipeline: PipelineStage[] = [
       { $match: match },
+      // Group exact persisted values so validation covers every contributing Job.
       {
-        $facet: {
-          summary: [
-            {
-              $group: {
-                _id: '$classroomTaskId',
-                total: { $sum: 1 },
-                avgAttempts: { $avg: '$attempts' },
-              },
-            },
-          ],
-          statusCounts: [
-            {
-              $group: {
-                _id: { classroomTaskId: '$classroomTaskId', status: '$status' },
-                count: { $sum: 1 },
-              },
-            },
-          ],
-          errors: [
-            { $match: { lastError: { $exists: true, $nin: [null, ''] } } },
-            {
-              $group: {
-                _id: {
-                  classroomTaskId: '$classroomTaskId',
-                  lastError: '$lastError',
-                },
-                count: { $sum: 1 },
-              },
-            },
-          ],
+        $group: {
+          _id: {
+            classroomTaskId: '$classroomTaskId',
+            status: '$status',
+            ...(includeAvgAttempts
+              ? { attempts: '$attempts', attemptsType: { $type: '$attempts' } }
+              : {}),
+            lastError: '$lastError',
+            lastErrorType: { $type: '$lastError' },
+          },
+          count: { $sum: 1 },
         },
       },
     ];
@@ -188,53 +162,58 @@ export class AiFeedbackMetricsAggregator {
     const model = snapshot
       ? snapshot.model(this.aiFeedbackJobModel)
       : this.aiFeedbackJobModel;
-    const aggregation = model.aggregate<AiJobsAggregationResult>(pipeline);
+    const aggregation = model.aggregate<AiJobMetricsBucket>(pipeline, {
+      collation: { locale: 'simple' },
+    });
     if (snapshot) {
       aggregation.session(snapshot.session).option(snapshot.readOptions());
     }
     const aggregated = await aggregation.exec();
-    const row = aggregated[0] ?? { summary: [], statusCounts: [], errors: [] };
-
-    for (const bucket of row.summary) {
-      const taskId = bucket._id.toString();
-      const current = result.get(taskId) ?? this.createEmptyMetrics();
-      current.jobs.total = bucket.total;
-      current.avgAttempts = bucket.avgAttempts ?? 0;
-      result.set(taskId, current);
-    }
-
-    for (const bucket of row.statusCounts) {
-      const taskId = bucket._id.classroomTaskId.toString();
-      const current = result.get(taskId) ?? this.createEmptyMetrics();
-      const mapped = this.mapJobStatus(bucket._id.status);
-      if (!mapped) {
-        continue;
-      }
-      current.jobs[mapped] += bucket.count;
-      result.set(taskId, current);
-    }
-
+    const taskAttemptTotals = new Map<string, number>();
     const taskErrorMap = new Map<string, Map<string, number>>();
-    for (const bucket of row.errors) {
-      const taskId = bucket._id.classroomTaskId.toString();
-      const code = this.extractErrorCode(bucket._id.lastError);
-      if (!code) {
-        continue;
+    for (const { _id, count } of aggregated) {
+      const taskId = _id.classroomTaskId.toString();
+      const current = result.get(taskId) ?? this.createEmptyMetrics();
+      const status = requireAiJobStatus(_id.status);
+      const lastErrorType = requirePersistedField(
+        'AiJob.lastError',
+        _id.lastErrorType,
+        (value): value is 'missing' | 'null' | 'string' =>
+          value === 'missing' || value === 'null' || value === 'string',
+      );
+      const code = readAiJobErrorCode(
+        lastErrorType === 'missing' ? undefined : _id.lastError,
+        status,
+      );
+      current.jobs.total += count;
+      current.jobs[STATUS_BUCKET[status]] += count;
+      result.set(taskId, current);
+      if (includeAvgAttempts) {
+        const attempts = requireAiJobAttempts(_id.attempts);
+        taskAttemptTotals.set(
+          taskId,
+          (taskAttemptTotals.get(taskId) ?? 0) + attempts * count,
+        );
       }
-      const current = taskErrorMap.get(taskId) ?? new Map<string, number>();
-      const count = current.get(code) ?? 0;
-      current.set(code, count + bucket.count);
-      taskErrorMap.set(taskId, current);
+      if (code) {
+        const errors = taskErrorMap.get(taskId) ?? new Map<string, number>();
+        errors.set(code, (errors.get(code) ?? 0) + count);
+        taskErrorMap.set(taskId, errors);
+      }
     }
 
-    for (const [taskId, codeCountMap] of taskErrorMap.entries()) {
-      const current = result.get(taskId) ?? this.createEmptyMetrics();
+    for (const [taskId, current] of result) {
+      const attemptTotal = taskAttemptTotals.get(taskId);
+      if (attemptTotal !== undefined) {
+        current.avgAttempts = attemptTotal / current.jobs.total;
+      }
+      const codeCountMap = taskErrorMap.get(taskId);
+      if (!codeCountMap) continue;
       const errors = this.toSortedErrors(codeCountMap);
       current.errors =
         typeof topErrorsLimit === 'number' && topErrorsLimit > 0
           ? errors.slice(0, topErrorsLimit)
           : errors;
-      result.set(taskId, current);
     }
 
     return result;
@@ -291,42 +270,6 @@ export class AiFeedbackMetricsAggregator {
     return aggregation.exec();
   }
 
-  // Worker-only failures use the exact persisted message. Legacy Provider and
-  // structured code extraction follow the existing normalization rules.
-  private extractErrorCode(lastError: unknown): string | null {
-    if (typeof lastError === 'object' && lastError !== null) {
-      const code = (lastError as { code?: unknown }).code;
-      return typeof code === 'string' && code.trim().length > 0 ? code : null;
-    }
-
-    if (typeof lastError !== 'string') {
-      return null;
-    }
-
-    const trimmed = lastError.trim();
-    if (trimmed.length === 0) {
-      return null;
-    }
-    if (trimmed.length <= 256 && trimmed.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(trimmed) as { code?: unknown };
-        if (typeof parsed.code === 'string' && parsed.code.trim().length > 0) {
-          return parsed.code;
-        }
-      } catch {
-        // Keep fallback extraction below.
-      }
-    }
-
-    return (
-      AiFeedbackMetricsAggregator.WORKER_CODES_BY_LAST_ERROR.get(trimmed) ??
-      AiFeedbackMetricsAggregator.KNOWN_ERROR_CODES.find((code) =>
-        trimmed.includes(code),
-      ) ??
-      null
-    );
-  }
-
   private createEmptyJobs() {
     return {
       total: 0,
@@ -354,24 +297,5 @@ export class AiFeedbackMetricsAggregator {
           ? left.code.localeCompare(right.code)
           : right.count - left.count,
       );
-  }
-
-  private mapJobStatus(status: unknown): NormalizedJobStatus | null {
-    if (status === AiFeedbackJobStatus.Pending) {
-      return 'pending';
-    }
-    if (status === AiFeedbackJobStatus.Running) {
-      return 'running';
-    }
-    if (status === AiFeedbackJobStatus.Succeeded) {
-      return 'succeeded';
-    }
-    if (status === AiFeedbackJobStatus.Failed) {
-      return 'failed';
-    }
-    if (status === AiFeedbackJobStatus.Dead) {
-      return 'dead';
-    }
-    return null;
   }
 }

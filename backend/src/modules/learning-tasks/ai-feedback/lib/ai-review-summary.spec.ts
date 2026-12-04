@@ -1,7 +1,13 @@
 import { buildAiReviewSummary, AiReviewJob } from './ai-review-summary';
 import { AiFeedbackJobStatus } from '../schemas/ai-feedback-job.schema';
 import type { AiTokenUsage } from '../interfaces/ai-feedback-provider.interface';
-const job: AiReviewJob = {
+const unknownDetails = {
+  inputTextTokens: null,
+  cachedInputTokens: null,
+  outputTextTokens: null,
+  reasoningTokens: null,
+};
+const job = {
   budgetVersion: 1,
   status: AiFeedbackJobStatus.Succeeded,
   attempts: 2,
@@ -15,7 +21,12 @@ const job: AiReviewJob = {
       inputBytes: 12345,
       maxOutputTokens: 2048,
       reservedAt: new Date(0),
-      usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 },
+      usage: {
+        ...unknownDetails,
+        promptTokens: 10,
+        completionTokens: 5,
+        totalTokens: 15,
+      },
     },
     {
       claimNo: 2,
@@ -24,10 +35,15 @@ const job: AiReviewJob = {
       inputBytes: 12345,
       maxOutputTokens: 2048,
       reservedAt: new Date(1),
-      usage: { promptTokens: 20, completionTokens: 7, totalTokens: 27 },
+      usage: {
+        ...unknownDetails,
+        promptTokens: 20,
+        completionTokens: 7,
+        totalTokens: 27,
+      },
     },
   ],
-};
+} satisfies AiReviewJob;
 function summarize(...usages: Array<AiTokenUsage | null>) {
   return buildAiReviewSummary(
     {
@@ -106,7 +122,11 @@ describe('public AI review summary', () => {
   });
   it('keeps historical unknowns distinct from new zero usage', () => {
     expect(
-      buildAiReviewSummary({ ...job, budgetVersion: undefined }, null, false),
+      buildAiReviewSummary(
+        { ...job, budgetVersion: null, requests: null },
+        null,
+        false,
+      ),
     ).toMatchObject({
       provider: null,
       inputCoverage: 'UNKNOWN',
@@ -194,11 +214,11 @@ describe('public AI review summary', () => {
       answerTokens: 0,
     });
   });
-  it('keeps other totals known when a reported request lacks only reasoning', () => {
+  it('keeps other totals known when reasoning is explicitly unknown', () => {
     expect(
       summarize(detailedUsage, {
         ...detailedUsage,
-        reasoningTokens: undefined,
+        reasoningTokens: null,
       }),
     ).toEqual({
       reservedRequests: 2,
@@ -215,21 +235,21 @@ describe('public AI review summary', () => {
       totalTokens: 33250,
     });
   });
-  it.each([undefined, null])(
-    'does not replace missing output text (%p) with completion tokens',
-    (outputTextTokens) => {
-      expect(summarize({ ...detailedUsage, outputTextTokens })).toMatchObject({
-        completionTokens: 3632,
-        outputTextTokens: null,
-        reasoningTokens: 3230,
-        answerTokens: null,
-      });
-    },
-  );
+  it('keeps explicitly unknown output text distinct from completion tokens', () => {
+    expect(
+      summarize({ ...detailedUsage, outputTextTokens: null }),
+    ).toMatchObject({
+      completionTokens: 3632,
+      outputTextTokens: null,
+      reasoningTokens: 3230,
+      answerTokens: null,
+    });
+  });
   it('rejects each contradictory answer before summing, even if another difference offsets it', () => {
     expect(
       summarize(
         {
+          ...unknownDetails,
           promptTokens: 10,
           completionTokens: 10,
           totalTokens: 20,
@@ -237,6 +257,7 @@ describe('public AI review summary', () => {
           reasoningTokens: 3,
         },
         {
+          ...unknownDetails,
           promptTokens: 10,
           completionTokens: 10,
           totalTokens: 20,
@@ -252,9 +273,10 @@ describe('public AI review summary', () => {
     });
   });
   it('rejects a per-request cache contradiction before another request can offset it', () => {
-    expect(
+    expect(() =>
       summarize(
         {
+          ...unknownDetails,
           promptTokens: 10,
           completionTokens: 0,
           totalTokens: 10,
@@ -262,6 +284,7 @@ describe('public AI review summary', () => {
           cachedInputTokens: 11,
         },
         {
+          ...unknownDetails,
           promptTokens: 10,
           completionTokens: 0,
           totalTokens: 10,
@@ -269,29 +292,17 @@ describe('public AI review summary', () => {
           cachedInputTokens: 0,
         },
       ),
-    ).toMatchObject({
-      reportedRequests: 2,
-      promptTokens: 20,
-      inputTextTokens: 20,
-      cachedInputTokens: null,
-      uncachedInputTokens: null,
-    });
+    ).toThrow('Internal Server Error');
   });
   it.each([
     { inputTextTokens: -1 },
     { cachedInputTokens: 0.5 },
     { outputTextTokens: Infinity },
     { reasoningTokens: Number.MAX_SAFE_INTEGER + 1 },
-  ])('keeps malformed optional historical detail isolated: %p', (invalid) => {
-    const usage = summarize({ ...detailedUsage, ...invalid });
-    expect(usage).toMatchObject({
-      reportedRequests: 1,
-      unreportedRequests: 0,
-      promptTokens: 12993,
-      completionTokens: 3632,
-      totalTokens: 16625,
-    });
-    expect(usage[Object.keys(invalid)[0] as keyof typeof usage]).toBeNull();
+  ])('rejects malformed stored detail: %p', (invalid) => {
+    expect(() => summarize({ ...detailedUsage, ...invalid })).toThrow(
+      'Internal Server Error',
+    );
   });
   it('returns null for new totals that overflow safe integers, independently', () => {
     const input: AiTokenUsage = {
@@ -304,6 +315,8 @@ describe('public AI review summary', () => {
       reasoningTokens: 0,
     };
     expect(summarize(input, input)).toMatchObject({
+      promptTokens: null,
+      totalTokens: null,
       inputTextTokens: null,
       cachedInputTokens: null,
       uncachedInputTokens: 2,
@@ -369,7 +382,6 @@ describe('public AI review summary', () => {
     });
     for (const candidate of [
       job,
-      { ...failed, budgetVersion: undefined },
       { ...failed, attempts: 3 },
       { ...failed, notBefore: null },
     ])
@@ -381,6 +393,26 @@ describe('public AI review summary', () => {
       retryScheduled: false,
       nextRetryAt: null,
     });
+  });
+  it.each([
+    { budgetVersion: undefined, requests: undefined },
+    { budgetVersion: 1, requests: null },
+    { budgetVersion: [1], requests: [] },
+    {
+      budgetVersion: null,
+      requests: null,
+      status: AiFeedbackJobStatus.Pending,
+    },
+    {
+      requests: [
+        { usage: { promptTokens: 1, completionTokens: 0, totalTokens: 1 } },
+      ],
+    },
+    { requests: [{}] },
+  ])('rejects damaged ledger or raw usage: %p', (invalid) => {
+    expect(() =>
+      buildAiReviewSummary({ ...job, ...invalid }, null, false),
+    ).toThrow('Internal Server Error');
   });
   it('uses only server-controlled safe Chinese failure messages', () => {
     const review = buildAiReviewSummary(

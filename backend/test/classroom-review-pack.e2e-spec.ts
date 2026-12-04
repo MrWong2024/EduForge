@@ -760,6 +760,15 @@ describe('Classroom Review Pack (e2e)', () => {
       Date.now() - 30 * 24 * 60 * 60 * 1000,
     );
 
+    const jobLedger = {
+      budgetVersion: 1,
+      requests: [],
+      attempts: 1,
+      maxAttempts: 3,
+    } satisfies Pick<
+      AiFeedbackJob,
+      'budgetVersion' | 'requests' | 'attempts' | 'maxAttempts'
+    >;
     await aiFeedbackJobModel.create(
       [
         {
@@ -768,6 +777,9 @@ describe('Classroom Review Pack (e2e)', () => {
           classroomTaskId: classroomTaskObjectId,
           studentId: studentAAttempt2.studentId,
           status: AiFeedbackJobStatus.Succeeded,
+          ...jobLedger,
+          lastError: null,
+          failureCode: null,
         },
         {
           submissionId: studentBLatest._id,
@@ -775,6 +787,9 @@ describe('Classroom Review Pack (e2e)', () => {
           classroomTaskId: classroomTaskObjectId,
           studentId: studentBLatest.studentId,
           status: AiFeedbackJobStatus.Succeeded,
+          ...jobLedger,
+          lastError: null,
+          failureCode: null,
         },
         {
           submissionId: studentCLatest._id,
@@ -782,6 +797,9 @@ describe('Classroom Review Pack (e2e)', () => {
           classroomTaskId: classroomTaskObjectId,
           studentId: studentCLatest.studentId,
           status: AiFeedbackJobStatus.Succeeded,
+          ...jobLedger,
+          lastError: null,
+          failureCode: null,
         },
         {
           submissionId: studentDLatest._id,
@@ -789,6 +807,9 @@ describe('Classroom Review Pack (e2e)', () => {
           classroomTaskId: classroomTaskObjectId,
           studentId: studentDLatest.studentId,
           status: AiFeedbackJobStatus.Succeeded,
+          ...jobLedger,
+          lastError: null,
+          failureCode: null,
         },
         {
           submissionId: studentELatest._id,
@@ -796,6 +817,9 @@ describe('Classroom Review Pack (e2e)', () => {
           classroomTaskId: classroomTaskObjectId,
           studentId: studentELatest.studentId,
           status: AiFeedbackJobStatus.Failed,
+          ...jobLedger,
+          lastError: 'AI_FEEDBACK: TIMEOUT',
+          failureCode: 'UPSTREAM_UNAVAILABLE',
         },
       ],
       { ordered: true },
@@ -989,6 +1013,9 @@ describe('Classroom Review Pack (e2e)', () => {
       studentId,
       status: AiFeedbackJobStatus.Running,
       attempts: 1,
+      maxAttempts: 3,
+      budgetVersion: 1,
+      requests: [],
       lockOwner,
       lockedAt: new Date(),
     });
@@ -1134,7 +1161,11 @@ describe('Classroom Review Pack (e2e)', () => {
                   lockOwner,
                 },
                 {
-                  $set: { status: AiFeedbackJobStatus.Succeeded },
+                  $set: {
+                    status: AiFeedbackJobStatus.Succeeded,
+                    lastError: null,
+                    failureCode: null,
+                  },
                   $unset: { lockedAt: 1, lockOwner: 1 },
                 },
                 { session, maxTimeMS: transaction.remainingMs() },

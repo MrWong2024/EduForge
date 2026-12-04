@@ -225,7 +225,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-report-tas
 
 以下实库套件逐文件在独立 `standard_test` 进程串行执行。先用 `npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath <文件>` 核对发现范围，再去掉 `--listTests` 执行。按第 5、6 节核对默认、命名事务和独立回读连接及精确清理，消费前拒绝外来 Job。
 
-- `./test/learning-tasks.ai-feedback.bailian-context.e2e-spec.ts` 通过正式学生入口创建并申请评阅。定时 Worker 关闭，模型由本机 HTTP 替身返回，Mongo 写入、提交或回滚以及学生反馈 GET 均真实执行。事务测试在实际插入后暂停，用事务外读核对可见性及预留、usage 保留。处理口径见 [Service Card 13](./handoff-backend-service-map.md#service-card-13)。
+- `./test/learning-tasks.ai-feedback.bailian-context.e2e-spec.ts` 通过正式学生入口创建并申请评阅。定时 Worker 关闭，模型由本机 HTTP 替身返回，Mongo 写入、提交或回滚以及学生反馈 GET 均真实执行。事务测试在实际插入后暂停，用事务外读核对可见性及预留、usage 保留。独立 Mongo 回读核对历史终态未变、坏状态未固定评阅；认领后移除账本的样本核对预留失配和零 Provider 调用。处理口径见 [Service Card 13](./handoff-backend-service-map.md#service-card-13)。
 - `./test/learning-tasks.ai-feedback.ops.e2e-spec.ts` 回归正式手工 process-once 和定时 stub Worker。
 - `./test/classroom-review-pack.e2e-spec.ts` 保留读侧真实聚合屏障，用原子完成夹具核对评阅完成交错中的分组。
 
@@ -233,7 +233,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-report-tas
 
 按上一节的 suite discovery 和实库门禁逐文件串行运行。预置记录由独立主节点回读核对，事务屏障在 finally 放行，退出前清理本轮业务及认证记录。
 
-- `./test/learning-tasks.ai-feedback.ops.e2e-spec.ts` 以真实定时 Worker 在途时触发 Nest `app.close()`，验证已认领 Job 能收尾、下一条仍待处理。Worker 和 Processor 单测覆盖旧 Job 检查、在途认领及手工调用的关闭边界。应用生命周期验收与实际系统信号分别报告，宿主强停不作正常关闭证据。
+- `./test/learning-tasks.ai-feedback.ops.e2e-spec.ts` 以真实定时 Worker 在途时触发 Nest `app.close()`，验证已认领 Job 能收尾、下一条仍待处理。Worker 和 Processor 单测覆盖在途认领及手工调用的关闭边界。应用生命周期验收与实际系统信号分别报告，宿主强停不作正常关闭证据。
 - `./test/classroom-ai-learning-analytics.e2e-spec.ts` 在真实作品或评阅读取后暂停，使用正式修改和申请入口、独立 Mongo 原子完成夹具，核对学生详情与组合报表的在途及再次读取。保留真正空反馈、stub、权限、筛选及分页对照。先用 `test:e2e -- --listTests --runInBand --runTestsByPath` 定向发现该 spec，再按相同路径完整执行。
 - `./test/classroom-student-task-detail.e2e-spec.ts` 通过正式学生 GET 对照最新任务作品的反馈摘要、完成态、可选预览和教师反馈优先级。历史尝试用真实批量读取屏障和独立首条 AI 反馈写入，对照在途响应、再次读取、预览上限和关闭预览。
 - `./test/classrooms.ai-metrics.e2e-spec.ts` 在真实反馈聚合完成、结果交付前暂停，期间独立写入首条 AI 反馈。通过正式 HTTP 和独立回读核对在途结果、再次读取及多标签计数。

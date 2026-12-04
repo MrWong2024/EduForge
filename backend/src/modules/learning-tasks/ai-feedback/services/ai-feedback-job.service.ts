@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
 import {
@@ -8,6 +8,13 @@ import {
 import { Submission } from '../../schemas/submission.schema';
 import { AiFeedbackStatus } from '../interfaces/ai-feedback-status.enum';
 import { AiReviewJob } from '../lib/ai-review-summary';
+import {
+  AI_JOB_MAX_ATTEMPTS,
+  requireAiJobAttempts,
+  requireAiJobLastError,
+  requireAiJobMaxAttempts,
+  requireAiJobStatus,
+} from '../lib/ai-job-persistence';
 import { WithId } from '../../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
 import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
@@ -21,7 +28,7 @@ export type AiFeedbackJobListItem = {
   notBefore?: Date | null;
   lockedAt?: Date | null;
   lockOwner?: string | null;
-  lastError?: string;
+  lastError?: string | null;
   createdAt?: Date | null;
   updatedAt?: Date | null;
 };
@@ -35,10 +42,8 @@ export type AiFeedbackJobEnsureResult = {
 
 @Injectable()
 export class AiFeedbackJobService {
-  private static readonly DEFAULT_MAX_ATTEMPTS = 3;
   private static readonly DEFAULT_LIST_LIMIT = 20;
   private static readonly MAX_LIST_LIMIT = 100;
-  private readonly logger = new Logger(AiFeedbackJobService.name);
 
   constructor(
     @InjectModel(AiFeedbackJob.name)
@@ -110,19 +115,22 @@ export class AiFeedbackJobService {
       .lean<AiFeedbackJobLean[]>()
       .exec();
 
-    return jobs.map((job) => ({
-      id: job._id.toString(),
-      submissionId: job.submissionId.toString(),
-      status: job.status,
-      attempts: job.attempts ?? 0,
-      maxAttempts: job.maxAttempts ?? AiFeedbackJobService.DEFAULT_MAX_ATTEMPTS,
-      notBefore: job.notBefore ?? null,
-      lockedAt: job.lockedAt ?? null,
-      lockOwner: job.lockOwner ?? null,
-      lastError: job.lastError,
-      createdAt: job.createdAt ?? null,
-      updatedAt: job.updatedAt ?? null,
-    })) as AiFeedbackJobListItem[];
+    return jobs.map((job): AiFeedbackJobListItem => {
+      const status = requireAiJobStatus(job.status);
+      return {
+        id: job._id.toString(),
+        submissionId: job.submissionId.toString(),
+        status,
+        attempts: requireAiJobAttempts(job.attempts),
+        maxAttempts: requireAiJobMaxAttempts(job.maxAttempts),
+        notBefore: job.notBefore ?? null,
+        lockedAt: job.lockedAt ?? null,
+        lockOwner: job.lockOwner ?? null,
+        lastError: requireAiJobLastError(job.lastError, status),
+        createdAt: job.createdAt ?? null,
+        updatedAt: job.updatedAt ?? null,
+      };
+    });
   }
 
   async getStatusMapBySubmissionIds(
@@ -158,40 +166,41 @@ export class AiFeedbackJobService {
   }
 
   private mapAiFeedbackStatus(status: AiFeedbackJobStatus) {
-    const mapped = {
+    return {
       [AiFeedbackJobStatus.Pending]: AiFeedbackStatus.Pending,
       [AiFeedbackJobStatus.Running]: AiFeedbackStatus.Running,
       [AiFeedbackJobStatus.Succeeded]: AiFeedbackStatus.Succeeded,
       [AiFeedbackJobStatus.Failed]: AiFeedbackStatus.Failed,
       [AiFeedbackJobStatus.Dead]: AiFeedbackStatus.Dead,
-    }[status];
-
-    if (!mapped) {
-      this.logger.debug(`Unknown aiFeedback job status: ${String(status)}`);
-      return AiFeedbackStatus.NotRequested;
-    }
-
-    return mapped;
+    }[requireAiJobStatus(status)];
   }
 
-  private async findJobBySubmissionId(submissionId: Types.ObjectId) {
-    const existing = await this.aiFeedbackJobModel
+  async findJobBySubmissionId(
+    submissionId: Types.ObjectId,
+    snapshot?: ClassroomReadSnapshot,
+  ): Promise<AiFeedbackJobEnsureResult | null> {
+    const query = (
+      snapshot?.model(this.aiFeedbackJobModel) ?? this.aiFeedbackJobModel
+    )
       .findOne({ submissionId })
       .select('_id status')
-      .lean<AiFeedbackJobIdAndStatus>()
-      .exec();
+      .lean<AiFeedbackJobIdAndStatus>();
+    if (snapshot) {
+      query.session(snapshot.session).setOptions(snapshot.readOptions());
+    }
+    const existing = await query.exec();
     if (!existing) {
       return null;
     }
     return {
       jobId: existing._id.toString(),
-      status: existing.status,
+      status: requireAiJobStatus(existing.status),
     };
   }
 
   private toNewJobDocument(submission: Submission & { _id: Types.ObjectId }) {
     return {
-      budgetVersion: 1,
+      budgetVersion: 1 as const,
       requests: [],
       submissionId: submission._id,
       taskId: submission.taskId,
@@ -199,7 +208,7 @@ export class AiFeedbackJobService {
       studentId: submission.studentId,
       status: AiFeedbackJobStatus.Pending,
       attempts: 0,
-      maxAttempts: AiFeedbackJobService.DEFAULT_MAX_ATTEMPTS,
+      maxAttempts: AI_JOB_MAX_ATTEMPTS,
       notBefore: new Date(),
     };
   }

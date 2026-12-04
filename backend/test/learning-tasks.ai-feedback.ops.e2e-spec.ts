@@ -421,7 +421,29 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
     const pendingJob = findJobBySubmission(pendingList, submissionId);
     expect(pendingJob).toBeTruthy();
     expect(pendingJob?.status).toBe('PENDING');
-    expect(typeof pendingJob?.attempts).toBe('number');
+    expect(pendingJob?.attempts).toBe(0);
+    const nativeDB = independentConnection.db;
+    if (!nativeDB) throw new Error('Missing independent AI Job connection');
+    const nativeJobs = nativeDB.collection(aiFeedbackJobModel.collection.name);
+    const filter = { submissionId: new Types.ObjectId(submissionId) };
+    const before = await nativeJobs.findOne(filter);
+    expect(before).toMatchObject({
+      budgetVersion: 1,
+      requests: [],
+      attempts: 0,
+      maxAttempts: 3,
+    });
+    await nativeJobs.updateOne(filter, { $unset: { attempts: 1 } });
+    try {
+      const rejected = await teacherAgent
+        .get('/api/learning-tasks/ai-feedback/jobs')
+        .query({ status: 'PENDING', limit: 20 })
+        .expect(500);
+      expect(rejected.body).toMatchObject({ message: 'Internal Server Error' });
+      expect(await nativeJobs.findOne(filter)).not.toHaveProperty('attempts');
+    } finally {
+      await nativeJobs.updateOne(filter, { $set: { attempts: 0 } });
+    }
 
     const mineBefore = await studentAgent
       .get(`/api/learning-tasks/tasks/${taskId}/submissions/mine`)

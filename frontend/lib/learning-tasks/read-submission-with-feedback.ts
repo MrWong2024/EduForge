@@ -85,7 +85,7 @@ export async function readSubmissionDetailForViewer(
 ): Promise<SubmissionDetailResponse> {
   const path = `learning-tasks/submissions/${encodeURIComponent(submissionId)}`;
   const result = toSubmissionDetailResponse(await readJson(path, { cache: "no-store", signal }));
-  if (result.id !== submissionId.toLowerCase()) {
+  if (result.id !== submissionId.toLowerCase() || !hasCompleteAiReview(result)) {
     throw new Error("Incomplete detail");
   }
   await confirmSubmissionReviewViewer(viewer, readJson, signal);

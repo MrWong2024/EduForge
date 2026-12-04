@@ -214,6 +214,7 @@ const createHarness = (
   };
   const aiFeedbackJobService = {
     getReviewJob: jest.fn().mockResolvedValue(null),
+    findJobBySubmissionId: jest.fn().mockResolvedValue(null),
     ensureJobForSubmission: jest.fn().mockResolvedValue({
       jobId: objectId().toString(),
       status: AiFeedbackJobStatus.Pending,
@@ -1727,7 +1728,9 @@ describe('Submission with feedback (no database)', () => {
     const feedbackQuery = makeQuery<unknown[]>(feedback);
     h.feedbackModel.find.mockReturnValue(feedbackQuery);
     h.aiFeedbackJobService.getReviewJob.mockResolvedValue(
-      expected.job ? { status: expected.job, budgetVersion: 1 } : null,
+      expected.job
+        ? { status: expected.job, budgetVersion: 1, requests: [] }
+        : null,
     );
 
     const result = await h.service.getSubmissionWithFeedback(

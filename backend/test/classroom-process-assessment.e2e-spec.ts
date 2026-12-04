@@ -967,6 +967,7 @@ describe('Classroom Process Assessment (e2e)', () => {
       lockedAt: new Date(),
       provider: 'bailian',
       budgetVersion: 1,
+      requests: [],
     });
     const feedbackFilter = { submissionId, source: FeedbackSource.AI };
     const tag = 'process-read-point';
@@ -1160,7 +1161,11 @@ describe('Classroom Process Assessment (e2e)', () => {
                   lockOwner,
                 },
                 {
-                  $set: { status: AiFeedbackJobStatus.Succeeded },
+                  $set: {
+                    status: AiFeedbackJobStatus.Succeeded,
+                    lastError: null,
+                    failureCode: null,
+                  },
                   $unset: { lockOwner: 1, lockedAt: 1 },
                 },
                 { session: transaction.session, ...transaction.readOptions() },
