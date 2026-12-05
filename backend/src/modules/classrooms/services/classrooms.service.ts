@@ -10,10 +10,7 @@ import { Model, Types, mongo, type Connection } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
 import {
   persistedDateIsValidExpression,
-  persistedCreationDateCountStage,
   requirePersistedDate,
-  requireValidPersistedDateAggregate,
-  type PersistedCreationDateCount,
 } from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
@@ -338,7 +335,7 @@ export class ClassroomsService {
       filter.status = { $eq: query.status, $not: { $type: 'array' } };
     }
 
-    const [items, totals] = await Promise.all([
+    const [items, [count]] = await Promise.all([
       this.classroomModel
         .find(filter)
         .sort({ createdAt: -1 })
@@ -347,19 +344,9 @@ export class ClassroomsService {
         .lean<ClassroomWithMeta[]>()
         .exec(),
       this.classroomModel
-        .aggregate<PersistedCreationDateCount>([
-          { $match: filter },
-          persistedCreationDateCountStage,
-        ])
+        .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
         .exec(),
     ]);
-    const counts = totals[0];
-    if (counts) {
-      requireValidPersistedDateAggregate(
-        'Classroom.createdAt',
-        counts.hasInvalidCreatedAt,
-      );
-    }
 
     const courseMap = await this.getCourseSummaryMap(
       items.map((classroom) => classroom.courseId),
@@ -374,7 +361,7 @@ export class ClassroomsService {
           ),
         ),
       ),
-      total: counts?.total ?? 0,
+      total: count?.total ?? 0,
       page,
       limit,
     };

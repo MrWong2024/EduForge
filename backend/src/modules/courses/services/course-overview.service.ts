@@ -16,10 +16,8 @@ import {
   requireCourseLabel,
 } from '../course-persisted-label';
 import {
-  persistedCreationDateCountStage,
   persistedDateIsValidExpression,
   requireValidPersistedDateAggregate,
-  type PersistedCreationDateCount,
 } from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
@@ -188,17 +186,13 @@ export class CourseOverviewService {
     };
     const classroomModel = snapshot.model(this.classroomModel);
     const [classroomCount] = await classroomModel
-      .aggregate<PersistedCreationDateCount>([
+      .aggregate<{ total: number }>([
         { $match: classroomFilter },
-        persistedCreationDateCountStage,
+        { $count: 'total' },
       ])
       .session(snapshot.session)
       .option(snapshot.readOptions())
       .exec();
-    requireValidPersistedDateAggregate(
-      'Classroom.createdAt',
-      classroomCount ? classroomCount.hasInvalidCreatedAt : false,
-    );
     const total = classroomCount?.total ?? 0;
     const classrooms = await classroomModel
       .find(classroomFilter)

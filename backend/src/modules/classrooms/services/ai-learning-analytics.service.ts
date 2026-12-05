@@ -30,7 +30,6 @@ import {
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { requireSubmissionSubmittedAt } from '../../learning-tasks/submission-first-facts';
 import {
-  projectSubmissionBsonString,
   requireSubmissionAttemptNo,
   requireSubmissionText,
 } from '../../learning-tasks/submission-persisted-fields';
@@ -1191,7 +1190,7 @@ export class AiLearningAnalyticsService {
         studentId: 1,
         attemptNo: 1,
         submittedAt: 1,
-        'content.codeText': projectSubmissionBsonString('content.codeText'),
+        'content.codeText': 1,
         contentRevision: 1,
         lastEditedAt: 1,
       })

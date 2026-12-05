@@ -1257,9 +1257,7 @@ describe('LearningTasksService task template publisher contract', () => {
     ];
     const taskModel = {
       find: jest.fn(() => makeQuery(tasks)),
-      aggregate: jest.fn(() =>
-        makeQuery([{ total: tasks.length, hasInvalidCreatedAt: false }]),
-      ),
+      aggregate: jest.fn(() => makeQuery([{ total: tasks.length }])),
     };
     const userModel = {
       find: jest.fn(() =>

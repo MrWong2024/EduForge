@@ -8,10 +8,7 @@ import {
 import { isDeepStrictEqual } from 'node:util';
 import {
   persistedDateIsValidExpression,
-  persistedCreationDateCountStage,
   requirePersistedDate,
-  requireValidPersistedDateAggregate,
-  type PersistedCreationDateCount,
 } from '../../../../common/persistence/persisted-date';
 import {
   persistedClassroomTaskDueAtIsValidExpression,
@@ -36,14 +33,12 @@ import {
 } from '../../../../lib/classroom-task-transaction';
 import { Classroom } from '../../schemas/classroom.schema';
 import { Course } from '../../../courses/schemas/course.schema';
-import {
-  persistedCourseLabelProjection,
-  requireCourseLabel,
-} from '../../../courses/course-persisted-label';
+import { requireCourseLabel } from '../../../courses/course-persisted-label';
 import {
   publicTaskContent,
   requireClassroomTaskSnapshot,
   snapshotTask,
+  type TaskSnapshot,
 } from '../classroom-task-content';
 import { ClassroomTask } from '../schemas/classroom-task.schema';
 import { CreateClassroomTaskDto } from '../dto/create-classroom-task.dto';
@@ -129,6 +124,7 @@ type ClassroomTaskWithMeta = Omit<ClassroomTask, 'publishedAt' | 'dueAt'> &
   ClassroomTaskDates &
   WithId &
   WithTimestamps;
+type ClassroomTaskReceiptSource = Omit<ClassroomTaskWithMeta, 'taskSnapshot'>;
 type StudentTaskDetailLean = Pick<
   ClassroomTaskWithMeta,
   '_id' | 'classroomId' | 'taskId' | 'taskSnapshot' | 'status' | 'settings'
@@ -148,9 +144,6 @@ type PublisherUserLean = Pick<User, 'name'> & WithId;
 type TaskWithMeta = Task & WithId & WithTimestamps;
 type PublishableTaskTemplateAgg = TaskWithMeta & {
   __courseLabelPriority?: number;
-};
-type TemplateListCounts = PersistedCreationDateCount & {
-  hasInvalidUpdatedAt: boolean;
 };
 type StudentTaskSubmissionLean = WithId &
   Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
@@ -233,11 +226,10 @@ type LatestSubmissionFeedback = CompletionFeedback &
   Pick<Feedback, 'type' | 'message' | 'suggestion' | 'tags'>;
 type OrderedSubmissionFeedback = LatestSubmissionFeedback &
   Pick<WithTimestamps, 'createdAt'>;
-const classroomTaskResponseProjection = {
+const classroomTaskReceiptProjection = {
   _id: 1,
   classroomId: 1,
   taskId: 1,
-  taskSnapshot: 1,
   status: 1,
   publishedAt: 1,
   ...persistedClassroomTaskDueAtProjection,
@@ -245,6 +237,10 @@ const classroomTaskResponseProjection = {
   createdAt: 1,
   updatedAt: 1,
   ...persistedClassroomTaskSettingsProjection,
+};
+const classroomTaskResponseProjection = {
+  ...classroomTaskReceiptProjection,
+  taskSnapshot: 1,
 };
 type HistoricalSubmissionFeedback = {
   summaryMap: Map<string, SubmissionFeedbackSummary>;
@@ -492,7 +488,11 @@ export class ClassroomTasksService {
         }
       },
     );
-    return this.toClassroomTaskResponse(classroomTask, task);
+    return this.toClassroomTaskResponse(
+      classroomTask,
+      task,
+      requireClassroomTaskSnapshot(classroomTask.taskSnapshot),
+    );
   }
 
   private isClassroomTaskPublishCollision(error: unknown): boolean {
@@ -669,7 +669,6 @@ export class ClassroomTasksService {
                   [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
                 ],
               },
-              { $eq: ['$taskSnapshot', { $literal: taskSnapshot }] },
               persistedDateIsValidExpression('$createdAt'),
               persistedDateIsValidExpression('$publishedAt'),
               ...(hasDueAt
@@ -684,8 +683,8 @@ export class ClassroomTasksService {
         updatePatch,
         { returnDocument: 'after' },
       )
-      .select(classroomTaskResponseProjection)
-      .lean<ClassroomTaskWithMeta>()
+      .select(classroomTaskReceiptProjection)
+      .lean<ClassroomTaskReceiptSource>()
       .exec();
     if (!updatedClassroomTask) {
       const current = await this.readAfterTaskWriteMiss(scope);
@@ -706,7 +705,11 @@ export class ClassroomTasksService {
       throw new NotFoundException('Task not found');
     }
 
-    return this.toClassroomTaskResponse(updatedClassroomTask, task);
+    return this.toClassroomTaskResponse(
+      updatedClassroomTask,
+      task,
+      taskSnapshot,
+    );
   }
 
   async updateClassroomTaskStatus(
@@ -764,7 +767,6 @@ export class ClassroomTasksService {
           $expr: {
             $and: [
               { $eq: ['$status', currentStatus] },
-              { $eq: ['$taskSnapshot', { $literal: taskSnapshot }] },
               persistedDateIsValidExpression('$createdAt'),
               persistedDateIsValidExpression('$publishedAt'),
               persistedClassroomTaskDueAtIsValidExpression('$dueAt'),
@@ -775,8 +777,8 @@ export class ClassroomTasksService {
         { $set: { status: targetStatus } },
         { returnDocument: 'after' },
       )
-      .select(classroomTaskResponseProjection)
-      .lean<ClassroomTaskWithMeta>()
+      .select(classroomTaskReceiptProjection)
+      .lean<ClassroomTaskReceiptSource>()
       .exec();
     if (!updatedClassroomTask) {
       const current = await this.readAfterTaskWriteMiss(scope);
@@ -797,7 +799,11 @@ export class ClassroomTasksService {
       throw new NotFoundException('Task not found');
     }
 
-    return this.toClassroomTaskResponse(updatedClassroomTask, task);
+    return this.toClassroomTaskResponse(
+      updatedClassroomTask,
+      task,
+      taskSnapshot,
+    );
   }
 
   private async readAfterTaskWriteMiss(scope: {
@@ -809,20 +815,18 @@ export class ClassroomTasksService {
       .read('primary')
       .select({
         status: 1,
-        taskSnapshot: 1,
         createdAt: 1,
         publishedAt: 1,
         ...persistedClassroomTaskDueAtProjection,
         ...persistedClassroomTaskSettingsProjection,
       })
       .lean<
-        Pick<ClassroomTask, 'status' | 'taskSnapshot' | 'settings'> &
+        Pick<ClassroomTask, 'status' | 'settings'> &
           Pick<WithTimestamps, 'createdAt'> &
           ClassroomTaskDates
       >()
       .exec();
     if (!task) throw new NotFoundException('Classroom task not found');
-    requireClassroomTaskSnapshot(task.taskSnapshot);
     return task;
   }
 
@@ -902,7 +906,7 @@ export class ClassroomTasksService {
       query.courseLabel === undefined
         ? this.courseModel
             .findById(classroom.courseId)
-            .select(persistedCourseLabelProjection)
+            .select({ courseLabel: 1 })
             .lean<CourseWithLabelLean>()
             .exec()
         : null,
@@ -965,39 +969,14 @@ export class ClassroomTasksService {
       { $project: { aiContextRefs: 0 } },
     ];
 
-    const [items, totals] = await Promise.all([
+    const [items, [count]] = await Promise.all([
       this.taskModel
         .aggregate<PublishableTaskTemplateAgg>(itemsPipeline)
         .exec(),
       this.taskModel
-        .aggregate<TemplateListCounts>([
-          { $match: filter },
-          {
-            $group: {
-              _id: null,
-              total: { $sum: 1 },
-              hasInvalidCreatedAt: {
-                $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
-              },
-              hasInvalidUpdatedAt: {
-                $max: { $not: [persistedDateIsValidExpression('$updatedAt')] },
-              },
-            },
-          },
-        ])
+        .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
         .exec(),
     ]);
-    const counts = totals[0];
-    if (counts) {
-      requireValidPersistedDateAggregate(
-        'Task.createdAt',
-        counts.hasInvalidCreatedAt,
-      );
-      requireValidPersistedDateAggregate(
-        'Task.updatedAt',
-        counts.hasInvalidUpdatedAt,
-      );
-    }
     const publisherMap = await this.getPublisherSummaryMap(
       items.map((task) => task.createdBy),
     );
@@ -1009,7 +988,7 @@ export class ClassroomTasksService {
           this.getPublisherSummaryFromMap(task.createdBy, publisherMap),
         ),
       ),
-      total: counts?.total ?? 0,
+      total: count?.total ?? 0,
       page,
       limit,
     };
@@ -1075,7 +1054,7 @@ export class ClassroomTasksService {
     const totalPipeline: PipelineStage[] = [
       ...basePipeline,
       ...statusPipeline,
-      persistedCreationDateCountStage,
+      { $count: 'total' },
     ];
 
     const classroomTaskModel = snapshot.model(this.classroomTaskModel);
@@ -1085,19 +1064,12 @@ export class ClassroomTasksService {
         ...snapshot.readOptions(),
       })
       .exec();
-    const totalResult = await classroomTaskModel
-      .aggregate<PersistedCreationDateCount>(totalPipeline, {
+    const [count] = await classroomTaskModel
+      .aggregate<{ total: number }>(totalPipeline, {
         session: snapshot.session,
         ...snapshot.readOptions(),
       })
       .exec();
-    const counts = totalResult[0];
-    if (counts) {
-      requireValidPersistedDateAggregate(
-        'ClassroomTask.createdAt',
-        counts.hasInvalidCreatedAt,
-      );
-    }
     const publisherMap = await this.getPublisherSummaryMap(
       items.map((item) => item.task.createdBy),
       snapshot,
@@ -1108,10 +1080,11 @@ export class ClassroomTasksService {
         this.toClassroomTaskResponse(
           item,
           item.task,
+          requireClassroomTaskSnapshot(item.taskSnapshot),
           this.getPublisherSummaryFromMap(item.task.createdBy, publisherMap),
         ),
       ),
-      total: counts?.total ?? 0,
+      total: count?.total ?? 0,
       page,
       limit,
     };
@@ -1178,7 +1151,12 @@ export class ClassroomTasksService {
       task.createdBy,
       snapshot,
     );
-    return this.toClassroomTaskResponse(classroomTask, task, taskPublisher);
+    return this.toClassroomTaskResponse(
+      classroomTask,
+      task,
+      requireClassroomTaskSnapshot(classroomTask.taskSnapshot),
+      taskPublisher,
+    );
   }
 
   async createClassroomTaskSubmission(
@@ -2464,13 +2442,11 @@ export class ClassroomTasksService {
   }
 
   private toClassroomTaskResponse(
-    classroomTask: ClassroomTaskWithMeta,
+    classroomTask: ClassroomTaskReceiptSource,
     task: ClassroomTaskTemplateMetadata,
+    teachingContent: TaskSnapshot,
     taskPublisher?: PublisherSummary | null,
   ) {
-    const teachingContent = requireClassroomTaskSnapshot(
-      classroomTask.taskSnapshot,
-    );
     return {
       id: classroomTask._id.toString(),
       classroomId: classroomTask.classroomId.toString(),

@@ -158,7 +158,7 @@ describe('Classroom Review Pack (e2e)', () => {
   const taskTitle = `Review Pack Task ${scope}`;
   const raceTaskTitle = `Review Pack Race ${scope}`;
   const snapshotTaskTitle = `Review Pack Snapshot ${scope}`;
-  const dateScopeTaskTitle = `Review Pack Date Scope ${scope}`;
+  const sampleScopeTaskTitle = `Review Pack Sample Scope ${scope}`;
   const teacherEmail = `teacher.review.pack.${scope}@example.com`;
   const studentAEmail = `studentA.review.pack.${scope}@example.com`;
   const studentBEmail = `studentB.review.pack.${scope}@example.com`;
@@ -305,7 +305,7 @@ describe('Classroom Review Pack (e2e)', () => {
             taskTitle,
             raceTaskTitle,
             snapshotTaskTitle,
-            dateScopeTaskTitle,
+            sampleScopeTaskTitle,
           ],
         },
         createdBy: teacherObjectId,
@@ -419,10 +419,11 @@ describe('Classroom Review Pack (e2e)', () => {
     };
   };
 
-  it('validates feedback dates only in the selected review-pack sample groups', async () => {
+  it('ranks and limits review-pack samples, then deduplicates across tag groups', async () => {
     const db = independentConnection.db;
     if (!db || !app) throw new Error('Missing review pack connections');
-    const { classroomTaskId } = await publishClassroomTask(dateScopeTaskTitle);
+    const { classroomTaskId } =
+      await publishClassroomTask(sampleScopeTaskTitle);
     const taskPath = `/api/classrooms/${classroomId}/tasks/${classroomTaskId.toHexString()}`;
     const submission = (
       await studentAAgent
@@ -440,112 +441,99 @@ describe('Classroom Review Pack (e2e)', () => {
       createdAt: new Date('2026-01-01T09:00:00Z'),
       tags: ['performance'],
       type: FeedbackType.Performance,
+      severity: FeedbackSeverity.Warn,
       message: 'Older performance sample',
     };
     const newer = {
       _id: new Types.ObjectId(),
       createdAt: new Date('2026-01-01T10:00:00Z'),
-      tags: ['performance'],
+      tags: ['performance', 'security'],
       type: FeedbackType.Performance,
+      severity: FeedbackSeverity.Warn,
       message: 'Newer performance sample',
     };
     const security = {
       _id: new Types.ObjectId(),
-      createdAt: new Date('2026-01-01T11:00:00Z'),
+      createdAt: new Date('2026-01-01T08:00:00Z'),
       tags: ['security'],
       type: FeedbackType.Security,
+      severity: FeedbackSeverity.Error,
       message: 'Security sample',
     };
+    const style = {
+      _id: new Types.ObjectId(),
+      createdAt: new Date('2026-01-01T11:00:00Z'),
+      tags: ['style'],
+      type: FeedbackType.Style,
+      severity: FeedbackSeverity.Warn,
+      message: 'Style sample',
+    };
     await feedback.insertMany(
-      [older, newer, security].map((row) => ({
+      [older, newer, security, style].map((row) => ({
         ...row,
         submissionId,
         source: FeedbackSource.Teacher,
         createdBy: new Types.ObjectId(teacherId),
-        severity: FeedbackSeverity.Warn,
         updatedAt: row.createdAt,
       })),
       { timeoutMS: 5000 },
     );
-    const readPack = (examplesPerTag: number) =>
+    const readPack = (topK: number, examplesPerTag: number) =>
       teacherAgent
         .get(`${taskPath}/review-pack`)
-        .query({ window: 'all', topK: 1, examplesPerTag })
-        .timeout({ deadline: 18000 });
-    const expectOrderedSamples = async () => {
-      const response = await readPack(2).expect(200);
-      const body = response.body as ReviewPackResponse;
-      expect(body.commonIssues.topTags).toEqual([
-        { tag: 'performance', count: 2 },
-      ]);
-      expect(
-        body.examples.map(({ feedbackId, primaryTag }) => ({
-          feedbackId,
-          primaryTag,
-        })),
-      ).toEqual([
-        { feedbackId: older._id.toHexString(), primaryTag: 'performance' },
-        { feedbackId: newer._id.toHexString(), primaryTag: 'performance' },
-      ]);
-      const limited = (await readPack(1).expect(200))
-        .body as ReviewPackResponse;
-      expect(limited.examples.map(({ feedbackId }) => feedbackId)).toEqual([
-        newer._id.toHexString(),
-      ]);
-    };
-    const writeDate = async (
-      row: typeof older,
-      createdAt: Date | string | null,
-      bsonType: 'date' | 'string' | 'null',
-    ) => {
-      const filter = { _id: row._id, submissionId };
-      const result = await feedback.updateOne(
-        filter,
-        { $set: { createdAt } },
-        { timeoutMS: 5000 },
-      );
-      expect(result.modifiedCount).toBe(1);
-      const types = await feedback
-        .aggregate(
-          [
-            { $match: filter },
-            { $project: { _id: 0, dateType: { $type: '$createdAt' } } },
-          ],
-          { readPreference: 'primary', timeoutMS: 5000 },
-        )
-        .toArray();
-      expect(types).toEqual([{ dateType: bsonType }]);
-    };
-    const expectDateError = async () => {
-      const response = await readPack(1).expect(500);
-      expect(response.body).toMatchObject({
-        statusCode: 500,
-        message: 'Internal server error',
-      });
-    };
+        .query({ window: 'all', topK, examplesPerTag })
+        .timeout({ deadline: 18000 })
+        .expect(200);
 
-    await expectOrderedSamples();
-    await writeDate(security, security.createdAt.toISOString(), 'string');
-    await expectOrderedSamples();
-    await writeDate(older, null, 'null');
-    await expectDateError();
+    const limited = (await readPack(1, 1)).body as ReviewPackResponse;
+    expect(limited.commonIssues.topTags).toEqual([
+      { tag: 'performance', count: 2 },
+    ]);
+    expect(limited.examples.map(({ feedbackId }) => feedbackId)).toEqual([
+      newer._id.toHexString(),
+    ]);
+    const onePerTag = (await readPack(2, 1)).body as ReviewPackResponse;
+    expect(onePerTag.examples.map(({ feedbackId }) => feedbackId)).toEqual([
+      security._id.toHexString(),
+      newer._id.toHexString(),
+    ]);
+
+    const full = (await readPack(2, 2)).body as ReviewPackResponse;
+    expect(full.commonIssues.topTags).toEqual([
+      { tag: 'performance', count: 2 },
+      { tag: 'security', count: 2 },
+    ]);
+    expect(
+      full.examples.map(({ feedbackId, primaryTag, matchedTags }) => ({
+        feedbackId,
+        primaryTag,
+        matchedTags,
+      })),
+    ).toEqual([
+      {
+        feedbackId: security._id.toHexString(),
+        primaryTag: 'security',
+        matchedTags: ['security'],
+      },
+      {
+        feedbackId: older._id.toHexString(),
+        primaryTag: 'performance',
+        matchedTags: ['performance'],
+      },
+      {
+        feedbackId: newer._id.toHexString(),
+        primaryTag: 'performance',
+        matchedTags: ['performance', 'security'],
+      },
+    ]);
+
     const counts = await app
       .get(ClassReviewPackService)
       .aggregateCommonIssuesBySubmissionIds([submissionId], 2);
     expect(counts.topTags).toEqual([
       { tag: 'performance', count: 2 },
-      { tag: 'security', count: 1 },
+      { tag: 'security', count: 2 },
     ]);
-    await writeDate(older, older.createdAt, 'date');
-    await expectOrderedSamples();
-
-    const overlap = await feedback.updateOne(
-      { _id: security._id, submissionId },
-      { $set: { tags: ['security', 'performance'] } },
-      { timeoutMS: 5000 },
-    );
-    expect(overlap.modifiedCount).toBe(1);
-    await expectDateError();
   });
 
   it('53C keeps submissions, student tiers and Job totals at one read point', async () => {

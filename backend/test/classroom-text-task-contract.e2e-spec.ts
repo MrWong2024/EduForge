@@ -66,7 +66,11 @@ type TemplateIssues = {
   summary: TemplateSummary;
   topTags: unknown[];
   topTypes: unknown[];
-  examples: unknown[];
+  examples: Array<{
+    tag: string;
+    count: number;
+    samples: Array<{ message: string }>;
+  }>;
 };
 const dbOptions = { timeoutMS: 5000, readPreference: 'primary' } as const;
 
@@ -850,6 +854,103 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     await studentA.get(candidatesUrl).query({ difficulty: 'easy' }).expect(403);
   });
 
+  it('counts and pages classroom tasks by linked template status in one snapshot', async () => {
+    const course = (
+      await teacherA
+        .post('/api/courses')
+        .send({
+          code: `${namespace}-status-page`,
+          name: 'Classroom task page scope',
+          term: '2026',
+        })
+        .expect(201)
+    ).body as Resource;
+    const classroom = (
+      await teacherA
+        .post('/api/classrooms')
+        .send({ courseId: course.id, name: 'Classroom task page scope' })
+        .expect(201)
+    ).body as Resource;
+    const templates = [] as Array<{ taskId: string; instanceId: string }>;
+    for (const statusCase of ['first', 'second', 'archived']) {
+      const taskId = await makeTask(teacherA, {
+        ...oldContent,
+        title: `${namespace} status page ${statusCase}`,
+      });
+      const instance = await publish(teacherA, classroom, taskId);
+      templates.push({ taskId, instanceId: instance.id });
+    }
+    const [first, second, archived] = templates;
+    const archive = (taskId: string) =>
+      teacherA.post(`/api/learning-tasks/tasks/${taskId}/archive`).expect(201);
+    await archive(archived.taskId);
+
+    const path = `/api/classrooms/${classroom.id}/tasks`;
+    const readPage = async (status: string, page = 1) => {
+      const response = await teacherA
+        .get(path)
+        .query({ status, page, limit: 1 })
+        .expect(200);
+      const body = response.body as List;
+      return { total: body.total, ids: body.items.map(({ id }) => id) };
+    };
+    const firstPublishedPage = await readPage('PUBLISHED');
+    const secondPublishedPage = await readPage('PUBLISHED', 2);
+    expect(firstPublishedPage.total).toBe(2);
+    expect(secondPublishedPage.total).toBe(2);
+    expect(firstPublishedPage.ids).toHaveLength(1);
+    expect(secondPublishedPage.ids).toHaveLength(1);
+    expect(
+      [...firstPublishedPage.ids, ...secondPublishedPage.ids].sort(),
+    ).toEqual([first.instanceId, second.instanceId].sort());
+    expect(await readPage('PUBLISHED', 3)).toEqual({ total: 2, ids: [] });
+    expect(await readPage('ARCHIVED')).toEqual({
+      total: 1,
+      ids: [archived.instanceId],
+    });
+
+    const barrier = createReadBarrier('classroom task items before total');
+    const originalExec = Object.getOwnPropertyDescriptor(
+      Aggregate.prototype,
+      'exec',
+    )?.value as (this: Aggregate<unknown>) => Promise<unknown>;
+    let held = false;
+    const spy = jest
+      .spyOn(Aggregate.prototype, 'exec')
+      .mockImplementation(async function (this: Aggregate<unknown>) {
+        const rows: unknown = await originalExec.call(this);
+        const [match] = this.pipeline();
+        const scope: unknown =
+          match && '$match' in match && match.$match.classroomId;
+        if (
+          !held &&
+          this.model().modelName === ClassroomTask.name &&
+          scope instanceof Types.ObjectId &&
+          scope.toHexString() === classroom.id &&
+          this.pipeline().some((stage) => '$skip' in stage)
+        ) {
+          held = true;
+          await barrier.hold();
+        }
+        return rows;
+      });
+    const inFlight = readPage('PUBLISHED');
+    try {
+      await barrier.waitUntilHeld(inFlight);
+      await archive(first.taskId);
+      barrier.release();
+      expect(await inFlight).toEqual(firstPublishedPage);
+      expect(await readPage('PUBLISHED')).toEqual({
+        total: 1,
+        ids: [second.instanceId],
+      });
+    } finally {
+      barrier.release();
+      await Promise.allSettled([inFlight]);
+      spy.mockRestore();
+    }
+  });
+
   it('matches missing and exact scalar classifications in template and candidate filters', async () => {
     const templatesUrl = '/api/learning-tasks/tasks';
     const candidatesUrl = `/api/classrooms/${classA.id}/publishable-task-templates`;
@@ -979,7 +1080,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       expect(
         await courses.updateOne(
           courseScope,
-          { $set: { courseLabel: new mongo.BSONSymbol('Java 程序设计') } },
+          { $set: { courseLabel: ' Java 程序设计 ' } },
           dbOptions,
         ),
       ).toMatchObject({ modifiedCount: 1 });
@@ -992,7 +1093,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           dbOptions,
         )
         .toArray();
-      expect(type?.bsonType).toBe('symbol');
+      expect(type?.bsonType).toBe('string');
       expectGenericPersistedDataError(
         await teacherA.get(url).query({ knowledgeModule }).expect(500),
       );
@@ -1533,6 +1634,87 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     expect(report.topTags).toEqual([]);
     expect(report.topTypes).toEqual([]);
     expect(report.examples).toEqual([]);
+
+    const reportSamples = [
+      {
+        message: 'Oldest sample',
+        tags: ['performance', 'security'],
+        severity: FeedbackSeverity.Error,
+      },
+      {
+        message: 'Old performance sample',
+        tags: ['performance'],
+        severity: FeedbackSeverity.Warn,
+      },
+      {
+        message: 'Shared sample',
+        tags: ['performance', 'security'],
+        severity: FeedbackSeverity.Warn,
+      },
+      {
+        message: 'New performance sample',
+        tags: ['performance'],
+        severity: FeedbackSeverity.Info,
+      },
+      {
+        message: 'Single style sample',
+        tags: ['style'],
+        severity: FeedbackSeverity.Warn,
+      },
+    ];
+    for (const sample of reportSamples) {
+      await teacherA
+        .post(`/api/learning-tasks/submissions/${second.id}/feedback`)
+        .send({
+          ...sample,
+          expectedRevision: 0,
+          source: FeedbackSource.Teacher,
+          type: FeedbackType.Other,
+        })
+        .timeout({ response: 5000, deadline: 10000 })
+        .expect(201);
+    }
+    const limitedReport = (
+      await teacherA
+        .get(`/api/learning-tasks/tasks/${taskId}/reports/common-issues`)
+        .query({ limit: 2 })
+        .expect(200)
+    ).body as TemplateIssues;
+    expect(limitedReport.topTags).toEqual([
+      {
+        tag: 'performance',
+        count: 4,
+        severityBreakdown: { ERROR: 1, WARN: 2, INFO: 1 },
+      },
+      {
+        tag: 'security',
+        count: 2,
+        severityBreakdown: { ERROR: 1, WARN: 1, INFO: 0 },
+      },
+    ]);
+    expect(
+      limitedReport.examples.map(({ tag, count, samples }) => ({
+        tag,
+        count,
+        messages: samples.map(({ message }) => message),
+      })),
+    ).toEqual([
+      {
+        tag: 'performance',
+        count: 4,
+        messages: [
+          'New performance sample',
+          'Shared sample',
+          'Old performance sample',
+        ],
+      },
+      {
+        tag: 'security',
+        count: 2,
+        messages: ['Shared sample', 'Oldest sample'],
+      },
+    ]);
+
     const mine = (
       await studentA
         .get('/api/learning-tasks/tasks/' + taskId + '/submissions/mine')
@@ -2168,6 +2350,57 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     expect(await jobs.countDocuments(related)).toBe(0);
   });
 
+  it('returns frozen teaching content with the saved settings and status after a template edit', async () => {
+    const templateId = await makeTask(teacherA);
+    const instance = await publish(teacherA, classA, templateId);
+    expect(instance.task).toMatchObject(oldContent);
+    await teacherA
+      .patch('/api/learning-tasks/tasks/' + templateId)
+      .send(newContent)
+      .expect(200);
+
+    const url = '/api/classrooms/' + classA.id + '/tasks/' + instance.id;
+    const dueAt = '2099-01-01T00:00:00.123Z';
+    const settings = { allowLate: false };
+    const edited = (
+      await teacherA
+        .patch(url)
+        .send({ dueAt, ...settings })
+        .expect(200)
+    ).body as ClassroomTaskResponseDto;
+    expect(edited).toMatchObject({
+      status: 'ACTIVE',
+      dueAt,
+      settings,
+      publishedAt: instance.publishedAt,
+      task: oldContent,
+    });
+
+    const closed = (
+      await teacherA
+        .patch(url + '/status')
+        .send({ status: 'CLOSED' })
+        .expect(200)
+    ).body as ClassroomTaskResponseDto;
+    expect(closed).toMatchObject({
+      status: 'CLOSED',
+      dueAt,
+      settings,
+      publishedAt: instance.publishedAt,
+      task: oldContent,
+    });
+    const stored = await database()
+      .collection(instances.collection.name)
+      .findOne({ _id: new Types.ObjectId(instance.id) }, dbOptions);
+    expect(stored).toMatchObject({
+      status: 'CLOSED',
+      dueAt: new Date(dueAt),
+      settings,
+      updatedAt: new Date(closed.updatedAt),
+      taskSnapshot: oldContent,
+    });
+  });
+
   it('rejects reading or changing an instance with an array containing a legal status', async () => {
     const taskId = await makeTask(teacherA);
     const instance = await publish(teacherA, classA, taskId);
@@ -2652,52 +2885,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           dbOptions,
         );
       }
-    }
-
-    // Removing the snapshot after the service read must veto the real write.
-    const realUpdate = instances.collection.findOneAndUpdate.bind(
-      instances.collection,
-    ) as typeof instances.collection.findOneAndUpdate;
-    let attempts = 0;
-    const update = jest
-      .spyOn(instances.collection, 'findOneAndUpdate')
-      .mockImplementation(async (...args) => {
-        const id: unknown = args[0]._id;
-        if (!(id instanceof Types.ObjectId && id.equals(scope._id))) {
-          return realUpdate(...args);
-        }
-        attempts += 1;
-        expect(
-          (
-            await nativeInstances.updateOne(
-              scope,
-              { $unset: { taskSnapshot: '' } },
-              dbOptions,
-            )
-          ).modifiedCount,
-        ).toBe(1);
-        const result = await realUpdate(...args);
-        expect(result).toBeNull();
-        return result;
-      });
-    try {
-      expectGenericPersistedDataError(
-        await teacherA
-          .patch(instanceUrl)
-          .send({ allowLate: false })
-          .expect(500),
-      );
-      expect(attempts).toBe(1);
-      const { taskSnapshot: frozen, ...before } = original;
-      expect(frozen).toBeDefined();
-      expect(await nativeInstances.findOne(scope, dbOptions)).toEqual(before);
-    } finally {
-      update.mockRestore();
-      await nativeInstances.updateOne(
-        scope,
-        { $set: { taskSnapshot: original.taskSnapshot } },
-        dbOptions,
-      );
     }
 
     // Finish legitimate jobs before comparing the two claimed jobs in isolation.

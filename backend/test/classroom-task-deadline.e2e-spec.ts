@@ -463,6 +463,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
 
   it('treats submission at the exact deadline as on time', async () => {
     const deadline = new Date(Date.now() + 60_000);
+    deadline.setUTCMilliseconds(123);
     const { classroomTaskId } = await createPublishedClassroomTask({
       dueAt: deadline.toISOString(),
       allowLate: false,
@@ -470,6 +471,20 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     const url = `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`;
     const db = independentConnection?.db;
     if (!db) throw new Error('Independent database is required');
+    const [storedDeadline] = await db
+      .collection('classroomtasks')
+      .aggregate<{ dueAt: Date; dueAtType: string }>(
+        [
+          { $match: { _id: new Types.ObjectId(classroomTaskId) } },
+          { $project: { dueAt: 1, dueAtType: { $type: '$dueAt' } } },
+        ],
+        { timeoutMS: 5000 },
+      )
+      .toArray();
+    expect(storedDeadline).toMatchObject({
+      dueAt: deadline,
+      dueAtType: 'date',
+    });
     jest.useFakeTimers({
       now: deadline,
       doNotFake: [

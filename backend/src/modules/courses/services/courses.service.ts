@@ -20,11 +20,8 @@ import {
   requireCourseLabel,
 } from '../course-persisted-label';
 import {
-  persistedCreationDateCountStage,
   persistedDateIsValidExpression,
   requirePersistedDate,
-  requireValidPersistedDateAggregate,
-  type PersistedCreationDateCount,
 } from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
@@ -211,16 +208,9 @@ export class CoursesService {
         .lean<CourseWithMeta[]>()
         .exec(),
       this.courseModel
-        .aggregate<PersistedCreationDateCount>([
-          { $match: filter },
-          persistedCreationDateCountStage,
-        ])
+        .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
         .exec(),
     ]);
-    requireValidPersistedDateAggregate(
-      'Course.createdAt',
-      count ? count.hasInvalidCreatedAt : false,
-    );
 
     return {
       items: items.map((course) => this.toCourseResponse(course)),

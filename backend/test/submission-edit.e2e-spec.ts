@@ -2828,7 +2828,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     ).toBe(1);
   });
 
-  it('accepts real epoch submission list dates and rejects a bad sort candidate outside the returned page', async () => {
+  it('paginates teacher submissions and validates dates on the returned page', async () => {
     const assembly = await publish();
     const created = await submit(assembly);
     const second = await submit(assembly);
@@ -2848,7 +2848,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       ).modifiedCount,
     ).toBe(1);
     const ownHistory = `/api/learning-tasks/tasks/${assembly.taskId}/submissions/mine`;
-    const teacherHistory = `/api/learning-tasks/tasks/${assembly.taskId}/submissions?page=9&limit=1`;
+    const teacherHistory = `/api/learning-tasks/tasks/${assembly.taskId}/submissions`;
     const responses = (await student.get(ownHistory).expect(200))
       .body as Array<{ id: string; createdAt: string; updatedAt: string }>;
     expect(responses).toContainEqual(
@@ -2858,11 +2858,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         updatedAt: epoch.toISOString(),
       }),
     );
-    const normalPage = (await teacher.get(teacherHistory).expect(200)).body as {
-      items: unknown[];
-      total: number;
-    };
-    expect(normalPage).toMatchObject({ items: [], total: 2 });
+    for (const [page, ids] of [
+      [1, [second.id]],
+      [2, [created.id]],
+      [3, []],
+    ] as const) {
+      const result = (
+        await teacher.get(teacherHistory).query({ page, limit: 1 }).expect(200)
+      ).body as { items: Array<{ id: string }>; total: number };
+      expect(result.total).toBe(2);
+      expect(result.items.map(({ id }) => id)).toEqual(ids);
+    }
     expect(
       (
         await fixture.updateOne(
@@ -2887,7 +2893,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         { createdType: 'string' },
       ]),
     );
-    expectPersistedDataError(await teacher.get(teacherHistory));
+    expectPersistedDataError(
+      await teacher.get(teacherHistory).query({ page: 2, limit: 1 }),
+    );
     expectPersistedDataError(await student.get(ownHistory));
   });
 
@@ -3591,7 +3599,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   });
 
   it.each(['codeText', 'language'] as const)(
-    'enforces BSON string for stored submission %s on text-consuming HTTP reads',
+    'validates stored submission %s on text-consuming HTTP reads',
     async (field) => {
       const instance = await publish();
       const created = await submit(instance);
@@ -3657,7 +3665,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
               q: match,
               u: {
                 $set: {
-                  [`content.${field}`]: new mongo.BSONSymbol(original[field]),
+                  [`content.${field}`]: false,
                 },
               },
               multi: false,
@@ -3668,8 +3676,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         5000,
       );
       expect(mutation).toMatchObject({ n: 1, nModified: 1 });
-      const symbolTypes = await types();
-      expect(symbolTypes).toEqual({ ...stringTypes, [field]: 'symbol' });
+      const invalidTypes = await types();
+      expect(invalidTypes).toEqual({ ...stringTypes, [field]: 'bool' });
 
       const compact = await teacher
         .get(compactList)
@@ -3705,7 +3713,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       console.info('Submission BSON text HTTP evidence', {
         field,
         stringTypes,
-        symbolTypes,
+        invalidTypes,
         statuses: Object.fromEntries(
           reads.map(({ label }, index) => [label, responses[index].status]),
         ),
@@ -3763,62 +3771,59 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(stored).toMatchObject({ contentRevision: 0, content: original });
   });
 
-  it.each(['submittedAt', 'isLate', 'lateBySeconds', 'attemptNo'] as const)(
-    'rejects a scalar-to-array %s race before content, revision or edit time can change',
-    async (field) => {
-      const created = await submit(await publish());
-      const before = await readStoredSubmission(created.id);
-      if (!before) throw new Error('Submission fixture missing');
-      const collection = transactionSubmissions.collection;
-      const write = collection.findOneAndUpdate.bind(
-        collection,
-      ) as typeof collection.findOneAndUpdate;
-      const attempts: ReturnType<typeof write>[] = [];
-      let changedFacts:
-        Awaited<ReturnType<typeof readStoredSubmission>> | undefined;
-      const spy = jest
-        .spyOn(collection, 'findOneAndUpdate')
-        .mockImplementation((...args) => {
-          if (!matchesId(args[0]._id, created.id)) return write(...args);
-          const attempt =
-            attempts.length === 0
-              ? (async () => {
-                  expect(
-                    await writeFirstFactsFixture(created.id, {
-                      $set: { [field]: [before[field]] },
-                    }),
-                  ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-                  changedFacts = await readStoredSubmission(created.id);
-                  expect(changedFacts).toMatchObject({
-                    [field]: [before[field]],
-                  });
-                  return write(...args);
-                })()
-              : write(...args);
-          attempts.push(attempt);
-          return attempt;
-        });
+  it('rejects a scalar-to-array attemptNo race before content, revision or edit time can change', async () => {
+    const created = await submit(await publish());
+    const before = await readStoredSubmission(created.id);
+    if (!before) throw new Error('Submission fixture missing');
+    const collection = transactionSubmissions.collection;
+    const write = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const attempts: ReturnType<typeof write>[] = [];
+    let corruptedAttempt:
+      Awaited<ReturnType<typeof readStoredSubmission>> | undefined;
+    const spy = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementation((...args) => {
+        if (!matchesId(args[0]._id, created.id)) return write(...args);
+        const attempt =
+          attempts.length === 0
+            ? (async () => {
+                expect(
+                  await writeFirstFactsFixture(created.id, {
+                    $set: { attemptNo: [before.attemptNo] },
+                  }),
+                ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+                corruptedAttempt = await readStoredSubmission(created.id);
+                expect(corruptedAttempt).toMatchObject({
+                  attemptNo: [before.attemptNo],
+                });
+                return write(...args);
+              })()
+            : write(...args);
+        attempts.push(attempt);
+        return attempt;
+      });
+    try {
+      expectPersistedDataError(await edit(created.id));
+      expect(await Promise.all(attempts)).toEqual([null]);
+      expect(await readStoredSubmission(created.id)).toEqual(corruptedAttempt);
+      expect(corruptedAttempt).toMatchObject({
+        content: before.content,
+        contentRevision: before.contentRevision,
+        updatedAt: before.updatedAt,
+      });
+      expect(corruptedAttempt).not.toHaveProperty('lastEditedAt');
+      expect(corruptedAttempt).not.toHaveProperty('lastEditIsLate');
+      await noReviewRecords(created.id);
+    } finally {
       try {
-        expectPersistedDataError(await edit(created.id));
-        expect(await Promise.all(attempts)).toEqual([null]);
-        expect(await readStoredSubmission(created.id)).toEqual(changedFacts);
-        expect(changedFacts).toMatchObject({
-          content: before.content,
-          contentRevision: before.contentRevision,
-          updatedAt: before.updatedAt,
-        });
-        expect(changedFacts).not.toHaveProperty('lastEditedAt');
-        expect(changedFacts).not.toHaveProperty('lastEditIsLate');
-        await noReviewRecords(created.id);
+        await Promise.allSettled(attempts);
       } finally {
-        try {
-          await Promise.allSettled(attempts);
-        } finally {
-          spy.mockRestore();
-        }
+        spy.mockRestore();
       }
-    },
-  );
+    }
+  });
 
   it('rejects a missing revision in authorized detail, editing, feedback, and AI without backfill', async () => {
     const created = await submit(await publish());

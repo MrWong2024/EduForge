@@ -1283,6 +1283,19 @@ describe('Course Lifecycle (e2e)', () => {
       const stored = await storedCourse(courseId);
       expect(stored).not.toBeNull();
       expect(stored).not.toHaveProperty('courseLabel');
+      const [label] = await database()
+        .collection('courses')
+        .aggregate<{ type: string }>(
+          [
+            {
+              $match: { _id: new Types.ObjectId(courseId), createdBy: ownerId },
+            },
+            { $project: { type: { $type: '$courseLabel' } } },
+          ],
+          databaseRead(),
+        )
+        .toArray();
+      expect(label?.type).toBe('missing');
     },
   );
 
@@ -1399,11 +1412,6 @@ describe('Course Lifecycle (e2e)', () => {
   it.each([
     { shape: 'space-padded enum', type: 'string', value: ' 通用编程 ' },
     { shape: 'enum array', type: 'array', value: ['通用编程'] },
-    {
-      shape: 'same-text BSON Symbol',
-      type: 'symbol',
-      value: new mongo.BSONSymbol('通用编程'),
-    },
   ])(
     'rejects $shape as a persisted course label and rolls back classroom creation',
     async ({ type, value }) => {
@@ -1479,6 +1487,7 @@ describe('Course Lifecycle (e2e)', () => {
         courseLabel: '未分类',
       }).expect(200);
       expect(unclassified.body).toMatchObject({ courseLabel: '未分类' });
+      expect(await readType()).toBe('string');
       const cleared = await patch(courseId, { courseLabel: null }).expect(200);
       expect(cleared.body).not.toHaveProperty('courseLabel');
       expect(await readType()).toBe('missing');

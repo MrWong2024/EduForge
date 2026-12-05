@@ -201,11 +201,11 @@ const createHarness = (options: HarnessOptions = {}) => {
     modelName: ClassroomTask.name,
     aggregate: jest.fn<
       ReturnType<typeof makeAggregate<unknown[]>>,
-      [Array<{ $group?: object }>, object?]
+      [Array<{ $count?: string }>, object?]
     >((pipeline) =>
       makeAggregate(
-        pipeline.some((stage) => stage.$group)
-          ? [{ total: 1, hasInvalidCreatedAt: false }]
+        pipeline.some((stage) => stage.$count === 'total')
+          ? [{ total: 1 }]
           : [{ ...classroomTask, task }],
       ),
     ),
@@ -1084,9 +1084,9 @@ describe('ClassroomTasksService listClassroomTasks publisher contract', () => {
       aggregate: jest.fn((pipeline: unknown[]) =>
         makeAggregate(
           pipeline.some(
-            (stage) => '$group' in (stage as Record<string, unknown>),
+            (stage) => '$count' in (stage as Record<string, unknown>),
           )
-            ? [{ total: items.length, hasInvalidCreatedAt: false }]
+            ? [{ total: items.length }]
             : items,
         ),
       ),
@@ -1258,16 +1258,10 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
       distinct: jest.fn(() => makeExecOnly([excludedTaskId])),
     };
     const taskModel = {
-      aggregate: jest.fn((pipeline: Array<{ $group?: object }>) =>
+      aggregate: jest.fn((pipeline: Array<{ $count?: string }>) =>
         makeAggregate<unknown[]>(
-          pipeline.some((stage) => stage.$group)
-            ? [
-                {
-                  total: items.length,
-                  hasInvalidCreatedAt: false,
-                  hasInvalidUpdatedAt: false,
-                },
-              ]
+          pipeline.some((stage) => stage.$count === 'total')
+            ? [{ total: items.length }]
             : items,
         ),
       ),
@@ -2138,7 +2132,6 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     harness: ReturnType<typeof setup>,
     latest: {
       status?: unknown;
-      taskSnapshot?: unknown;
       createdAt?: unknown;
       settings?: unknown;
     } | null,
@@ -2163,12 +2156,6 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     $expr: {
       $and: [
         status,
-        {
-          $eq: [
-            '$taskSnapshot',
-            { $literal: harness.initialTask.taskSnapshot },
-          ],
-        },
         persistedDateIsValidExpression('$createdAt'),
         persistedDateIsValidExpression('$publishedAt'),
         ...(includeDueAt
@@ -2196,7 +2183,6 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     expect(reread.read).toHaveBeenCalledWith('primary');
     expect(reread.select).toHaveBeenCalledWith({
       status: 1,
-      taskSnapshot: 1,
       createdAt: 1,
       publishedAt: 1,
       ...persistedClassroomTaskDueAtProjection,
@@ -2252,6 +2238,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     harness.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(
       makeQuery({
         ...harness.initialTask,
+        taskSnapshot: undefined,
         settings: { allowLate: false, internal: true },
         updatedAt: new Date('2026-02-01T00:00:00.000Z'),
       }),
@@ -2260,6 +2247,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     const result = await harness.setSettings({ dueAt: null });
 
     expect(result.settings).toEqual({ allowLate: false });
+    expect(result.task.title).toBe(harness.initialTask.taskSnapshot.title);
     expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
       guardedScope(harness, editableSettings, true, false),
       { $unset: { dueAt: 1 } },
@@ -2271,12 +2259,19 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
   it('closes an exact ACTIVE source with one scoped write', async () => {
     const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
     harness.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(
-      makeQuery({ ...harness.initialTask, status: 'CLOSED' }),
+      makeQuery({
+        ...harness.initialTask,
+        taskSnapshot: undefined,
+        status: 'CLOSED',
+      }),
     );
 
     await expect(
       harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED),
-    ).resolves.toMatchObject({ status: 'CLOSED' });
+    ).resolves.toMatchObject({
+      status: 'CLOSED',
+      task: { title: harness.initialTask.taskSnapshot.title },
+    });
 
     expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
       guardedScope(harness, activeSource),
@@ -2574,24 +2569,6 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     async (operation) => {
       const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
       const reread = loseWrite(harness, { status: undefined });
-      const action =
-        operation === 'status'
-          ? harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED)
-          : harness.setSettings({ allowLate: false });
-
-      await expect(action).rejects.toMatchObject({ status: 500 });
-      expectScopedRereadWithoutReplay(harness, reread);
-    },
-  );
-
-  it.each(['status', 'settings'] as const)(
-    'returns 500 without replay when the snapshot is missing after the %s write miss',
-    async (operation) => {
-      const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
-      const reread = loseWrite(harness, {
-        status: 'ACTIVE',
-        taskSnapshot: undefined,
-      });
       const action =
         operation === 'status'
           ? harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED)

@@ -64,7 +64,6 @@ type ExampleSampleAgg = {
 type ExamplesByTagAgg = {
   tag: string;
   count: number;
-  hasInvalidCreatedAt: boolean;
   samples: ExampleSampleAgg[];
 };
 type SubmissionErrorCountAgg = {
@@ -724,11 +723,6 @@ export class ClassReviewPackService {
                     $group: {
                       _id: '$tags',
                       count: { $sum: 1 },
-                      hasInvalidCreatedAt: {
-                        $max: {
-                          $not: [persistedDateIsValidExpression('$createdAt')],
-                        },
-                      },
                       samples: {
                         $push: {
                           feedbackId: '$_id',
@@ -749,7 +743,6 @@ export class ClassReviewPackService {
                       _id: 0,
                       tag: '$_id',
                       count: 1,
-                      hasInvalidCreatedAt: 1,
                       samples: { $slice: ['$samples', examplesPerTag] },
                     },
                   },
@@ -778,14 +771,7 @@ export class ClassReviewPackService {
       aggregation.session(snapshot.session).option(snapshot.readOptions());
     }
     if (readPreference) aggregation.read(readPreference);
-    const rows = await aggregation.exec();
-    for (const group of rows[0]?.examplesByTag ?? []) {
-      requireValidPersistedDateAggregate(
-        'Feedback.createdAt',
-        group.hasInvalidCreatedAt,
-      );
-    }
-    return rows;
+    return aggregation.exec();
   }
 
   private buildReviewPackExamples(

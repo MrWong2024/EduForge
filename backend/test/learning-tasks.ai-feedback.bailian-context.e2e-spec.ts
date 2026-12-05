@@ -1,5 +1,4 @@
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
-import { runAuthTestWrite } from './helpers/auth-test-writes';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { copyFile, mkdir, mkdtemp, rm, stat } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -324,14 +323,14 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
   const submitAndRequest = async (
     codeText = 'console.log("saved");',
     submissionNote = '完整说明',
+    target = {
+      classroomId: classroomIds[0],
+      classroomTaskId: classroomTaskAId,
+    },
   ) => {
     const res = await studentAgent
       .post(
-        '/api/classrooms/' +
-          classroomIds[0] +
-          '/tasks/' +
-          classroomTaskAId +
-          '/submissions',
+        `/api/classrooms/${target.classroomId}/tasks/${target.classroomTaskId}/submissions`,
       )
       .send({ content: { codeText, language: 'javascript', submissionNote } })
       .expect(201);
@@ -1532,111 +1531,6 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     },
   );
 
-  it.each(['content.codeText', 'content.language'] as const)(
-    'rejects BSON Symbol in Worker input %s',
-    async (field) => {
-      clearCapturedPayloads();
-      setResponses([]);
-      const id = await submitAndRequest();
-      const database = independentConnection.db;
-      if (!database) throw new Error('Independent test database unavailable');
-      const submissionId = new Types.ObjectId(id);
-      const submissions = database.collection<Submission>(
-        submissionModel.collection.name,
-      );
-      const feedback = database.collection(feedbackModel.collection.name);
-      const scope = { _id: submissionId };
-      const stored = await submissions.findOne(scope, {
-        signal: AbortSignal.timeout(5000),
-      });
-      if (!stored) throw new Error('Pending submission fixture unavailable');
-      const text =
-        field === 'content.codeText'
-          ? stored.content.codeText
-          : stored.content.language;
-      const readType = () =>
-        submissions
-          .aggregate<{ fieldType: string }>(
-            [
-              { $match: scope },
-              { $project: { fieldType: { $type: `$${field}` } } },
-            ],
-            { signal: AbortSignal.timeout(5000) },
-          )
-          .next();
-      expect((await readType())?.fieldType).toBe('string');
-      expect(
-        await runAuthTestWrite(
-          database,
-          {
-            update: submissions.collectionName,
-            updates: [
-              {
-                q: scope,
-                u: { $set: { [field]: new mongo.BSONSymbol(text) } },
-              },
-            ],
-          },
-          { collection: submissions.collectionName, filter: scope },
-          5000,
-        ),
-      ).toMatchObject({ n: 1, nModified: 1 });
-      const storedType = (await readType())?.fieldType;
-      expect(storedType).toBe('symbol');
-      expect(await readNativeJob(id)).toMatchObject({
-        status: AiFeedbackJobStatus.Pending,
-        taskId: stored.taskId,
-        studentId: stored.studentId,
-        classroomTaskId: stored.classroomTaskId,
-        requests: [],
-        attempts: 0,
-      });
-      expect(await feedback.countDocuments({ submissionId })).toBe(0);
-
-      const provider = app.get<AiFeedbackProvider>(AI_FEEDBACK_PROVIDER_TOKEN);
-      const analyze = jest.spyOn(provider, 'analyzeSubmission');
-      try {
-        const batch = await processOwned(1);
-        const job = await readNativeJob(id);
-        const sideEffects = {
-          provider: analyze.mock.calls.length,
-          http: getCapturedPayloads().length,
-          reservations: job?.requests?.length,
-          feedback: await feedback.countDocuments({ submissionId }),
-        };
-        console.info('Submission BSON Worker', {
-          field,
-          storedType,
-          status: job?.status,
-          ...sideEffects,
-        });
-        expect(batch).toEqual({
-          processed: 1,
-          succeeded: 0,
-          failed: 0,
-          dead: 1,
-        });
-        expect(job).toMatchObject({
-          status: AiFeedbackJobStatus.Dead,
-          attempts: 1,
-          failureCode: 'INTERNAL_ERROR',
-          lockedAt: null,
-          lockOwner: null,
-          notBefore: null,
-        });
-        expect(sideEffects).toEqual({
-          provider: 0,
-          http: 0,
-          reservations: 0,
-          feedback: 0,
-        });
-        expect((await readType())?.fieldType).toBe('symbol');
-      } finally {
-        analyze.mockRestore();
-      }
-    },
-  );
-
   it.each(['source', 'note'])(
     'rejects complete input oversized by %s without losing saved work or calling HTTP',
     async (material) => {
@@ -2023,6 +1917,69 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       'A2 concurrency: one claim, one Job, one mock request; terminal repeated request unchanged',
     );
   });
+
+  it.each([
+    { earlierRequests: 0, claimNumbers: [1] },
+    { earlierRequests: 2, claimNumbers: [1, 2, 3] },
+  ])(
+    'rejects a repeat reservation for the current claim after $earlierRequests earlier requests',
+    async ({ earlierRequests, claimNumbers }) => {
+      clearCapturedPayloads();
+      setResponses([
+        ...Array.from({ length: earlierRequests }, () => ({ status: 503 })),
+        {},
+      ]);
+      const id = await submitAndRequest('const reservation = 1;', '重复预留', {
+        classroomId: classroomIds[1],
+        classroomTaskId: classroomTaskBId,
+      });
+      for (let attempt = 0; attempt < earlierRequests; attempt += 1) {
+        expect(await processOwned(1)).toMatchObject({ failed: 1 });
+        await makeDue(id);
+      }
+
+      const provider = app.get<AiFeedbackProvider>(AI_FEEDBACK_PROVIDER_TOKEN);
+      const repeat = jest
+        .spyOn(provider, 'analyzeSubmission')
+        .mockImplementationOnce(async (context, execution) => {
+          const items = await provider.analyzeSubmission(context, execution);
+          await expect(
+            provider.analyzeSubmission(context, execution),
+          ).rejects.toThrow('Request reservation not persisted');
+          return items;
+        });
+      try {
+        expect(await processOwned(1)).toEqual({
+          processed: 1,
+          succeeded: 1,
+          failed: 0,
+          dead: 0,
+        });
+        expect(repeat).toHaveBeenCalledTimes(3);
+      } finally {
+        repeat.mockRestore();
+      }
+
+      const job = await readNativeJob(id);
+      expect(job).toMatchObject({
+        status: AiFeedbackJobStatus.Succeeded,
+        attempts: claimNumbers.length,
+        requests: claimNumbers.map((claimNo) => ({
+          claimNo,
+          usage: expectedValidRequestUsage,
+        })),
+      });
+      expect(getCapturedPayloads()).toHaveLength(claimNumbers.length);
+      await studentAgent
+        .get(`/api/learning-tasks/submissions/${id}/feedback`)
+        .expect(200)
+        .expect(({ body }: { body: unknown }) => {
+          expect(body).toMatchObject([
+            { source: FeedbackSource.AI, message: 'Mock feedback' },
+          ]);
+        });
+    },
+  );
 
   it('keeps historical terminal jobs untouched while processing a due v1 job', async () => {
     clearCapturedPayloads();

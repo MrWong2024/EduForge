@@ -22,15 +22,6 @@ export function persistedClassroomTaskDueAtIsValidExpression(path: string) {
   };
 }
 
-// BSON undefined can decode like a missing value. Omit only on actual absence.
 export const persistedClassroomTaskDueAtProjection = {
-  dueAt: {
-    $switch: {
-      branches: [
-        { case: { $eq: [{ $type: '$dueAt' }, 'missing'] }, then: '$$REMOVE' },
-        { case: persistedDateIsValidExpression('$dueAt'), then: '$dueAt' },
-      ],
-      default: null,
-    },
-  },
+  dueAt: 1,
 };

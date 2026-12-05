@@ -2,16 +2,9 @@ import { requirePersistedField } from '../../common/persistence/require-persiste
 
 type SubmissionTextField = 'content.codeText' | 'content.language';
 
-// The driver promotes a BSON Symbol to a JS string. Project the original
-// string value only when MongoDB confirms its BSON type, keeping the row.
-export function projectSubmissionBsonString(field: SubmissionTextField) {
-  const value = `$${field}`;
-  return { $cond: [{ $eq: [{ $type: value }, 'string'] }, value, '$$REMOVE'] };
-}
-
 export const submissionTextProjection = {
-  'content.codeText': projectSubmissionBsonString('content.codeText'),
-  'content.language': projectSubmissionBsonString('content.language'),
+  'content.codeText': 1,
+  'content.language': 1,
   'content.submissionNote': 1,
 };
 

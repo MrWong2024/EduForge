@@ -1,4 +1,3 @@
-import type { PipelineStage } from 'mongoose';
 import { requirePersistedField } from './require-persisted-field';
 
 export type PersistedTimestampField = `${
@@ -47,18 +46,3 @@ export function persistedDateIsValidExpression(path: string) {
     ],
   };
 }
-
-export type PersistedCreationDateCount = {
-  total: number;
-  hasInvalidCreatedAt: boolean;
-};
-
-export const persistedCreationDateCountStage: PipelineStage.Group = {
-  $group: {
-    _id: null,
-    total: { $sum: 1 },
-    hasInvalidCreatedAt: {
-      $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
-    },
-  },
-};

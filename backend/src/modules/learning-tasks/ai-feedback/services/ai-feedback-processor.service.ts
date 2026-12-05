@@ -109,7 +109,6 @@ const currentLedger = [
           },
           in: {
             $and: [
-              { $lte: [{ $size: '$requests' }, AI_JOB_MAX_ATTEMPTS] },
               { $setIsSubset: ['$$claimNumbers', AI_JOB_CLAIM_NUMBERS] },
               {
                 $eq: [

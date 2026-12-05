@@ -15,11 +15,8 @@ import { Model, mongo, Types } from 'mongoose';
 import type { Connection, Query, QueryFilter, UpdateQuery } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
 import {
-  persistedCreationDateCountStage,
   persistedDateIsValidExpression,
   requirePersistedDate,
-  requireValidPersistedDateAggregate,
-  type PersistedCreationDateCount,
 } from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
@@ -597,16 +594,9 @@ export class LearningTasksService {
         .lean<TaskWithMeta[]>()
         .exec(),
       this.taskModel
-        .aggregate<PersistedCreationDateCount>([
-          { $match: filter },
-          persistedCreationDateCountStage,
-        ])
+        .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
         .exec(),
     ]);
-    requireValidPersistedDateAggregate(
-      'Task.createdAt',
-      count ? count.hasInvalidCreatedAt : false,
-    );
 
     const publisherMap = await this.getPublisherSummaryMap(
       items.map((task) => task.createdBy),
@@ -706,24 +696,18 @@ export class LearningTasksService {
     dto: UpdateSubmissionDto,
     user: SubmissionViewer,
   ): Promise<SubmissionDetailResponseDto> {
-    const {
-      submission,
-      attemptNo,
-      firstFacts,
-      taskTitle,
-      lastEditedAt,
-      lastEditIsLate,
-    } = await runClassroomReadSnapshot(
-      this.classroomTaskTransactionConnection,
-      (snapshot) =>
-        this.admitSubmissionEdit(
-          submissionId,
-          dto.expectedRevision,
-          user,
-          snapshot,
-        ),
-      retrySubmissionAdmission,
-    );
+    const { submission, attemptNo, taskTitle, lastEditedAt, lastEditIsLate } =
+      await runClassroomReadSnapshot(
+        this.classroomTaskTransactionConnection,
+        (snapshot) =>
+          this.admitSubmissionEdit(
+            submissionId,
+            dto.expectedRevision,
+            user,
+            snapshot,
+          ),
+        retrySubmissionAdmission,
+      );
     try {
       const receipt = await runClassroomTaskTransaction(
         this.classroomTaskTransactionConnection,
@@ -742,15 +726,6 @@ export class LearningTasksService {
                     { $eq: ['$attemptNo', attemptNo] },
                     {
                       $in: [{ $type: '$attemptNo' }, ['int', 'long', 'double']],
-                    },
-                    { $eq: ['$submittedAt', firstFacts.submittedAt] },
-                    { $eq: ['$isLate', firstFacts.isLate] },
-                    { $eq: ['$lateBySeconds', firstFacts.lateBySeconds] },
-                    {
-                      $in: [
-                        { $type: '$lateBySeconds' },
-                        ['int', 'long', 'double'],
-                      ],
                     },
                   ],
                 },
@@ -865,7 +840,7 @@ export class LearningTasksService {
         message: editing.message,
       });
     }
-    const firstFacts = requireSubmissionFirstFacts(submission);
+    requireSubmissionFirstFacts(submission);
     if (this.requireSubmissionRevision(submission) !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
     const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
@@ -876,7 +851,6 @@ export class LearningTasksService {
     return {
       submission,
       attemptNo,
-      firstFacts,
       taskTitle,
       lastEditedAt,
       lastEditIsLate: dueAt !== undefined && lastEditedAt > dueAt,
@@ -969,17 +943,10 @@ export class LearningTasksService {
       .lean<SubmissionWithMeta[]>()
       .exec();
     const [count] = await submissions
-      .aggregate<PersistedCreationDateCount>([
-        { $match: filter },
-        persistedCreationDateCountStage,
-      ])
+      .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
       .session(snapshot.session)
       .option(snapshot.readOptions())
       .exec();
-    requireValidPersistedDateAggregate(
-      'Submission.createdAt',
-      count ? count.hasInvalidCreatedAt : false,
-    );
 
     return {
       items: await this.projectSubmissionList(items, snapshot),

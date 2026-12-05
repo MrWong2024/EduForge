@@ -28,7 +28,7 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 作品回执超时回归控制暂存写入后真实查询的完成时序，核对截止后派发为零、暂存写回滚、请求收尾及独立回读。无库单测补充同一取消信号传递和读取派发断言。
 
-`classroom-task-deadline.e2e-spec.ts` 覆盖课堂日期真实落库、无截止清空、恰在截止时准时和纪元日期。与布尔截止、坏发布时间及并发改坏未覆盖字段对照，独立回读作品、版本、协调写、课堂状态和时间戳。`course-lifecycle.e2e-spec.ts` 以带空白字符串、数组和同文本 BSON Symbol 验证课程分类及班级摘要写入回滚。`classroom-text-task-contract.e2e-spec.ts` 对照发布候选默认优先排序和显式分类筛选。
+`classroom-task-deadline.e2e-spec.ts` 覆盖课堂日期真实落库、无截止清空、恰在截止时准时和纪元日期。与布尔截止、坏发布时间及并发改坏未覆盖字段对照，独立回读作品、版本、协调写、课堂状态和时间戳。`course-lifecycle.e2e-spec.ts` 以带空白字符串和数组验证正常读取遇到非法课程分类时的通用异常及班级摘要写入回滚。`classroom-text-task-contract.e2e-spec.ts` 对照发布候选默认优先排序和显式分类筛选，并用发布后修改模板验证课堂设置和状态回执仍使用原发布快照。
 
 教学资源时间回归在 `teaching-resource-write-contract` 核对存储类型和完整 HTTP 读响应，在 `classroom-lifecycle` 独立回读入班回执失败后的协调版本和成员关系。`classroom-report-task-status` 用现行查询范围验证统计排序、迟交设置与首读后持久值变坏的条件写。三组均沿用正式 HTTP、原生 Mongo 合成夹具及独立回读。
 
@@ -174,7 +174,7 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/course-o
 npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroom-review-pack.e2e-spec.ts
 ```
 
-三套测试各在真实作品读取返回空集后暂停，期间经正式入口提交并申请评阅。独立回读核对唯一作品、PENDING Job 及空反馈，再放行并核对在途响应和再次读取。保留移出成员的历史 Job、课程页内排序与复盘原子评阅完成对照。复盘另用原生 BSON 改坏反馈日期，核对未入选标签仍可读取、入选组截断前候选导致通用 500，以及修复后的样例和顺序。导出与任务状态的直接回归分别使用 `classroom-export-snapshot.e2e-spec.ts` 和 `classroom-report-task-status.e2e-spec.ts`。读取范围见 Service Map 的 [周报](./handoff-backend-service-map.md#service-card-08b)、[课程总览](./handoff-backend-service-map.md#service-card-08c) 和 [复盘包](./handoff-backend-service-map.md#service-card-08f)。
+三套测试各在真实作品读取返回空集后暂停，期间经正式入口提交并申请评阅。独立回读核对唯一作品、PENDING Job 及空反馈，再放行并核对在途响应和再次读取。保留移出成员的历史 Job、课程页内排序与复盘原子评阅完成对照。复盘以合法的多标签反馈核对严重程度、时间顺序、标签组和样例上限，以及按反馈 ID 跨标签去重。导出与任务状态的直接回归分别使用 `classroom-export-snapshot.e2e-spec.ts` 和 `classroom-report-task-status.e2e-spec.ts`。读取范围见 Service Map 的 [周报](./handoff-backend-service-map.md#service-card-08b)、[课程总览](./handoff-backend-service-map.md#service-card-08c) 和 [复盘包](./handoff-backend-service-map.md#service-card-08f)。
 
 ### 学习轨迹与模板报表读取交错
 

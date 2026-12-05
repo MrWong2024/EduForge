@@ -2761,7 +2761,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
     },
   );
 
-  it('checks BSON Symbol only on the source actually compared by analytics', async () => {
+  it('validates only the source actually compared by analytics', async () => {
     const db = independentConnection.db;
     if (!db) throw new Error('Missing independent analytics read connection');
     const submissions = db.collection<Submission>(
@@ -2833,9 +2833,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
           earlyScope,
           {
             $set: {
-              'content.codeText': new mongo.BSONSymbol(
-                earlier.content.codeText,
-              ),
+              'content.codeText': false,
             },
           },
           options(),
@@ -2844,17 +2842,17 @@ describe('Classroom AI learning analytics (e2e)', () => {
       expect(
         await raw.updateOne(
           comparedScope,
-          { $set: { 'content.language': new mongo.BSONSymbol(language) } },
+          { $set: { 'content.language': false } },
           options(),
         ),
       ).toMatchObject({ modifiedCount: 1 });
       expect(await storedTypes(earlyScope)).toEqual({
-        codeText: 'symbol',
+        codeText: 'bool',
         language: 'string',
       });
       expect(await storedTypes(comparedScope)).toEqual({
         codeText: 'string',
-        language: 'symbol',
+        language: 'bool',
       });
       const unconsumed = await responseForComparison().expect(200);
       expect(unconsumed.body).toMatchObject({
@@ -2867,19 +2865,19 @@ describe('Classroom AI learning analytics (e2e)', () => {
           {
             $set: {
               'content.language': language,
-              'content.codeText': new mongo.BSONSymbol(codeText),
+              'content.codeText': false,
             },
           },
           options(),
         ),
       ).toMatchObject({ modifiedCount: 1 });
       expect(await storedTypes(comparedScope)).toEqual({
-        codeText: 'symbol',
+        codeText: 'bool',
         language: 'string',
       });
       const rejected = await responseForComparison();
       expect(await storedTypes(comparedScope)).toEqual({
-        codeText: 'symbol',
+        codeText: 'bool',
         language: 'string',
       });
       expect(rejected.status).toBe(500);

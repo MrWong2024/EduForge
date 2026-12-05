@@ -57,11 +57,7 @@ const createService = ({
     findOne: jest.fn(),
     findOneAndUpdate: jest.fn(),
     aggregate: jest.fn(() =>
-      makeQuery(
-        classrooms.length > 0
-          ? [{ total: classrooms.length, hasInvalidCreatedAt: false }]
-          : [],
-      ),
+      makeQuery(classrooms.length > 0 ? [{ total: classrooms.length }] : []),
     ),
   };
   const courseModel = {
