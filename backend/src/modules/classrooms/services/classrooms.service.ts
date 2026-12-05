@@ -24,6 +24,10 @@ import {
   runClassroomTaskTransaction,
 } from '../../../lib/classroom-task-transaction';
 import {
+  courseSummaryProjection,
+  requireCourseLabel,
+} from '../../courses/course-persisted-label';
+import {
   Classroom,
   ClassroomStatus,
   isClassroomStatus,
@@ -73,11 +77,8 @@ import { AiLearningAnalyticsService } from './ai-learning-analytics.service';
 
 type ClassroomWithMeta = Classroom & WithId & WithTimestamps;
 type ClassroomOwnerLean = Pick<Classroom, 'teacherId'> & WithId;
-type CourseSummaryLean = Pick<
-  Course,
-  'code' | 'name' | 'term' | 'courseLabel' | 'status'
-> &
-  WithId;
+type CourseSummaryLean = Pick<Course, 'code' | 'name' | 'term' | 'status'> &
+  WithId & { courseLabel?: unknown };
 type StudentUserLean = Pick<
   User,
   'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'
@@ -168,7 +169,7 @@ export class ClassroomsService {
                   returnDocument: 'after',
                 },
               )
-              .select('_id code name term courseLabel status')
+              .select(courseSummaryProjection)
               .lean<CourseSummaryLean>()
               .exec();
             if (!course) {
@@ -810,7 +811,7 @@ export class ClassroomsService {
       : this.courseModel;
     const query = model
       .findById(courseId)
-      .select('_id code name term courseLabel status')
+      .select(courseSummaryProjection)
       .lean<CourseSummaryLean>();
     if (snapshot) {
       query.session(snapshot.session).setOptions(snapshot.readOptions());
@@ -832,7 +833,7 @@ export class ClassroomsService {
 
     const courses = await this.courseModel
       .find({ _id: { $in: uniqueCourseIds } })
-      .select('_id code name term courseLabel status')
+      .select(courseSummaryProjection)
       .lean<CourseSummaryLean[]>()
       .exec();
 
@@ -856,7 +857,7 @@ export class ClassroomsService {
       code: course.code,
       name: course.name,
       term: course.term,
-      courseLabel: course.courseLabel,
+      courseLabel: requireCourseLabel(course.courseLabel),
       status: requirePersistedField(
         'Course.status',
         course.status,

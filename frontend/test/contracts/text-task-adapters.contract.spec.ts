@@ -253,16 +253,36 @@ const publishedTeachingContent = {
   knowledgeModule: "输入与输出",
 };
 
+const publishedAt = "2026-10-01T00:00:00.000Z";
 const activeStudentTask = {
   classroom: { status: "ACTIVE" },
-  classroomTask: { status: "ACTIVE" },
+  classroomTask: { status: "ACTIVE", publishedAt },
   task: publishedTeachingContent,
 };
 
 const teacherAuthor = "a".repeat(24);
 
+test("student detail accepts a missing deadline but rejects a malformed official date before submission", () => {
+  const publishedAt = "1970-01-01T00:00:00.000Z";
+  const classroomTask = { ...activeStudentTask.classroomTask, publishedAt };
+  const detail = { ...activeStudentTask, classroomTask };
+  expect(toMyTaskDetailResponse(detail).classroomTask).toMatchObject({ publishedAt });
+  expect(toMyTaskDetailResponse(detail).classroomTask.dueAt).toBeUndefined();
+
+  const dueAt = "1969-12-31T23:59:59.999Z";
+  expect(toMyTaskDetailResponse({ ...detail, classroomTask: { ...classroomTask, dueAt } }).classroomTask.dueAt).toBe(dueAt);
+  for (const invalid of [false, null, 0, "", "not a date", "0", "2026-02-30T00:00:00.000Z", [publishedAt]]) {
+    expect(() => toMyTaskDetailResponse({ ...detail, classroomTask: { ...classroomTask, dueAt: invalid } }))
+      .toThrow("Invalid classroom task response");
+  }
+  for (const invalid of [undefined, null, "2026-01-01", " " + publishedAt, {}]) {
+    expect(() => toMyTaskDetailResponse({ ...detail, classroomTask: { ...classroomTask, publishedAt: invalid } }))
+      .toThrow("Invalid classroom task response");
+  }
+});
+
 test("teacher classroom difficulty uses only the formal task projection", () => {
-  const instance = { id: "64aa0011bb22cc33dd44ae01", taskId: "template-task", status: "ACTIVE" };
+  const instance = { id: "64aa0011bb22cc33dd44ae01", taskId: "template-task", status: "ACTIVE", publishedAt };
   const task = Object.freeze({
     ...publishedTeachingContent,
     status: "PUBLISHED",
@@ -296,7 +316,7 @@ test("student difficulty preserves the formal task and server state without live
     difficulty: "hard",
     template: Object.freeze({ difficulty: "easy" }),
     classroom: activeStudentTask.classroom,
-    classroomTask: Object.freeze({ status: "ACTIVE" }),
+    classroomTask: Object.freeze({ ...activeStudentTask.classroomTask }),
     submissions: Object.freeze([
       Object.freeze({ id: "older", attemptNo: 2, createdAt: "2026-11-01T00:00:00Z" }),
       Object.freeze({ id: "newer", attemptNo: 3, createdAt: "2026-11-01T01:00:00Z" }),
@@ -337,6 +357,7 @@ test("teacher list, detail and publish receipt require teaching content in the n
     classroomId: "classroom",
     taskId: "template",
     status: "ACTIVE",
+    publishedAt,
     settings: { allowLate: true },
     title: "旧标题",
     name: "旧名称",
@@ -623,6 +644,7 @@ test("compact submission projections require real attempt numbers while empty re
         tasks: [{
           classroomTaskId: "class-task",
           title: "测试任务",
+          publishedAt: null,
           dueAt: null,
           studentVisibilityStatus: "CURRENT",
           isHistorical: false,
@@ -893,7 +915,7 @@ test("history ordering preserves frozen records, feedback, raw facts and server 
   });
   const payload = Object.freeze({
     ...activeStudentTask,
-    classroomTask: { status: "CLOSED" },
+    classroomTask: { ...activeStudentTask.classroomTask, status: "CLOSED" },
     submissions,
     latest,
     completionStatus,
@@ -1778,13 +1800,13 @@ test("course and classroom states require exact official values while brief cour
 test("the instance state is independent from the template state in lists and task details", () => {
   const id = "64aa0011bb22cc33dd44ae01";
   for (const status of ["ACTIVE", "CLOSED", "RECALLED"]) {
-    const instance = { id, taskId: "template-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+    const instance = { id, taskId: "template-1", status, publishedAt, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
     expect(toClassroomTask(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toClassroomTaskSummary(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance }).classroomTask.status).toBe(status);
   }
   for (const status of [undefined, null, "", "active", " ACTIVE ", "ARCHIVED", "PUBLISHED", false]) {
-    const instance = { id, taskId: "template-1", status, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+    const instance = { id, taskId: "template-1", status, publishedAt, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
     expect(() => toClassroomTask(instance)).toThrow("Invalid classroom task response");
     expect(() => toClassroomTaskSummary(instance)).toThrow("Invalid classroom task response");
     expect(() => toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance })).toThrow("Invalid classroom task response");
@@ -1794,7 +1816,7 @@ test("uses the formal participation flags while template status stays independen
   const detail = toMyTaskDetailResponse({
     classroom: activeStudentTask.classroom,
     classroomTask: {
-      status: "ACTIVE",
+      ...activeStudentTask.classroomTask,
       settings: { allowLate: true },
     },
     task: { ...publishedTeachingContent, status: "ARCHIVED" },
@@ -1829,7 +1851,7 @@ test("keeps lifecycle read-only participation and closes incomplete participatio
     const detail = toMyTaskDetailResponse({
       ...activeStudentTask,
       classroom: { status: classroomStatus },
-      classroomTask: { status: taskStatus },
+      classroomTask: { ...activeStudentTask.classroomTask, status: taskStatus },
       participationStatus,
     });
     expect(detail.participationStatus).toEqual(participationStatus);
@@ -1856,7 +1878,7 @@ test("a late empty page history cannot stand in for the explicit check after an 
   const payload = {
     ...activeStudentTask,
     classroom: { id: classroomId, status: "ACTIVE" },
-    classroomTask: { id: classroomTaskId, status: "ACTIVE" },
+    classroomTask: { id: classroomTaskId, ...activeStudentTask.classroomTask },
     me: { studentId },
     submissions: [{ id: historySubmissionId, attemptNo: 1 }],
   };
@@ -1930,7 +1952,7 @@ const otherStudent = { id: "d".repeat(24), roles: ["student"] };
 const historyDetails = {
   task: activeStudentTask.task,
   classroom: { id: historyClassroomId, status: "ACTIVE" },
-  classroomTask: { id: historyTaskId, status: "ACTIVE" },
+  classroomTask: { id: historyTaskId, ...activeStudentTask.classroomTask },
   me: { studentId: historyStudentId },
   submissions: [],
 };

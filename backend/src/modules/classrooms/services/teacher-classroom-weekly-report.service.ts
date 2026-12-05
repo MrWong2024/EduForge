@@ -18,6 +18,10 @@ import {
   requirePersistedDate,
   requireValidPersistedDateAggregate,
 } from '../../../common/persistence/persisted-date';
+import {
+  persistedClassroomTaskDueAtProjection,
+  readClassroomTaskDueAt,
+} from '../classroom-tasks/classroom-task-persisted-dates';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
@@ -42,8 +46,7 @@ import { WithId } from '../../../common/types/with-id.type';
 
 type WeeklyClassroomLean = Pick<Classroom, 'name' | 'courseId' | 'status'> &
   WithId;
-type WeeklyTaskLean = Pick<ClassroomTask, 'dueAt' | 'publishedAt'> &
-  WithId & { createdAt?: unknown };
+type WeeklyTaskLean = WithId & { createdAt?: unknown; dueAt?: unknown };
 type SubmittedStudentsAgg = {
   _id: null;
   studentIds: Types.ObjectId[];
@@ -194,7 +197,11 @@ export class TeacherClassroomWeeklyReportService {
       : this.classroomTaskModel;
     const classroomTaskQuery = classroomTaskModel
       .find(classroomTaskMatch)
-      .select('_id dueAt publishedAt createdAt')
+      .select({
+        _id: 1,
+        createdAt: 1,
+        ...persistedClassroomTaskDueAtProjection,
+      })
       .lean<WeeklyTaskLean[]>();
     if (snapshot) {
       classroomTaskQuery
@@ -207,6 +214,10 @@ export class TeacherClassroomWeeklyReportService {
         requirePersistedDate(task.createdAt, 'ClassroomTask.createdAt');
       return task._id;
     });
+    const dueClassroomTasks = classroomTasks.filter((task) => {
+      const dueAt = readClassroomTaskDueAt(task.dueAt);
+      return dueAt !== undefined && dueAt <= now;
+    }).length;
     const classroomStudentIdsRaw = snapshot
       ? await this.enrollmentService.listActiveStudentIds(
           classroom._id,
@@ -281,9 +292,7 @@ export class TeacherClassroomWeeklyReportService {
       progress: {
         studentsCount,
         publishedClassroomTasks: classroomTasks.length,
-        dueClassroomTasks: classroomTasks.filter(
-          (task) => !!task.dueAt && task.dueAt <= now,
-        ).length,
+        dueClassroomTasks,
         distinctStudentsSubmitted,
         submissionRate,
         lateSubmissionsCount: submissionStats.lateSubmissionsCount,

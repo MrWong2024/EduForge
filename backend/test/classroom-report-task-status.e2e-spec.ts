@@ -1643,6 +1643,172 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     },
   );
 
+  it('checks only the dates used by each classroom dashboard or report', async () => {
+    const created = await post(teacher, '/api/classrooms', {
+      courseId,
+      name: `${namespace}-task-dates`,
+    }).expect(201);
+    const room = created.body as { id: string; joinCode: string };
+    await post(student, '/api/classrooms/join', {
+      joinCode: room.joinCode,
+    }).expect(201);
+    const id = await publish('report-task-dates', room.id);
+    const roomPath = `/api/classrooms/${room.id}`;
+    const paths = {
+      dashboard: `${roomPath}/dashboard`,
+      weekly: `${roomPath}/weekly-report`,
+      assessment: `${roomPath}/process-assessment`,
+      analytics: `${roomPath}/ai-learning-analytics`,
+      snapshot: `${roomPath}/export/snapshot`,
+    };
+    const studentDashboard = () =>
+      student.get('/api/classrooms/mine/dashboard').timeout(timeout);
+    const window = { window: '7d' };
+    const filter = {
+      _id: new Types.ObjectId(id),
+      classroomId: new Types.ObjectId(room.id),
+      createdBy: teacherId,
+    };
+    const original = (await rows('classroomtasks', filter))[0];
+    if (!original?.publishedAt)
+      throw new Error('REPORT_STATUS_PUBLISHED_AT_REQUIRED');
+    const update = async (value: mongo.Document) => {
+      const ack = await runAuthTestWrite(
+        database(),
+        { update: 'classroomtasks', updates: [{ q: filter, u: value }] },
+        { collection: 'classroomtasks', filter },
+      );
+      expect(ack.n).toBe(1);
+    };
+    const bsonTypes = () =>
+      database()
+        .collection('classroomtasks')
+        .aggregate<{ publishedAt: string; dueAt: string }>(
+          [
+            { $match: filter },
+            {
+              $project: {
+                _id: 0,
+                publishedAt: { $type: '$publishedAt' },
+                dueAt: { $type: '$dueAt' },
+              },
+            },
+          ],
+          { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+        )
+        .toArray();
+    const genericFailure = async (call: request.Test) => {
+      const failure = await call.expect(500);
+      expect(failure.body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      expect(failure.body).not.toHaveProperty('code');
+    };
+    const progress = async (dueClassroomTasks: number) => {
+      const weekly = await get(paths.weekly).query(window).expect(200);
+      expect(weekly.body).toMatchObject({
+        progress: { publishedClassroomTasks: 1, dueClassroomTasks },
+      });
+    };
+
+    expect(await bsonTypes()).toEqual([
+      { publishedAt: 'date', dueAt: 'missing' },
+    ]);
+    await progress(0);
+    const noDue = await get(paths.snapshot).query(window).expect(200);
+    expect(noDue.body).toMatchObject({
+      classroomTasks: [{ classroomTaskId: id, dueAt: null }],
+    });
+
+    try {
+      const epoch = new Date(0);
+      await update({ $set: { dueAt: epoch } });
+      expect(await bsonTypes()).toEqual([
+        { publishedAt: 'date', dueAt: 'date' },
+      ]);
+      await progress(1);
+      const dashboard = await get(paths.dashboard).expect(200);
+      expect(dashboard.body).toMatchObject({
+        tasks: [{ classroomTaskId: id, dueAt: epoch.toISOString() }],
+      });
+
+      await update({ $set: { dueAt: false } });
+      expect(await bsonTypes()).toEqual([
+        { publishedAt: 'date', dueAt: 'bool' },
+      ]);
+      await genericFailure(get(paths.weekly).query(window));
+      await genericFailure(get(paths.dashboard));
+      await genericFailure(studentDashboard());
+      await genericFailure(get(paths.snapshot).query(window));
+      await get(paths.assessment).query(window).expect(200);
+      await get(paths.analytics).query(window).expect(200);
+
+      await update({
+        $set: { publishedAt: [original.publishedAt] },
+        $unset: { dueAt: '' },
+      });
+      expect(await bsonTypes()).toEqual([
+        { publishedAt: 'array', dueAt: 'missing' },
+      ]);
+      expect(
+        await database()
+          .collection('classroomtasks')
+          .countDocuments(
+            {
+              ...filter,
+              publishedAt: { $gte: new Date(Date.now() - 7 * 86_400_000) },
+            },
+            { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+          ),
+      ).toBe(1);
+      await progress(0);
+      await genericFailure(get(paths.assessment).query(window));
+      await genericFailure(get(paths.analytics).query(window));
+      await genericFailure(get(paths.dashboard));
+      await genericFailure(studentDashboard());
+      await genericFailure(get(paths.snapshot).query(window));
+      const all = await get(paths.assessment)
+        .query({ window: 'all' })
+        .expect(200);
+      expect(studentItem(all.body as Assessment).publishedTasksCount).toBe(1);
+      const excluded = { ...window, excludedTaskIds: id };
+      const excludedAssessment = await get(paths.assessment)
+        .query(excluded)
+        .expect(200);
+      expect(
+        studentItem(excludedAssessment.body as Assessment).publishedTasksCount,
+      ).toBe(0);
+      const excludedAnalytics = await get(paths.analytics)
+        .query(excluded)
+        .expect(200);
+      expect(excludedAnalytics.body).toMatchObject({ taskTrends: [] });
+
+      await update({ $set: { publishedAt: [epoch] } });
+      const outOfWindow = await get(paths.assessment).query(window).expect(200);
+      expect(
+        studentItem(outOfWindow.body as Assessment).publishedTasksCount,
+      ).toBe(0);
+      const outOfWindowAnalytics = await get(paths.analytics)
+        .query(window)
+        .expect(200);
+      expect(outOfWindowAnalytics.body).toMatchObject({ taskTrends: [] });
+
+      await update({ $unset: { publishedAt: '' } });
+      expect(await bsonTypes()).toEqual([
+        { publishedAt: 'missing', dueAt: 'missing' },
+      ]);
+      await progress(0);
+      await get(paths.assessment).query(window).expect(200);
+      await genericFailure(get(paths.snapshot).query(window));
+    } finally {
+      await update({
+        $set: { publishedAt: original.publishedAt },
+        $unset: { dueAt: '' },
+      });
+    }
+  });
+
   it('checks dates of eligible attempts before dashboard and report ranking', async () => {
     const created = await post(teacher, '/api/classrooms', {
       courseId,

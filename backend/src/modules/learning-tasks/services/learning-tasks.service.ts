@@ -34,6 +34,10 @@ import {
   requireClassroomTaskSnapshotTitle,
 } from '../../classrooms/classroom-tasks/classroom-task-content';
 import {
+  persistedClassroomTaskDueAtProjection,
+  readClassroomTaskDueAt,
+} from '../../classrooms/classroom-tasks/classroom-task-persisted-dates';
+import {
   persistedClassroomTaskSettingsProjection,
   readPersistedClassroomTaskSettings,
 } from '../../classrooms/classroom-tasks/classroom-task-persisted-settings';
@@ -165,16 +169,16 @@ type SubmissionViewer = Pick<AuthenticatedUser, 'id' | 'roles'>;
 type FeedbackWithMeta = Feedback & WithId & WithTimestamps;
 type ClassroomTaskDeadlineConfig = Pick<
   ClassroomTask,
-  'classroomId' | 'taskId' | 'status' | 'dueAt' | 'settings' | 'taskSnapshot'
+  'classroomId' | 'taskId' | 'status' | 'settings' | 'taskSnapshot'
 > &
-  WithId;
+  WithId & { dueAt?: unknown };
 const classroomTaskDeadlineProjection = {
   _id: 1,
   classroomId: 1,
   taskId: 1,
   taskSnapshot: 1,
   status: 1,
-  dueAt: 1,
+  ...persistedClassroomTaskDueAtProjection,
   ...persistedClassroomTaskSettingsProjection,
 } as const;
 type SubmissionDetailStudentLean = Pick<User, 'name'> & WithId;
@@ -189,6 +193,7 @@ type SubmissionSnapshotFacts = SubmissionAuthContext & {
   hasActiveEnrollment: boolean;
   hasFeedback: boolean;
   referenceTime?: Date;
+  beforeSnapshot?: Date;
 };
 type SubmissionReceiptReadBudget = Pick<
   ClassroomTaskTransaction,
@@ -835,13 +840,6 @@ export class LearningTasksService {
       snapshot,
     );
     const lastEditedAt = new Date();
-    const { dueAt } = context.classroomTask;
-    // The first query pins the snapshot after beforeSnapshot. Re-read if the
-    // deadline classification changed before admission used that snapshot.
-    const lastEditIsLate = Boolean(dueAt && lastEditedAt > dueAt);
-    if (Boolean(dueAt && beforeSnapshot > dueAt) !== lastEditIsLate) {
-      throw new SubmissionAdmissionTimeBoundary();
-    }
     const editing = await this.getSubmissionEditing(
       submission,
       user,
@@ -852,6 +850,7 @@ export class LearningTasksService {
         hasActiveEnrollment,
         hasFeedback,
         referenceTime: lastEditedAt,
+        beforeSnapshot,
       },
     );
     if (!editing.canEdit) {
@@ -873,13 +872,14 @@ export class LearningTasksService {
     const { title: taskTitle } = requireClassroomTaskSnapshot(
       context.classroomTask.taskSnapshot,
     );
+    const dueAt = readClassroomTaskDueAt(context.classroomTask.dueAt);
     return {
       submission,
       attemptNo,
       firstFacts,
       taskTitle,
       lastEditedAt,
-      lastEditIsLate,
+      lastEditIsLate: dueAt !== undefined && lastEditedAt > dueAt,
     };
   }
 
@@ -2297,10 +2297,20 @@ export class LearningTasksService {
         'CLASSROOM_TASK_CLOSED',
         '课堂任务已关闭，不能修改本次提交。',
       );
-    const { dueAt } = classroomTask;
+    const dueAt = readClassroomTaskDueAt(classroomTask.dueAt);
+    const isLate =
+      dueAt !== undefined &&
+      (facts?.referenceTime?.getTime() ?? Date.now()) > dueAt.getTime();
+    // Admission must classify both times against the same snapshot deadline.
     if (
-      dueAt &&
-      (facts?.referenceTime?.getTime() ?? Date.now()) > dueAt.getTime() &&
+      facts?.beforeSnapshot &&
+      dueAt !== undefined &&
+      facts.beforeSnapshot > dueAt !== isLate
+    ) {
+      throw new SubmissionAdmissionTimeBoundary();
+    }
+    if (
+      isLate &&
       readPersistedClassroomTaskSettings(classroomTask)?.allowLate === false
     )
       return blocked(
@@ -2375,9 +2385,13 @@ export class LearningTasksService {
     if (transaction) latestQuery?.setOptions(transaction.readOptions());
     const latestSubmission = await latestQuery?.exec();
     const submittedAt = new Date();
-    const dueAt = classroomTask.dueAt;
-    const isLate = Boolean(dueAt && submittedAt > dueAt);
-    if (beforeSnapshot && Boolean(dueAt && beforeSnapshot > dueAt) !== isLate) {
+    const dueAt = readClassroomTaskDueAt(classroomTask.dueAt);
+    const isLate = dueAt !== undefined && submittedAt > dueAt;
+    if (
+      beforeSnapshot &&
+      dueAt !== undefined &&
+      beforeSnapshot > dueAt !== isLate
+    ) {
       throw new SubmissionAdmissionTimeBoundary();
     }
     if (
@@ -2411,7 +2425,7 @@ export class LearningTasksService {
       this.rejectSubmissionCooldown(cooldownMs, elapsedMs);
     }
     const lateBySeconds =
-      dueAt && isLate
+      dueAt !== undefined && isLate
         ? Math.floor((submittedAt.getTime() - dueAt.getTime()) / 1000)
         : 0;
     return { submittedAt, isLate, lateBySeconds };

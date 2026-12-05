@@ -3,6 +3,10 @@ import {
   requireClassroomTaskContent,
   type ClassroomTaskContent,
 } from "@/lib/api/classroom-task-content";
+import {
+  isNullableClassroomTaskTimestamp,
+  readClassroomTaskDates,
+} from "@/lib/api/classroom-task-dates";
 import { safeGet } from "@/lib/ui/format";
 import { isObjectIdString, isSameObjectId } from "@/lib/api/object-id";
 import {
@@ -121,7 +125,7 @@ export type StudentDashboardTaskItem = {
   classroomTaskId: string;
   taskId?: string;
   title: string;
-  publishedAt?: string | null;
+  publishedAt: string | null;
   dueAt: string | null;
   myLatestSubmission: StudentDashboardLatestSubmission | null;
   mySubmissionsCount: number;
@@ -164,6 +168,8 @@ export type MyTaskDetailResponse = {
   classroom: UnknownRecord & { status: ClassroomStatus };
   classroomTask: UnknownRecord & {
     status: ClassroomTaskStatus;
+    publishedAt: string;
+    dueAt?: string;
     settings: {
       allowLate?: boolean;
     };
@@ -262,10 +268,11 @@ const toStudentDashboardTaskItem = (
   const record = asRecord(value);
   const classroomTaskId = asString(record.classroomTaskId);
   const title = asString(record.title);
-  const dueAt = asNullableString(record.dueAt);
-  const { studentVisibilityStatus, isHistorical } = record;
+  const { publishedAt, dueAt, studentVisibilityStatus, isHistorical } = record;
   if (
-    !classroomTaskId || !title || dueAt === undefined ||
+    !classroomTaskId || !title ||
+    !isNullableClassroomTaskTimestamp(publishedAt) ||
+    !isNullableClassroomTaskTimestamp(dueAt) ||
     !isStudentTaskVisibilityStatus(studentVisibilityStatus) ||
     isHistorical !== (studentVisibilityStatus === "HISTORICAL")
   ) {
@@ -277,7 +284,7 @@ const toStudentDashboardTaskItem = (
     classroomTaskId,
     taskId: asString(record.taskId),
     title,
-    publishedAt: asNullableString(record.publishedAt),
+    publishedAt,
     dueAt,
     myLatestSubmission,
     mySubmissionsCount: requireStudentDashboardNumber(record.mySubmissionsCount, 0),
@@ -581,6 +588,7 @@ export const toMyTaskDetailResponse = (
     classroom: { ...classroom, status: classroomStatus },
     classroomTask: {
       ...classroomTask,
+      ...readClassroomTaskDates(classroomTask),
       status: classroomTaskStatus,
       settings: { allowLate },
     },

@@ -32,7 +32,7 @@ const newSubmission = {
 function renderHistoryEntries(payload: Record<string, unknown>, includeFeedbackItems: boolean) {
   const detail = toMyTaskDetailResponse({
     classroom: { status: "ACTIVE" },
-    classroomTask: { status: "ACTIVE" },
+    classroomTask: { status: "ACTIVE", publishedAt: "2026-10-01T00:00:00.000Z" },
     task: { title: "课堂任务", description: "发布要求", knowledgeModule: "输入与输出" },
     ...payload,
   });

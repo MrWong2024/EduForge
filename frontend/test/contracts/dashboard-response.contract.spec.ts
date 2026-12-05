@@ -133,6 +133,28 @@ const studentRow = {
 };
 const studentDashboard = { items: [studentRow], total: 23, page: 2, limit: 10 };
 
+test("dashboard dates preserve legal null and epoch without accepting malformed deadlines", () => {
+  const epoch = "1970-01-01T00:00:00.000Z";
+  const readStudentTask = (task: unknown) => toStudentDashboardResponse({
+    ...studentDashboard,
+    items: [{ ...studentRow, tasks: [task] }],
+  }).items[0].tasks[0];
+  expect(readStudentTask(studentTask)).toMatchObject({ publishedAt: null, dueAt: null });
+  expect(readStudentTask({ ...studentTask, publishedAt: epoch, dueAt: epoch }))
+    .toMatchObject({ publishedAt: epoch, dueAt: epoch });
+  expect(toDashboardResponse({ ...teacherDashboard, tasks: [{ ...teacherTask, dueAt: epoch }] }).tasks[0].dueAt).toBe(epoch);
+  for (const date of [undefined, false, "0", [epoch]]) {
+    expect(() => readStudentTask({ ...studentTask, publishedAt: date })).toThrow("Invalid student dashboard response");
+    expect(() => readStudentTask({ ...studentTask, dueAt: date })).toThrow("Invalid student dashboard response");
+    expect(() => toDashboardResponse({ ...teacherDashboard, tasks: [{ ...teacherTask, dueAt: date }] }))
+      .toThrow("Invalid classroom dashboard response");
+    expect(() => toDashboardResponse({
+      ...teacherDashboard,
+      archiveSuggestion: { ...teacherDashboard.archiveSuggestion, latestActiveTaskDueAt: date },
+    })).toThrow("Invalid classroom dashboard response");
+  }
+});
+
 test("student dashboard reads official nested classroom, task, submission and completion state", () => {
   const { items: [row], ...page } = toStudentDashboardResponse({
     ...studentDashboard,
@@ -206,7 +228,7 @@ test("student dashboard rejects legacy-only and malformed pages and preserves ge
 
 const myTask = {
   classroom,
-  classroomTask: { id: "instance-a", status: "ACTIVE" },
+  classroomTask: { id: "instance-a", status: "ACTIVE", publishedAt: "2026-10-01T00:00:00.000Z" },
   task: { title: "正式任务", description: "任务说明", knowledgeModule: "输入与输出" },
   me: { studentId: "student-a" },
   submissions: [{ id: "submission-a", attemptNo: 2 }],

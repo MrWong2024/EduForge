@@ -233,6 +233,7 @@ test("export snapshot keeps its own process assessment projection even above 100
     classroom: { id: classroomId },
     meta: { generatedAt, window: "30d", effectiveWindow: "30d", notes: [] },
     summary: {},
+    classroomTasks: [],
     processAssessment,
   };
   expect(toExportSnapshotResponse(payload, classroomId).raw.processAssessment).toBe(processAssessment);

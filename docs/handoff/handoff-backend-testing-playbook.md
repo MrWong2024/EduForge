@@ -28,6 +28,8 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 作品回执超时回归控制暂存写入后真实查询的完成时序，核对截止后派发为零、暂存写回滚、请求收尾及独立回读。无库单测补充同一取消信号传递和读取派发断言。
 
+`classroom-task-deadline.e2e-spec.ts` 覆盖课堂日期真实落库、无截止清空、恰在截止时准时和纪元日期。与布尔截止、坏发布时间及并发改坏未覆盖字段对照，独立回读作品、版本、协调写、课堂状态和时间戳。`course-lifecycle.e2e-spec.ts` 以带空白字符串、数组和同文本 BSON Symbol 验证课程分类及班级摘要写入回滚。`classroom-text-task-contract.e2e-spec.ts` 对照发布候选默认优先排序和显式分类筛选。
+
 教学资源时间回归在 `teaching-resource-write-contract` 核对存储类型和完整 HTTP 读响应，在 `classroom-lifecycle` 独立回读入班回执失败后的协调版本和成员关系。`classroom-report-task-status` 用现行查询范围验证统计排序、迟交设置与首读后持久值变坏的条件写。三组均沿用正式 HTTP、原生 Mongo 合成夹具及独立回读。
 
 `src/modules/learning-tasks/task-difficulty-validation.spec.ts` 不连接数据库，通过实际 CreateTaskDto / UpdateTaskDto 和内存 Mongoose Task 模型验证四状态、仅 undefined 跳过及 null/异常输入拒绝，不以常量数组断言替代真实校验。
@@ -215,6 +217,8 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/teaching-resource-wr
 `test/classroom-report-task-status.e2e-spec.ts` 通过正式发布、关闭、撤回及提交入口，负责过程性评价的撤回排除、关闭任务参与及手工排除关系，并核对 JSON、CSV 与快照 processAssessment 的明示业务预期，以及教师看板空任务时 summary 自身的完整数值字段。有效任务与计分合同见 [Service Card 08G](./handoff-backend-service-map.md#service-card-08g)，公开字段见 [DTO Dashboard](./handoff-backend-dto-cheatsheet.md#teacher--student-dashboard-response-family)；评分边界、CSV 安全编码及非空看板统计继续由既有 Service unit 承担。环境、认证与连接门禁复用[认证与凭据生命周期定向验收](#认证与凭据生命周期定向验收)。
 
 该 spec 同时承担教师对同一课堂任务实例的配置/状态并发条件写入证据，通过正式 HTTP 与 Mongo 终态核对成功、按当前资源/状态安全拒绝以及不覆盖已生效修改；正常顺序更新与 ACTIVE/CLOSED 配置编辑仍按既有门禁验证。公开竞争结果与无自动重试边界见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
+
+课堂报表日期验证使用原生 BSON 日期、布尔值和含窗口内日期的数组，对照周报的 `createdAt` 窗口、AI 分析的 `publishedAt` 窗口、过程性评价的有限窗口与排除项、以及导出的日期投影。
 
 从 `backend` 目录在独立 `standard_test` 进程使用现有 `test:e2e` 入口，先确认 discovery 仅命中该文件，再以相同路径定向执行：
 

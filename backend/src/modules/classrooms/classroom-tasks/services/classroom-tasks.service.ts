@@ -14,6 +14,12 @@ import {
   type PersistedCreationDateCount,
 } from '../../../../common/persistence/persisted-date';
 import {
+  persistedClassroomTaskDueAtIsValidExpression,
+  persistedClassroomTaskDueAtProjection,
+  readClassroomTaskDueAt,
+  requireClassroomTaskPublishedAt,
+} from '../classroom-task-persisted-dates';
+import {
   persistedClassroomTaskSettingsAreValidExpression,
   persistedClassroomTaskSettingsProjection,
   readPersistedClassroomTaskSettings,
@@ -30,6 +36,10 @@ import {
 } from '../../../../lib/classroom-task-transaction';
 import { Classroom } from '../../schemas/classroom.schema';
 import { Course } from '../../../courses/schemas/course.schema';
+import {
+  persistedCourseLabelProjection,
+  requireCourseLabel,
+} from '../../../courses/course-persisted-label';
 import {
   publicTaskContent,
   requireClassroomTaskSnapshot,
@@ -114,14 +124,23 @@ import {
   buildNotSubmittedCompletionStatus,
 } from '../../services/student-task-completion-status';
 
-type ClassroomTaskWithMeta = ClassroomTask & WithId & WithTimestamps;
+type ClassroomTaskDates = { publishedAt?: unknown; dueAt?: unknown };
+type ClassroomTaskWithMeta = Omit<ClassroomTask, 'publishedAt' | 'dueAt'> &
+  ClassroomTaskDates &
+  WithId &
+  WithTimestamps;
+type StudentTaskDetailLean = Pick<
+  ClassroomTaskWithMeta,
+  '_id' | 'classroomId' | 'taskId' | 'taskSnapshot' | 'status' | 'settings'
+> &
+  ClassroomTaskDates;
 type ClassroomTaskTemplateMetadata = Pick<Task, 'createdBy' | 'status'>;
 type ClassroomTaskWithTask = ClassroomTaskWithMeta & {
   task: ClassroomTaskTemplateMetadata;
 };
 type ClassroomWithMeta = Classroom & WithId & WithTimestamps;
 type ClassroomWithCourseLean = Pick<Classroom, 'courseId'> & WithId;
-type CourseWithLabelLean = Pick<Course, 'courseLabel'> & WithId;
+type CourseWithLabelLean = WithId & { courseLabel?: unknown };
 type ClassroomOwnerLean = Pick<Classroom, 'teacherId'> & WithId;
 type ClassroomTaskOwnerLean = Pick<ClassroomTask, 'classroomId'> & WithId;
 type PublisherSummary = { id: string; name?: string };
@@ -221,7 +240,7 @@ const classroomTaskResponseProjection = {
   taskSnapshot: 1,
   status: 1,
   publishedAt: 1,
-  dueAt: 1,
+  ...persistedClassroomTaskDueAtProjection,
   createdBy: 1,
   createdAt: 1,
   updatedAt: 1,
@@ -241,11 +260,6 @@ type LearningTrajectorySubmission = LearningTrajectorySubmissionRow & {
   attemptNo: number;
   createdAt: Date;
 };
-type LearningTrajectoryClassroomTaskLean = Pick<
-  ClassroomTask,
-  'classroomId' | 'dueAt'
-> &
-  WithId;
 type LearningTrajectoryStudentLean = Pick<
   User,
   'email' | 'name' | 'studentNo'
@@ -613,7 +627,10 @@ export class ClassroomTasksService {
     const taskSnapshot = requireClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
-    this.requireTaskPatchFields(classroomTask, !hasAllowLate);
+    this.requireTaskPatchFields(classroomTask, {
+      includeAllowLate: !hasAllowLate,
+      includeDueAt: !hasDueAt,
+    });
 
     const setPatch: Record<string, unknown> = {};
     const unsetPatch: Record<string, 1> = {};
@@ -654,6 +671,10 @@ export class ClassroomTasksService {
               },
               { $eq: ['$taskSnapshot', { $literal: taskSnapshot }] },
               persistedDateIsValidExpression('$createdAt'),
+              persistedDateIsValidExpression('$publishedAt'),
+              ...(hasDueAt
+                ? []
+                : [persistedClassroomTaskDueAtIsValidExpression('$dueAt')]),
               persistedClassroomTaskSettingsAreValidExpression('$settings', {
                 includeAllowLate: !hasAllowLate,
               }),
@@ -669,7 +690,10 @@ export class ClassroomTasksService {
     if (!updatedClassroomTask) {
       const current = await this.readAfterTaskWriteMiss(scope);
       this.assertSettingsEditable(this.readTaskStatus(current.status));
-      this.requireTaskPatchFields(current, !hasAllowLate);
+      this.requireTaskPatchFields(current, {
+        includeAllowLate: !hasAllowLate,
+        includeDueAt: !hasDueAt,
+      });
       throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
     }
 
@@ -742,6 +766,8 @@ export class ClassroomTasksService {
               { $eq: ['$status', currentStatus] },
               { $eq: ['$taskSnapshot', { $literal: taskSnapshot }] },
               persistedDateIsValidExpression('$createdAt'),
+              persistedDateIsValidExpression('$publishedAt'),
+              persistedClassroomTaskDueAtIsValidExpression('$dueAt'),
               persistedClassroomTaskSettingsAreValidExpression('$settings'),
             ],
           },
@@ -785,11 +811,14 @@ export class ClassroomTasksService {
         status: 1,
         taskSnapshot: 1,
         createdAt: 1,
+        publishedAt: 1,
+        ...persistedClassroomTaskDueAtProjection,
         ...persistedClassroomTaskSettingsProjection,
       })
       .lean<
         Pick<ClassroomTask, 'status' | 'taskSnapshot' | 'settings'> &
-          WithTimestamps
+          Pick<WithTimestamps, 'createdAt'> &
+          ClassroomTaskDates
       >()
       .exec();
     if (!task) throw new NotFoundException('Classroom task not found');
@@ -798,10 +827,14 @@ export class ClassroomTasksService {
   }
 
   private requireTaskPatchFields(
-    task: Pick<ClassroomTask, 'settings'> & WithTimestamps,
-    includeAllowLate = true,
+    task: Pick<ClassroomTask, 'settings'> &
+      Pick<WithTimestamps, 'createdAt'> &
+      ClassroomTaskDates,
+    { includeAllowLate = true, includeDueAt = true } = {},
   ): void {
     requirePersistedDate(task.createdAt, 'ClassroomTask.createdAt');
+    requireClassroomTaskPublishedAt(task.publishedAt);
+    if (includeDueAt) readClassroomTaskDueAt(task.dueAt);
     readPersistedClassroomTaskSettings(task, { includeAllowLate });
   }
 
@@ -866,11 +899,13 @@ export class ClassroomTasksService {
     }
 
     const [course, publishedTaskIds] = await Promise.all([
-      this.courseModel
-        .findById(classroom.courseId)
-        .select('_id courseLabel')
-        .lean<CourseWithLabelLean>()
-        .exec(),
+      query.courseLabel === undefined
+        ? this.courseModel
+            .findById(classroom.courseId)
+            .select(persistedCourseLabelProjection)
+            .lean<CourseWithLabelLean>()
+            .exec()
+        : null,
       this.classroomTaskModel
         .distinct('taskId', { classroomId: classroom._id })
         .exec(),
@@ -905,12 +940,8 @@ export class ClassroomTasksService {
     const filter =
       andFilters.length === 1 ? andFilters[0] : { $and: andFilters };
 
-    const requestedCourseLabel = this.toSanitizedCourseLabel(query.courseLabel);
-    const classroomCourseLabel = this.toSanitizedCourseLabel(
-      course?.courseLabel,
-    );
-    const shouldPrioritizeCourseLabel =
-      !requestedCourseLabel && !!classroomCourseLabel;
+    const classroomCourseLabel = requireCourseLabel(course?.courseLabel);
+    const shouldPrioritizeCourseLabel = classroomCourseLabel !== undefined;
     const addFieldsStage: PipelineStage[] = shouldPrioritizeCourseLabel
       ? [
           {
@@ -1445,8 +1476,8 @@ export class ClassroomTasksService {
       .findOne({ _id: classroomTaskObjectId, classroomId: classroomObjectId })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .select('_id classroomId dueAt')
-      .lean<LearningTrajectoryClassroomTaskLean>()
+      .select('_id')
+      .lean<WithId>()
       .exec();
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
@@ -1718,10 +1749,10 @@ export class ClassroomTasksService {
         taskSnapshot: 1,
         status: 1,
         publishedAt: 1,
-        dueAt: 1,
+        ...persistedClassroomTaskDueAtProjection,
         ...persistedClassroomTaskSettingsProjection,
       })
-      .lean<ClassroomTaskWithMeta>()
+      .lean<StudentTaskDetailLean>()
       .exec();
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
@@ -1847,8 +1878,8 @@ export class ClassroomTasksService {
         classroomId: classroomTask.classroomId.toString(),
         taskId: classroomTask.taskId.toString(),
         status: classroomTaskStatus,
-        publishedAt: classroomTask.publishedAt,
-        dueAt: classroomTask.dueAt,
+        publishedAt: requireClassroomTaskPublishedAt(classroomTask.publishedAt),
+        dueAt: readClassroomTaskDueAt(classroomTask.dueAt),
         settings: {
           allowLate:
             readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
@@ -2240,14 +2271,6 @@ export class ClassroomTasksService {
     return order === 'asc' ? diff : -diff;
   }
 
-  private toSanitizedCourseLabel(value: unknown): string | undefined {
-    if (typeof value !== 'string') {
-      return undefined;
-    }
-    const trimmed = value.trim();
-    return trimmed ? trimmed : undefined;
-  }
-
   private parseBooleanQuery(value: string | undefined, defaultValue: boolean) {
     if (value === undefined) {
       return defaultValue;
@@ -2453,8 +2476,8 @@ export class ClassroomTasksService {
       classroomId: classroomTask.classroomId.toString(),
       taskId: classroomTask.taskId.toString(),
       status: this.readTaskStatus(classroomTask.status),
-      publishedAt: classroomTask.publishedAt,
-      dueAt: classroomTask.dueAt,
+      publishedAt: requireClassroomTaskPublishedAt(classroomTask.publishedAt),
+      dueAt: readClassroomTaskDueAt(classroomTask.dueAt),
       settings: {
         allowLate: readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
       },

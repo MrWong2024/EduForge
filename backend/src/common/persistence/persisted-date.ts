@@ -9,11 +9,14 @@ export type PersistedTimestampField = `${
   | 'Submission'
   | 'Feedback'}.${'createdAt' | 'updatedAt'}`;
 
+export type PersistedDateField =
+  PersistedTimestampField | 'ClassroomTask.publishedAt' | 'ClassroomTask.dueAt';
+
 const maxDateMilliseconds = 8_640_000_000_000_000;
 
 export function requirePersistedDate(
   value: unknown,
-  field: PersistedTimestampField,
+  field: PersistedDateField,
 ): Date {
   return requirePersistedField(
     field,
@@ -24,7 +27,7 @@ export function requirePersistedDate(
 }
 
 export function requireValidPersistedDateAggregate(
-  field: PersistedTimestampField,
+  field: PersistedDateField,
   hasInvalidDate: unknown,
 ): void {
   requirePersistedField(

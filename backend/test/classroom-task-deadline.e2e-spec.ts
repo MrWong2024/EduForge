@@ -1,13 +1,13 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
+  openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { type Connection, Model, Types } from 'mongoose';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import { getModelToken } from '@nestjs/mongoose';
+import { type Connection, Model, mongo, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -44,6 +44,7 @@ type WeeklyReportResponse = {
 describe('Classroom Task Deadline Rules (e2e)', () => {
   let app: INestApplication<App>;
   let databaseVerified = false;
+  let independentConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -151,12 +152,8 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       }),
     );
     app.use(cookieParser());
-    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
-    await assertAuthTestConnection(
-      app.get<Connection>(
-        getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-      ),
-    );
+    independentConnection = await openAuthTestConnection();
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     databaseVerified = true;
     await app.init();
 
@@ -298,12 +295,216 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
           cleanup: async () => {
             if (databaseVerified) await cleanupOwnedFixtures();
           },
+          verifyCleanup: async () => {
+            if (!databaseVerified) return;
+            const db = independentConnection?.db;
+            if (!db) throw new Error('Independent database is required');
+            const scope = { classroomId: new Types.ObjectId(classroomId) };
+            expect(
+              await db.collection('classroomtasks').countDocuments(scope),
+            ).toBe(0);
+            expect(
+              await db.collection('enrollments').countDocuments(scope),
+            ).toBe(0);
+            expect(
+              await db.collection('submissions').countDocuments({
+                classroomTaskId: {
+                  $in: createdClassroomTaskIds.map(
+                    (id) => new Types.ObjectId(id),
+                  ),
+                },
+              }),
+            ).toBe(0);
+          },
           closeApp: () => app?.close(),
+          closeIndependent: () => independentConnection?.close(),
         },
         'serial',
       );
     } finally {
       authTestEnvironment.restore();
+    }
+  });
+
+  it('rejects a persisted Boolean deadline without saving and accepts an epoch date', async () => {
+    const { classroomTaskId } = await createPublishedClassroomTask({
+      allowLate: true,
+    });
+    const db = independentConnection?.db;
+    if (!db) throw new Error('Independent database is required');
+    const tasks = db.collection('classroomtasks');
+    const submissions = db.collection('submissions');
+    const task = { _id: new Types.ObjectId(classroomTaskId) };
+    const submissionScope = { classroomTaskId: task._id };
+    const taskUrl = `/api/classrooms/${classroomId}/tasks/${classroomTaskId}`;
+    const content = { codeText: 'epoch deadline', language: 'typescript' };
+
+    const published = await tasks.findOne(task);
+    expect(published?.publishedAt).toBeInstanceOf(Date);
+    expect(published).not.toHaveProperty('dueAt');
+    await tasks.updateOne(task, { $set: { dueAt: false } });
+    const before = await tasks.findOne(task);
+    expect(before?.dueAt).toBe(false);
+    const rejectedSubmit = await studentAgent
+      .post(`${taskUrl}/submissions`)
+      .send({ content });
+    const unconfirmedId = (
+      rejectedSubmit.body as Partial<CreatedSubmissionResponse>
+    ).id;
+    if (unconfirmedId) createdSubmissionIds.push(unconfirmedId);
+    expect(rejectedSubmit.status).toBe(500);
+    expect(await submissions.countDocuments(submissionScope)).toBe(0);
+    expect(await tasks.findOne(task)).toEqual(before);
+
+    await teacherAgent
+      .patch(taskUrl)
+      .send({ dueAt: new Date(0).toISOString() })
+      .expect(200);
+    expect(await tasks.findOne(task)).toMatchObject({ dueAt: new Date(0) });
+    const accepted = await studentAgent
+      .post(`${taskUrl}/submissions`)
+      .send({ content })
+      .expect(201);
+    const saved = accepted.body as CreatedSubmissionResponse;
+    createdSubmissionIds.push(saved.id);
+    expect(saved).toMatchObject({ isLate: true });
+    expect(saved.lateBySeconds).toBeGreaterThan(0);
+
+    const savedFilter = { _id: new Types.ObjectId(saved.id) };
+    const beforeEdit = await submissions.findOne(savedFilter);
+    await tasks.updateOne(task, { $set: { dueAt: false } });
+    await studentAgent
+      .patch(`/api/learning-tasks/submissions/${saved.id}`)
+      .send({
+        content: { ...content, codeText: 'should not be saved' },
+        expectedRevision: 0,
+      })
+      .expect(500);
+    expect(await submissions.findOne(savedFilter)).toEqual(beforeEdit);
+
+    await teacherAgent.patch(taskUrl).send({ dueAt: null }).expect(200);
+    expect(await tasks.findOne(task)).not.toHaveProperty('dueAt');
+  });
+
+  it('guards retained publication and deadline dates at the classroom write', async () => {
+    const { classroomTaskId } = await createPublishedClassroomTask({
+      allowLate: true,
+    });
+    const db = independentConnection?.db;
+    if (!db) throw new Error('Independent database is required');
+    const tasks = db.collection('classroomtasks');
+    const filter = { _id: new Types.ObjectId(classroomTaskId) };
+    const taskUrl = `/api/classrooms/${classroomId}/tasks/${classroomTaskId}`;
+    const before = await tasks.findOne(filter);
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = classroomTaskModel.collection;
+    const write = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const badDeadline = [new Date(0)];
+    let result: mongo.Document | null | undefined;
+    const intercept = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (scope, update, options) => {
+        expect(scope._id).toEqual(filter._id);
+        expect(
+          (await tasks.updateOne(filter, { $set: { dueAt: badDeadline } }))
+            .modifiedCount,
+        ).toBe(1);
+        const outcome = await write(scope, update, options);
+        result = outcome;
+        return outcome;
+      });
+    try {
+      const failure = await teacherAgent
+        .patch(`${taskUrl}/status`)
+        .send({ status: 'CLOSED' })
+        .expect(500);
+      expect(failure.body).toEqual({
+        statusCode: 500,
+        message: 'Internal Server Error',
+      });
+      expect(intercept).toHaveBeenCalledTimes(1);
+      expect(result).toBeNull();
+      expect(await tasks.findOne(filter)).toEqual({
+        ...before,
+        dueAt: badDeadline,
+      });
+    } finally {
+      intercept.mockRestore();
+    }
+    // An explicit deadline overwrite follows the ordinary settings contract.
+    await teacherAgent
+      .patch(taskUrl)
+      .send({ dueAt: null, allowLate: false })
+      .expect(200);
+    expect(await tasks.findOne(filter)).not.toHaveProperty('dueAt');
+
+    const dateText = new Date(0).toISOString();
+    await tasks.updateOne(filter, { $set: { publishedAt: dateText } });
+    const corrupted = await tasks.findOne(filter);
+    expect(corrupted?.publishedAt).toBe(dateText);
+    await teacherAgent.get(taskUrl).expect(500);
+    await teacherAgent.get(`/api/classrooms/${classroomId}/tasks`).expect(500);
+    await teacherAgent.patch(taskUrl).send({ allowLate: true }).expect(500);
+    expect(await tasks.findOne(filter)).toEqual(corrupted);
+
+    await tasks.updateOne(filter, { $set: { publishedAt: new Date(-1) } });
+    const restored = await teacherAgent.get(taskUrl).expect(200);
+    expect(restored.body).toMatchObject({
+      publishedAt: new Date(-1).toISOString(),
+    });
+  });
+
+  it('treats submission at the exact deadline as on time', async () => {
+    const deadline = new Date(Date.now() + 60_000);
+    const { classroomTaskId } = await createPublishedClassroomTask({
+      dueAt: deadline.toISOString(),
+      allowLate: false,
+    });
+    const url = `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`;
+    const db = independentConnection?.db;
+    if (!db) throw new Error('Independent database is required');
+    jest.useFakeTimers({
+      now: deadline,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      const response = await studentAgent
+        .post(url)
+        .send({
+          content: { codeText: 'at the cutoff', language: 'typescript' },
+        })
+        .expect(201);
+      const receipt = response.body as CreatedSubmissionResponse;
+      createdSubmissionIds.push(receipt.id);
+      expect(receipt).toMatchObject({ isLate: false, lateBySeconds: 0 });
+      const row = await db.collection('submissions').findOne({
+        _id: new Types.ObjectId(receipt.id),
+      });
+      expect(row).toMatchObject({
+        submittedAt: deadline,
+        isLate: false,
+        lateBySeconds: 0,
+      });
+    } finally {
+      jest.useRealTimers();
     }
   });
 

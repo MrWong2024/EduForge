@@ -74,13 +74,13 @@ const parseOnlyMine = (value: string | undefined): boolean => {
 };
 
 const getDueTimeStatus = (
-  dueAt: string | null | undefined,
+  dueAt: string | undefined,
 ): {
-  label: "未截止" | "已截止" | "无截止时间" | "时间异常";
+  label: "未截止" | "已截止" | "无截止时间";
   title: string;
   badgeClassName: string;
 } => {
-  if (!dueAt) {
+  if (dueAt === undefined) {
     return {
       label: "无截止时间",
       title: "该课堂任务未设置截止时间。",
@@ -88,16 +88,7 @@ const getDueTimeStatus = (
     };
   }
 
-  const dueTime = new Date(dueAt).getTime();
-  if (!Number.isFinite(dueTime)) {
-    return {
-      label: "时间异常",
-      title: "截止时间格式异常，请检查任务设置。",
-      badgeClassName: "border-slate-200 bg-slate-50 text-slate-600",
-    };
-  }
-
-  if (dueTime < Date.now()) {
+  if (Date.parse(dueAt) < Date.now()) {
     return {
       label: "已截止",
       title: "截止时间已过；是否允许迟交取决于任务设置。",

@@ -21,6 +21,11 @@ import {
   requireClassroomTaskSnapshotKnowledgeModule,
   requireClassroomTaskSnapshotTitle,
 } from '../classroom-tasks/classroom-task-content';
+import {
+  persistedClassroomTaskDueAtProjection,
+  readClassroomTaskDueAt,
+  requireClassroomTaskPublishedAt,
+} from '../classroom-tasks/classroom-task-persisted-dates';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
@@ -178,7 +183,7 @@ export class TeacherClassroomDashboardService {
           taskPublisherId: '$task.createdBy',
           classroomTaskStatus: '$status',
           publishedAt: 1,
-          dueAt: 1,
+          ...persistedClassroomTaskDueAtProjection,
           taskTemplateStatus: '$task.status',
           'taskSnapshot.title': 1,
           'taskSnapshot.knowledgeModule': 1,
@@ -201,10 +206,17 @@ export class TeacherClassroomDashboardService {
       );
     }
     const visibleStatusSet = new Set<string>(visibleStatuses);
-    const visibleClassroomTasks = classroomTasks.filter(
-      (task) =>
-        task.hasTaskTemplate && visibleStatusSet.has(task.classroomTaskStatus),
-    );
+    const visibleClassroomTasks = classroomTasks
+      .filter(
+        (task) =>
+          task.hasTaskTemplate &&
+          visibleStatusSet.has(task.classroomTaskStatus),
+      )
+      .map((task) => ({
+        ...task,
+        publishedAt: requireClassroomTaskPublishedAt(task.publishedAt),
+        dueAt: readClassroomTaskDueAt(task.dueAt),
+      }));
 
     const classroomTaskIds = visibleClassroomTasks.map((task) => task._id);
     const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
@@ -247,7 +259,7 @@ export class TeacherClassroomDashboardService {
     );
     const archiveSuggestion = this.buildArchiveSuggestion(
       classroom,
-      classroomTasks,
+      visibleClassroomTasks,
       lastSubmissionAt,
       now,
     );
@@ -455,7 +467,7 @@ export class TeacherClassroomDashboardService {
             task.taskSnapshot,
           ),
           publishedAt: task.publishedAt.toISOString(),
-          dueAt: task.dueAt ? task.dueAt.toISOString() : null,
+          dueAt: task.dueAt?.toISOString() ?? null,
           submissionsCount,
           distinctStudentsSubmitted:
             submissions?.distinctStudentsSubmitted ?? 0,
@@ -674,7 +686,7 @@ export class TeacherClassroomDashboardService {
       return false;
     }
 
-    const dueAt = this.toValidDate(candidate.dueAt);
+    const { dueAt, publishedAt } = candidate;
     if (dueAt) {
       return (
         dueAt.getTime() >=
@@ -685,10 +697,6 @@ export class TeacherClassroomDashboardService {
       );
     }
 
-    const publishedAt = this.toValidDate(candidate.publishedAt);
-    if (!publishedAt) {
-      return false;
-    }
     return (
       publishedAt.getTime() >=
       this.addDays(
@@ -725,8 +733,8 @@ export class TeacherClassroomDashboardService {
 
   private pickLatestDueAt(candidates: ClassroomTaskDashboardRow[]) {
     const dueDates = candidates
-      .map((candidate) => this.toValidDate(candidate.dueAt))
-      .filter((date): date is Date => Boolean(date));
+      .map((candidate) => candidate.dueAt)
+      .filter((date): date is Date => date !== undefined);
     if (dueDates.length === 0) {
       return null;
     }
@@ -754,13 +762,6 @@ export class TeacherClassroomDashboardService {
       0,
       Math.floor(diff / TeacherClassroomDashboardService.DAY_MS),
     );
-  }
-
-  private toValidDate(value: Date | undefined | null) {
-    if (!(value instanceof Date) || Number.isNaN(value.getTime())) {
-      return null;
-    }
-    return value;
   }
 
   private toIsoOrNull(value: Date | null) {

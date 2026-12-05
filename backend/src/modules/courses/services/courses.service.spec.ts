@@ -1,10 +1,15 @@
 import { Mongoose, Types } from 'mongoose';
 import { persistedDateIsValidExpression } from '../../../common/persistence/persisted-date';
+import { persistedCourseLabelIsValidExpression } from '../course-persisted-label';
 import { CourseSchema, CourseStatus } from '../schemas/course.schema';
 import { CoursesService } from './courses.service';
 
-describe('CoursesService persisted timestamps', () => {
-  const setup = (createdAt: unknown, updatedAt: unknown) => {
+describe('CoursesService persisted response fields', () => {
+  const setup = (
+    createdAt: unknown,
+    updatedAt: unknown,
+    courseLabel?: unknown,
+  ) => {
     const teacherId = new Types.ObjectId();
     const id = new Types.ObjectId();
     const ownedRow = {
@@ -16,11 +21,13 @@ describe('CoursesService persisted timestamps', () => {
       createdBy: teacherId,
       createdAt,
       updatedAt,
+      ...(courseLabel !== undefined && { courseLabel }),
+    };
+    const courseQuery = {
+      lean: () => ({ exec: () => Promise.resolve(ownedRow) }),
     };
     const courseModel = {
-      findOne: jest.fn(() => ({
-        lean: () => ({ exec: () => Promise.resolve(ownedRow) }),
-      })),
+      findOne: jest.fn(() => ({ select: () => courseQuery })),
     };
     const userModel = {
       findById: jest.fn(() => ({
@@ -58,6 +65,24 @@ describe('CoursesService persisted timestamps', () => {
       status: 500,
     });
   });
+
+  it.each([null, ' 通用编程 ', ['通用编程']])(
+    'rejects invalid persisted courseLabel %p',
+    async (courseLabel) => {
+      await expect(
+        setup(new Date(0), new Date(0), courseLabel),
+      ).rejects.toMatchObject({ status: 500 });
+    },
+  );
+
+  it('preserves the explicit unclassified enum and permits an omitted label', async () => {
+    await expect(
+      setup(new Date(0), new Date(0), '未分类'),
+    ).resolves.toMatchObject({ courseLabel: '未分类' });
+    await expect(setup(new Date(0), new Date(0))).resolves.toMatchObject({
+      courseLabel: undefined,
+    });
+  });
 });
 
 describe('CoursesService updateCourse', () => {
@@ -77,17 +102,21 @@ describe('CoursesService updateCourse', () => {
     const reread = { ...initial, name: 'B', updatedAt };
     const firstQuery = {
       read: jest.fn(),
+      select: jest.fn(),
       lean: jest.fn(),
       exec: jest.fn().mockResolvedValue(initial),
     };
     const secondQuery = {
       read: jest.fn(),
+      select: jest.fn(),
       lean: jest.fn(),
       exec: jest.fn().mockResolvedValue(reread),
     };
     firstQuery.read.mockReturnValue(firstQuery);
+    firstQuery.select.mockReturnValue(firstQuery);
     firstQuery.lean.mockReturnValue(firstQuery);
     secondQuery.read.mockReturnValue(secondQuery);
+    secondQuery.select.mockReturnValue(secondQuery);
     secondQuery.lean.mockReturnValue(secondQuery);
     const courseModel = {
       findOne: jest
@@ -95,9 +124,11 @@ describe('CoursesService updateCourse', () => {
         .mockReturnValueOnce(firstQuery)
         .mockReturnValueOnce(secondQuery),
       findOneAndUpdate: jest.fn().mockReturnValue({
-        lean: jest
-          .fn()
-          .mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
+        select: jest.fn().mockReturnValue({
+          lean: jest
+            .fn()
+            .mockReturnValue({ exec: jest.fn().mockResolvedValue(null) }),
+        }),
       }),
     };
     const userQuery = {
@@ -130,7 +161,12 @@ describe('CoursesService updateCourse', () => {
     expect(courseModel.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
         status: { $in: [CourseStatus.Active], $not: { $type: 'array' } },
-        $expr: persistedDateIsValidExpression('$createdAt'),
+        $expr: {
+          $and: [
+            persistedDateIsValidExpression('$createdAt'),
+            persistedCourseLabelIsValidExpression,
+          ],
+        },
       }),
       { $set: { name: 'B' } },
       { returnDocument: 'after', runValidators: true },

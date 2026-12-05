@@ -43,7 +43,7 @@ const getClassroomCourseDisplay = (
   const title =
     course?.name?.trim() ||
     course?.code?.trim() ||
-    course?.courseLabel?.trim() ||
+    course?.courseLabel ||
     "课程信息暂不可用";
   const details: string[] = [];
 

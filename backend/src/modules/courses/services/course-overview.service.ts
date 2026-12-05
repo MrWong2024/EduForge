@@ -12,6 +12,10 @@ import {
 } from '../../../lib/classroom-task-transaction';
 import { Course, isCourseStatus } from '../schemas/course.schema';
 import {
+  courseSummaryProjection,
+  requireCourseLabel,
+} from '../course-persisted-label';
+import {
   persistedCreationDateCountStage,
   persistedDateIsValidExpression,
   requireValidPersistedDateAggregate,
@@ -43,7 +47,9 @@ import {
 import { WithId } from '../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../common/types/with-timestamps.type';
 
-type CourseLean = Course & WithId & WithTimestamps;
+type CourseLean = Omit<Course, 'courseLabel'> &
+  WithId &
+  WithTimestamps & { courseLabel?: unknown };
 type ClassroomLean = Classroom & WithId & WithTimestamps;
 
 type ClassroomTasksAgg = {
@@ -161,7 +167,7 @@ export class CourseOverviewService {
         _id: courseObjectId,
         createdBy: new Types.ObjectId(teacherId),
       })
-      .select('_id code name term courseLabel status')
+      .select(courseSummaryProjection)
       .lean<CourseLean>()
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
@@ -174,6 +180,7 @@ export class CourseOverviewService {
       course.status,
       isCourseStatus,
     );
+    const courseLabel = requireCourseLabel(course.courseLabel);
 
     const classroomFilter = {
       courseId: courseObjectId,
@@ -212,7 +219,7 @@ export class CourseOverviewService {
           code: course.code,
           name: course.name,
           term: course.term,
-          courseLabel: this.toSanitizedCourseLabel(course.courseLabel),
+          courseLabel,
           status: courseStatus,
         },
         window,
@@ -459,7 +466,7 @@ export class CourseOverviewService {
         code: course.code,
         name: course.name,
         term: course.term,
-        courseLabel: this.toSanitizedCourseLabel(course.courseLabel),
+        courseLabel,
         status: courseStatus,
       },
       window,
@@ -544,13 +551,5 @@ export class CourseOverviewService {
       throw new BadRequestException(`${fieldName} must be a valid ObjectId`);
     }
     return new Types.ObjectId(value);
-  }
-
-  private toSanitizedCourseLabel(value: unknown): string | undefined {
-    if (typeof value !== 'string') {
-      return undefined;
-    }
-    const trimmed = value.trim();
-    return trimmed ? trimmed : undefined;
   }
 }

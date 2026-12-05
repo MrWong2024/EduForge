@@ -74,6 +74,7 @@
 - 课程创建/编辑：`CreateCourseForm`、`EditCourseForm` -> `/api/proxy/courses*` -> `POST/PATCH /api/courses*`。
   - 调用页面：`/teacher/courses*`。
   - 注意：`courseLabel` 值域来源仍由前端统一候选和后端 DTO 校验共同约束。
+  - 完整课程、总览和包含分类的班级摘要只读正式可省略的 `courseLabel`，提供时须逐字匹配枚举，含“未分类”。表单继续按既有输入规则处理清空，只有身份和状态的精简回执沿用相应合同。
   - 编辑仅在比较净变化时移除 code/name/term 的 CR 和 LF（不插入空格），code 再按既有 trim 语义比较，name/term 保留首尾空格；等价字段省略。转换不写回详情或请求，实际改动沿用既有序列化，name/term 按当前输入原文发送。
 - 课程生命周期：`CourseLifecycleActions` -> `/api/proxy/courses/:id` -> `PATCH/DELETE /api/courses/:id`。
   - 调用页面：`/teacher/courses`。
@@ -120,6 +121,7 @@
   - 发布表单只发送既有截止与迟交设置。列表各项、详情和写回执使用正式实例 `id`、模板关联 `taskId`、模板状态 `task.status` 和可按合同省略的 `settings.allowLate`。教学内容取嵌套发布快照。详情核对班级和实例身份。修改截止时，设置回执须回显同一时刻或确认清空，无法确认时沿用核对流程。实例配置与状态动作分开发送。学生或教师可在提交详情主动申请 AI 反馈。
   - 发布回执核对班级、实例、模板、实例 `ACTIVE` 和快照 `task.status=PUBLISHED`，并核对本次发送的迟交布尔值。请求省略截止时，回执须表示无截止。显式截止按同一时刻核对。矛盾时保留选择并提示核对课堂任务列表，刷新只读取。普通任务详情仍展示归档模板状态。
   - 开放实例的迟交缺省和显式 `true` 同样允许迟交，显式 `false` 保留截止限制。教师窗口和学生表单使用同一规则，课堂、实例状态和参与资格优先。非法设置走已有读取失败。
+  - 完整课堂实例、写回执和学生任务详情要求正式日期字符串 `publishedAt`，`dueAt` 省略时表示无截止。看板和导出保留各自约定的 `null`。日期畸形时进入已有加载失败或写后核对，学生任务详情在显式重试取得合法响应前不展示提交表单。
   - `ClassroomTaskLifecycleActions` 用实例的 `classroomTaskId` 发起状态 PATCH 或实例 DELETE；源模板 `taskId` 用于发布。删除仅凭 `409` 且 `code=CLASSROOM_TASK_NOT_EMPTY` 展示非空拒绝，空实例资格由后端判定。删除请求失败或结果不明时，后续写入须由教师重新确认；状态、删除与历史读取合同见 [Backend API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 删除成功后以服务端返回的列表和总数刷新当前筛选视图，进行中班级同时刷新候选；当前已发布列表页超出有效范围时按服务端总数回到有效页。撤回成功后以服务端状态更新保留的实例行。
   - 发布请求仍仅使用 `taskId/dueAt/settings`，不传 difficulty；教师课堂详情的难度由 `toClassroomTask` 读取正式 `task.difficulty` 原值，后端负责发布快照。模板修改不覆盖已发布快照，前端不另查实时模板或回填缺失难度。

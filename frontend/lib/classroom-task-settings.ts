@@ -16,7 +16,7 @@ export const getClassroomTaskSubmissionWindowStatus = (
   dueAt: string | null | undefined,
   allowLate: boolean | undefined,
 ): {
-  label: "可提交" | "允许迟交" | "不可提交" | "状态未知";
+  label: "可提交" | "允许迟交" | "不可提交";
   title: string;
   badgeClassName: string;
 } => {
@@ -36,7 +36,7 @@ export const getClassroomTaskSubmissionWindowStatus = (
     };
   }
 
-  if (!dueAt) {
+  if (dueAt == null) {
     return {
       label: "可提交",
       title: "课堂任务开放且未设置截止时间；能否提交还需符合当前任务要求。",
@@ -44,16 +44,7 @@ export const getClassroomTaskSubmissionWindowStatus = (
     };
   }
 
-  const dueTime = new Date(dueAt).getTime();
-  if (!Number.isFinite(dueTime)) {
-    return {
-      label: "状态未知",
-      title: "截止时间格式异常，无法判断提交窗口状态。",
-      badgeClassName: "border-slate-200 bg-slate-50 text-slate-600",
-    };
-  }
-
-  if (dueTime >= Date.now()) {
+  if (Date.parse(dueAt) >= Date.now()) {
     return {
       label: "可提交",
       title: "课堂任务开放且尚未截止；能否提交还需符合当前任务要求。",
@@ -97,11 +88,7 @@ const formatLocalMinute = (date: Date): string => {
 };
 
 export function toClassroomTaskDueAtLocalValue(dueAt?: string): string {
-  if (!dueAt) {
-    return "";
-  }
-  const date = new Date(dueAt);
-  return Number.isNaN(date.getTime()) ? "" : formatLocalMinute(date);
+  return dueAt === undefined ? "" : formatLocalMinute(new Date(dueAt));
 }
 
 export function toClassroomTaskSettingsBaseline({

@@ -15,8 +15,8 @@ import {
   Query,
   STATES,
   Types,
+  mongo,
   type Connection,
-  type mongo,
 } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import request from 'supertest';
@@ -924,6 +924,85 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           dbOptions,
         );
       }
+    }
+  });
+
+  it('uses the course label for default candidate priority, and ignores it under an explicit template filter', async () => {
+    const classroomUrl = `/api/classrooms/${classA.id}`;
+    const url = `${classroomUrl}/publishable-task-templates`;
+    const details = await teacherA.get(classroomUrl).expect(200);
+    const { courseId } = details.body as { courseId: string };
+    const courses = database().collection('courses');
+    const courseScope = {
+      _id: new Types.ObjectId(courseId),
+      createdBy: userIds[0],
+    };
+    const knowledgeModule = `${namespace}-course-label-priority`;
+    const java = await makeTask(teacherA, {
+      ...oldContent,
+      knowledgeModule,
+      courseLabel: 'Java 程序设计',
+    });
+    const python = await makeTask(teacherA, {
+      ...oldContent,
+      knowledgeModule,
+      courseLabel: 'Python 程序设计',
+    });
+    const nativeTasks = database().collection(tasks.collection.name);
+    await nativeTasks.updateOne(
+      { _id: new Types.ObjectId(java), createdBy: userIds[0] },
+      { $set: { updatedAt: new Date(-1) } },
+      dbOptions,
+    );
+    await nativeTasks.updateOne(
+      { _id: new Types.ObjectId(python), createdBy: userIds[0] },
+      { $set: { updatedAt: new Date(0) } },
+      dbOptions,
+    );
+    const items = async (courseLabel?: string) => {
+      const response = await teacherA
+        .get(url)
+        .query({ knowledgeModule, ...(courseLabel && { courseLabel }) })
+        .expect(200);
+      return (response.body as List).items.map((item) => item.id);
+    };
+    expect(await items()).toEqual([python, java]);
+    try {
+      expect(
+        await courses.updateOne(
+          courseScope,
+          { $set: { courseLabel: 'Java 程序设计' } },
+          dbOptions,
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      expect(await items()).toEqual([java, python]);
+      expect(
+        await courses.updateOne(
+          courseScope,
+          { $set: { courseLabel: new mongo.BSONSymbol('Java 程序设计') } },
+          dbOptions,
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      const [type] = await courses
+        .aggregate<{ bsonType: string }>(
+          [
+            { $match: courseScope },
+            { $project: { _id: 0, bsonType: { $type: '$courseLabel' } } },
+          ],
+          dbOptions,
+        )
+        .toArray();
+      expect(type?.bsonType).toBe('symbol');
+      expectGenericPersistedDataError(
+        await teacherA.get(url).query({ knowledgeModule }).expect(500),
+      );
+      expect(await items('Java 程序设计')).toEqual([java]);
+    } finally {
+      await courses.updateOne(
+        courseScope,
+        { $unset: { courseLabel: '' } },
+        dbOptions,
+      );
     }
   });
 

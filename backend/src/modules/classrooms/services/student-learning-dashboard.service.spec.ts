@@ -50,8 +50,8 @@ type ClassroomTaskFixture = {
   status?: string;
   taskStatus?: string;
   title: string;
-  publishedAt?: Date | null;
-  dueAt?: Date | null;
+  publishedAt?: unknown;
+  dueAt?: unknown;
 };
 
 type LatestSubmissionFixture = {
@@ -1636,7 +1636,7 @@ describe('StudentLearningDashboardService', () => {
     );
   });
 
-  it('returns recent no-due tasks and hides missing-date tasks by default', async () => {
+  it('returns recent no-due tasks with a null public deadline', async () => {
     const classroomId = objectId();
     const studentId = objectId();
     const harness = createHarness({
@@ -1657,15 +1657,6 @@ describe('StudentLearningDashboardService', () => {
           title: 'No Due Recent Published',
           publishedAt: addDays(-60),
         },
-        {
-          _id: objectId(),
-          classroomId,
-          taskId: objectId(),
-          status: CLASSROOM_TASK_STATUS_ACTIVE,
-          title: 'Missing Dates',
-          publishedAt: null,
-          dueAt: null,
-        },
       ],
     });
 
@@ -1678,10 +1669,36 @@ describe('StudentLearningDashboardService', () => {
     expect(dashboard.items[0].tasks).toEqual([
       expect.objectContaining({
         title: 'No Due Recent Published',
+        dueAt: null,
         studentVisibilityStatus: 'CURRENT',
         isHistorical: false,
       }),
     ]);
+  });
+
+  it.each([
+    ['string publication time', { publishedAt: '2026-01-01T00:00:00.000Z' }],
+    ['missing publication time', { publishedAt: undefined }],
+    ['false deadline', { dueAt: false }],
+    ['null deadline', { dueAt: null }],
+  ])('rejects a classroom task with %s in the dashboard', async (_, dates) => {
+    const { ids, service } = createHarness({
+      classroomTasks: [
+        {
+          _id: objectId(),
+          classroomId: objectId(),
+          taskId: objectId(),
+          status: CLASSROOM_TASK_STATUS_ACTIVE,
+          title: 'Malformed Dates',
+          publishedAt: addDays(-1),
+          ...dates,
+        },
+      ],
+    });
+
+    await expect(
+      service.getMyLearningDashboard({}, ids.studentId.toString()),
+    ).rejects.toThrow(InternalServerErrorException);
   });
 
   it('does not return archived classrooms even when includeHistorical is true', async () => {

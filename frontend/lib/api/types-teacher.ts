@@ -1,5 +1,9 @@
 import { safeGet } from "@/lib/ui/format";
 import { requireClassroomTaskContent } from "@/lib/api/classroom-task-content";
+import {
+  isNullableClassroomTaskTimestamp,
+  readClassroomTaskDates,
+} from "@/lib/api/classroom-task-dates";
 import { readClassroomTaskAllowLate } from "@/lib/classroom-task-allow-late";
 import { isObjectIdString, isSameObjectId } from "./object-id";
 import {
@@ -18,11 +22,7 @@ import {
   readAiContextRefs,
   type TaskAiContextRef,
 } from "@/lib/learning-tasks/ai-context-refs";
-import {
-  normalizeTaskCourseLabel,
-  TASK_COURSE_LABELS,
-  type TaskCourseLabel,
-} from "@/lib/learning-tasks/course-labels";
+import { TASK_COURSE_LABELS, type TaskCourseLabel } from "@/lib/learning-tasks/course-labels";
 import {
   readTaskTemplateVisibility,
   type TaskTemplateScope,
@@ -95,7 +95,7 @@ export type ClassroomCourseSummary = {
   code?: string;
   name?: string;
   term?: string;
-  courseLabel?: string;
+  courseLabel?: TaskCourseLabel;
   status?: CourseStatus;
 };
 
@@ -192,7 +192,7 @@ export type ClassroomTaskSummary = {
   dueAt?: string;
   allowLate?: boolean;
   taskPublisher?: PublisherSummary | null;
-  publishedAt?: string;
+  publishedAt: string;
 };
 
 export type CreateClassroomRequest = {
@@ -273,7 +273,7 @@ export type ClassroomTask = {
   allowLate?: boolean;
   taskStatus: LearningTaskStatus;
   taskPublisher?: PublisherSummary | null;
-  publishedAt?: string;
+  publishedAt: string;
   raw: UnknownRecord;
 };
 
@@ -978,6 +978,13 @@ export const toClassroomSummary = (value: unknown, expectedId?: string): Classro
   };
 };
 
+const readCourseLabel = (value: unknown): TaskCourseLabel | undefined => {
+  if (value === undefined) return undefined;
+  const courseLabel = TASK_COURSE_LABELS.find((label) => label === value);
+  if (courseLabel === undefined) throw new Error("Invalid course response");
+  return courseLabel;
+};
+
 const toClassroomCourseSummary = (
   value: unknown,
 ): ClassroomCourseSummary | undefined => {
@@ -987,7 +994,7 @@ const toClassroomCourseSummary = (
     code: asString(record.code),
     name: asString(record.name),
     term: asString(record.term),
-    courseLabel: asString(record.courseLabel),
+    courseLabel: readCourseLabel(record.courseLabel),
     status: record.status === undefined ? undefined : requireCourseStatus(record.status),
   };
   const hasReadableCourse =
@@ -1045,7 +1052,7 @@ export const toCourseSummary = (value: unknown, expectedId?: string): CourseSumm
     code: asString(record.code),
     name: asString(record.name),
     term: asString(record.term),
-    courseLabel: normalizeTaskCourseLabel(record.courseLabel),
+    courseLabel: readCourseLabel(record.courseLabel),
     createdBy: asString(record.createdBy),
     createdAt: asString(record.createdAt),
     updatedAt: asString(record.updatedAt),
@@ -1162,15 +1169,13 @@ export const toClassroomTask = (
   const { id, classroomId } = record;
   const taskId = readTaskId(record.taskId);
   const taskStatus = readTemplateStatus(taskRecord.status);
-  const { dueAt, settings } = record;
-  const allowLate = readClassroomTaskAllowLate(settings);
+  const allowLate = readClassroomTaskAllowLate(record.settings);
   if (
     !isObjectIdString(id) || !taskId || !taskStatus ||
     (expected !== undefined && (
       !isSameObjectId(classroomId, expected.classroomId) ||
       !isSameObjectId(id, expected.classroomTaskId)
-    )) ||
-    (dueAt != null && (typeof dueAt !== "string" || !Number.isFinite(Date.parse(dueAt))))
+    ))
   ) {
     throw new Error("Invalid classroom task response");
   }
@@ -1193,11 +1198,10 @@ export const toClassroomTask = (
     title: taskRecord.title,
     description: taskRecord.description,
     knowledgeModule: taskRecord.knowledgeModule,
-    dueAt: dueAt ?? undefined,
+    ...readClassroomTaskDates(record),
     allowLate,
     taskPublisher: toPublisherSummary(record.taskPublisher),
     taskStatus,
-    publishedAt: asString(record.publishedAt),
     raw: record,
   };
 };
@@ -1373,17 +1377,17 @@ const toTeacherClassroomArchiveSuggestion = (
   value: unknown,
 ): TeacherClassroomArchiveSuggestion => {
   const record = asRecord(value);
-  if (typeof record.suggested !== "boolean") {
+  const { suggested, latestActiveTaskDueAt } = record;
+  if (typeof suggested !== "boolean" || !isNullableClassroomTaskTimestamp(latestActiveTaskDueAt)) {
     throw new Error("Invalid classroom dashboard response");
   }
 
   return {
-    suggested: record.suggested,
+    suggested,
     reason: normalizeTeacherClassroomArchiveSuggestionReason(record.reason),
     message: asNullableString(record.message) ?? null,
     lastSubmissionAt: asNullableString(record.lastSubmissionAt) ?? null,
-    latestActiveTaskDueAt:
-      asNullableString(record.latestActiveTaskDueAt) ?? null,
+    latestActiveTaskDueAt,
     inactiveDays: asNullableNumber(record.inactiveDays) ?? null,
   };
 };
@@ -1399,8 +1403,8 @@ const toDashboardTaskItem = (value: unknown): TeacherDashboardTaskItem => {
   const record = asRecord(value);
   const classroomTaskId = asString(record.classroomTaskId);
   const title = asString(record.title);
-  const dueAt = asNullableString(record.dueAt);
-  if (!classroomTaskId || !title || dueAt === undefined || !Array.isArray(record.topTags)) {
+  const { dueAt } = record;
+  if (!classroomTaskId || !title || !isNullableClassroomTaskTimestamp(dueAt) || !Array.isArray(record.topTags)) {
     throw new Error("Invalid classroom dashboard response");
   }
 
@@ -2240,6 +2244,7 @@ export const toExportSnapshotResponse = (
   );
   const { generatedAt, window, effectiveWindow, notes } = asRecord(record.meta);
   const summary = asRecord(record.summary);
+  const { classroomTasks } = record;
 
   if (
     !isReportTimestamp(generatedAt) ||
@@ -2247,7 +2252,12 @@ export const toExportSnapshotResponse = (
     effectiveWindow !== (window === "7d" ? "7d" : "30d") ||
     !Array.isArray(notes) ||
     !notes.every((note) => typeof note === "string") ||
-    summary !== record.summary
+    summary !== record.summary ||
+    !Array.isArray(classroomTasks) ||
+    !classroomTasks.every((item) => {
+      const { publishedAt, dueAt } = asRecord(item);
+      return isNullableClassroomTaskTimestamp(publishedAt) && isNullableClassroomTaskTimestamp(dueAt);
+    })
   ) {
     throw new Error(errorMessage);
   }

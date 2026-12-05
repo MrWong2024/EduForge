@@ -192,23 +192,6 @@ const getAiFeedbackStatusBadge = (
   };
 };
 
-const toDisplayDateOrFallback = (value?: string | null): string => {
-  const displayDate = toDisplayDate(value);
-  return displayDate === "—" ? "未设置" : displayDate;
-};
-
-const isPastDue = (
-  value: string | null | undefined,
-  nowMs: number,
-): boolean => {
-  if (!value) {
-    return false;
-  }
-
-  const dueAtMs = Date.parse(value);
-  return Number.isFinite(dueAtMs) && nowMs > dueAtMs;
-};
-
 const getServerRenderNowMs = (): number => {
   return Date.now();
 };
@@ -335,16 +318,7 @@ export default async function StudentTaskDetailPage({
     safeGet(viewModel.data.classroom, "name", undefined),
     "当前班级",
   );
-  const publishedAt = safeGet<string | null>(
-    viewModel.data.classroomTask,
-    "publishedAt",
-    null,
-  );
-  const dueAt = safeGet<string | null>(
-    viewModel.data.classroomTask,
-    "dueAt",
-    null,
-  );
+  const { publishedAt, dueAt } = viewModel.data.classroomTask;
   const allowsLate = allowsClassroomTaskLateSubmission(viewModel.data.classroomTask.settings.allowLate);
   const { latest } = viewModel.data;
   const latestRawStatus = normalizeAiStatus(latest?.aiFeedbackStatus);
@@ -361,7 +335,7 @@ export default async function StudentTaskDetailPage({
   const canSubmitByStatus =
     !readOnly && participationStatus?.canSubmit === true;
   const nowMs = getServerRenderNowMs();
-  const isPastDueWithoutLate = !allowsLate && isPastDue(dueAt, nowMs);
+  const isPastDueWithoutLate = !allowsLate && dueAt !== undefined && nowMs > Date.parse(dueAt);
   const canSubmit = canSubmitByStatus && !isPastDueWithoutLate;
   const canRequestAiByStatus =
     !readOnly && participationStatus?.canRequestAiFeedback === true;
@@ -432,8 +406,8 @@ export default async function StudentTaskDetailPage({
         <h2 className="text-base font-semibold text-zinc-900">任务基础信息</h2>
         <div className="mt-3 grid gap-2 md:grid-cols-2">
           <p>学生或教师可在提交详情主动申请 AI 反馈。</p>
-          <p>发布时间：{toDisplayDateOrFallback(publishedAt)}</p>
-          <p>截止时间：{toDisplayDateOrFallback(dueAt)}</p>
+          <p>发布时间：{toDisplayDate(publishedAt)}</p>
+          <p>截止时间：{dueAt === undefined ? "未设置" : toDisplayDate(dueAt)}</p>
           <p>是否允许迟交：{allowsLate ? "允许" : "不允许"}</p>
           <p>知识模块：{knowledgeModule}</p>
           <p className="min-w-0 whitespace-pre-wrap break-words">

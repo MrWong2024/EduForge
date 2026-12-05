@@ -202,7 +202,11 @@ describe('Course Lifecycle (e2e)', () => {
 
   async function createCourse(
     suffix: string,
-    overrides: { name?: string; courseLabel?: string | null } = {},
+    overrides: {
+      name?: string;
+      term?: string;
+      courseLabel?: string | null;
+    } = {},
   ) {
     const code = `${namespace}-${suffix}`;
     courseCodes.add(code);
@@ -1391,6 +1395,95 @@ describe('Course Lifecycle (e2e)', () => {
       }),
     );
   });
+
+  it.each([
+    { shape: 'space-padded enum', type: 'string', value: ' 通用编程 ' },
+    { shape: 'enum array', type: 'array', value: ['通用编程'] },
+    {
+      shape: 'same-text BSON Symbol',
+      type: 'symbol',
+      value: new mongo.BSONSymbol('通用编程'),
+    },
+  ])(
+    'rejects $shape as a persisted course label and rolls back classroom creation',
+    async ({ type, value }) => {
+      const term = `${namespace}-label-${type}`;
+      const courseId = await createCourse(`label-${type}`, { term });
+      const existing = await buildClassroom(
+        courseId,
+        `label-existing-${type}`,
+      ).expect(201);
+      const existingId = (existing.body as CreatedClassroomResponse).id;
+      const scope = { _id: new Types.ObjectId(courseId), createdBy: ownerId };
+      const native = database().collection('courses');
+      const readType = async () => {
+        const [row] = await native
+          .aggregate<{ type: string }>(
+            [
+              { $match: scope },
+              { $project: { _id: 0, type: { $type: '$courseLabel' } } },
+            ],
+            databaseRead(),
+          )
+          .toArray();
+        return row?.type;
+      };
+      expect(
+        await native.updateOne(
+          scope,
+          { $set: { courseLabel: value } },
+          databaseRead(),
+        ),
+      ).toMatchObject({
+        matchedCount: 1,
+        modifiedCount: 1,
+      });
+      expect(await readType()).toBe(type);
+      const before = await storedCourse(courseId);
+      const classroomsBefore = await storedClassrooms(courseId);
+      const responses = [
+        await get(courseId).expect(500),
+        await teacherAgent
+          .get('/api/courses')
+          .timeout(httpTimeout)
+          .query({ term })
+          .expect(500),
+        await teacherAgent
+          .get(`/api/courses/${courseId}/overview`)
+          .timeout(httpTimeout)
+          .expect(500),
+        await teacherAgent
+          .get(`/api/classrooms/${existingId}`)
+          .timeout(httpTimeout)
+          .expect(500),
+        await patch(courseId, { name: 'Must not change' }).expect(500),
+        await buildClassroom(courseId, `label-blocked-${type}`).expect(500),
+      ];
+      for (const response of responses) {
+        expect(response.body).toMatchObject({
+          statusCode: 500,
+          message: 'Internal server error',
+        });
+        expect(response.body).not.toHaveProperty('code');
+      }
+      expect(await readType()).toBe(type);
+      expect(await storedCourse(courseId)).toEqual(before);
+      expect(await storedClassrooms(courseId)).toEqual(classroomsBefore);
+
+      const overwritten = await patch(courseId, {
+        courseLabel: ' 通用编程 ',
+      }).expect(200);
+      expect(overwritten.body).toMatchObject({ courseLabel: '通用编程' });
+      expect(await readType()).toBe('string');
+      const unclassified = await patch(courseId, {
+        courseLabel: '未分类',
+      }).expect(200);
+      expect(unclassified.body).toMatchObject({ courseLabel: '未分类' });
+      const cleared = await patch(courseId, { courseLabel: null }).expect(200);
+      expect(cleared.body).not.toHaveProperty('courseLabel');
+      expect(await readType()).toBe('missing');
+    },
+  );
 
   it('keeps role and course ownership checks for deletion and classroom creation', async () => {
     const courseId = await createCourse('authorization');

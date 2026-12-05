@@ -1,4 +1,5 @@
 import { mongo, Mongoose, Types } from 'mongoose';
+import { courseSummaryProjection } from '../../courses/course-persisted-label';
 import { Course, CourseStatus } from '../../courses/schemas/course.schema';
 import { User } from '../../users/schemas/user.schema';
 import {
@@ -514,7 +515,7 @@ describe('ClassroomsService classroom responses', () => {
       code: 'CS101',
       name: 'Intro CS',
       term: '2026 Spring',
-      courseLabel: 'programming',
+      courseLabel: '通用编程',
       status: 'ACTIVE',
       createdBy: teacherId,
     };
@@ -534,13 +535,13 @@ describe('ClassroomsService classroom responses', () => {
       code: 'CS101',
       name: 'Intro CS',
       term: '2026 Spring',
-      courseLabel: 'programming',
+      courseLabel: '通用编程',
       status: 'ACTIVE',
     });
     expect(result.course).not.toHaveProperty('createdBy');
     expect(result.course).not.toHaveProperty('_id');
     expect(courseFindByIdQuery.select).toHaveBeenCalledWith(
-      '_id code name term courseLabel status',
+      courseSummaryProjection,
     );
   });
 
@@ -583,7 +584,7 @@ describe('ClassroomsService classroom responses', () => {
         code: 'CS102',
         name: 'Data Structures',
         term: '2026 Spring',
-        courseLabel: 'programming',
+        courseLabel: '通用编程',
         status: 'ARCHIVED',
       },
     ];
@@ -603,12 +604,12 @@ describe('ClassroomsService classroom responses', () => {
     expect(result.items[1].course).toMatchObject({
       id: courseIdB.toString(),
       name: 'Data Structures',
-      courseLabel: 'programming',
+      courseLabel: '通用编程',
       status: 'ARCHIVED',
     });
     expect(courseModel.find).toHaveBeenCalledTimes(1);
     expect(courseFindQuery.select).toHaveBeenCalledWith(
-      '_id code name term courseLabel status',
+      courseSummaryProjection,
     );
   });
 

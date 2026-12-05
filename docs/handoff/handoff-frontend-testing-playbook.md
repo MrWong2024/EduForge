@@ -66,6 +66,7 @@ npm run build
 - 课程总览的 `course-overview.contract.spec.ts` 核对第 101 页等合法页码与每页最多 100 条的独立解析，也覆盖当前页百分比摘要。
 - 教学快照预检的 `classroom-export-snapshot-query.contract.spec.ts` 核对正式页面使用的查询默认值、合法上限、明细开关和链接参数保留。`classroom-export-snapshot-summary.contract.spec.ts` 核对正式根响应、错层与旧包装拒绝，以及四组摘要的零值、缺失值和空榜。真实页面控件、导航及可见结果由第 8 节 Agent-assisted smoke 验证。
 - 教师三件套的正式响应合约使用 `text-task-adapters`、`review-pack-student-groups` 和 `ui-display`。轨迹核对正式学生身份、趋势和反馈口径。复盘核对正式比率、分布、分组与建议。AI 指标核对正式状态、标签冲突和有反馈无标签的显示语义。课堂发布回执由 `classroom-task-settings` 核对快照状态、无截止和等价时区截止。
+- 课堂日期与课程分类的合约使用 `text-task-adapters`、`classroom-task-settings` 和 `course-edit`，区分完整响应、合法省略、允许 `null` 的报表投影及精简回执。学生任务详情的可见冒烟使用无库受控上游，对照正式无截止、畸形成功响应关闭提交入口、显式重试恢复。
 - `ui-display.contract.spec.ts` 负责按领域划分的中文状态、问题类型/严重程度/预设反馈标签的“英文 value - 中文”双语及来源中文显示、空缺/非法/未知值、选项 value/顺序和输入不变、标签 helper 与 label 一致且无重复前缀，以及原始错误内部提取与最终业务 summary 的边界；复用公开消息适配验证版本冲突、迟交与冷却等提示保留，不证明 Browser 页面流程。
 - `text-task-adapters.contract.spec.ts` 负责同次提交的详情与资格、精简创建回执、迟交字段和原文处理、净变化及显式核对后的基准推进。完整反馈合约核对组合数组与独立裸数组、逐条身份和正式字段、原文、合法缺省和坏行整体拒绝，也保留教师与 AI 的现行分组顺序及合法空数组。AI 展示版本与未知结果资格由 `submission-ai-review.contract.spec.ts` 负责，学生任务精简反馈预览由 `task-submission-feedback-preview.contract.spec.ts` 负责。真实页面的草稿、显式重读和写入次数由第 8 节 Agent-assisted smoke 验证。
 - 作品组合读取可用 `npm.cmd run test:contracts:list -- text-task-adapters.contract.spec.ts submission-ai-review.contract.spec.ts teacher-feedback-edit.contract.spec.ts task-submission-feedback-preview.contract.spec.ts` 发现范围，再用 `test:contracts` 执行相同四个文件。合同覆盖组合载荷、读后身份校验、较新操作优先、结果未知门禁、历史编辑回执与课堂预览。第 8 节 Agent-assisted smoke 核对真实页面和原标签恢复。

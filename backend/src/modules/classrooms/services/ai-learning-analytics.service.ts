@@ -46,6 +46,7 @@ import {
 import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
+import { requireClassroomTaskPublishedAt } from '../classroom-tasks/classroom-task-persisted-dates';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
@@ -1089,7 +1090,7 @@ export class AiLearningAnalyticsService {
       classroomTaskId: classroomTask._id.toString(),
       taskId: classroomTask.taskId.toString(),
       taskSnapshot: classroomTask.taskSnapshot,
-      publishedAt: classroomTask.publishedAt,
+      publishedAt: requireClassroomTaskPublishedAt(classroomTask.publishedAt),
     }));
     const canonicalActiveStudentIds = Array.from(
       new Set(

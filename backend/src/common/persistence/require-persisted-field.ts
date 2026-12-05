@@ -1,8 +1,8 @@
 import { InternalServerErrorException, Logger } from '@nestjs/common';
-import type { PersistedTimestampField } from './persisted-date';
+import type { PersistedDateField } from './persisted-date';
 
 type PersistedField =
-  | PersistedTimestampField
+  | PersistedDateField
   | 'User.roles'
   | 'Session.createdAt'
   | 'Session.updatedAt'
@@ -12,6 +12,7 @@ type PersistedField =
   | 'Task.courseLabel'
   | 'Feedback.createdBy'
   | 'Course.status'
+  | 'Course.courseLabel'
   | 'Classroom.status'
   | 'ClassroomTask.status'
   | 'ClassroomTask.taskSnapshot'

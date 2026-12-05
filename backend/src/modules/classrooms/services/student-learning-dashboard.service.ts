@@ -15,6 +15,11 @@ import {
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { QueryClassroomDto } from '../dto/query-classroom.dto';
 import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
+import {
+  persistedClassroomTaskDueAtProjection,
+  readClassroomTaskDueAt,
+  requireClassroomTaskPublishedAt,
+} from '../classroom-tasks/classroom-task-persisted-dates';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { CLASSROOM_TASK_STATUS_ACTIVE } from '../classroom-tasks/classroom-task-status.constants';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
@@ -63,11 +68,16 @@ type ClassroomTaskStudentAggregateItem = {
   classroomId: Types.ObjectId;
   taskId: Types.ObjectId;
   taskSnapshot?: unknown;
-  publishedAt?: Date | string | null;
-  dueAt?: Date | string | null;
+  publishedAt?: unknown;
+  dueAt?: unknown;
 };
 
-type ClassroomTaskStudentItem = ClassroomTaskStudentAggregateItem & {
+type ClassroomTaskStudentItem = Omit<
+  ClassroomTaskStudentAggregateItem,
+  'dueAt' | 'publishedAt'
+> & {
+  dueAt?: Date;
+  publishedAt: Date;
   studentVisibilityStatus: StudentTaskVisibilityStatus;
   isHistorical: boolean;
 };
@@ -197,7 +207,7 @@ export class StudentLearningDashboardService {
           classroomId: 1,
           taskId: 1,
           publishedAt: 1,
-          dueAt: 1,
+          ...persistedClassroomTaskDueAtProjection,
           'taskSnapshot.title': 1,
         },
       },
@@ -214,12 +224,16 @@ export class StudentLearningDashboardService {
     const now = new Date();
     const visibleClassroomTasks = rawClassroomTasks
       .map((task): ClassroomTaskStudentItem => {
+        const dueAt = readClassroomTaskDueAt(task.dueAt);
+        const publishedAt = requireClassroomTaskPublishedAt(task.publishedAt);
         const studentVisibilityStatus = this.getStudentTaskVisibilityStatus(
-          task,
+          { dueAt, publishedAt },
           now,
         );
         return {
           ...task,
+          dueAt,
+          publishedAt,
           studentVisibilityStatus,
           isHistorical: studentVisibilityStatus === 'HISTORICAL',
         };
@@ -454,9 +468,8 @@ export class StudentLearningDashboardService {
               classroomTaskId: task._id.toString(),
               taskId: taskKey,
               title: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
-              publishedAt:
-                this.toValidDate(task.publishedAt)?.toISOString() ?? null,
-              dueAt: this.toValidDate(task.dueAt)?.toISOString() ?? null,
+              publishedAt: task.publishedAt.toISOString(),
+              dueAt: task.dueAt?.toISOString() ?? null,
               studentVisibilityStatus: task.studentVisibilityStatus,
               isHistorical: task.isHistorical,
               myLatestSubmission: latest
@@ -507,10 +520,12 @@ export class StudentLearningDashboardService {
   }
 
   private getStudentTaskVisibilityStatus(
-    task: Pick<ClassroomTaskStudentAggregateItem, 'dueAt' | 'publishedAt'>,
+    {
+      dueAt,
+      publishedAt,
+    }: Pick<ClassroomTaskStudentItem, 'dueAt' | 'publishedAt'>,
     now: Date,
   ): StudentTaskVisibilityStatus {
-    const dueAt = this.toValidDate(task.dueAt);
     const nowTime = now.getTime();
 
     if (dueAt) {
@@ -520,11 +535,6 @@ export class StudentLearningDashboardService {
       }
       const expiredCutoff = nowTime - RECENTLY_EXPIRED_GRACE_DAYS * DAY_MS;
       return dueTime >= expiredCutoff ? 'RECENTLY_EXPIRED' : 'HISTORICAL';
-    }
-
-    const publishedAt = this.toValidDate(task.publishedAt);
-    if (!publishedAt) {
-      return 'HISTORICAL';
     }
 
     const noDueCurrentCutoff = nowTime - NO_DUE_DATE_CURRENT_DAYS * DAY_MS;
@@ -556,20 +566,8 @@ export class StudentLearningDashboardService {
     return 2;
   }
 
-  private taskSortTime(task: ClassroomTaskStudentAggregateItem) {
-    return (
-      this.toValidDate(task.dueAt)?.getTime() ??
-      this.toValidDate(task.publishedAt)?.getTime() ??
-      0
-    );
-  }
-
-  private toValidDate(value: Date | string | null | undefined) {
-    if (!value) {
-      return null;
-    }
-    const date = value instanceof Date ? value : new Date(value);
-    return Number.isNaN(date.getTime()) ? null : date;
+  private taskSortTime(task: ClassroomTaskStudentItem) {
+    return (task.dueAt ?? task.publishedAt).getTime();
   }
 
   private toNullableText(value: string | undefined) {

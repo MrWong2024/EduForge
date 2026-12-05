@@ -22,6 +22,10 @@ import { LearningTasksService } from '../../../learning-tasks/services/learning-
 import { WithId } from '../../../../common/types/with-id.type';
 import { persistedDateIsValidExpression } from '../../../../common/persistence/persisted-date';
 import {
+  persistedClassroomTaskDueAtIsValidExpression,
+  persistedClassroomTaskDueAtProjection,
+} from '../classroom-task-persisted-dates';
+import {
   persistedClassroomTaskSettingsAreValidExpression,
   persistedClassroomTaskSettingsProjection,
 } from '../classroom-task-persisted-settings';
@@ -1247,7 +1251,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
     };
     const courseModel = {
       findById: jest.fn(() =>
-        makeQuery({ _id: courseId, courseLabel: 'CS101' }),
+        makeQuery({ _id: courseId, courseLabel: '通用编程' }),
       ),
     };
     const classroomTaskModel = {
@@ -1347,7 +1351,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
     };
     const courseModel = {
       findById: jest.fn(() =>
-        makeQuery({ _id: courseId, courseLabel: 'CS101' }),
+        makeQuery({ _id: courseId, courseLabel: '通用编程' }),
       ),
     };
     const classroomTaskModel = {
@@ -1407,6 +1411,14 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
     expect(itemsPipeline).toContainEqual({ $skip: 10 });
     expect(itemsPipeline).toContainEqual({ $limit: 10 });
     expect(itemsPipeline).toContainEqual({ $project: { aiContextRefs: 0 } });
+
+    courseModel.findById.mockClear();
+    await service.listPublishableTaskTemplates(
+      classroomId.toString(),
+      { courseLabel: '未分类' },
+      teacherId.toString(),
+    );
+    expect(courseModel.findById).not.toHaveBeenCalled();
   });
 });
 
@@ -2145,6 +2157,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     harness: ReturnType<typeof setup>,
     status: object,
     includeAllowLate = true,
+    includeDueAt = true,
   ) => ({
     ...harness.scope,
     $expr: {
@@ -2157,6 +2170,10 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
           ],
         },
         persistedDateIsValidExpression('$createdAt'),
+        persistedDateIsValidExpression('$publishedAt'),
+        ...(includeDueAt
+          ? [persistedClassroomTaskDueAtIsValidExpression('$dueAt')]
+          : []),
         persistedClassroomTaskSettingsAreValidExpression('$settings', {
           includeAllowLate,
         }),
@@ -2181,6 +2198,8 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
       status: 1,
       taskSnapshot: 1,
       createdAt: 1,
+      publishedAt: 1,
+      ...persistedClassroomTaskDueAtProjection,
       ...persistedClassroomTaskSettingsProjection,
     });
     expect(reread.read.mock.invocationCallOrder[0]).toBeLessThan(
@@ -2242,7 +2261,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
 
     expect(result.settings).toEqual({ allowLate: false });
     expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-      guardedScope(harness, editableSettings),
+      guardedScope(harness, editableSettings, true, false),
       { $unset: { dueAt: 1 } },
       { returnDocument: 'after' },
     );
@@ -2471,7 +2490,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
       });
 
       expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-        guardedScope(harness, editableSettings, false),
+        guardedScope(harness, editableSettings, false, false),
         { $set: { dueAt, 'settings.allowLate': false } },
         { returnDocument: 'after' },
       );
@@ -2492,7 +2511,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     });
 
     expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-      guardedScope(harness, editableSettings),
+      guardedScope(harness, editableSettings, true, false),
       { $unset: { dueAt: 1 } },
       { returnDocument: 'after' },
     );

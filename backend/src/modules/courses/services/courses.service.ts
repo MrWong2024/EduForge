@@ -14,6 +14,12 @@ import {
 } from '../../../lib/classroom-task-transaction';
 import { Course, CourseStatus, isCourseStatus } from '../schemas/course.schema';
 import {
+  courseSummaryProjection,
+  persistedCourseLabelDiffersExpression,
+  persistedCourseLabelIsValidExpression,
+  requireCourseLabel,
+} from '../course-persisted-label';
+import {
   persistedCreationDateCountStage,
   persistedDateIsValidExpression,
   requirePersistedDate,
@@ -35,7 +41,16 @@ import {
 } from '../../users/schemas/user-roles.constants';
 import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 
-type CourseWithMeta = Course & WithId & WithTimestamps;
+type CourseWithMeta = Omit<Course, 'courseLabel'> &
+  WithId &
+  WithTimestamps & { courseLabel?: unknown };
+
+const courseResponseProjection = {
+  ...courseSummaryProjection,
+  createdBy: 1,
+  createdAt: 1,
+  updatedAt: 1,
+};
 
 @Injectable()
 export class CoursesService {
@@ -93,7 +108,10 @@ export class CoursesService {
       ...(courseLabel !== undefined && { courseLabel }),
     };
     const differences: QueryFilter<Course>[] = Object.entries($set).map(
-      ([field, value]) => ({ [field]: { $ne: value } }),
+      ([field, value]) =>
+        field === 'courseLabel' && courseLabel !== undefined
+          ? { $expr: persistedCourseLabelDiffersExpression(courseLabel) }
+          : { [field]: { $ne: value } },
     );
     if (clearCourseLabel) {
       differences.push({ courseLabel: { $exists: true } });
@@ -102,6 +120,7 @@ export class CoursesService {
     const readCourse = async () => {
       const course = await this.courseModel
         .findOne(scope)
+        .select(courseResponseProjection)
         .read('primary')
         .lean<CourseWithMeta>()
         .exec();
@@ -113,6 +132,7 @@ export class CoursesService {
         throw new BadRequestException('Archived courses cannot be updated');
       }
       requirePersistedDate(course.createdAt, 'Course.createdAt');
+      if (!hasCourseLabel) requireCourseLabel(course.courseLabel);
       return course;
     };
     const isSatisfied = (course: CourseWithMeta) =>
@@ -138,11 +158,19 @@ export class CoursesService {
               $not: { $type: 'array' },
             },
             $or: differences,
-            $expr: persistedDateIsValidExpression('$createdAt'),
+            $expr: {
+              $and: [
+                persistedDateIsValidExpression('$createdAt'),
+                ...(!hasCourseLabel
+                  ? [persistedCourseLabelIsValidExpression]
+                  : []),
+              ],
+            },
           },
           { $set, ...(clearCourseLabel && { $unset: { courseLabel: 1 } }) },
           { returnDocument: 'after', runValidators: true },
         )
+        .select(courseResponseProjection)
         .lean<CourseWithMeta>()
         .exec();
       if (updated) return this.toCourseResponse(updated);
@@ -176,6 +204,7 @@ export class CoursesService {
     const [items, [count]] = await Promise.all([
       this.courseModel
         .find(filter)
+        .select(courseResponseProjection)
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
@@ -205,6 +234,7 @@ export class CoursesService {
     await this.ensureTeacher(userId);
     const course = await this.courseModel
       .findOne({ _id: id, createdBy: new Types.ObjectId(userId) })
+      .select(courseResponseProjection)
       .lean<CourseWithMeta>()
       .exec();
     if (!course) {
@@ -270,7 +300,7 @@ export class CoursesService {
       code: course.code,
       name: course.name,
       term: course.term,
-      courseLabel: this.toSanitizedCourseLabel(course.courseLabel),
+      courseLabel: requireCourseLabel(course.courseLabel),
       status: requirePersistedField(
         'Course.status',
         course.status,

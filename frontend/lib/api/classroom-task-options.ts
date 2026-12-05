@@ -8,7 +8,7 @@ const MAX_TASK_OPTION_PAGES = 20;
 export type ClassroomTaskOption = {
   id: string;
   title: string;
-  publishedAt?: string;
+  publishedAt: string;
   dueAt?: string;
   status: ClassroomTaskStatus;
 };
@@ -48,8 +48,8 @@ export async function loadAllClassroomTaskOptions({
       taskOptions.push({
         id,
         title: task.title,
-        ...(task.publishedAt ? { publishedAt: task.publishedAt } : {}),
-        ...(task.dueAt ? { dueAt: task.dueAt } : {}),
+        publishedAt: task.publishedAt,
+        ...(task.dueAt === undefined ? {} : { dueAt: task.dueAt }),
         status: task.status,
       });
     }

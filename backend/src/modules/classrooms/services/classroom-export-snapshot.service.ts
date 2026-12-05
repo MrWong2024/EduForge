@@ -23,6 +23,11 @@ import {
   persistedClassroomTaskSettingsProjection,
   readPersistedClassroomTaskSettings,
 } from '../classroom-tasks/classroom-task-persisted-settings';
+import {
+  persistedClassroomTaskDueAtProjection,
+  readClassroomTaskDueAt,
+  requireClassroomTaskPublishedAt,
+} from '../classroom-tasks/classroom-task-persisted-dates';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
   assertSubmissionLatenessAggregate,
@@ -185,7 +190,7 @@ export class ClassroomExportSnapshotService {
         _id: 1,
         taskId: 1,
         publishedAt: 1,
-        dueAt: 1,
+        ...persistedClassroomTaskDueAtProjection,
         createdAt: 1,
         ...persistedClassroomTaskSettingsProjection,
       })
@@ -388,8 +393,10 @@ export class ClassroomExportSnapshotService {
       classroomTasks: classroomTasks.map((task) => ({
         classroomTaskId: task._id.toString(),
         taskId: task.taskId.toString(),
-        publishedAt: task.publishedAt?.toISOString() ?? null,
-        dueAt: task.dueAt ? task.dueAt.toISOString() : null,
+        publishedAt: requireClassroomTaskPublishedAt(
+          task.publishedAt,
+        ).toISOString(),
+        dueAt: readClassroomTaskDueAt(task.dueAt)?.toISOString() ?? null,
         allowLate: readPersistedClassroomTaskSettings(task)?.allowLate ?? true,
       })),
       summary: {

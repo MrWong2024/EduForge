@@ -4,8 +4,10 @@ import {
   toCourseCreateResponse,
   toCourseDetailResponse,
   toCourseListResponse,
+  toCourseOverviewResponse,
   toCourseSummary,
   toCourseUpdateResponse,
+  toClassroomDetailResponse,
 } from "../../lib/api/types-teacher";
 import {
   buildCourseEditPatch,
@@ -71,6 +73,27 @@ test("course summary and list keep their existing trimmed display values", () =>
   expect(summary.term).toBe("2026 秋");
   expect(list.items[0]?.name).toBe("程序设计基础");
   expect(list.items[0]?.term).toBe("2026 秋");
+});
+
+test("course projections accept only the exact optional course label, while identity-only receipts stay valid", () => {
+  const page = { page: 1, limit: 10, total: 1 };
+  const classroom = { id: "64aa0011bb22cc33dd44ee02", status: "ACTIVE" };
+  const readListLabel = (course: unknown) => toCourseListResponse({ ...page, items: [course] }).items[0]?.courseLabel;
+  const readOverviewLabel = (course: unknown) => toCourseOverviewResponse({ ...page, total: 0, items: [], course }).course.courseLabel;
+  const readClassroomLabel = (course: unknown) => toClassroomDetailResponse({ ...classroom, course }).course?.courseLabel;
+  for (const read of [
+    (course: unknown) => toCourseDetailResponse(course).courseLabel,
+    readListLabel, readOverviewLabel, readClassroomLabel,
+  ]) {
+    for (const courseLabel of [undefined, "未分类", "程序设计基础"]) {
+      expect(read({ ...courseResponse, courseLabel })).toBe(courseLabel);
+    }
+    for (const courseLabel of [null, " 程序设计基础 ", "", "无效", ["程序设计基础"]]) {
+      expect(() => read({ ...courseResponse, courseLabel })).toThrow("Invalid course response");
+    }
+  }
+  expect(toCourseCreateResponse({ id: courseId, status: "ACTIVE" })).toEqual({ id: courseId, status: "ACTIVE" });
+  expect(toCourseUpdateResponse({ id: courseId, status: "ARCHIVED" })).toEqual({ id: courseId, status: "ARCHIVED" });
 });
 
 test("course detail and write receipts require the official root ID and status", () => {

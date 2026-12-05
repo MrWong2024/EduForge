@@ -79,7 +79,7 @@
 
 `code/name/term` 在 POST 中不得缺失；POST/PATCH 显式 null、非字符串、空串或纯空白均在 DTO 校验阶段返回 400，PATCH 仅省略时跳过。非空白判断不转换合法文本：`code` 沿用 Schema trim，`name/term` 保留原文。
 
-`CourseResponseDto`：`{id,code,name,term,courseLabel?,status,createdBy,createdAt,updatedAt}`。`status` 为持久化的 `ACTIVE | ARCHIVED`，新建写入 `ACTIVE`。`courseLabel` 与 Task 共用 `TASK_COURSE_LABELS`，是可空的单选课程分类，不是外键。课程状态及归档期间编辑边界见 [API Courses](./handoff-backend-api-map.md#courses)；总览数据见[课程总览](#课程总览)。
+`CourseResponseDto`：`{id,code,name,term,courseLabel?,status,createdBy,createdAt,updatedAt}`。`status` 为持久化的 `ACTIVE | ARCHIVED`，新建写入 `ACTIVE`。完整课程、总览和选择了分类的班级摘要将持久化缺省映射为省略，提供该字段时要求标量 BSON string 精确命中 `TASK_COURSE_LABELS`，包含“未分类”。PATCH 清空输入沿用现有规则，落库使用 `$unset`。课程状态及归档期间编辑边界见 [API Courses](./handoff-backend-api-map.md#courses)；总览数据见[课程总览](#课程总览)。
 
 ## Classrooms
 
@@ -160,6 +160,8 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 ```
 
 `ClassroomTaskResponseDto`：`{id,classroomId,taskId,status,publishedAt,dueAt?,settings?,createdBy,createdAt,updatedAt,taskPublisher,task}`。
+
+- HTTP `publishedAt` 为日期字符串。完整实例和学生任务详情在无截止时省略 `dueAt`。看板及导出中约定的无截止 `null` 由持久化缺省得到。存储的 `publishedAt` 与已提供的 `dueAt` 均为 JavaScript 可表示的标量 BSON Date，设置 PATCH 清空以 `$unset` 移除截止字段。
 
 - 普通列表、详情和 my-task-detail 的实例状态来自持久化的 `ACTIVE | CLOSED | RECALLED`。新发布写入 `ACTIVE`。
 - `taskPublisher: {id,name?} | null` 来自模板发布者，安全字段仅 id/name。
