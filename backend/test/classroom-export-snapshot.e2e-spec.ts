@@ -29,6 +29,7 @@ import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
 import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import type { ReviewPackCommonIssues } from '../src/modules/classrooms/classroom-tasks/services/class-review-pack.service';
 import { User, UserStatus } from '../src/modules/users/schemas/user.schema';
 
 jest.setTimeout(60000);
@@ -61,12 +62,14 @@ type SnapshotResponse = {
   students: { total: number; exported: number };
   classroomTasks: { classroomTaskId: string; allowLate: boolean }[];
   summary: {
+    commonIssues: ReviewPackCommonIssues;
     late: { lateSubmissionsCount: number };
     progress: { studentsCount: number; publishedClassroomTasks: number };
   };
   statsByClassroomTask: {
     classroomTaskId: string;
     submissions: { total: number; lateTotal: number; distinctStudents: number };
+    commonIssues: ReviewPackCommonIssues;
   }[];
   statsByStudent: AssessmentRow[];
   processAssessment: {
@@ -172,9 +175,13 @@ describe('Classroom Export Snapshot (e2e)', () => {
     return classroom;
   }
 
-  async function submit(classroomId: string, classroomTaskId: string) {
+  async function submit(
+    classroomId: string,
+    classroomTaskId: string,
+    agent = student,
+  ) {
     const result = await post(
-      student,
+      agent,
       `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       {
         content: {
@@ -568,9 +575,93 @@ describe('Classroom Export Snapshot (e2e)', () => {
       await createTemplate('snapshot-window normal'),
     );
     const normalId = await submit(classroom.id, normalTaskId);
+    await post(extraStudent, '/api/classrooms/join', {
+      joinCode: classroom.joinCode,
+    }).expect(201);
+    const removedId = await submit(classroom.id, normalTaskId, extraStudent);
+    await post(
+      teacher,
+      `/api/classrooms/${classroom.id}/students/${extraStudentId.toHexString()}/remove`,
+      {},
+    ).expect(201);
+
     const referenceTime = new Date();
     const lowerBound = new Date(referenceTime.getTime() - 7 * 86_400_000);
     const beforeBound = new Date(lowerBound.getTime() - 1);
+    const topTagOrder = [
+      'abstraction',
+      'documentation',
+      'duplication',
+      'formatting',
+      'naming',
+      'performance',
+      'readability',
+      'security',
+      'style',
+      'testability',
+    ];
+    const fixtureFeedback = [
+      {
+        submissionId: normalId,
+        type: 'BUG',
+        severity: 'ERROR',
+        source: 'AI',
+        tags: ['validation', ...[...topTagOrder].reverse()],
+        // Synthetic BSON dates keep this feedback outside the submission window.
+        createdAt: beforeBound,
+      },
+      {
+        submissionId: normalId,
+        type: 'STYLE',
+        severity: 'WARN',
+        source: 'TEACHER',
+        createdBy: teacherId,
+        tags: [],
+      },
+      {
+        submissionId: lateId,
+        type: 'DESIGN',
+        severity: 'INFO',
+        source: 'AI',
+        tags: ['api-design'],
+      },
+      {
+        submissionId: removedId,
+        type: 'OTHER',
+        severity: 'INFO',
+        source: 'TEACHER',
+        createdBy: teacherId,
+        tags: ['algorithm'],
+      },
+    ].map((feedback, index) => ({
+      ...feedback,
+      _id: new Types.ObjectId(),
+      submissionId: new Types.ObjectId(feedback.submissionId),
+      message: `${namespace} window feedback ${index + 1}`,
+      createdAt: feedback.createdAt ?? referenceTime,
+      updatedAt: referenceTime,
+    }));
+    const feedbackFilter = {
+      _id: { $in: fixtureFeedback.map(({ _id }) => _id) },
+    };
+    const feedbackWrite = await runAuthTestWrite(
+      database(),
+      { insert: 'feedbacks', documents: fixtureFeedback },
+      { collection: 'feedbacks', filter: feedbackFilter },
+    );
+    expect(feedbackWrite.n).toBe(fixtureFeedback.length);
+    const storedFeedback = await database()
+      .collection<{ _id: Types.ObjectId; createdAt: Date }>('feedbacks')
+      .find(feedbackFilter, { ...dbOptions, projection: { createdAt: 1 } })
+      .sort({ _id: 1 })
+      .toArray();
+    expect(storedFeedback.map(({ createdAt }) => createdAt)).toEqual([
+      beforeBound,
+      referenceTime,
+      referenceTime,
+      referenceTime,
+    ]);
+
     const setCreatedAt = async (
       submissionId: string,
       taskId: string,
@@ -601,28 +692,47 @@ describe('Classroom Export Snapshot (e2e)', () => {
         .expect(200);
       const body = response.body as SnapshotResponse;
       expect(body.meta.effectiveWindow).toBe('7d');
+      expect(body.students.total).toBe(1);
       const perTask = new Map(
-        body.statsByClassroomTask.map((row) => [
-          row.classroomTaskId,
-          row.submissions,
-        ]),
+        body.statsByClassroomTask.map((row) => [row.classroomTaskId, row]),
       );
-      expect(perTask.get(normalTaskId)).toEqual({
+      expect(perTask.get(normalTaskId)?.submissions).toEqual({
         total: 1,
         lateTotal: 0,
         distinctStudents: 1,
       });
-      expect(perTask.get(classroomTaskId)).toEqual({
+      expect(perTask.get(classroomTaskId)?.submissions).toEqual({
         total: lateCount,
         lateTotal: lateCount,
         distinctStudents: lateCount,
       });
+      expect(perTask.get(normalTaskId)?.commonIssues).toEqual({
+        topTags: topTagOrder.map((tag) => ({ tag, count: 1 })),
+        topTypes: [
+          { type: 'BUG', count: 1 },
+          { type: 'STYLE', count: 1 },
+        ],
+        topSeverities: [
+          { severity: 'ERROR', count: 1 },
+          { severity: 'WARN', count: 1 },
+        ],
+      });
+      expect(perTask.get(classroomTaskId)?.commonIssues).toEqual(
+        lateCount
+          ? {
+              topTags: [{ tag: 'api-design', count: 1 }],
+              topTypes: [{ type: 'DESIGN', count: 1 }],
+              topSeverities: [{ severity: 'INFO', count: 1 }],
+            }
+          : { topTags: [], topTypes: [], topSeverities: [] },
+      );
       expect(body.summary.late.lateSubmissionsCount).toBe(lateCount);
       expect(body.processAssessment.items[0]).toMatchObject({
         studentId: studentId.toHexString(),
         submissionsCount: 1 + lateCount,
         lateSubmissionsCount: lateCount,
       });
+      return body.summary.commonIssues;
     };
     await setCreatedAt(normalId, normalTaskId, lowerBound, false);
     await setCreatedAt(lateId, classroomTaskId, beforeBound, true);
@@ -644,7 +754,14 @@ describe('Classroom Export Snapshot (e2e)', () => {
     try {
       await readWindow(0);
       await setCreatedAt(lateId, classroomTaskId, lowerBound, true);
-      await readWindow(1);
+      const commonIssues = await readWindow(1);
+      const omitted = await getSnapshot(classroom.id)
+        .query({ window: '7d', includePerTask: 'false' })
+        .expect(200);
+      expect(omitted.body).toMatchObject({
+        statsByClassroomTask: [],
+        summary: { commonIssues },
+      });
     } finally {
       jest.useRealTimers();
     }

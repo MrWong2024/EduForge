@@ -13,7 +13,6 @@ import {
 } from '../../../lib/classroom-task-transaction';
 import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
-import { requirePersistedDate } from '../../../common/persistence/persisted-date';
 import {
   persistedClassroomTaskDueAtProjection,
   readClassroomTaskDueAt,
@@ -42,7 +41,7 @@ import { WithId } from '../../../common/types/with-id.type';
 
 type WeeklyClassroomLean = Pick<Classroom, 'name' | 'courseId' | 'status'> &
   WithId;
-type WeeklyTaskLean = WithId & { createdAt?: unknown; dueAt?: unknown };
+type WeeklyTaskLean = WithId & { dueAt?: unknown };
 type SubmittedStudentsAgg = {
   _id: null;
   studentIds: Types.ObjectId[];
@@ -194,7 +193,6 @@ export class TeacherClassroomWeeklyReportService {
       .find(classroomTaskMatch)
       .select({
         _id: 1,
-        createdAt: 1,
         ...persistedClassroomTaskDueAtProjection,
       })
       .lean<WeeklyTaskLean[]>();
@@ -204,11 +202,7 @@ export class TeacherClassroomWeeklyReportService {
         .setOptions(snapshot.readOptions());
     }
     const classroomTasks = await classroomTaskQuery.exec();
-    const classroomTaskIds = classroomTasks.map((task) => {
-      if (lowerBound)
-        requirePersistedDate(task.createdAt, 'ClassroomTask.createdAt');
-      return task._id;
-    });
+    const classroomTaskIds = classroomTasks.map((task) => task._id);
     const dueClassroomTasks = classroomTasks.filter((task) => {
       const dueAt = readClassroomTaskDueAt(task.dueAt);
       return dueAt !== undefined && dueAt <= now;

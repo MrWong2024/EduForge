@@ -5,11 +5,7 @@ import {
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types, type Connection } from 'mongoose';
-import {
-  persistedDateIsValidExpression,
-  requirePersistedDate,
-  requireValidPersistedDateAggregate,
-} from '../../../../common/persistence/persisted-date';
+import { requirePersistedDate } from '../../../../common/persistence/persisted-date';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
@@ -108,7 +104,6 @@ type ReviewPackStudentPublic = {
   studentNo: string | null;
 };
 type CommonIssuesByClassroomTaskFacetResult = {
-  invalidSubmissionDates: Array<{ invalid: true }>;
   tags: Array<{
     _id: Types.ObjectId;
     rows: Array<{ tag: string; count: number }>;
@@ -486,8 +481,6 @@ export class ClassReviewPackService {
                 $project: {
                   _id: 1,
                   classroomTaskId: 1,
-                  hasValidCreatedAt:
-                    persistedDateIsValidExpression('$createdAt'),
                 },
               },
             ],
@@ -497,11 +490,6 @@ export class ClassReviewPackService {
         { $unwind: '$submission' },
         {
           $facet: {
-            invalidSubmissionDates: [
-              { $match: { 'submission.hasValidCreatedAt': false } },
-              { $limit: 1 },
-              { $project: { _id: 0, invalid: { $literal: true } } },
-            ],
             tags: [
               { $match: { tags: { $exists: true, $ne: [] } } },
               { $unwind: '$tags' },
@@ -606,12 +594,7 @@ export class ClassReviewPackService {
       tags: [],
       types: [],
       severities: [],
-      invalidSubmissionDates: [],
     };
-    requireValidPersistedDateAggregate(
-      'Submission.createdAt',
-      facet.invalidSubmissionDates.length > 0,
-    );
 
     for (const row of facet.tags) {
       const current = result.get(row._id.toString());

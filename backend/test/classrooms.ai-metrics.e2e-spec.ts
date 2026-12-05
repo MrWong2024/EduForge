@@ -633,19 +633,28 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const feedbackReadback = db.collection<Feedback>(
       feedbackModel.collection.name,
     );
+    const readFeedback = (id: Types.ObjectId) =>
+      feedbackReadback.findOne(
+        { _id: id },
+        {
+          readPreference: 'primary',
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      );
     const now = new Date();
-    const outsideWindow = new Date(now.getTime() - 2 * 60 * 60 * 1000);
+    const lowerBound = new Date(now.getTime() - 60 * 60 * 1000);
+    const outsideWindow = new Date(lowerBound.getTime() - 1);
     const insertFeedback = (
       submissionId: Types.ObjectId,
       message: string,
       tags: string[],
-      source = FeedbackSource.AI,
       createdAt = now,
     ) =>
       feedbackModel.collection.insertOne(
         {
           submissionId,
-          source,
+          source: FeedbackSource.AI,
           type: FeedbackType.Style,
           severity: FeedbackSeverity.Error,
           message,
@@ -669,32 +678,55 @@ describe('Classrooms AI Metrics (e2e)', () => {
       createdAt: outsideWindow,
       updatedAt: now,
     });
-    await insertFeedback(
-      first,
-      'Visible to teacher only',
-      ['teacher-only'],
-      FeedbackSource.Teacher,
+    const teacherFeedback = await teacherAgent
+      .post(`/api/learning-tasks/submissions/${first.toHexString()}/feedback`)
+      .send({
+        expectedRevision: 0,
+        source: FeedbackSource.Teacher,
+        type: FeedbackType.Style,
+        severity: FeedbackSeverity.Error,
+        message: 'Teacher feedback outside the AI summary',
+        tags: ['security'],
+      })
+      .timeout({ deadline: 15000 })
+      .expect(201);
+    const teacherFeedbackId = new Types.ObjectId(
+      (teacherFeedback.body as { id: string }).id,
     );
-    await insertFeedback(
+    expect(await readFeedback(teacherFeedbackId)).toMatchObject({
+      source: FeedbackSource.Teacher,
+      tags: ['security'],
+      createdAt: expect.any(Date) as unknown,
+    });
+    const excluded = await insertFeedback(
       first,
       'Outside createdAt window',
       ['outside-window'],
-      FeedbackSource.AI,
       outsideWindow,
     );
+    expect(await readFeedback(excluded.insertedId)).toMatchObject({
+      source: FeedbackSource.AI,
+      createdAt: outsideWindow,
+    });
     await insertFeedback(foreign, 'Outside classroom task', [
       'foreign-classroom',
     ]);
 
-    const getMetrics = (includeTags = true) =>
-      teacherAgent
-        .get(
-          `/api/classrooms/${classroomRaceId}/tasks/${classroomTaskRaceId}/ai-metrics`,
-        )
-        .query({ window: '1h', includeTags })
-        .timeout({ deadline: 20000 })
-        .expect(200)
-        .then(({ body }) => body as AiMetricsResponse);
+    const getMetrics = async (includeTags = true) => {
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(now.getTime());
+      try {
+        const response = await teacherAgent
+          .get(
+            `/api/classrooms/${classroomRaceId}/tasks/${classroomTaskRaceId}/ai-metrics`,
+          )
+          .query({ window: '1h', includeTags })
+          .timeout({ deadline: 20000 })
+          .expect(200);
+        return response.body as AiMetricsResponse;
+      } finally {
+        clock.mockRestore();
+      }
+    };
     const noFeedback = { totalItems: 0, avgItemsPerSubmission: 0, topTags: [] };
     const initial = await getMetrics();
     expect(initial.feedback).toEqual(noFeedback);
@@ -757,21 +789,14 @@ describe('Classrooms AI Metrics (e2e)', () => {
         first,
         'First qualifying feedback',
         ['naming'],
+        lowerBound,
       );
       firstFeedbackId = inserted.insertedId;
-      const persisted = await feedbackReadback.findOne(
-        { _id: firstFeedbackId },
-        {
-          readPreference: 'primary',
-          maxTimeMS: 5000,
-          signal: AbortSignal.timeout(5000),
-        },
-      );
-      expect(persisted).toMatchObject({
+      expect(await readFeedback(firstFeedbackId)).toMatchObject({
         submissionId: first,
         source: FeedbackSource.AI,
         tags: ['naming'],
-        createdAt: now,
+        createdAt: lowerBound,
       });
     } finally {
       releaseRead();
@@ -813,10 +838,12 @@ describe('Classrooms AI Metrics (e2e)', () => {
         { tag: 'performance', count: 1 },
       ],
     });
-    expect((await getMetrics(false)).feedback).toEqual({
+    const withoutTags = await getMetrics(false);
+    expect(withoutTags.feedback).toEqual({
       ...final.feedback,
       topTags: [],
     });
+    expect(withoutTags.summary).toEqual(final.summary);
     expect(final.summary).toEqual(initial.summary);
     console.info(
       'AI metrics feedback interleaving',

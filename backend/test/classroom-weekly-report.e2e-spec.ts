@@ -2,6 +2,10 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import {
+  assertAuthTestWritesConfirmed,
+  runAuthTestWrite,
+} from './helpers/auth-test-writes';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { isDeepStrictEqual } from 'node:util';
@@ -31,7 +35,12 @@ import {
   Submission,
   SubmissionStatus,
 } from '../src/modules/learning-tasks/schemas/submission.schema';
-import { Feedback } from '../src/modules/learning-tasks/schemas/feedback.schema';
+import {
+  Feedback,
+  FeedbackSeverity,
+  FeedbackSource,
+  FeedbackType,
+} from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
@@ -242,6 +251,7 @@ describe('Classroom Weekly Report (e2e)', () => {
     const cleanup = async () => {
       const db = independentConnection?.db;
       if (databaseVerified && db && teacherId) {
+        assertAuthTestWritesConfirmed(db);
         const teacher = new Types.ObjectId(teacherId);
         const users = [teacherId, studentId, pendingStudentId, removedStudentId]
           .filter(Boolean)
@@ -356,6 +366,15 @@ describe('Classroom Weekly Report (e2e)', () => {
     const classroomBody = createdClassroom.body as CreatedClassroomResponse;
     const classroomId = classroomBody.id;
 
+    const task = await publishTask(classroomId, name, dueAt);
+    return { courseId, classroomId, joinCode: classroomBody.joinCode, ...task };
+  };
+
+  const publishTask = async (
+    classroomId: string,
+    name: string,
+    dueAt?: string,
+  ) => {
     const createdTask = await teacherAgent
       .post('/api/learning-tasks/tasks')
       .send({
@@ -382,13 +401,7 @@ describe('Classroom Weekly Report (e2e)', () => {
     const classroomTaskId = (
       createdClassroomTask.body as CreatedClassroomTaskResponse
     ).id;
-    return {
-      courseId,
-      classroomId,
-      classroomTaskId,
-      taskId,
-      joinCode: classroomBody.joinCode,
-    };
+    return { classroomTaskId, taskId };
   };
 
   it('uses a single active roster for weekly progress and carries it into the snapshot', async () => {
@@ -405,6 +418,7 @@ describe('Classroom Weekly Report (e2e)', () => {
       .query({ window: '7d', includeRiskStudentIds: true })
       .expect(200);
     expect(emptyReport.body).toMatchObject({
+      topTags: [],
       progress: {
         studentsCount: 0,
         distinctStudentsSubmitted: 0,
@@ -725,6 +739,215 @@ describe('Classroom Weekly Report (e2e)', () => {
     }
   });
 
+  it('uses independent task and AI feedback window boundaries for weekly tags and due counts', async () => {
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(studentAgent, studentEmail, studentPassword);
+    const now = new Date();
+    const lowerBound = new Date(now.getTime() - 60 * 60 * 1000);
+    const beforeLowerBound = new Date(lowerBound.getTime() - 1);
+    const fixture = await publishFixture('TAGWINDOW', now.toISOString());
+    const older = await publishTask(
+      fixture.classroomId,
+      'TAGOLDER',
+      lowerBound.toISOString(),
+    );
+    await publishTask(
+      fixture.classroomId,
+      'TAGFUTURE',
+      new Date(now.getTime() + 1).toISOString(),
+    );
+    await studentAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: fixture.joinCode })
+      .expect(201);
+
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent weekly report connection');
+    const primary = { readPreference: 'primary', timeoutMS: 5000 } as const;
+    const taskDates = [
+      {
+        _id: new Types.ObjectId(older.classroomTaskId),
+        createdAt: beforeLowerBound,
+      },
+      {
+        _id: new Types.ObjectId(fixture.classroomTaskId),
+        createdAt: lowerBound,
+      },
+    ];
+    const classroomId = new Types.ObjectId(fixture.classroomId);
+    const taskScope = {
+      classroomId,
+      _id: { $in: taskDates.map(({ _id }) => _id) },
+    };
+    const write = await runAuthTestWrite(
+      db,
+      {
+        update: classroomTaskModel.collection.name,
+        updates: taskDates.map(({ _id, createdAt }) => ({
+          q: { classroomId, _id },
+          u: { $set: { createdAt } },
+        })),
+      },
+      { collection: classroomTaskModel.collection.name, filter: taskScope },
+    );
+    expect(write).toMatchObject({ n: 2, nModified: 2 });
+    const taskDatesRead = await db
+      .collection(classroomTaskModel.collection.name)
+      .find(taskScope, { ...primary, projection: { createdAt: 1 } })
+      .sort({ createdAt: 1 })
+      .toArray();
+    expect(taskDatesRead).toEqual(taskDates);
+
+    const submit = async (classroomTaskId: string) => {
+      const response = await studentAgent
+        .post(
+          `/api/classrooms/${fixture.classroomId}/tasks/${classroomTaskId}/submissions`,
+        )
+        .send({
+          content: {
+            codeText: 'const weeklyTags = true;',
+            language: 'typescript',
+          },
+        })
+        .expect(201);
+      return new Types.ObjectId(
+        (response.body as CreatedSubmissionResponse).id,
+      );
+    };
+    const selectedSubmissionId = await submit(fixture.classroomTaskId);
+    const olderTaskSubmissionId = await submit(older.classroomTaskId);
+    const feedbackShape = {
+      type: FeedbackType.Style,
+      severity: FeedbackSeverity.Info,
+    };
+    type DatedFeedbackFixture = Feedback & { createdAt: Date };
+    const uncountedFeedback: DatedFeedbackFixture[] = [
+      {
+        ...feedbackShape,
+        submissionId: selectedSubmissionId,
+        source: FeedbackSource.AI,
+        message: 'Empty tags fixture',
+        tags: [],
+        createdAt: now,
+      },
+      {
+        ...feedbackShape,
+        submissionId: selectedSubmissionId,
+        source: FeedbackSource.Teacher,
+        createdBy: new Types.ObjectId(teacherId),
+        message: 'Teacher tag fixture',
+        tags: ['security'],
+        createdAt: now,
+      },
+    ];
+    await feedbackModel.create(uncountedFeedback);
+
+    jest.useFakeTimers({
+      now,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      const read = async (window: '1h' | 'all') => {
+        const response = await teacherAgent
+          .get(`/api/classrooms/${fixture.classroomId}/weekly-report`)
+          .query({ window })
+          .expect(200);
+        return response.body as WeeklyReportResponse;
+      };
+      const empty = await read('1h');
+      expect(empty.topTags).toEqual([]);
+      expect(empty.progress).toMatchObject({
+        publishedClassroomTasks: 2,
+        dueClassroomTasks: 1,
+      });
+
+      const taggedFeedback: DatedFeedbackFixture[] = [
+        {
+          ...feedbackShape,
+          submissionId: selectedSubmissionId,
+          source: FeedbackSource.AI,
+          message: 'Before window fixture',
+          tags: ['maintainability', 'readability'],
+          createdAt: beforeLowerBound,
+        },
+        {
+          ...feedbackShape,
+          submissionId: selectedSubmissionId,
+          source: FeedbackSource.AI,
+          message: 'At window fixture',
+          tags: ['correctness', 'readability'],
+          createdAt: lowerBound,
+        },
+        {
+          ...feedbackShape,
+          submissionId: selectedSubmissionId,
+          source: FeedbackSource.AI,
+          message: 'Inside window fixture',
+          tags: ['readability', 'style'],
+          createdAt: now,
+        },
+        {
+          ...feedbackShape,
+          submissionId: olderTaskSubmissionId,
+          source: FeedbackSource.AI,
+          message: 'Older task fixture',
+          tags: ['validation'],
+          createdAt: now,
+        },
+      ];
+      const [beforeFeedback, atFeedback] =
+        await feedbackModel.create(taggedFeedback);
+      const feedbackDates = await db
+        .collection(feedbackModel.collection.name)
+        .find(
+          {
+            _id: { $in: [beforeFeedback._id, atFeedback._id] },
+            submissionId: selectedSubmissionId,
+          },
+          { ...primary, projection: { _id: 0, createdAt: 1 } },
+        )
+        .sort({ createdAt: 1 })
+        .toArray();
+      expect(feedbackDates).toEqual([
+        { createdAt: beforeLowerBound },
+        { createdAt: lowerBound },
+      ]);
+
+      const finite = await read('1h');
+      expect(finite.generatedAt).toBe(now.toISOString());
+      expect(finite.topTags).toEqual([
+        { tag: 'readability', count: 2 },
+        { tag: 'correctness', count: 1 },
+        { tag: 'style', count: 1 },
+      ]);
+      const all = await read('all');
+      expect(all.progress).toMatchObject({
+        publishedClassroomTasks: 3,
+        dueClassroomTasks: 2,
+      });
+      expect(all.topTags).toEqual([
+        { tag: 'readability', count: 3 },
+        { tag: 'correctness', count: 1 },
+        { tag: 'maintainability', count: 1 },
+        { tag: 'style', count: 1 },
+        { tag: 'validation', count: 1 },
+      ]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('53A keeps the weekly submission, risk roster and Job counts on one read snapshot', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(studentAgent, studentEmail, studentPassword);
@@ -775,6 +998,7 @@ describe('Classroom Weekly Report (e2e)', () => {
     const before = await read();
     expect(before.progress.studentsCount).toBe(1);
     expect(before.progress.publishedClassroomTasks).toBe(1);
+    expect(before.progress.dueClassroomTasks).toBe(0);
     expect(counts(before)).toEqual(empty);
 
     type ReadObservation = {

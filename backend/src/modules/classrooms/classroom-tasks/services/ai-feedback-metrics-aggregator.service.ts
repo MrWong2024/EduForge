@@ -2,10 +2,6 @@ import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types } from 'mongoose';
 import { requirePersistedField } from '../../../../common/persistence/require-persisted-field';
-import {
-  persistedDateIsValidExpression,
-  requireValidPersistedDateAggregate,
-} from '../../../../common/persistence/persisted-date';
 import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
 import {
   AiFeedbackJob,
@@ -40,7 +36,6 @@ type TopTagAgg = {
 };
 type TopTagsAgg = {
   tags: TopTagAgg[];
-  hasInvalidCreatedAt?: boolean;
 };
 
 type NormalizedJobStatus =
@@ -281,11 +276,6 @@ export class AiFeedbackMetricsAggregator {
           $group: {
             _id: '$tags',
             count: { $sum: 1 },
-            ...(lowerBound && {
-              hasInvalidCreatedAt: {
-                $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
-              },
-            }),
           },
         },
         {
@@ -298,9 +288,6 @@ export class AiFeedbackMetricsAggregator {
                 output: { tag: '$_id', count: '$count' },
               },
             },
-            ...(lowerBound && {
-              hasInvalidCreatedAt: { $max: '$hasInvalidCreatedAt' },
-            }),
           },
         },
       ],
@@ -309,14 +296,7 @@ export class AiFeedbackMetricsAggregator {
         : undefined,
     );
     const [row] = await aggregation.exec();
-    if (!row) return [];
-    if (lowerBound) {
-      requireValidPersistedDateAggregate(
-        'Feedback.createdAt',
-        row.hasInvalidCreatedAt,
-      );
-    }
-    return row.tags;
+    return row?.tags ?? [];
   }
 
   private createEmptyJobs() {

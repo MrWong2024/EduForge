@@ -6,10 +6,6 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { type Connection, Model, PipelineStage, Types } from 'mongoose';
 import {
-  persistedDateIsValidExpression,
-  requireValidPersistedDateAggregate,
-} from '../../../../common/persistence/persisted-date';
-import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
 } from '../../../../lib/classroom-task-transaction';
@@ -29,7 +25,6 @@ type FeedbackSummaryAgg = {
   _id: null;
   totalItems: number;
   submissionsCount: number;
-  hasInvalidCreatedAt: boolean;
 };
 
 type FeedbackAggregationResult = {
@@ -123,12 +118,6 @@ export class AiMetricsService {
       );
 
     const feedbackSummary = feedbackAggregate?.summary[0];
-    if (feedbackSummary) {
-      requireValidPersistedDateAggregate(
-        'Feedback.createdAt',
-        feedbackSummary.hasInvalidCreatedAt,
-      );
-    }
     const totalItems = feedbackSummary?.totalItems ?? 0;
     const submissionsCount = feedbackSummary?.submissionsCount ?? 0;
     const avgItemsPerSubmission =
@@ -165,9 +154,6 @@ export class AiMetricsService {
           $group: {
             _id: '$submissionId',
             items: { $sum: 1 },
-            hasInvalidCreatedAt: {
-              $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
-            },
           },
         },
         {
@@ -175,7 +161,6 @@ export class AiMetricsService {
             _id: null,
             totalItems: { $sum: '$items' },
             submissionsCount: { $sum: 1 },
-            hasInvalidCreatedAt: { $max: '$hasInvalidCreatedAt' },
           },
         },
       ],
