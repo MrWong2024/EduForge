@@ -3,6 +3,10 @@ import {
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import {
+  assertAuthTestWritesConfirmed,
+  runAuthTestWrite,
+} from './helpers/auth-test-writes';
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { createFixtureUser } from './helpers/create-fixture-user';
@@ -55,7 +59,7 @@ type AssessmentRow = {
 type SnapshotResponse = {
   meta: { generatedAt: string; effectiveWindow: string; notes: string[] };
   students: { total: number; exported: number };
-  classroomTasks: { classroomTaskId: string }[];
+  classroomTasks: { classroomTaskId: string; allowLate: boolean }[];
   summary: {
     late: { lateSubmissionsCount: number };
     progress: { studentsCount: number; publishedClassroomTasks: number };
@@ -313,6 +317,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
   async function cleanupFixtures() {
     if (!fixtureWritesAllowed) return;
     const db = database();
+    assertAuthTestWritesConfirmed(db);
     const ownedAccounts = { $in: [teacherId, studentId, extraStudentId] };
     const classFilter = { teacherId };
     const ids = async (
@@ -380,6 +385,24 @@ describe('Classroom Export Snapshot (e2e)', () => {
       await createTemplate('projection'),
       new Date(Date.now() - 60_000).toISOString(),
     );
+    const filter = {
+      _id: new Types.ObjectId(classroomTaskId),
+      classroomId: new Types.ObjectId(classroom.id),
+    };
+    const fixtureWrite = await runAuthTestWrite(
+      database(),
+      {
+        update: 'classroomtasks',
+        updates: [
+          {
+            q: filter,
+            u: { $set: { settings: { exportInternal: 'private' } } },
+          },
+        ],
+      },
+      { collection: 'classroomtasks', filter },
+    );
+    expect(fixtureWrite).toMatchObject({ n: 1 });
     const submissionId = await submitLate(classroom.id, classroomTaskId);
     await post(
       student,
@@ -396,6 +419,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
     expect(body.classroomTasks.map((item) => item.classroomTaskId)).toEqual([
       classroomTaskId,
     ]);
+    expect(body.classroomTasks[0].allowLate).toBe(true);
     expect(body.students).toEqual({ total: 2, exported: 1 });
     expect(body.summary.progress.studentsCount).toBe(2);
     expect(body.statsByStudent).toHaveLength(1);
@@ -418,14 +442,22 @@ describe('Classroom Export Snapshot (e2e)', () => {
       'apiKey',
       'passwordHash',
       '@example.invalid',
+      'exportInternal',
     ]) {
       expect(serialized).not.toContain(forbidden);
     }
 
+    await teacher
+      .patch(`/api/classrooms/${classroom.id}/tasks/${classroomTaskId}`)
+      .timeout(timeout)
+      .send({ allowLate: false })
+      .expect(200);
     const withoutPerTask = await getSnapshot(classroom.id)
       .query({ includePerTask: 'false', limitStudents: 2, limitAssessment: 1 })
       .expect(200);
     const omitted = withoutPerTask.body as SnapshotResponse;
+    expect(omitted.classroomTasks[0].allowLate).toBe(false);
+    expect(JSON.stringify(omitted)).not.toContain('exportInternal');
     expect(omitted.statsByClassroomTask).toEqual([]);
     expect(omitted.statsByStudent).toHaveLength(2);
     expect(omitted.processAssessment.items).toHaveLength(1);

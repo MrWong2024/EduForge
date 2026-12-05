@@ -210,8 +210,8 @@ export class SessionService {
         ) {
           return false;
         }
-        const source = await this.sessionModel
-          .findOneAndUpdate(
+        const { matchedCount } = await this.sessionModel
+          .updateOne(
             {
               _id: sessionId,
               userId: normalizedUserId,
@@ -223,15 +223,10 @@ export class SessionService {
               session: transaction.session,
               timeoutMS: transaction.remainingMs(),
               upsert: false,
-              returnDocument: 'before',
             },
           )
-          .select({ _id: 0, createdAt: 1, updatedAt: 1 })
-          .lean<SessionTimes>()
           .exec();
-        if (!source) return false;
-        // Validate the pre-update image before accepting the new timestamp.
-        requireSessionTimes(source);
+        if (matchedCount === 0) return false;
         await this.pruneUserSessions(normalizedUserId, newVersion, transaction);
         return true;
       },

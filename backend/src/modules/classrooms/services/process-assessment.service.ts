@@ -17,7 +17,6 @@ import {
 } from '../../../lib/classroom-task-transaction';
 import { Classroom } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
-import { requireClassroomTaskPublishedAt } from '../classroom-tasks/classroom-task-persisted-dates';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
@@ -351,17 +350,14 @@ export class ProcessAssessmentService {
     const windowClassroomTasks = await snapshot
       .model(this.classroomTaskModel)
       .find(taskMatch)
-      .select(lowerBound ? '_id publishedAt' : '_id')
+      .select('_id')
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .lean<Array<WithId & { publishedAt?: unknown }>>()
+      .lean<WithId[]>()
       .exec();
     const effectiveTaskIds = windowClassroomTasks
       .filter((task) => !excludedTaskIdSet.has(task._id.toString()))
-      .map((task) => {
-        if (lowerBound) requireClassroomTaskPublishedAt(task.publishedAt);
-        return task._id;
-      });
+      .map((task) => task._id);
     const publishedTasksCount = effectiveTaskIds.length;
 
     let total: number;

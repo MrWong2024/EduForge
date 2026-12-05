@@ -49,7 +49,10 @@ function fixture() {
   const committed = [...original, ...excluded];
   const observed: Array<Types.ObjectId[]> = [];
 
-  function actor(roles: unknown = ['student', 'teacher']) {
+  function actor(
+    roles: unknown = ['student', 'teacher'],
+    expectedProjection: '_id' | 'roles' = 'roles',
+  ) {
     const inserts: Row[] = [];
     let deletes: Types.ObjectId[] = [];
     let pending: Row | undefined;
@@ -93,7 +96,7 @@ function fixture() {
         select: (projection: string) => ({
           lean: () => ({
             exec: async () => {
-              expect(projection).toBe('roles');
+              expect(projection).toBe(expectedProjection);
               expect(update).toEqual({ $inc: { __v: 1 } });
               expect(options).toMatchObject({
                 session,
@@ -118,6 +121,9 @@ function fixture() {
       inserts.push(pending);
       return Promise.resolve();
     });
+    const updateOne = jest.fn(() => ({
+      exec: () => Promise.resolve({ matchedCount: 0, modifiedCount: 0 }),
+    }));
     const aggregate = jest.fn((pipeline: unknown[]) => {
       const query = {
         read: jest.fn().mockReturnThis(),
@@ -168,6 +174,7 @@ function fixture() {
       {
         db: { startSession: () => Promise.resolve(session) },
         insertMany,
+        updateOne,
         aggregate,
         deleteMany,
       } as unknown as Model<Session>,
@@ -178,6 +185,7 @@ function fixture() {
       session,
       inserts,
       insertMany,
+      updateOne,
       aggregate,
       deleteMany,
       acquire,
@@ -190,6 +198,45 @@ function fixture() {
 }
 
 describe('SessionService quota admission', () => {
+  it.each([0, 1])(
+    'promotes by atomic match count %i even when modifiedCount is zero',
+    async (matchedCount) => {
+      const data = fixture();
+      const attempt = data.actor(undefined, '_id');
+      const source = data.excluded[1];
+      attempt.updateOne.mockReturnValueOnce({
+        exec: () => Promise.resolve({ matchedCount, modifiedCount: 0 }),
+      });
+
+      await expect(
+        attempt.service.promoteCurrentSession(
+          data.userId.toHexString(),
+          source._id.toHexString(),
+          source.credentialVersion,
+          data.version,
+        ),
+      ).resolves.toBe(matchedCount === 1);
+
+      expect(attempt.updateOne).toHaveBeenCalledTimes(1);
+      expect(attempt.updateOne).toHaveBeenCalledWith(
+        {
+          _id: source._id.toHexString(),
+          userId: data.userId,
+          credentialVersion: source.credentialVersion,
+          expiresAt: { $gt: expect.any(Date) as unknown },
+        },
+        { $set: { credentialVersion: data.version } },
+        {
+          session: attempt.session,
+          timeoutMS: expect.any(Number) as unknown,
+          upsert: false,
+        },
+      );
+      expect(attempt.aggregate).toHaveBeenCalledTimes(matchedCount);
+      expect(attempt.session.commitTransaction).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('does not create or evict any exact session IDs after the credential check fails', async () => {
     const data = fixture();
     const attempt = data.actor();

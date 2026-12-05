@@ -12,21 +12,7 @@ export const persistedClassroomTaskSettingsProjection = {
         },
         {
           case: { $eq: [{ $type: '$settings' }, 'object'] },
-          then: {
-            $switch: {
-              branches: [
-                {
-                  case: { $eq: [{ $type: '$settings.allowLate' }, 'missing'] },
-                  then: {},
-                },
-                {
-                  case: { $eq: [{ $type: '$settings.allowLate' }, 'bool'] },
-                  then: { allowLate: '$settings.allowLate' },
-                },
-              ],
-              default: { allowLate: null },
-            },
-          },
+          then: { allowLate: '$settings.allowLate' },
         },
       ],
       default: null,

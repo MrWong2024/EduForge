@@ -924,13 +924,88 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     });
     expect(await businessSnapshot()).toEqual(facts);
 
+    const collection = database().collection<Row>('classroomtasks');
+    const options = { maxTimeMS: 5000 };
+    const referenceTime = new Date();
+    const lowerBound = referenceTime.getTime() - 7 * 86_400_000;
+    const atBound = new Date(lowerBound);
+    const beforeBound = new Date(lowerBound - 1);
+    const originalClosed = instances.find(({ _id }) => _id.equals(closedId));
+    const originalActive = instances.find(({ _id }) => _id.equals(activeId));
+    if (!originalClosed?.publishedAt || !originalActive?.publishedAt) {
+      throw new Error('REPORT_STATUS_PUBLISHED_AT_REQUIRED');
+    }
+    const setPublicationTime = async (
+      id: Types.ObjectId,
+      publishedAt: Date,
+    ) => {
+      const filter = { _id: id, createdBy: teacherId };
+      expect(
+        await collection.updateOne(filter, { $set: { publishedAt } }, options),
+      ).toMatchObject({ matchedCount: 1 });
+      expect((await rows('classroomtasks', filter))[0].publishedAt).toEqual(
+        publishedAt,
+      );
+    };
+    const expectDenominator = async (
+      query: { window: string; excludedTaskIds?: string },
+      publishedTasksCount: number,
+      submittedTasksCount: number,
+      submittedTasksRate: number,
+    ) => {
+      const path = `${classroomPath()}/process-assessment`;
+      const json = await get(path).query(query).expect(200);
+      expect(studentItem(json.body as Assessment)).toMatchObject({
+        publishedTasksCount,
+        submittedTasksCount,
+        submittedTasksRate,
+      });
+      const csv = await get(`${path}.csv`).query(query).expect(200);
+      const [header, studentRow] = parseCsv(csv.text).map(({ cells }) => cells);
+      expect(studentRow[header.indexOf('studentId')]).toBe(
+        studentId.toHexString(),
+      );
+      expect(Number(studentRow[header.indexOf('submittedTasksRate')])).toBe(
+        submittedTasksRate,
+      );
+    };
+    try {
+      await setPublicationTime(originalClosed._id, atBound);
+      await setPublicationTime(originalActive._id, beforeBound);
+      jest.useFakeTimers({
+        now: referenceTime,
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+      await expectDenominator({ window: '7d' }, 1, 1, 1);
+      await expectDenominator({ window: 'all' }, 2, 1, 0.5);
+      await expectDenominator(
+        { window: '7d', excludedTaskIds: closedId },
+        0,
+        0,
+        0,
+      );
+    } finally {
+      jest.useRealTimers();
+      await setPublicationTime(originalActive._id, originalActive.publishedAt);
+      await setPublicationTime(originalClosed._id, originalClosed.publishedAt);
+    }
+
     const baselineWeekly = await weeklyActivity();
     const scopedActive = {
       _id: new Types.ObjectId(activeId),
       createdBy: teacherId,
     };
-    const collection = database().collection<Row>('classroomtasks');
-    const options = { maxTimeMS: 5000 };
     try {
       const unset = await collection.updateOne(
         { ...scopedActive, status: 'ACTIVE' },
@@ -1763,7 +1838,6 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
           ),
       ).toBe(1);
       await progress(0);
-      await genericFailure(get(paths.assessment).query(window));
       await genericFailure(get(paths.analytics).query(window));
       await genericFailure(get(paths.dashboard));
       await genericFailure(studentDashboard());

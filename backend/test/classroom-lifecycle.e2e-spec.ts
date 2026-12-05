@@ -37,6 +37,7 @@ import {
   getClassroomTaskTransactionModel,
   runClassroomReadSnapshot,
 } from '../src/lib/classroom-task-transaction';
+import { persistedClassroomTaskSettingsProjection } from '../src/modules/classrooms/classroom-tasks/classroom-task-persisted-settings';
 import type { ClassroomTaskResponseDto } from '../src/modules/classrooms/classroom-tasks/dto/classroom-task-response.dto';
 import type { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import type { ClassroomResponseDto } from '../src/modules/classrooms/dto/classroom-response.dto';
@@ -1487,9 +1488,10 @@ describe('Classroom Lifecycle (e2e)', () => {
     const filter = { _id: new Types.ObjectId(id), classroomId: classroom._id };
     const instance = readbackDatabase().collection('classroomtasks');
     const originalTime = new Date(0);
+    const referenceId = new Types.ObjectId();
     const storedSettings = new mongo.DBRef(
       'synthetic',
-      new Types.ObjectId(),
+      referenceId,
       undefined,
       {
         allowLate: false,
@@ -1502,6 +1504,32 @@ describe('Classroom Lifecycle (e2e)', () => {
         { update: 'classroomtasks', updates: [{ q: filter, u: { $set } }] },
         { collection: 'classroomtasks', filter },
       );
+    for (const settings of [
+      {},
+      new mongo.DBRef('synthetic', referenceId, undefined, {
+        internal: 'retained',
+      }),
+    ]) {
+      await set({ settings });
+      const projected = await instance
+        .aggregate(
+          [
+            { $match: filter },
+            {
+              $project: { _id: 0, ...persistedClassroomTaskSettingsProjection },
+            },
+          ],
+          databaseRead(),
+        )
+        .toArray();
+      expect(projected).toEqual([{ settings: {} }]);
+      const response = await teacherAgent
+        .get(path)
+        .timeout(httpTimeout)
+        .expect(200);
+      expect((response.body as ClassroomTaskResponseDto).settings).toEqual({});
+    }
+
     await set({
       createdAt: originalTime,
       updatedAt: originalTime,
@@ -1531,13 +1559,26 @@ describe('Classroom Lifecycle (e2e)', () => {
               _id: 0,
               type: { $type: '$settings' },
               internal: '$settings.internal',
+              reference: {
+                $getField: { field: { $literal: '$ref' }, input: '$settings' },
+              },
+              referenceId: {
+                $getField: { field: { $literal: '$id' }, input: '$settings' },
+              },
             },
           },
         ],
         databaseRead(),
       )
       .toArray();
-    expect(internal).toEqual([{ type: 'object', internal: 'retained' }]);
+    expect(internal).toEqual([
+      {
+        type: 'object',
+        internal: 'retained',
+        reference: 'synthetic',
+        referenceId,
+      },
+    ]);
 
     await set({ updatedAt: originalTime.toISOString() });
     const rejected = await teacherAgent

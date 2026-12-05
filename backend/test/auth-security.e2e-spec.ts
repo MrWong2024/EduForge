@@ -1452,6 +1452,10 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     expect(results.sort()).toEqual([200, 401]);
     const second = await makeUser();
     const current = cookieFrom(await login(second).expect(201));
+    const sourceRows = await readQuotaSessions({ userId: second.id });
+    expect(sourceRows).toHaveLength(1);
+    const [source] = sourceRows;
+    expect(source.credentialVersion).toBe(0);
     const gate = barrier();
     const original = sessionService.promoteCurrentSession.bind(
       sessionService,
@@ -1462,13 +1466,19 @@ describe('Authentication security (real HTTP and Mongo)', () => {
         await gate.hold();
         return original(...args);
       });
-    const { response } = await finishPausedRequest(
+    const { response, result } = await finishPausedRequest(
       gate,
       change(current).then((value) => value),
-      () => sessions.deleteMany({ userId: second.id }).exec(),
+      () =>
+        nativeSessions().deleteOne(
+          { _id: source._id, userId: second.id },
+          { maxTimeMS: 5000 },
+        ),
     );
+    expect(result.deletedCount).toBe(1);
     expect(response.status).toBe(401);
-    expect(await sessions.countDocuments({ userId: second.id })).toBe(0);
+    expect(await readQuotaSessions({ userId: second.id })).toEqual([]);
+    expect((await readQuotaAccount(second))?.credentialVersion).toBe(1);
     await login(second, nextPassword).expect(201);
   });
 

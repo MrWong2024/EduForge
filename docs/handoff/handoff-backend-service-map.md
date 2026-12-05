@@ -63,7 +63,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Isolation: 按 `userId + credentialVersion` 隔离淘汰与清理。改密仅将指定当前 Session 从精确旧版本晋升到新版本，条件含 `_id/userId/旧版本/未过期`，不 upsert、不重建、不续期；其它旧凭据清理只处理 `< 新版本`。
 - Side Effects: 创建、晋升或删除会话；Service 初始化不主动执行索引 DDL，索引生命周期见 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理)。
 - 配额裁剪在主节点事务快照中一次读取同用户、同目标凭据版本且未过期的全部候选。每条候选的 `createdAt` 和 `updatedAt` 均须为实际保存的有效 BSON Date，且 `updatedAt >= createdAt`。全部校验通过后按 `updatedAt` 降序保留前 5 条。同毫秒时 `updatedAt > createdAt` 的候选优先，仍并列时按 `_id` 降序。两日期相等是合法状态。
-- 迁入通过现有精确条件更新返回源会话写前的时间并校验。发现源时间或配额候选时间损坏时走通用持久化异常。登录事务回滚候选写入、额度协调和裁剪。改密迁入事务回滚迁入、额度协调和裁剪，先行提交的密码与凭据版本仍有效，旧 Cookie 随凭据版本失效。
+- 迁入通过精确条件原子更新源会话，根据匹配结果判断源记录是否命中。模型在迁入时更新 `updatedAt`。配额候选的实际排序时间损坏时走通用持久化异常。登录事务回滚候选写入、额度协调和裁剪。改密迁入事务回滚迁入、额度协调和裁剪，先行提交的密码与凭据版本仍有效，旧 Cookie 随凭据版本失效。
 - Important Performance / Recovery: 后续登录仍可按正常额度淘汰迁入会话。登录 token 由 32 个随机字节生成，数据库保存不可逆 `tokenHash`。事务重试沿用候选 `_id` 和 hash。提交结果不明时只确认原事务。
 - SoT: `backend/src/modules/auth/services/session.service.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。
 - Boundary / Non-responsibility: 不校验业务角色或课堂权限；会话有效期与 Cookie 配置见 [Config Matrix](./handoff-backend-config-matrix.md)。
@@ -115,9 +115,9 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Course、Classroom、ClassroomTask、Task、Submission、Feedback 的 `createdAt` 和 `updatedAt` 由 Mongoose timestamps 维护。授权入口实际消费时要求字段自身是 JavaScript 可表示的标量 BSON Date。纪元、纪元以前和相同时间均可读取，各入口沿用自身的时间顺序规则。首次提交事实仍取 `submittedAt`。
 - 列表、看板、轨迹、复盘和过程性评价在原授权及窗口范围内校验正常读取已取得且实际依赖的时间字段。分页总数沿用同一查询范围，包括实际参与过滤的关联模板状态。教师看板需要班龄时使用班级自己的 `createdAt`。无提交时最近提交时间为 null。
 - 入班在同一事务内校验班级回执，失败时回滚协调写和成员变更。课堂任务设置及状态更新在原条件写中同时约束回执依赖的创建时间和迟交设置，保留字段级更新。条件未命中时以原有的主节点复读区分竞争和已确认的数据异常。
-- 迟交判定在确实过期并需要判定时消费严格的 `allowLate`。合法省略意味着允许迟交。完整响应和教学导出按各自的投影读取同一持久值，保留内部 Mixed 其他键。
+- 迟交判定在确实过期并需要判定时消费严格的 `allowLate`。合法省略意味着允许迟交。完整响应、写入回执和教学导出的公共投影保留 `settings` 的缺省与对象形状，对合法对象只取 `allowLate`，在实际消费时校验该值。设置 PATCH 保留库中未提交的内部 Mixed 键。
 - 课堂实例发布时写入 `publishedAt`，已提供的 `dueAt` 转为日期。正式写入以省略表示无截止，普通投影后的日期在实际消费时校验。纪元、纪元前日期和截止早于或等于发布均有效。设置 PATCH 清空使用 `$unset`。课堂配置及状态写的原子谓词保护回执需要的发布时间和未被本次覆盖的截止时间，仍由原有主节点复读区分一般争用和数据异常。
-- 作品的迟交事实继续取受理时刻，下一次编辑资格使用回执判定时刻和当时读取到的设置，回执读取共用原事务截止。学生看板对无截止任务依发布时间分组与排序。周报保留 `createdAt` 窗口并读取到期所需的 `dueAt`，AI 学习分析沿用 `publishedAt` 窗口与排序。过程性评价仅在有限窗口校验未排除的入围任务的 `publishedAt`。
+- 作品的迟交事实继续取受理时刻，下一次编辑资格使用回执判定时刻和当时读取到的设置，回执读取共用原事务截止。学生看板对无截止任务依发布时间分组与排序。周报保留 `createdAt` 窗口并读取到期所需的 `dueAt`，AI 学习分析沿用 `publishedAt` 窗口与排序。过程性评价的任务范围见 [Card 08G](#service-card-08g)。
 
 ## Service Card 03
 
@@ -330,7 +330,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`SubmissionModel`、`AiFeedbackJobModel`、`FeedbackModel`、`EnrollmentService`。
 - Consistency / State / Idempotency:
   - 独立 JSON 和 CSV 每次各开启一笔只读快照，从同一读取时点取得归属、任务、成员总数及分页、学生公开字段、作品、Job 和反馈。嵌入教学快照时复用外层 session 及参考时间。CSV 在读取成功后格式化。
-  - 先按 classroomId 与既有 publishedAt 窗口选择明确为 ACTIVE 或 CLOSED 的课堂任务。再按 classroomTaskId 应用 excludedTaskIds 得到 effectiveTaskIds，任务分母、覆盖率、提交、迭代、迟交、AI、反馈、topTags、分数与风险均复用该有效任务集合。all 不拼 tasks/submissions/feedback 的 lowerBound；显式排除已撤回或不在课堂/窗口内的合法实例 id 自然无效果，不重复减计。
+  - 课堂任务查询按 classroomId 与 ACTIVE/CLOSED 状态筛选，有限窗口在 Mongo 使用 `publishedAt >= lowerBound`，结果只读取实例 `_id`。再按 classroomTaskId 应用 excludedTaskIds 得到 effectiveTaskIds，任务分母、覆盖率、提交、迭代、迟交、AI、反馈、topTags、分数与风险均复用该有效任务集合。all 不拼 tasks/submissions/feedback 的 lowerBound；显式排除已撤回或不在课堂/窗口内的合法实例 id 自然无效果，不重复减计。
   - 提交迭代、AI 覆盖/成功按 studentId + classroomTaskId 去重；反馈均值取每名学生每个有效任务“最新一次有 AI 反馈项的提交”。INFO 只进入反馈总均值，WARN 按 0.5、ERROR 按 1 扣分。
   - 计分与公开响应复用同一 rubric 常量，权重见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#query-dto--public-response读取接口)。无有效任务或无提交时 score 为 0；排除全部任务仍返回 ACTIVE 学生，任务统计归零。
   - 风险判定顺序：无有效任务为 LOW；有任务但无提交为 HIGH；覆盖率 <0.4 或平均 ERROR >=2 为 HIGH；覆盖率 <0.8、平均 ERROR >=1 或平均 WARN >=2 为 MEDIUM；其余 LOW。
