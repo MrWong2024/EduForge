@@ -731,25 +731,27 @@ describe('Classroom Process Assessment (e2e)', () => {
       })),
     );
 
-    const old = new Date(now.getTime() - 8 * 24 * 60 * 60 * 1000);
+    const dayMs = 86_400_000;
+    const lowerBound = now.getTime() - 7 * dayMs;
     const finalPageSubmissions = [
       {
         classroomTaskId: classroomTaskAId,
         taskId: taskAId,
         attemptNo: 1,
-        createdAt: old,
+        createdAt: new Date(lowerBound - dayMs),
       },
       {
         classroomTaskId: classroomTaskAId,
         taskId: taskAId,
         attemptNo: 2,
-        createdAt: old,
+        createdAt: new Date(lowerBound - 1),
       },
       {
         classroomTaskId: classroomTaskAId,
         taskId: taskAId,
         attemptNo: 3,
-        createdAt: now,
+        createdAt: new Date(lowerBound),
+        isLate: true,
       },
       {
         classroomTaskId: classroomTaskBId,
@@ -757,21 +759,23 @@ describe('Classroom Process Assessment (e2e)', () => {
         attemptNo: 1,
         createdAt: now,
       },
-    ].map(({ classroomTaskId, taskId, attemptNo, createdAt }) => ({
-      _id: new Types.ObjectId(),
-      classroomTaskId: new Types.ObjectId(classroomTaskId),
-      taskId: new Types.ObjectId(taskId),
-      studentId: finalPageStudentId,
-      attemptNo,
-      createdAt,
-      submittedAt: createdAt,
-      updatedAt: createdAt,
-      content: { codeText: 'const csvScope = true;', language: 'typescript' },
-      contentRevision: 0,
-      isLate: false,
-      lateBySeconds: 0,
-      status: SubmissionStatus.Submitted,
-    }));
+    ].map(
+      ({ classroomTaskId, taskId, attemptNo, createdAt, isLate = false }) => ({
+        _id: new Types.ObjectId(),
+        classroomTaskId: new Types.ObjectId(classroomTaskId),
+        taskId: new Types.ObjectId(taskId),
+        studentId: finalPageStudentId,
+        attemptNo,
+        createdAt,
+        submittedAt: createdAt,
+        updatedAt: createdAt,
+        content: { codeText: 'const csvScope = true;', language: 'typescript' },
+        contentRevision: 0,
+        isLate,
+        lateBySeconds: 0,
+        status: SubmissionStatus.Submitted,
+      }),
+    );
     submissionIds.push(
       ...finalPageSubmissions.map(({ _id }) => _id.toString()),
     );
@@ -780,12 +784,10 @@ describe('Classroom Process Assessment (e2e)', () => {
     const jsonPath = `/api/classrooms/${classroomId}/process-assessment`;
     const csvPath = `${jsonPath}.csv`;
     const httpTimeout = { response: 10000, deadline: 15000 };
+    const getCsvResponse = (query: Record<string, string | number>) =>
+      teacherAgent.get(csvPath).query(query).timeout(httpTimeout).expect(200);
     const getCsv = async (query: Record<string, string | number>) => {
-      const response = await teacherAgent
-        .get(csvPath)
-        .query(query)
-        .timeout(httpTimeout)
-        .expect(200);
+      const response = await getCsvResponse(query);
       const [header, ...records] = parseCsv(response.text);
       const column = (name: string) => header.cells.indexOf(name);
       return {
@@ -830,19 +832,81 @@ describe('Classroom Process Assessment (e2e)', () => {
     const secondPage = await getCsv({ page: 2, limit: 100 });
     expect(idsOf(secondPage.rows)).toEqual([lastId]);
 
-    const filtered = await getCsv({
-      scope: 'all',
-      window: '7d',
-      excludedTaskIds: classroomTaskBId,
-      sort: 'submissionsCount',
-      order: 'asc',
+    const expectWindowMetrics = async (
+      publishedTasksCount: number,
+      submissionsCount: number,
+      lateSubmissionsCount: number,
+      excludedTaskIds?: string,
+    ) => {
+      const query = {
+        window: '7d',
+        page: 2,
+        limit: 100,
+        ...(excludedTaskIds && { excludedTaskIds }),
+      };
+      const submittedTasksRate = submissionsCount === 0 ? 0 : 1;
+      const json = await teacherAgent
+        .get(jsonPath)
+        .query(query)
+        .timeout(httpTimeout)
+        .expect(200);
+      expect((json.body as ProcessAssessmentResponse).items).toMatchObject([
+        {
+          studentId: lastId,
+          publishedTasksCount,
+          submissionsCount,
+          lateSubmissionsCount,
+          submittedTasksRate,
+        },
+      ]);
+      const csv = await getCsvResponse(query);
+      const [header, ...records] = parseCsv(csv.text);
+      expect(records).toHaveLength(1);
+      const cell = (column: string) =>
+        records[0].cells[header.cells.indexOf(column)];
+      expect(cell('studentId')).toBe(lastId);
+      expect(Number(cell('submissionsCount'))).toBe(submissionsCount);
+      expect(Number(cell('lateSubmissionsCount'))).toBe(lateSubmissionsCount);
+      expect(Number(cell('submittedTasksRate'))).toBe(submittedTasksRate);
+    };
+
+    jest.useFakeTimers({
+      now,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
     });
-    // Two old A attempts and the recent B attempt leave one recent A submission.
-    expect(filtered.rows.slice(-2)).toEqual([
-      { studentId: lastId, submissionsCount: 1, submittedTasksRate: 1 },
-      { studentId: studentAId, submissionsCount: 2, submittedTasksRate: 1 },
-    ]);
-    expect(idsOf(filtered.rows).sort()).toEqual(stableIds);
+    try {
+      const filtered = await getCsv({
+        scope: 'all',
+        window: '7d',
+        excludedTaskIds: classroomTaskBId,
+        sort: 'submissionsCount',
+        order: 'asc',
+      });
+      // The A attempt at the lower bound remains; the preceding millisecond is outside.
+      expect(filtered.rows.slice(-2)).toEqual([
+        { studentId: lastId, submissionsCount: 1, submittedTasksRate: 1 },
+        { studentId: studentAId, submissionsCount: 2, submittedTasksRate: 1 },
+      ]);
+      expect(idsOf(filtered.rows).sort()).toEqual(stableIds);
+      await expectWindowMetrics(2, 2, 1);
+      await expectWindowMetrics(1, 1, 1, classroomTaskBId);
+
+      jest.setSystemTime(now.getTime() + 1);
+      await expectWindowMetrics(1, 0, 0, classroomTaskBId);
+    } finally {
+      jest.useRealTimers();
+    }
 
     for (const query of [
       { scope: 'all', page: 1 },

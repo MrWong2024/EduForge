@@ -1990,9 +1990,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
         first.createdAt.toISOString(),
       );
 
-      await changeFirstDate([first.createdAt]);
-      await get(assessment).query({ window: '7d' }).expect(500);
-      await changeFirstDate([new Date(0)]);
+      await changeFirstDate(new Date(0));
       const outside = await get(assessment).query({ window: '7d' }).expect(200);
       expect((outside.body as Assessment).items[0]).toMatchObject({
         submissionsCount: 1,

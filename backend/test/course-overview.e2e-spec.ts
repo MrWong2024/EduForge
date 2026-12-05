@@ -725,44 +725,122 @@ describe('Course Overview (e2e)', () => {
       defaultWindowOverview.body as CourseOverviewResponse;
     expect(defaultWindowBody.window).toBe('all');
 
-    const oldDate = new Date(Date.now() - 10 * 24 * 60 * 60 * 1000);
-    await classroomTaskModel.collection.updateMany(
+    const readback = independentConnection?.db;
+    const writer = connection?.db;
+    if (!readback || !writer)
+      throw new Error('Course overview requires MongoDB.');
+    const referenceTime = new Date();
+    const lowerBound = new Date(referenceTime.getTime() - 7 * 86_400_000);
+    const beforeBound = new Date(lowerBound.getTime() - 1);
+    const taskCollection = classroomTaskModel.collection.name;
+    const submissionCollection = submissionModel.collection.name;
+    const fixtures = [
+      { name: taskCollection, id: classroomTaskAId, createdAt: lowerBound },
       {
-        _id: {
-          $in: [
-            new Types.ObjectId(classroomTaskAId),
-            new Types.ObjectId(classroomTaskASecondId),
-          ],
-        },
+        name: taskCollection,
+        id: classroomTaskASecondId,
+        createdAt: beforeBound,
       },
-      { $set: { createdAt: oldDate } },
+      {
+        name: submissionCollection,
+        id: submissionIds[0],
+        createdAt: lowerBound,
+      },
+      {
+        name: submissionCollection,
+        id: submissionIds[2],
+        createdAt: beforeBound,
+      },
+    ];
+    const readCreatedAt = async (name: string, id: string) => {
+      const row = await readback
+        .collection<{ createdAt: Date }>(name)
+        .findOne(
+          { _id: new Types.ObjectId(id) },
+          { projection: { createdAt: 1 }, signal: AbortSignal.timeout(5000) },
+        );
+      if (!row?.createdAt || !(row.createdAt instanceof Date)) {
+        throw new Error('Missing course overview fixture date');
+      }
+      return row.createdAt;
+    };
+    const setCreatedAt = async (name: string, id: string, createdAt: Date) => {
+      const result = await writer
+        .collection(name)
+        .updateOne(
+          { _id: new Types.ObjectId(id) },
+          { $set: { createdAt } },
+          { maxTimeMS: 5000 },
+        );
+      expect(result.matchedCount).toBe(1);
+      expect(await readCreatedAt(name, id)).toEqual(createdAt);
+    };
+    const originals = await Promise.all(
+      fixtures.map(async ({ name, id }) => ({
+        name,
+        id,
+        createdAt: await readCreatedAt(name, id),
+      })),
     );
-
-    const allOverview = await teacherAgent
-      .get(`/api/courses/${courseId}/overview`)
-      .query({ window: 'all' })
-      .expect(200);
-    const allBody = allOverview.body as CourseOverviewResponse;
-    expect(allBody.window).toBe('all');
-
-    const sevenDaysOverview = await teacherAgent
-      .get(`/api/courses/${courseId}/overview`)
-      .query({ window: '7d' })
-      .expect(200);
-    const sevenDaysBody = sevenDaysOverview.body as CourseOverviewResponse;
-    expect(sevenDaysBody.window).toBe('7d');
-
-    const allClassroomA = allBody.items.find(
-      (item) => item.classroomId === classroomAId,
-    );
-    const sevenDaysClassroomA = sevenDaysBody.items.find(
-      (item) => item.classroomId === classroomAId,
-    );
-    expect(allClassroomA?.publishedClassroomTasks).toBe(2);
-    expect(sevenDaysClassroomA?.publishedClassroomTasks).toBe(0);
-    expect(allClassroomA?.distinctStudentsSubmitted).toBe(2);
-    expect(sevenDaysClassroomA?.distinctStudentsSubmitted).toBe(0);
-    expect(sevenDaysClassroomA?.overallSubmissionCoverage).toBe(0);
+    const getClassroom = async (window: 'all' | '7d', now: Date) => {
+      const response = await teacherAgent
+        .get(`/api/courses/${courseId}/overview`)
+        .query({ window })
+        .timeout({ response: 5000, deadline: 10000 })
+        .expect(200);
+      expect(response.body).toMatchObject({
+        window,
+        generatedAt: now.toISOString(),
+      });
+      return (response.body as CourseOverviewResponse).items.find(
+        (item) => item.classroomId === classroomAId,
+      );
+    };
+    try {
+      for (const { name, id, createdAt } of fixtures) {
+        await setCreatedAt(name, id, createdAt);
+      }
+      jest.useFakeTimers({
+        now: referenceTime,
+        doNotFake: [
+          'hrtime',
+          'nextTick',
+          'performance',
+          'queueMicrotask',
+          'setImmediate',
+          'clearImmediate',
+          'setInterval',
+          'clearInterval',
+          'setTimeout',
+          'clearTimeout',
+        ],
+      });
+      expect(await getClassroom('7d', referenceTime)).toMatchObject({
+        publishedClassroomTasks: 1,
+        distinctStudentsSubmitted: 1,
+        overallSubmissionCoverage: 0.5,
+        lateStudentsCount: 1,
+        lateSubmissionsCount: 1,
+      });
+      expect(await getClassroom('all', referenceTime)).toMatchObject({
+        publishedClassroomTasks: 2,
+        distinctStudentsSubmitted: 2,
+      });
+      const afterBound = new Date(referenceTime.getTime() + 1);
+      jest.setSystemTime(afterBound);
+      expect(await getClassroom('7d', afterBound)).toMatchObject({
+        publishedClassroomTasks: 0,
+        distinctStudentsSubmitted: 0,
+        overallSubmissionCoverage: 0,
+        lateStudentsCount: 0,
+        lateSubmissionsCount: 0,
+      });
+    } finally {
+      jest.useRealTimers();
+      for (const { name, id, createdAt } of originals) {
+        await setCreatedAt(name, id, createdAt);
+      }
+    }
   });
 
   it('rejects invalid course overview window', async () => {

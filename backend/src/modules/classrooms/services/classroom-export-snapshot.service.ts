@@ -13,11 +13,7 @@ import {
 import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
 import { Course, isCourseStatus } from '../../courses/schemas/course.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
-import {
-  persistedDateIsValidExpression,
-  requirePersistedDate,
-  requireValidPersistedDateAggregate,
-} from '../../../common/persistence/persisted-date';
+import { requirePersistedDate } from '../../../common/persistence/persisted-date';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
   persistedClassroomTaskSettingsProjection,
@@ -62,7 +58,6 @@ type SubmissionStatsByTaskAgg = {
   _id: Types.ObjectId;
   total: number;
   hasInvalidIsLate: boolean;
-  hasInvalidCreatedAt: boolean;
   lateTotal: number;
   studentIds: Types.ObjectId[];
   submissionIds: Types.ObjectId[];
@@ -268,10 +263,6 @@ export class ClassroomExportSnapshotService {
 
     const submissionStatsMap = new Map<string, SubmissionStatsByTaskAgg>();
     for (const row of submissionStatsByTask) {
-      requireValidPersistedDateAggregate(
-        'Submission.createdAt',
-        row.hasInvalidCreatedAt,
-      );
       submissionStatsMap.set(row._id.toString(), row);
     }
 
@@ -442,9 +433,6 @@ export class ClassroomExportSnapshotService {
             _id: '$classroomTaskId',
             total: { $sum: 1 },
             hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
-            hasInvalidCreatedAt: {
-              $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
-            },
             lateTotal: {
               $sum: {
                 $cond: [isLateSubmission, 1, 0],

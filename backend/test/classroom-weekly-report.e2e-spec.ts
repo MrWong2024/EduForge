@@ -604,6 +604,127 @@ describe('Classroom Weekly Report (e2e)', () => {
     );
   });
 
+  it('includes a submission at the weekly window lower bound and excludes one millisecond before it', async () => {
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(studentAgent, studentEmail, studentPassword);
+    const hourMs = 60 * 60 * 1000;
+    const dueAt = new Date(Date.now() - 2 * hourMs);
+    const fixture = await publishFixture('WINDOW', dueAt.toISOString());
+    await studentAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode: fixture.joinCode })
+      .expect(201);
+    const classroomTaskId = new Types.ObjectId(fixture.classroomTaskId);
+    await enrollmentModel.create({
+      classroomId: new Types.ObjectId(fixture.classroomId),
+      userId: new Types.ObjectId(pendingStudentId),
+      status: EnrollmentStatus.Active,
+    });
+
+    const now = new Date();
+    const lowerBound = new Date(now.getTime() - hourMs);
+    const boundaryRows = [
+      {
+        studentId: new Types.ObjectId(pendingStudentId),
+        createdAt: new Date(lowerBound.getTime() - 1),
+      },
+      { studentId: new Types.ObjectId(studentId), createdAt: lowerBound },
+    ];
+    await submissionModel.create(
+      boundaryRows.map(({ studentId, createdAt }) => ({
+        studentId,
+        classroomTaskId,
+        taskId: new Types.ObjectId(fixture.taskId),
+        attemptNo: 1,
+        submittedAt: createdAt,
+        createdAt,
+        updatedAt: createdAt,
+        isLate: true,
+        lateBySeconds: Math.floor(
+          (createdAt.getTime() - dueAt.getTime()) / 1000,
+        ),
+        content: {
+          codeText: 'const weeklyBoundary = true;',
+          language: 'typescript',
+        },
+        contentRevision: 0,
+        status: SubmissionStatus.Submitted,
+      })),
+    );
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent weekly report connection');
+    const actualRows = await db
+      .collection(submissionModel.collection.name)
+      .find(
+        { classroomTaskId },
+        {
+          projection: { _id: 0, studentId: 1, createdAt: 1 },
+          readPreference: 'primary',
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      )
+      .sort({ createdAt: 1 })
+      .toArray();
+    expect(actualRows).toEqual(boundaryRows);
+
+    jest.useFakeTimers({
+      now,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      const path = `/api/classrooms/${fixture.classroomId}/weekly-report`;
+      const finite = await teacherAgent
+        .get(path)
+        .query({ window: '1h', includeRiskStudentIds: true })
+        .expect(200);
+      expect(finite.body).toMatchObject({
+        window: '1h',
+        generatedAt: now.toISOString(),
+        progress: {
+          studentsCount: 2,
+          publishedClassroomTasks: 1,
+          dueClassroomTasks: 1,
+          distinctStudentsSubmitted: 1,
+          submissionRate: 0.5,
+          lateSubmissionsCount: 1,
+          lateStudentsCount: 1,
+        },
+        atRisk: {
+          notSubmittedStudentsCount: 1,
+          sampleStudentIds: [pendingStudentId],
+        },
+      });
+      const all = await teacherAgent
+        .get(path)
+        .query({ window: 'all', includeRiskStudentIds: true })
+        .expect(200);
+      expect(all.body).toMatchObject({
+        window: 'all',
+        progress: {
+          distinctStudentsSubmitted: 2,
+          submissionRate: 1,
+          lateSubmissionsCount: 2,
+          lateStudentsCount: 2,
+        },
+        atRisk: { notSubmittedStudentsCount: 0, sampleStudentIds: [] },
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('53A keeps the weekly submission, risk roster and Job counts on one read snapshot', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(studentAgent, studentEmail, studentPassword);

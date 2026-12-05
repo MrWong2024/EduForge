@@ -153,6 +153,10 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     signal: AbortSignal.timeout(5000),
   });
   const writeTimeout = { response: 10000, deadline: 12000 };
+  const readClassroomParent = () =>
+    readbackDatabase()
+      .collection('classrooms')
+      .findOne({ _id: new Types.ObjectId(classroomId) }, readOptions());
   const readClassroomTasks = (filter: Record<string, Types.ObjectId>) =>
     readbackDatabase()
       .collection('classroomtasks')
@@ -180,19 +184,17 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
 
   const observePublication = async (fields: Record<string, unknown>) => {
     const taskId = await createPublishedTemplate();
-    const filter = { _id: new Types.ObjectId(classroomId) };
-    const classrooms = readbackDatabase().collection('classrooms');
-    const parentBefore = await classrooms.findOne(filter, readOptions());
+    const parentBefore = await readClassroomParent();
     const response = await teacherAgent
       .post(`/api/classrooms/${classroomId}/tasks`)
       .timeout(writeTimeout)
       .send({ ...fields, taskId });
     const rows = await readClassroomTasks({
-      classroomId: filter._id,
+      classroomId: new Types.ObjectId(classroomId),
       taskId: new Types.ObjectId(taskId),
     });
     createdClassroomTaskIds.push(...rows.map((row) => row._id.toHexString()));
-    const parentAfter = await classrooms.findOne(filter, readOptions());
+    const parentAfter = await readClassroomParent();
     return {
       response,
       rows,
@@ -443,11 +445,19 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     },
   );
 
-  it.each(['2025-02-29T10:15:30.456Z', '2025-W09-6'])(
+  it.each([
+    '2025-02-29T10:15:30.456Z',
+    '2025-W09-6',
+    '2025-002',
+    '2025-012',
+    '-0001-02-03',
+    '0001-02-03 10:30Z',
+  ])(
     'rejects deadline %s before publication and settings writes',
     async (dueAt) => {
       const { response, rows, parentChanged } = await observePublication({
         dueAt,
+        settings: { allowLate: false },
       });
       expect(response.status).toBe(400);
       expect(rows).toHaveLength(0);
@@ -458,16 +468,25 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
         allowLate: false,
       });
       const filter = { _id: new Types.ObjectId(classroomTaskId) };
-      const [before] = await readClassroomTasks(filter);
+      const before = await readClassroomTasks(filter);
+      expect(before).toHaveLength(1);
+      expect(before[0]).toMatchObject({ settings: { allowLate: false } });
+      const parentBefore = await readClassroomParent();
       await patchDeadline(classroomTaskId, { dueAt, allowLate: true }).expect(
         400,
       );
-      const [after] = await readClassroomTasks(filter);
-      expect(after).toEqual(before);
+      expect(await readClassroomTasks(filter)).toEqual(before);
+      expect(await readClassroomParent()).toEqual(parentBefore);
     },
   );
 
   it.each([
+    ['2025', 1735689600000],
+    ['2025-06', 1748736000000],
+    [
+      '2024-02-29T10:15:30.456',
+      new Date(2024, 1, 29, 10, 15, 30, 456).getTime(),
+    ],
     ['2024-02-29T10:15:30.456Z', 1709201730456],
     ['2024-02-29T18:15:30.456+08:00', 1709201730456],
     ['2024-02-29', 1709164800000],

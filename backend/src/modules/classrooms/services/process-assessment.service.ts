@@ -56,7 +56,6 @@ type SubmissionByStudentAgg = {
   submittedTasksCount: number;
   iteratedTasksCount: number;
   hasInvalidIsLate: boolean;
-  hasInvalidCreatedAt?: boolean;
   lateSubmissionsCount: number;
   lateTasksCount: number;
   submissionIds: Types.ObjectId[];
@@ -427,13 +426,6 @@ export class ProcessAssessmentService {
                   },
                   submissionsCount: { $sum: 1 },
                   hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
-                  ...(lowerBound && {
-                    hasInvalidCreatedAt: {
-                      $max: {
-                        $not: [persistedDateIsValidExpression('$createdAt')],
-                      },
-                    },
-                  }),
                   lateSubmissionsCount: {
                     $sum: {
                       $cond: [isLateSubmission, 1, 0],
@@ -458,9 +450,6 @@ export class ProcessAssessmentService {
                     },
                   },
                   hasInvalidIsLate: { $max: '$hasInvalidIsLate' },
-                  ...(lowerBound && {
-                    hasInvalidCreatedAt: { $max: '$hasInvalidCreatedAt' },
-                  }),
                   lateSubmissionsCount: { $sum: '$lateSubmissionsCount' },
                   lateTasksCount: { $sum: '$hasLateTask' },
                   submissionIdBuckets: { $push: '$submissionIds' },
@@ -473,7 +462,6 @@ export class ProcessAssessmentService {
                   submittedTasksCount: 1,
                   iteratedTasksCount: 1,
                   hasInvalidIsLate: 1,
-                  ...(lowerBound && { hasInvalidCreatedAt: 1 }),
                   lateSubmissionsCount: 1,
                   lateTasksCount: 1,
                   submissionIds: {
@@ -493,12 +481,6 @@ export class ProcessAssessmentService {
 
     for (const row of submissionAgg) {
       assertSubmissionLatenessAggregate(row.hasInvalidIsLate);
-      if (lowerBound) {
-        requireValidPersistedDateAggregate(
-          'Submission.createdAt',
-          row.hasInvalidCreatedAt,
-        );
-      }
     }
     const submissionIds = Array.from(
       new Set(

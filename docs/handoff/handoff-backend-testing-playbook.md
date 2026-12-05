@@ -222,7 +222,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/teaching-resource-wr
 
 该 spec 同时承担教师对同一课堂任务实例的配置/状态并发条件写入证据，通过正式 HTTP 与 Mongo 终态核对成功、按当前资源/状态安全拒绝以及不覆盖已生效修改；正常顺序更新与 ACTIVE/CLOSED 配置编辑仍按既有门禁验证。公开竞争结果与无自动重试边界见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
 
-过程性评价用合法发布时间核对有限窗口下界、全量与显式排除，并对照 JSON、CSV 的任务分母。课堂报表用原生 BSON 日期、布尔值和含窗口内日期的数组对照周报的 `createdAt` 窗口、AI 分析的 `publishedAt` 窗口和导出的日期投影。
+过程性评价用合法发布时间核对有限窗口下界、全量与显式排除，并对照 JSON、CSV 的任务分母。课程总览、周报、教学快照与过程性评价的作品计数用合法 BSON 日期核对 `createdAt` 窗口。课堂报表的异常日期用例核对看板、轨迹与复盘的排序日期、AI 分析的 `publishedAt` 窗口，以及周报和导出实际读取的到期与展示日期。
 
 从 `backend` 目录在独立 `standard_test` 进程使用现有 `test:e2e` 入口，先确认 discovery 仅命中该文件，再以相同路径定向执行：
 

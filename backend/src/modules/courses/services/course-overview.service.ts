@@ -15,10 +15,6 @@ import {
   courseSummaryProjection,
   requireCourseLabel,
 } from '../course-persisted-label';
-import {
-  persistedDateIsValidExpression,
-  requireValidPersistedDateAggregate,
-} from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
@@ -54,7 +50,6 @@ type ClassroomTasksAgg = {
   _id: Types.ObjectId;
   publishedClassroomTasks: number;
   classroomTaskIds: Types.ObjectId[];
-  hasInvalidCreatedAt?: boolean;
 };
 
 type SubmissionDistinctPairAgg = {
@@ -62,7 +57,6 @@ type SubmissionDistinctPairAgg = {
   hasInvalidIsLate: boolean;
   hasLate: number;
   lateSubmissionsCount: number;
-  hasInvalidCreatedAt?: boolean;
 };
 type CourseOverviewItem = {
   classroomId: string;
@@ -240,13 +234,6 @@ export class CourseOverviewService {
     if (lowerBound) {
       classroomTaskMatch.createdAt = { $gte: lowerBound };
     }
-    const windowDateEvidence = lowerBound
-      ? {
-          hasInvalidCreatedAt: {
-            $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
-          },
-        }
-      : {};
     const classroomTaskAgg = await snapshot
       .model(this.classroomTaskModel)
       .aggregate<ClassroomTasksAgg>([
@@ -258,7 +245,6 @@ export class CourseOverviewService {
             _id: '$classroomId',
             publishedClassroomTasks: { $sum: 1 },
             classroomTaskIds: { $addToSet: '$_id' },
-            ...windowDateEvidence,
           },
         },
       ] as PipelineStage[])
@@ -271,11 +257,6 @@ export class CourseOverviewService {
     const classroomTaskIds: Types.ObjectId[] = [];
 
     for (const row of classroomTaskAgg) {
-      if (lowerBound)
-        requireValidPersistedDateAggregate(
-          'ClassroomTask.createdAt',
-          row.hasInvalidCreatedAt,
-        );
       const classroomId = row._id.toString();
       publishedTasksMap.set(classroomId, row.publishedClassroomTasks);
       for (const taskId of row.classroomTaskIds) {
@@ -306,7 +287,6 @@ export class CourseOverviewService {
                     studentId: '$studentId',
                   },
                   hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
-                  ...windowDateEvidence,
                   hasLate: {
                     $max: {
                       $cond: [isLateSubmission, 1, 0],
@@ -340,11 +320,6 @@ export class CourseOverviewService {
         continue;
       }
       assertSubmissionLatenessAggregate(pair.hasInvalidIsLate);
-      if (lowerBound)
-        requireValidPersistedDateAggregate(
-          'Submission.createdAt',
-          pair.hasInvalidCreatedAt,
-        );
       const current = distinctStudentsMap.get(classroomId) ?? new Set<string>();
       current.add(studentId);
       distinctStudentsMap.set(classroomId, current);

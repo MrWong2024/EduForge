@@ -66,7 +66,7 @@ type SnapshotResponse = {
   };
   statsByClassroomTask: {
     classroomTaskId: string;
-    submissions: { total: number; lateTotal: number };
+    submissions: { total: number; lateTotal: number; distinctStudents: number };
   }[];
   statsByStudent: AssessmentRow[];
   processAssessment: {
@@ -172,7 +172,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
     return classroom;
   }
 
-  async function submitLate(classroomId: string, classroomTaskId: string) {
+  async function submit(classroomId: string, classroomTaskId: string) {
     const result = await post(
       student,
       `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
@@ -403,7 +403,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
       { collection: 'classroomtasks', filter },
     );
     expect(fixtureWrite).toMatchObject({ n: 1 });
-    const submissionId = await submitLate(classroom.id, classroomTaskId);
+    const submissionId = await submit(classroom.id, classroomTaskId);
     await post(
       student,
       `/api/learning-tasks/submissions/${submissionId}/ai-feedback/request`,
@@ -526,7 +526,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
         barrier.reached,
         'Per-task submission aggregation was not reached',
       );
-      lateId = await submitLate(classroom.id, classroomTaskId);
+      lateId = await submit(classroom.id, classroomTaskId);
       const submission = await database()
         .collection<{ _id: Types.ObjectId; isLate: boolean }>('submissions')
         .findOne(
@@ -562,6 +562,92 @@ describe('Classroom Export Snapshot (e2e)', () => {
     });
     expect(during).toEqual({ summary: 0, perTask: 0, assessment: 0 });
     expect(next).toEqual({ summary: 1, perTask: 1, assessment: 1 });
+
+    const normalTaskId = await publish(
+      classroom.id,
+      await createTemplate('snapshot-window normal'),
+    );
+    const normalId = await submit(classroom.id, normalTaskId);
+    const referenceTime = new Date();
+    const lowerBound = new Date(referenceTime.getTime() - 7 * 86_400_000);
+    const beforeBound = new Date(lowerBound.getTime() - 1);
+    const setCreatedAt = async (
+      submissionId: string,
+      taskId: string,
+      createdAt: Date,
+      isLate: boolean,
+    ) => {
+      const collection = database().collection('submissions');
+      const filter = {
+        _id: new Types.ObjectId(submissionId),
+        classroomTaskId: new Types.ObjectId(taskId),
+        studentId,
+      };
+      expect(
+        await collection.updateOne(
+          filter,
+          { $set: { createdAt } },
+          { timeoutMS: 5000 },
+        ),
+      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+      expect(await collection.findOne(filter, dbOptions)).toMatchObject({
+        createdAt,
+        isLate,
+      });
+    };
+    const readWindow = async (lateCount: number) => {
+      const response = await getSnapshot(classroom.id)
+        .query({ window: '7d' })
+        .expect(200);
+      const body = response.body as SnapshotResponse;
+      expect(body.meta.effectiveWindow).toBe('7d');
+      const perTask = new Map(
+        body.statsByClassroomTask.map((row) => [
+          row.classroomTaskId,
+          row.submissions,
+        ]),
+      );
+      expect(perTask.get(normalTaskId)).toEqual({
+        total: 1,
+        lateTotal: 0,
+        distinctStudents: 1,
+      });
+      expect(perTask.get(classroomTaskId)).toEqual({
+        total: lateCount,
+        lateTotal: lateCount,
+        distinctStudents: lateCount,
+      });
+      expect(body.summary.late.lateSubmissionsCount).toBe(lateCount);
+      expect(body.processAssessment.items[0]).toMatchObject({
+        studentId: studentId.toHexString(),
+        submissionsCount: 1 + lateCount,
+        lateSubmissionsCount: lateCount,
+      });
+    };
+    await setCreatedAt(normalId, normalTaskId, lowerBound, false);
+    await setCreatedAt(lateId, classroomTaskId, beforeBound, true);
+    jest.useFakeTimers({
+      now: referenceTime,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    try {
+      await readWindow(0);
+      await setCreatedAt(lateId, classroomTaskId, lowerBound, true);
+      await readWindow(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('11 keeps task scope consistent when a classroom task is published during export', async () => {
