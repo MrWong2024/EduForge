@@ -45,6 +45,9 @@ class ExpectedDescriptionDto {
 class ExpectedRubricDto {
   @IsOptional()
   @IsObject()
+  @Transform(({ obj }: { obj: { value?: unknown } }) => obj.value, {
+    toClassOnly: true,
+  })
   value?: Record<string, unknown> | null;
 }
 
@@ -118,6 +121,9 @@ export class UpdateTaskDto extends TaskAiContextDto {
 
   @IsOptional()
   @IsObject()
+  @Transform(({ obj }: { obj: { rubric?: unknown } }) => obj.rubric, {
+    toClassOnly: true,
+  })
   rubric?: Record<string, unknown> | null;
 
   @IsOptional()

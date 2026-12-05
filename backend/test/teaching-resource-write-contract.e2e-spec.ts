@@ -695,6 +695,50 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     expect((await raw('task'))?.courseLabel).toBe('Python 程序设计');
   });
 
+  it('persists ordinary rubric keys named after inherited methods', async () => {
+    const rubric = { criterion: { toString: 'Explain the output' } };
+    const created = await post('task', {
+      ...validCreate('task'),
+      rubric,
+    }).expect(201);
+    const { id } = created.body as ResourceResponse;
+    const before = await storedTask(id);
+    const stale = await patchTask(id, {
+      rubric: { notes: 'Must not overwrite the original rubric' },
+      expected: {
+        rubric: { value: { criterion: { toString: 'Different output' } } },
+      },
+    });
+    const attempted = await storedTask(id);
+    const updatedRubric = {
+      criterion: { toString: 'Explain the revised output' },
+    };
+    const valid = await patchTask(id, {
+      rubric: updatedRubric,
+      expected: { rubric: { value: rubric } },
+    });
+    const after = await storedTask(id);
+    expect({
+      createRubric: (created.body as ResourceResponse).rubric,
+      storedAfterCreate: before?.rubric,
+      staleStatus: stale.status,
+      staleCode: (stale.body as ResourceResponse).code,
+      storedAfterStalePatch: attempted?.rubric,
+      validStatus: valid.status,
+      validRubric: (valid.body as ResourceResponse).rubric,
+      storedAfterValidPatch: after?.rubric,
+    }).toEqual({
+      createRubric: rubric,
+      storedAfterCreate: rubric,
+      staleStatus: 409,
+      staleCode: 'TASK_TEMPLATE_CONTENT_CONFLICT',
+      storedAfterStalePatch: rubric,
+      validStatus: 200,
+      validRubric: updatedRubric,
+      storedAfterValidPatch: updatedRubric,
+    });
+  });
+
   it.each([
     { kind: 'empty', value: '' },
     { kind: 'whitespace', value: ' \t\r\n ' },

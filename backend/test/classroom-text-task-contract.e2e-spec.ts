@@ -2674,6 +2674,104 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     ).toEqual(oldContent);
   });
 
+  it('writes optional submission meta as an object with an optional string declaration', async () => {
+    const id = await makeTask(teacherA);
+    const instance = await publish(teacherA, classA, id);
+    const url = `/api/classrooms/${classA.id}/tasks/${instance.id}/submissions`;
+    const content = { codeText: code, language: 'typescript' };
+    const native = database();
+    const stored = native.collection(submissions.collection.name);
+    const instanceId = new Types.ObjectId(instance.id);
+    const scope = { classroomTaskId: instanceId };
+    const exact = '  原文 \n\t  ';
+    const valid = [
+      { input: {}, declaration: undefined },
+      { input: { meta: {} }, declaration: undefined },
+      { input: { meta: { aiUsageDeclaration: '' } }, declaration: '' },
+      { input: { meta: { aiUsageDeclaration: exact } }, declaration: exact },
+    ];
+    const submissionIds: Types.ObjectId[] = [];
+
+    for (const { input, declaration } of valid) {
+      const response = await studentA
+        .post(url)
+        .send({ content, ...input })
+        .expect(201);
+      const receipt = response.body as SubmissionResponseDto;
+      const submissionId = new Types.ObjectId(receipt.id);
+      submissionIds.push(submissionId);
+      const rows = await stored
+        .aggregate(
+          [
+            { $match: { _id: submissionId } },
+            {
+              $project: {
+                _id: 0,
+                meta: 1,
+                parentType: { $type: '$meta' },
+                leafType: { $type: '$meta.aiUsageDeclaration' },
+              },
+            },
+          ],
+          { maxTimeMS: 5000 },
+        )
+        .toArray();
+      expect(rows).toHaveLength(1);
+      const [row] = rows;
+      const studentDetail = await getDetail(studentA, receipt.id);
+      const teacherDetail = await getDetail(teacherA, receipt.id);
+      if (declaration === undefined) {
+        expect(row.leafType).toBe('missing');
+        expect(input.meta ? ['missing', 'object'] : ['missing']).toContain(
+          row.parentType,
+        );
+        if (row.parentType === 'object') expect(row.meta).toEqual({});
+        for (const view of [receipt, studentDetail, teacherDetail]) {
+          if (view.meta !== undefined) expect(view.meta).toEqual({});
+        }
+      } else {
+        const expected = { aiUsageDeclaration: declaration };
+        expect(row).toEqual({
+          meta: expected,
+          parentType: 'object',
+          leafType: 'string',
+        });
+        for (const view of [receipt, studentDetail, teacherDetail]) {
+          expect(view.meta).toEqual(expected);
+        }
+      }
+    }
+
+    const options = { maxTimeMS: 5000 };
+    const snapshot = () =>
+      Promise.all([
+        native
+          .collection(instances.collection.name)
+          .findOne({ _id: instanceId }, options),
+        stored.find(scope, options).sort({ _id: 1 }).toArray(),
+        native
+          .collection(jobs.collection.name)
+          .find(scope, options)
+          .sort({ _id: 1 })
+          .toArray(),
+        native
+          .collection(feedback.collection.name)
+          .find({ submissionId: { $in: submissionIds } }, options)
+          .sort({ _id: 1 })
+          .toArray(),
+      ]);
+    const before = await snapshot();
+    for (const meta of [
+      null,
+      { aiUsageDeclaration: null },
+      [],
+      [{ aiUsageDeclaration: 'array' }],
+    ]) {
+      await studentA.post(url).send({ content, meta }).expect(400);
+    }
+    expect(await snapshot()).toEqual(before);
+  });
+
   it('allows owner students and classroom teachers to request manually with idempotency and membership protection', async () => {
     expect((await getDetail(studentA, first.id)).aiReview).toMatchObject({
       canRequest: true,

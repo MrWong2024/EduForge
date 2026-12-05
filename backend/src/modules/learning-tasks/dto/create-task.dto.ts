@@ -66,6 +66,10 @@ export class CreateTaskDto extends TaskAiContextDto {
 
   @IsOptional()
   @IsObject()
+  // Use the original object after Nest strips unsafe prototype keys.
+  @Transform(({ obj }: { obj: { rubric?: unknown } }) => obj.rubric, {
+    toClassOnly: true,
+  })
   rubric?: Record<string, unknown> | null;
 
   @IsOptional()

@@ -1,5 +1,4 @@
 import {
-  IsOptional,
   IsDefined,
   IsObject,
   IsNotEmpty,
@@ -31,7 +30,7 @@ export class SubmissionContentDto {
 }
 
 class SubmissionMetaDto {
-  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== undefined)
   @IsString()
   aiUsageDeclaration?: string;
 }
@@ -43,7 +42,8 @@ export class CreateSubmissionDto {
   @Type(() => SubmissionContentDto)
   content!: SubmissionContentDto;
 
-  @IsOptional()
+  @ValidateIf((_, value: unknown) => value !== undefined)
+  @IsObject()
   @ValidateNested()
   @Type(() => SubmissionMetaDto)
   meta?: SubmissionMetaDto;

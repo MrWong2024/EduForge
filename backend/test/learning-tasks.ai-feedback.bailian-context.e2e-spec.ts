@@ -35,6 +35,7 @@ import {
   type AiFeedbackProvider,
 } from '../src/modules/learning-tasks/ai-feedback/interfaces/ai-feedback-provider.interface';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
+import { AiFeedbackWorker } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-worker.service';
 import { LearningTasksService } from '../src/modules/learning-tasks/services/learning-tasks.service';
 import {
   AiFeedbackJob,
@@ -264,8 +265,10 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
   let previousProvider: string | undefined;
   let previousApiKey: string | undefined;
   let previousBaseUrl: string | undefined;
+  let previousModel: string | undefined;
   let previousDebugEnabled: string | undefined;
 
+  const configuredModel = 'synthetic-worker-model-v1';
   const fixtureNamespace = 'ai-bailian-bailian-context-' + Date.now();
   const teacherObjectId = new Types.ObjectId();
   const teacherEmail = 'teacher.' + fixtureNamespace + '@example.invalid';
@@ -288,18 +291,6 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
           );
         }
       });
-  };
-
-  const waitForSucceededJob = async (id: string) => {
-    const objectId = new Types.ObjectId(id);
-    for (let attempt = 0; attempt < 10; attempt += 1) {
-      const job = await aiFeedbackJobModel.findOne({ submissionId: objectId });
-      if (job?.status === AiFeedbackJobStatus.Succeeded) {
-        return job;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    }
-    return aiFeedbackJobModel.findOne({ submissionId: objectId });
   };
 
   const readReview = async (id: string, agent = studentAgent) => {
@@ -345,7 +336,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       .expect(200);
     return id;
   };
-  const processOwned = async (batchSize: number) => {
+  const assertNoForeignJobs = async () => {
     const foreign = await aiFeedbackJobModel.countDocuments({
       status: {
         $in: [
@@ -357,6 +348,9 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       submissionId: { $nin: submissionIds.map((id) => new Types.ObjectId(id)) },
     });
     expect(foreign).toBe(0);
+  };
+  const processOwned = async (batchSize: number) => {
+    await assertNoForeignJobs();
     return aiFeedbackProcessor.processOnce(batchSize);
   };
   const refs: AiContextRef[] = [
@@ -633,6 +627,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       process.env.BAILIAN_API_KEY = 'test-key';
       previousBaseUrl = process.env.BAILIAN_BASE_URL;
       process.env.BAILIAN_BASE_URL = mock.url;
+      previousModel = process.env.BAILIAN_MODEL;
+      process.env.BAILIAN_MODEL = configuredModel;
       previousDebugEnabled = process.env.AI_FEEDBACK_DEBUG_ENABLED;
       process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
 
@@ -690,6 +686,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       const configService = app.get(ConfigService);
       expect(configService.get<string>('AI_FEEDBACK_PROVIDER')).toBe('bailian');
       expect(configService.get<string>('BAILIAN_BASE_URL')).toBe(mock.url);
+      expect(configService.get<string>('BAILIAN_MODEL')).toBe(configuredModel);
       expect(configService.get('AI_FEEDBACK_WORKER_ENABLED')).toBe(false);
       expect(configService.get<string>('AI_FEEDBACK_DEBUG_ENABLED')).toBe(
         'true',
@@ -895,6 +892,11 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       delete process.env.BAILIAN_BASE_URL;
     } else {
       process.env.BAILIAN_BASE_URL = previousBaseUrl;
+    }
+    if (previousModel === undefined) {
+      delete process.env.BAILIAN_MODEL;
+    } else {
+      process.env.BAILIAN_MODEL = previousModel;
     }
     if (previousDebugEnabled === undefined) {
       delete process.env.AI_FEEDBACK_DEBUG_ENABLED;
@@ -1205,7 +1207,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     },
   );
 
-  it('passes task context and zh-cn instruction to mock Bailian and keeps feedback pipeline persisted', async () => {
+  it('passes task context and the configured model through the Worker, mock Bailian, and analytics', async () => {
     clearCapturedPayloads();
     setResponses([{ usage: fixedSampleUsage }]);
 
@@ -1236,12 +1238,18 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
 
     await requestContext(submissionId);
 
-    const processResult: ProcessOnceResponse = await processOwned(1);
-    expect(processResult.processed).toBe(1);
-    expect(processResult.succeeded).toBe(1);
+    // Drive a Worker tick without enabling the interval over the shared queue.
+    await assertNoForeignJobs();
+    await app.get(AiFeedbackWorker)['tick'](1);
 
-    const succeededJob = await waitForSucceededJob(submissionId);
-    expect(succeededJob?.status).toBe(AiFeedbackJobStatus.Succeeded);
+    const savedRecord = await readNativeJob(submissionId);
+    if (!savedRecord) throw new Error('Missing committed AI feedback job');
+    expect(savedRecord).toMatchObject({
+      status: AiFeedbackJobStatus.Succeeded,
+      provider: 'bailian',
+      attempts: 1,
+      requests: [{ claimNo: 1, provider: 'bailian', model: configuredModel }],
+    });
 
     const capturedPayloads = getCapturedPayloads();
     expect(capturedPayloads.length).toBeGreaterThan(0);
@@ -1256,6 +1264,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     expect(matchedPayload).toBeTruthy();
     expect(capturedPayloads).toHaveLength(1);
     expect(matchedPayload).toMatchObject({
+      model: configuredModel,
       max_tokens: 2048,
       enable_thinking: true,
     });
@@ -1357,14 +1366,10 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     console.info(
       'A2 success public aiReview=' + JSON.stringify(detail.aiReview),
     );
-    const savedRecord = await aiFeedbackJobModel
-      .findOne({ submissionId: new Types.ObjectId(submissionId) })
-      .lean()
-      .exec();
-    expect(savedRecord?.requests?.[0].inputBytes).toBe(
+    expect(savedRecord.requests?.[0].inputBytes).toBe(
       Buffer.byteLength(JSON.stringify(matchedPayload?.messages), 'utf8'),
     );
-    expect(savedRecord?.requests?.[0].usage).toEqual({
+    expect(savedRecord.requests?.[0].usage).toEqual({
       promptTokens: 12993,
       completionTokens: 3632,
       totalTokens: 16625,
@@ -1373,14 +1378,14 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       outputTextTokens: 3632,
       reasoningTokens: 3230,
     });
-    expect(savedRecord?.requests?.[0].usage).not.toHaveProperty('answerTokens');
-    expect(savedRecord?.requests?.[0].usage).not.toHaveProperty(
+    expect(savedRecord.requests?.[0].usage).not.toHaveProperty('answerTokens');
+    expect(savedRecord.requests?.[0].usage).not.toHaveProperty(
       'uncachedInputTokens',
     );
-    expect(savedRecord?.requests?.[0].usage).not.toHaveProperty(
+    expect(savedRecord.requests?.[0].usage).not.toHaveProperty(
       'unreportedRequests',
     );
-    expect(JSON.stringify(savedRecord?.requests)).not.toContain(
+    expect(JSON.stringify(savedRecord.requests)).not.toContain(
       'SOURCE_TAIL_A2',
     );
 
@@ -1395,6 +1400,20 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     const feedbackItems = feedbackList.body as unknown[];
     expect(Array.isArray(feedbackItems)).toBe(true);
     expect(feedbackItems.length).toBeGreaterThan(0);
+    const analyticsPath = `/api/classrooms/${classroomIds[0]}/ai-learning-analytics`;
+    await teacherAgent.get(analyticsPath).query({ window: 'all' }).expect(200);
+    const analytics = await teacherAgent
+      .get(`${analyticsPath}/students/${savedRecord.studentId.toString()}`)
+      .query({ window: 'all' })
+      .expect(200);
+    const { taskPoints } = analytics.body as {
+      taskPoints: { classroomTaskId: string; latestRevision: unknown }[];
+    };
+    expect(
+      taskPoints.find((point) => point.classroomTaskId === classroomTaskAId),
+    ).toMatchObject({
+      latestRevision: { submissionId, model: configuredModel },
+    });
   });
   it('uses B snapshot and saved source in the actual mock request after the template is archived', async () => {
     clearCapturedPayloads();

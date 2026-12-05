@@ -80,7 +80,7 @@ export const envValidationSchema = Joi.object({
   BAILIAN_BASE_URL: Joi.string()
     .uri({ scheme: [/https?/] })
     .default('https://dashscope.aliyuncs.com/compatible-mode/v1'),
-  BAILIAN_MODEL: Joi.string().default('qwen-plus'),
+  BAILIAN_MODEL: Joi.string().pattern(/\S/).default('qwen-plus'),
   BAILIAN_TIMEOUT_MS: Joi.number().integer().min(1000).default(90000),
 })
   .unknown(true)

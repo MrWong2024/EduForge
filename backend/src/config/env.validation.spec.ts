@@ -214,6 +214,27 @@ describe('AI Feedback env validation (no external I/O)', () => {
     });
     expect(result.error).toBeUndefined();
     expect(result.value.AI_FEEDBACK_WORKER_ENABLED).toBe(false);
+    expect(result.value.BAILIAN_MODEL).toBe('qwen-plus');
+  });
+
+  it('preserves an explicitly configured nonblank Bailian model', () => {
+    const model = ' synthetic-model-v1 ';
+    const result = validate({
+      AI_FEEDBACK_PROVIDER: 'bailian',
+      BAILIAN_API_KEY: 'synthetic-unit-key',
+      BAILIAN_MODEL: model,
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.value.BAILIAN_MODEL).toBe(model);
+  });
+
+  it.each(['', ' \t '])('rejects a blank Bailian model (%p)', (model) => {
+    const result = validate({
+      AI_FEEDBACK_PROVIDER: 'bailian',
+      BAILIAN_API_KEY: 'synthetic-unit-key',
+      BAILIAN_MODEL: model,
+    });
+    expect(result.error?.details[0]?.path).toEqual(['BAILIAN_MODEL']);
   });
 
   it.each([undefined, '', ' \t '])(
