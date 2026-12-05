@@ -2210,6 +2210,89 @@ describe('Classroom AI learning analytics (e2e)', () => {
       )
       .expect(404);
   });
+
+  it('checks detail membership before a corrupt publication date in the same classroom', async () => {
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent analytics read connection');
+    const tasks = db.collection(classroomTaskModel.collection.name);
+    const scope = { _id: improvedClassroomTaskId, classroomId };
+    const primary = { readPreference: 'primary', timeoutMS: 5000 } as const;
+    const task = await tasks.findOne<{ publishedAt: Date }>(scope, primary);
+    if (!(task?.publishedAt instanceof Date)) {
+      throw new Error('Missing owned analytics publication date');
+    }
+    const malformedDate = '2001-02-03T04:05:06.789Z';
+    const readDetail = (
+      agent: ReturnType<typeof request.agent>,
+      student: Types.ObjectId | string,
+    ) =>
+      agent
+        .get(
+          `/api/classrooms/${classroomId.toString()}/ai-learning-analytics/students/${student.toString()}`,
+        )
+        .query({ window: 'all' })
+        .timeout({ response: 9000, deadline: 12000 });
+
+    try {
+      const injection = await tasks.updateOne(
+        scope,
+        { $set: { publishedAt: malformedDate } },
+        { timeoutMS: 5000 },
+      );
+      expect(injection.modifiedCount).toBe(1);
+      expect(await tasks.findOne(scope, primary)).toHaveProperty(
+        'publishedAt',
+        malformedDate,
+      );
+      const active = await readDetail(teacherAgent, activeStudentId);
+      const removed = await readDetail(teacherAgent, removedStudentId);
+      const foreign = await readDetail(teacherAgent, foreignStudentId);
+      const invalid = await readDetail(teacherAgent, 'not-an-object-id');
+      const nonOwner = await readDetail(otherTeacherAgent, activeStudentId);
+      expect({
+        active: active.status,
+        removed: removed.status,
+        foreign: foreign.status,
+        invalid: invalid.status,
+        nonOwner: nonOwner.status,
+      }).toEqual({
+        active: 500,
+        removed: 404,
+        foreign: 404,
+        invalid: 404,
+        nonOwner: 404,
+      });
+      expect(active.body).toMatchObject({
+        statusCode: 500,
+        message: 'Internal server error',
+      });
+      for (const response of [active, removed, foreign, invalid, nonOwner]) {
+        expect(response.text).not.toContain('publishedAt');
+        expect(response.text).not.toContain(malformedDate);
+      }
+    } finally {
+      const restoration = await tasks.updateOne(
+        scope,
+        { $set: { publishedAt: task.publishedAt } },
+        { timeoutMS: 5000 },
+      );
+      expect(restoration.matchedCount).toBe(1);
+    }
+
+    const restored = await readDetail(teacherAgent, activeStudentId).expect(
+      200,
+    );
+    expect(restored.body).toMatchObject({
+      student: { studentId: activeStudentId.toString() },
+    });
+    expect((restored.body as AnalyticsStudentDetail).taskPoints).toContainEqual(
+      expect.objectContaining({
+        classroomTaskId: improvedClassroomTaskId.toString(),
+        publishedAt: task.publishedAt.toISOString(),
+      }),
+    );
+  });
+
   it('retains CLOSED and excludes recalled, missing and invalid task states consistently', async () => {
     const baseline = (
       await teacherAgent

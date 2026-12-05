@@ -964,19 +964,14 @@ export class AiLearningAnalyticsService {
     teacherId: string,
     snapshot: ClassroomReadSnapshot,
   ) {
+    const canonicalStudentId = studentId.toLowerCase();
     const base = await this.loadBaseAnalyticsData(
       classroomId,
       query,
       teacherId,
       snapshot,
+      canonicalStudentId,
     );
-    if (
-      !this.isCanonicalObjectId(studentId) ||
-      !base.activeStudentIds.includes(new Types.ObjectId(studentId).toString())
-    ) {
-      throw new NotFoundException('Student not found');
-    }
-    const canonicalStudentId = new Types.ObjectId(studentId).toString();
     const [student] = await this.loadStudents([canonicalStudentId], snapshot);
     const resolvedStudent =
       student ?? this.toStudentFallback(canonicalStudentId);
@@ -1008,6 +1003,7 @@ export class AiLearningAnalyticsService {
     query: QueryAiLearningAnalyticsDto,
     teacherId: string,
     snapshot: ClassroomReadSnapshot,
+    requiredActiveStudentId?: string,
   ): Promise<BaseAnalyticsData> {
     const teacher = await snapshot
       .model(this.userModel)
@@ -1049,6 +1045,12 @@ export class AiLearningAnalyticsService {
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
+    if (
+      requiredActiveStudentId !== undefined &&
+      !this.isCanonicalObjectId(requiredActiveStudentId)
+    ) {
+      throw new NotFoundException('Student not found');
+    }
 
     const taskFilter: Record<string, unknown> = {
       classroomId: classroomObjectId,
@@ -1064,19 +1066,39 @@ export class AiLearningAnalyticsService {
       taskFilter._id = { $nin: excludedTaskObjectIds };
     }
 
-    const classroomTasks = await snapshot
-      .model(this.classroomTaskModel)
-      .find(taskFilter)
-      .select('_id taskId publishedAt taskSnapshot.title')
-      .sort({ publishedAt: 1, _id: 1 })
-      .session(snapshot.session)
-      .setOptions(snapshot.readOptions())
-      .lean<ClassroomTaskAnalyticsLean[]>()
-      .exec();
+    const readClassroomTasks = () =>
+      snapshot
+        .model(this.classroomTaskModel)
+        .find(taskFilter)
+        .select('_id taskId publishedAt taskSnapshot.title')
+        .sort({ publishedAt: 1, _id: 1 })
+        .session(snapshot.session)
+        .setOptions(snapshot.readOptions())
+        .lean<ClassroomTaskAnalyticsLean[]>()
+        .exec();
+    let classroomTasks =
+      requiredActiveStudentId === undefined
+        ? await readClassroomTasks()
+        : undefined;
     const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
       classroomObjectId,
       snapshot,
     );
+    const canonicalActiveStudentIds = Array.from(
+      new Set(
+        activeStudentIds
+          .filter((studentId) => this.isCanonicalObjectId(studentId))
+          .map((studentId) => new Types.ObjectId(studentId).toString()),
+      ),
+    );
+    if (
+      requiredActiveStudentId !== undefined &&
+      !canonicalActiveStudentIds.includes(requiredActiveStudentId)
+    ) {
+      throw new NotFoundException('Student not found');
+    }
+    classroomTasks ??= await readClassroomTasks();
+
     const course = await snapshot
       .model(this.courseModel)
       .findById(classroom.courseId)
@@ -1092,13 +1114,6 @@ export class AiLearningAnalyticsService {
       taskSnapshot: classroomTask.taskSnapshot,
       publishedAt: requireClassroomTaskPublishedAt(classroomTask.publishedAt),
     }));
-    const canonicalActiveStudentIds = Array.from(
-      new Set(
-        activeStudentIds
-          .filter((studentId) => this.isCanonicalObjectId(studentId))
-          .map((studentId) => new Types.ObjectId(studentId).toString()),
-      ),
-    );
 
     return {
       context: {

@@ -38,6 +38,8 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 AI 反馈介入分析的 `ai-learning-analytics.service.spec.ts` 以独立固定时间线与手算结果覆盖 V1.2 配对、来源与时间缺证、空值和聚合。`test/classroom-ai-learning-analytics.e2e-spec.ts` 负责正式提交、修改、手动申请后的字段读取、入口一致性、授权隔离、筛选、只读副作用和精确清理。统计 E2E 可构造套件自有的 Job/Feedback 完成事实，用于验证读取计算。现行算法与字段分别归 [Service](./handoff-backend-service-map.md#service-card-08i) 和 [DTO](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
 
+学生分析详情使用同一条原生坏发布时间任务对照在班、已移出、外班和非所有者请求，并在恢复日期后验证在班学生可读。
+
 ## 3. 最低充分证据选择
 
 1. 纯函数、Service 分支、Controller 参数传递和廉价防御优先用 unit。
@@ -289,6 +291,8 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-lifecycle.
 看板和课堂任务 AI 指标的 Job 与首条反馈原子完成交错都由看板套件覆盖，每个正式 GET 单独暂缓 Job 读取并与独立 Mongo 回读交叉核对。指标时间窗、标签和均值回归另运行 `test/classrooms.ai-metrics.e2e-spec.ts`。指标口径见 [Service Card 11](./handoff-backend-service-map.md#service-card-11)。
 
 同一套件分别验证成员在班时的进行中统计、移出后才形成的 Job 和标签，以及下一次 GET 的当前成员和历史归档建议。三个学生入口的受权结果和最新尝试变化也在此核对，旧作后到的反馈按作品 ID 留在历史。教师轨迹使用 `classroom-learning-trajectory.e2e-spec.ts` 的第三次未评阅尝试对照，核对最新趋势及第二次尝试的后到反馈各自归属。
+
+学生看板的发布时间回归以原生坏值对照默认历史过滤、显式包含历史、无截止及班级分页，并在恢复日期后核对返回顺序和 total。
 
 ### 课堂提交冷却定向验收
 

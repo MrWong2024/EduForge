@@ -1862,7 +1862,13 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
     const activeStudentId = objectId();
     const classroomTaskId = objectId();
     const taskId = objectId();
-    const { service, classroomId, teacherId } = createServiceHarness({
+    const {
+      service,
+      classroomId,
+      teacherId,
+      enrollmentService,
+      classroomTaskModel,
+    } = createServiceHarness({
       activeStudentIds: [activeStudentId],
       students: [
         {
@@ -1887,11 +1893,16 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
     );
     const detail = await service.getStudentDetail(
       classroomId.toString(),
-      activeStudentId.toString(),
+      activeStudentId.toHexString().toUpperCase(),
       {},
       teacherId.toString(),
     );
 
+    expect(enrollmentService.listActiveStudentIds).toHaveBeenCalledTimes(2);
+    expect(classroomTaskModel.find).toHaveBeenCalledTimes(2);
+    expect(
+      enrollmentService.listActiveStudentIds.mock.invocationCallOrder[1],
+    ).toBeLessThan(classroomTaskModel.find.mock.invocationCallOrder[1]);
     expect(list).toMatchObject({
       page: 1,
       limit: 20,
@@ -2372,8 +2383,18 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
   it('returns a safe 404 for a non-ACTIVE or foreign student detail request', async () => {
     const activeStudentId = objectId();
     const foreignStudentId = objectId();
-    const { service, classroomId, teacherId } = createServiceHarness({
+    const {
+      service,
+      classroomId,
+      teacherId,
+      enrollmentService,
+      classroomTaskModel,
+      session,
+    } = createServiceHarness({
       activeStudentIds: [activeStudentId],
+      classroomTasks: [
+        { _id: objectId(), taskId: objectId(), publishedAt: new Date(NaN) },
+      ],
     });
 
     await expect(
@@ -2384,5 +2405,34 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
         teacherId.toString(),
       ),
     ).rejects.toThrow('Student not found');
+    expect(enrollmentService.listActiveStudentIds).toHaveBeenCalledTimes(1);
+    expect(enrollmentService.listActiveStudentIds).toHaveBeenCalledWith(
+      classroomId,
+      expect.objectContaining({ session }),
+    );
+    expect(classroomTaskModel.find).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed detail student ID before listing classroom members', async () => {
+    const {
+      service,
+      classroomId,
+      teacherId,
+      classroomModel,
+      enrollmentService,
+      classroomTaskModel,
+    } = createServiceHarness();
+
+    await expect(
+      service.getStudentDetail(
+        classroomId.toString(),
+        'not-an-object-id',
+        {},
+        teacherId.toString(),
+      ),
+    ).rejects.toThrow('Student not found');
+    expect(classroomModel.findOne).toHaveBeenCalledTimes(1);
+    expect(enrollmentService.listActiveStudentIds).not.toHaveBeenCalled();
+    expect(classroomTaskModel.find).not.toHaveBeenCalled();
   });
 });

@@ -420,6 +420,189 @@ describe('Classroom Dashboards (e2e)', () => {
       'serial',
     );
   });
+
+  it('reads publication dates only for visibility or the returned dashboard page', async () => {
+    const db = readbackConnection?.db;
+    if (!db)
+      throw new Error('Missing independent dashboard fixture connection');
+
+    const timingStudentId = new Types.ObjectId();
+    ownedUserIds.push(timingStudentId);
+    const timingStudentEmail = `student.dashboard.dates.${timingStudentId.toHexString()}@example.com`;
+    await userModel.create({
+      _id: timingStudentId,
+      email: timingStudentEmail,
+      passwordHash: await bcrypt.hash(studentPassword, 10),
+      roles: ['student'],
+    });
+    const dateStudent = request.agent(app.getHttpServer());
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(dateStudent, timingStudentEmail, studentPassword);
+
+    const course = await teacherAgent
+      .post('/api/courses')
+      .send({
+        code: `DD${timingStudentId.toHexString()}`,
+        name: 'Dashboard publication dates',
+        term: '2026-Spring',
+      })
+      .expect(201);
+    const { id: dateCourseId } = course.body as CreatedCourseResponse;
+    ownedCourseIds.push(new Types.ObjectId(dateCourseId));
+
+    const createAndJoin = async (name: string) => {
+      const response = await teacherAgent
+        .post('/api/classrooms')
+        .send({ courseId: dateCourseId, name })
+        .expect(201);
+      const { id, joinCode } = response.body as CreatedClassroomResponse;
+      ownedClassroomIds.push(new Types.ObjectId(id));
+      await dateStudent
+        .post('/api/classrooms/join')
+        .send({ joinCode })
+        .expect(201);
+      return id;
+    };
+    const currentClassroom = await createAndJoin('Current dashboard page');
+    const laterClassroom = await createAndJoin('Later dashboard page');
+    const day = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    expect(
+      (
+        await db
+          .collection(classroomModel.collection.name)
+          .updateOne(
+            { _id: new Types.ObjectId(laterClassroom), teacherId },
+            { $set: { createdAt: new Date(now - 60 * day) } },
+            { timeoutMS: 5000 },
+          )
+      ).matchedCount,
+    ).toBe(1);
+
+    const current = await createAdditionalTask(
+      'Current due date',
+      currentClassroom,
+    );
+    const historical = await createAdditionalTask(
+      'Historical due date',
+      currentClassroom,
+    );
+    const offPage = await createAdditionalTask(
+      'Off-page due date',
+      laterClassroom,
+    );
+    const instances = db.collection(classroomTaskModel.collection.name);
+    const setDates = async (
+      id: string,
+      publishedAt: Date | string,
+      dueAt?: Date,
+    ) => {
+      const result = await instances.updateOne(
+        { _id: new Types.ObjectId(id) },
+        dueAt === undefined
+          ? { $set: { publishedAt }, $unset: { dueAt: '' } }
+          : { $set: { publishedAt, dueAt } },
+        { timeoutMS: 5000 },
+      );
+      expect(result.matchedCount).toBe(1);
+    };
+    const publication = new Date(now - 45 * day);
+    const badPublication = publication.toISOString();
+    const pastDeadline = new Date(now - 31 * day);
+    const futureDeadline = new Date(now + day);
+    const dashboard = (page = 1, includeHistorical = false) =>
+      dateStudent.get('/api/classrooms/mine/dashboard').query({
+        page,
+        limit: 1,
+        ...(includeHistorical ? { includeHistorical } : {}),
+      });
+
+    await setDates(historical.id, badPublication, pastDeadline);
+    expect(
+      await instances
+        .aggregate(
+          [
+            { $match: { _id: new Types.ObjectId(historical.id) } },
+            {
+              $project: {
+                _id: 0,
+                publishedAt: { $type: '$publishedAt' },
+                dueAt: { $type: '$dueAt' },
+              },
+            },
+          ],
+          { readPreference: 'primary', timeoutMS: 5000 },
+        )
+        .toArray(),
+    ).toEqual([{ publishedAt: 'string', dueAt: 'date' }]);
+    const defaultWithHidden = await dashboard();
+    const includeHistoricalWithBadDate = await dashboard(1, true);
+
+    await setDates(historical.id, badPublication);
+    const requiredForVisibility = await dashboard();
+    await setDates(historical.id, publication, pastDeadline);
+    const restoredDefault = await dashboard();
+    const restoredHistory = await dashboard(1, true);
+
+    await setDates(offPage.id, badPublication, futureDeadline);
+    const differentPage = await dashboard();
+    const requestedBadPage = await dashboard(2);
+    await setDates(offPage.id, publication, futureDeadline);
+    const restoredSecondPage = await dashboard(2);
+
+    expect({
+      defaultWithHidden: defaultWithHidden.status,
+      includeHistorical: includeHistoricalWithBadDate.status,
+      requiredForVisibility: requiredForVisibility.status,
+      restoredDefault: restoredDefault.status,
+      restoredHistory: restoredHistory.status,
+      differentPage: differentPage.status,
+      requestedBadPage: requestedBadPage.status,
+      restoredSecondPage: restoredSecondPage.status,
+    }).toEqual({
+      defaultWithHidden: 200,
+      includeHistorical: 500,
+      requiredForVisibility: 500,
+      restoredDefault: 200,
+      restoredHistory: 200,
+      differentPage: 200,
+      requestedBadPage: 500,
+      restoredSecondPage: 200,
+    });
+
+    for (const response of [
+      includeHistoricalWithBadDate,
+      requiredForVisibility,
+      requestedBadPage,
+    ]) {
+      expect(response.body).toEqual({
+        statusCode: 500,
+        message: 'Internal Server Error',
+      });
+    }
+    const expectPage = (
+      response: request.Response,
+      room: string,
+      ids: string[],
+    ) => {
+      expect(response.body).toMatchObject({ total: 2, limit: 1 });
+      const { items } = response.body as StudentDashboardResponse;
+      expect(items.map(({ classroom }) => classroom.id)).toEqual([room]);
+      expect(
+        items[0].tasks.map(({ classroomTaskId }) => classroomTaskId),
+      ).toEqual(ids);
+    };
+    for (const response of [
+      defaultWithHidden,
+      restoredDefault,
+      differentPage,
+    ]) {
+      expectPage(response, currentClassroom, [current.id]);
+    }
+    expectPage(restoredHistory, currentClassroom, [current.id, historical.id]);
+    expectPage(restoredSecondPage, laterClassroom, [offPage.id]);
+  });
+
   it('keeps the task list and archive advice on the same read during publication', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     const courseResponse = await teacherAgent

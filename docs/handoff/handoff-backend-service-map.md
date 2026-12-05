@@ -176,7 +176,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 按学生有效成员关系组织当前学习任务，关联最新提交、AI 状态与完成态。
 - Upstream: `ClassroomsService`，由其执行学生角色校验。
 - Downstream / Dependencies: `ClassroomModel`、`CourseModel`、`ClassroomTaskModel`、`SubmissionModel`、`FeedbackModel`、`UserModel`、`AiFeedbackJobService`、`EnrollmentService`。
-- Consistency / State / Idempotency: ACTIVE Enrollment、ACTIVE 班级与实例、最新尝试及对应 Job 和反馈均在同一命名连接的只读快照内串行读取。模板当前状态不参与运行态过滤。按公开的到期/历史时间规则形成最终任务集合，再分页班级分组。无可见任务的班级不形成空分组，total 从最终分组计算。
+- Consistency / State / Idempotency: ACTIVE Enrollment、ACTIVE 班级与实例、最新尝试及对应 Job 和反馈均在同一命名连接的只读快照内串行读取。模板当前状态不参与运行态过滤。先按截止时间或无截止任务的发布时间确定可见性，再分页班级分组。无可见任务的班级不形成空分组，total 从最终分组计算。有截止任务的发布时间在当前页投影时校验。
 - Isolation: 提交查询限定学生本人及最终返回的 `classroomTaskIds`，同时校验字段 BSON 类型为标量 ObjectId；不查询无关联提交，也不以同模板唯一实例推测归属。完成态只读取 `myLatestSubmission.submissionId` 的反馈，不按 taskId、classroomTaskId 或 studentId 粗聚合历史反馈。
 - Side Effects: 只读。
 - Important Performance / Recovery: 批量读取当前页班级的课程和教师。MongoDB 按任务实例返回实际提交条数和最近一次提交的轻量字段，按尝试号、创建时间依次判定最近记录。用这些最近提交 ID 按 [Card 07](#service-card-07) 的只读快照约定读取 Job 与完成态反馈。无提交保留空最新提交状态，无 Job 使用 NOT_REQUESTED。完成态来源与严重度优先级见 [Card 08D](#service-card-08dfeature-my-task-detail-z3)。
@@ -363,6 +363,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: `ClassroomModel`、`CourseModel`、`ClassroomTaskModel`、`TaskModel`、`SubmissionModel`、`AiFeedbackJobModel`、`FeedbackModel`、`UserModel`、`EnrollmentService`；同文件纯计算入口 `buildAiLearningAnalyticsStandardSamples`。
 - Consistency / State / Idempotency:
   - 每次分析请求通过命名事务连接进入 `runClassroomReadSnapshot`，授权、课程、课堂、任务、ACTIVE 成员、公开资料、Submission、Job 和 AI Feedback 均使用该快照的模型和 session，数据库操作串行。窗口下界与 `generatedAt` 来自同一 `referenceTime`，事务重试沿用该时间。
+  - 学生详情在同一快照内先确认课堂归属与目标学生的 ACTIVE 成员资格，再读取分析任务。成员结果用于当前请求，无需复读全班名单。
   - 各读取入口按 classroomId、ClassroomTask.publishedAt 窗口及排除项筛选明确为 ACTIVE 或 CLOSED 的课堂任务。按 `publishedAt asc, classroomTaskId asc` 稳定排序。入选任务保留完整提交链。
   - 每个 studentId + classroomTaskId 最多一个标准样本；稳定提交顺序为 `attemptNo asc, submittedAt asc, submissionId asc`。requested 表示存在任意 Job；delivered 要求 SUCCEEDED Job 加该提交至少一条实际 AI Feedback，排除已知 stub。成功空反馈没有可用评价；实际 INFO 条目可以有零 ERROR/WARN 负荷。历史来源缺失的实际反馈可作记录对照，但不能被推定为真实 Provider 或相同模型。
   - V1.2 取代旧“首个后续版本”口径：基线从有效反馈中按可确认的 Job.updatedAt 完成时间取最早项，同刻以稳定提交顺序打破平局。较早 attempt 后补评不能把基线移向更晚。实际保存的 `contentRevision=0` 且没有编辑时间时，使用有效的 `submittedAt` 作为内容形成时间。正版本须有有效且不早于首次提交的 `lastEditedAt`。已选作品的版本与持久化 `submittedAt` 必须通过通用校验。合法作品缺少可靠编辑时间或 Job 完成时间时保留 `TIME_UNKNOWN`，内容形成时间无法确定时为 null。可独立确认的提交、再次提交及反馈交付仍计入。

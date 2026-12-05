@@ -1523,7 +1523,7 @@ describe('StudentLearningDashboardService', () => {
     );
   });
 
-  it('hides long-expired and stale no-due tasks by default before querying submissions', async () => {
+  it('hides long-expired and stale no-due tasks before reading output-only dates or submissions', async () => {
     const classroomId = objectId();
     const studentId = objectId();
     const longExpiredClassroomTaskId = objectId();
@@ -1544,7 +1544,7 @@ describe('StudentLearningDashboardService', () => {
           taskId: objectId(),
           status: CLASSROOM_TASK_STATUS_ACTIVE,
           title: 'Expired 31 Days Ago',
-          publishedAt: addDays(-45),
+          publishedAt: addDays(-45).toISOString(),
           dueAt: addDays(-31),
         },
         {
