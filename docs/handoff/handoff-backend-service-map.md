@@ -196,7 +196,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 教师删除事务先按班级和实例主键写入父文档删除，再在同一 session 顺序检查 `Submission` 和 `AiFeedbackJob` 的直接引用。有任一引用即抛出业务冲突，回滚父文档删除。删除与 [Card 08](#service-card-08) 的提交协调写竞争同一 ClassroomTask。并发终态及公开错误见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 复用课堂事务执行器的写入路径共用本节规则。每次事务调用从单调时钟计算 10 秒截止，事务体、明确可重试的尝试、提交和确认共用剩余量。到期不发起业务写入、新尝试或提交确认。在途提交明确成功时按成功处理。事务专池关闭驱动自适应重试，首次提交可能只带 `RetryableWriteError` 标签。应用按公开错误类型、标签和明确排除项判断，结果未知时只允许在预算内确认一次同一 session 的同一事务，不重跑事务体。
   - 事务使用同一数据库内的专用连接池。驱动公开会话 API 的收尾使用该池的有限连接、排队及 socket 阶段，并等待已发操作、必要的 abort 和 session 释放。10 秒约束应用发起操作的时间，完成收尾和 HTTP 返回可能晚于该截止。
-  - 发布回执、课堂列表与详情、学生任务详情读取所属实例的发布快照。师生看板、作品详情和 AI 分析只校验实际用于响应的教学投影。公开教学内容由 publicTaskContent 投影，省略内部资料引用。模板库、发布候选和实例中的模板资产元数据仍读取当前 Task。
+  - 发布在原模板查询中还原量规的字面值，将对象随同教学内容冻结到实例。发布回执、课堂列表与详情、学生任务详情和 Worker 评阅消费实例的冻结量规。量规读投影见 [Card 08](#service-card-08)。师生看板、作品详情和 AI 分析只校验实际用于响应的教学投影。公开教学内容由 publicTaskContent 投影，省略内部资料引用。模板库、发布候选和实例中的模板资产元数据仍读取当前 Task。
   - 发布候选查询取本人模板与明确共享模板的并集，再应用发布状态及已发布 taskId 排除。共享分支只匹配持久化标量 `SHARED`。直接发布在既有事务中核对同一可见性边界。难度按保存值精确匹配，与既有课程分类、知识模块和 onlyMine 条件取交集，同一最终 filter 用于分页前查询和总数统计。仅在省略模板分类筛选时读取班级课程分类用于优先排序。参数校验见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#发布候选模板)。
   - 提交入口检查学生身份、Enrollment ACTIVE、课堂归属及班级/实例 ACTIVE，再通过 `createSubmissionForClassroomTask` 绑定实例主键；真正写 Submission 前，由 [Card 08](#service-card-08) 再次 enforce 运行态及截止/迟交边界。
   - 课堂任务列表、单项课堂任务详情与学生任务详情在各自的只读快照内核对有效成员、课堂和任务范围，读取返回的实例、发布时的题目快照。单项详情的角色与成员查询使用同一命名连接 session，沿用教师 owner 和既有 403/404。学生任务详情、学生看板和教师学习轨迹在各自的外层快照内串行读取相关尝试、Job 和反馈。
@@ -216,6 +216,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Consistency / State / Idempotency:
   - 编辑、首次发布和归档以作者及允许的状态执行单文档条件更新，成功响应取写后文档。PATCH 仅写入提交的字段，显式 status 作为状态条件。编辑依赖现有 ZIP 引用或实际发布草稿时，写入同时匹配 AiContextReaderService 已验证的引用数组及顺序。显式替换引用时验证并写入替换值。首次发布时间与 DRAFT → PUBLISHED 在同一次更新中写入。条件未命中后从主节点复读并按入口归属判定结果，公开合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
   - 模板 PATCH 将本次写入字段的原值条件加入同一次 Mongo 更新。服务端按数据值核对原文、完整对象与有序数组，再用读取到的存储字面值约束对应字段。条件写同时防止发布回执依赖的持久化值在首读之后变坏。未命中时从主节点复读，先确认作者和状态，再区分坏库、内容冲突与普通写冲突。字段格式见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
+  - 量规仍作为 BSON 对象保存。消费量规的查询及写后投影在 Mongo 用 `$toString` 编码对象，应用还原 JSON 字面值后用于响应及原值核对，字段缺省和 null 各自保留。原值条件继续以存储对象作为 `$literal` 加入原子写入。
   - 模板承担资产管理，ClassroomTask 承担教学运行态。内容编辑不隐式改变状态，同状态输入忽略后继续编辑。重复发布保持幂等，归档不检查或级联 ClassroomTask 引用。归档是模板终态，作品写入经课堂实例进入；路由见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
   - 模板读取按当前教师及确切的共享标记构造范围，权限合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。分类为治理坐标，不作为 Course 外键或发布一致性约束；分类筛选与发布候选共用 DTO owner 的精确标量与缺省合同。
   - listTasks 按已认证教师与正式 scope 构造作者和可见性范围，并与 status、knowledgeModule、courseLabel、difficulty 取交集。同一完整 filter 在 skip/limit 前应用于 items 与 countDocuments，保留原排序。难度按保存值精确匹配，省略难度时不排除未知、缺失或空串值。查询值域见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。

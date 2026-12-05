@@ -1481,6 +1481,70 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     });
   });
 
+  it('sends the exact published JSON rubric to Bailian after the template rubric changes', async () => {
+    clearCapturedPayloads();
+    const rubricA = {
+      $ref: 'published.root',
+      $id: { criterion: 'root identifier', weights: [2, null] },
+      $db: 'explicit-root-database',
+      nested: {
+        $ref: 'published.nested',
+        $id: ['identifier', { optional: false }],
+        $db: 'explicit-nested-database',
+      },
+      items: [
+        {
+          $ref: 'published.array',
+          $id: 'array identifier',
+          $db: 'explicit-array-database',
+        },
+      ],
+    };
+    const template = await teacherAgent
+      .post('/api/learning-tasks/tasks')
+      .send({
+        title: 'Frozen JSON rubric task',
+        description: 'Requirements for the frozen rubric',
+        knowledgeModule: 'frozen-rubric',
+        status: 'PUBLISHED',
+        rubric: rubricA,
+      })
+      .expect(201);
+    const id = (template.body as CreatedTaskResponse).id;
+    contextTaskIds.push(id);
+    const instance = await publishContext(id);
+    const rubricB = { criterion: 'Template rubric after publication' };
+    const revised = await teacherAgent
+      .patch('/api/learning-tasks/tasks/' + id)
+      .send({ rubric: rubricB })
+      .expect(200);
+    expect(revised.body).toMatchObject({ rubric: rubricB });
+
+    const submission = await submitContext(instance);
+    await requestContext(submission);
+    expect(await processOwned(1)).toEqual({
+      processed: 1,
+      succeeded: 1,
+      failed: 0,
+      dead: 0,
+    });
+    const payloads = getCapturedPayloads();
+    expect(payloads).toHaveLength(1);
+    const prompt = payloads[0].messages?.find(
+      (message) => message.role === 'user',
+    )?.content;
+    const rubricPrefix = 'TaskRubric: ';
+    const rubricLine = prompt
+      ?.split('\n')
+      .find((line) => line.startsWith(rubricPrefix));
+    expect(rubricLine).toBeDefined();
+    const sentRubric: unknown = JSON.parse(
+      rubricLine?.slice(rubricPrefix.length) ?? 'null',
+    );
+    expect(sentRubric).toStrictEqual(rubricA);
+    expect((await readNativeJob(submission))?.requests).toHaveLength(1);
+  });
+
   it.each([
     ['missing source', { $unset: { 'content.codeText': 1 } }],
     [

@@ -10,6 +10,7 @@ type PersistedField =
   | 'Task.description'
   | 'Task.aiContextRefs'
   | 'Task.courseLabel'
+  | 'Task.rubric'
   | 'Feedback.createdBy'
   | 'Course.status'
   | 'Course.courseLabel'

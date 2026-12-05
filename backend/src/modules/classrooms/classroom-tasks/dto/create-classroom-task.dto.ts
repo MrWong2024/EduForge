@@ -2,10 +2,11 @@ import { Type } from 'class-transformer';
 import {
   IsBoolean,
   IsMongoId,
+  IsObject,
   IsOptional,
   ValidateNested,
-  IsDateString,
 } from 'class-validator';
+import { IsClassroomTaskDueAt } from './classroom-task-due-at.validator';
 
 class ClassroomTaskSettingsDto {
   @IsOptional()
@@ -18,10 +19,11 @@ export class CreateClassroomTaskDto {
   taskId!: string;
 
   @IsOptional()
-  @IsDateString()
+  @IsClassroomTaskDueAt()
   dueAt?: string;
 
   @IsOptional()
+  @IsObject()
   @ValidateNested()
   @Type(() => ClassroomTaskSettingsDto)
   settings?: ClassroomTaskSettingsDto;

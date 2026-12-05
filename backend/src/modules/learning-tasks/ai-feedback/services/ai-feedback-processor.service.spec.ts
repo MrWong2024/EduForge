@@ -176,7 +176,7 @@ async function harness() {
                 title: 'unit',
                 description: 'fixture',
                 knowledgeModule: 'unit module',
-                rubric: { requirement: 'unit' },
+                rubric: { json: '{"requirement":"unit"}' },
               },
             }),
           ),

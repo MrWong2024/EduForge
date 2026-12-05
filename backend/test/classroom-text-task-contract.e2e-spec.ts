@@ -1432,6 +1432,161 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     }
   });
 
+  it.each(['nested', 'root'] as const)(
+    'freezes literal BSON-shaped rubric values at the %s',
+    async (placement) => {
+      const literal = {
+        $ref: 'teaching.original',
+        $id: { id: '  keep  ', exact: 1.0000000000000002 },
+        $db: 'explicit-different-db',
+        additional: 'quote " backslash \\ line\n  ',
+        collection: 'ordinary',
+        oid: 'ordinary-id',
+        fields: { order: [false, 0, null, ''] },
+      };
+      const inArray = { ...literal, $ref: 'teaching.array', $db: 'array-db' };
+      const plain = { collection: 'catalog', oid: 5, fields: ['ordinary'] };
+      const rubric = {
+        ...(placement === 'root' && literal),
+        criterion: literal,
+        sections: [inArray, { value: 'final' }],
+        plain,
+      };
+      const created = await teacherA
+        .post('/api/learning-tasks/tasks')
+        .send({
+          ...oldContent,
+          rubric,
+          visibility: 'SHARED',
+          status: 'PUBLISHED',
+        })
+        .expect(201);
+      const { id } = created.body as Resource;
+      const taskObjectId = new Types.ObjectId(id);
+      const templateUrl = `/api/learning-tasks/tasks/${id}`;
+      const listUrl = `/api/classrooms/${classA.id}/tasks`;
+      const published = await teacherA.post(listUrl).send({ taskId: id });
+      const storedValue = (value: string | object) => ({
+        $map: {
+          input: [
+            '$ref',
+            '$id',
+            '$db',
+            'additional',
+            'collection',
+            'oid',
+            'fields',
+          ].map((key) => ({ $literal: key })),
+          as: 'key',
+          in: { $getField: { field: '$$key', input: value } },
+        },
+      });
+      const native = database();
+      const readRubric = (
+        collection: string,
+        filter: Record<string, Types.ObjectId>,
+        path: string,
+      ) =>
+        native
+          .collection(collection)
+          .aggregate(
+            [
+              { $match: filter },
+              {
+                $project: {
+                  _id: 0,
+                  ...(placement === 'root' && { root: storedValue(path) }),
+                  nested: storedValue(`${path}.criterion`),
+                  arrayItem: storedValue({
+                    $arrayElemAt: [`${path}.sections`, 0],
+                  }),
+                  plain: `${path}.plain`,
+                },
+              },
+            ],
+            { maxTimeMS: 5000 },
+          )
+          .toArray();
+      const sourceRaw = await readRubric(
+        tasks.collection.name,
+        { _id: taskObjectId },
+        '$rubric',
+      );
+      const frozenScope = {
+        classroomId: new Types.ObjectId(classA.id),
+        taskId: taskObjectId,
+      };
+      const frozenRaw = await readRubric(
+        instances.collection.name,
+        frozenScope,
+        '$taskSnapshot.rubric',
+      );
+      const expected = {
+        ...(placement === 'root' && { root: Object.values(literal) }),
+        nested: Object.values(literal),
+        arrayItem: Object.values(inArray),
+        plain,
+      };
+      expect(sourceRaw).toEqual([expected]);
+      expect({ status: published.status, frozenRaw }).toEqual({
+        status: 201,
+        frozenRaw: [expected],
+      });
+      const { id: instanceId, task } =
+        published.body as ClassroomTaskResponseDto;
+      expect(task.rubric).toEqual(rubric);
+      expect(task).not.toHaveProperty('aiContextRefs');
+
+      const newRubric = { changed: 'template-only' };
+      await teacherA.patch(templateUrl).send({ rubric: newRubric }).expect(200);
+      const template = await teacherA.get(templateUrl).expect(200);
+      expect(template.body).toHaveProperty('rubric', newRubric);
+      expect(
+        await native
+          .collection(tasks.collection.name)
+          .findOne(
+            { _id: taskObjectId },
+            { projection: { rubric: 1 }, maxTimeMS: 5000 },
+          ),
+      ).toHaveProperty('rubric', newRubric);
+      expect(
+        await readRubric(
+          instances.collection.name,
+          frozenScope,
+          '$taskSnapshot.rubric',
+        ),
+      ).toEqual([expected]);
+
+      const instanceUrl = `${listUrl}/${instanceId}`;
+      for (const agent of [teacherA, studentA]) {
+        const detail = await agent.get(instanceUrl).expect(200);
+        expect(detail.body).toHaveProperty('task.rubric', rubric);
+        expect(detail.body).not.toHaveProperty('task.aiContextRefs');
+        const list = await agent.get(listUrl).query({ limit: 100 }).expect(200);
+        const { items } = list.body as { items: ClassroomTaskResponseDto[] };
+        expect(items.find(({ id }) => id === instanceId)).toHaveProperty(
+          'task.rubric',
+          rubric,
+        );
+      }
+      const studentDetail = await studentA
+        .get(`${instanceUrl}/my-task-detail`)
+        .expect(200);
+      expect(studentDetail.body).toHaveProperty('task.rubric', rubric);
+      expect(studentDetail.body).not.toHaveProperty('task.aiContextRefs');
+      const settings = await teacherA
+        .patch(instanceUrl)
+        .send({ allowLate: false })
+        .expect(200);
+      expect(settings.body).toHaveProperty('task.rubric', rubric);
+      const status = await teacherA
+        .patch(`${instanceUrl}/status`)
+        .send({ status: 'CLOSED' })
+        .expect(200);
+      expect(status.body).toHaveProperty('task.rubric', rubric);
+    },
+  );
+
   it('publishes, preserves each source/note, freezes A and B independently across read chains', async () => {
     taskId = await makeTask(teacherA);
     instanceA = await publish(teacherA, classA, taskId);

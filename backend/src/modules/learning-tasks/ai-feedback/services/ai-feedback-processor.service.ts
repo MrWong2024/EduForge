@@ -13,7 +13,8 @@ import {
 } from '../../submission-persisted-fields';
 import { ClassroomTask } from '../../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
-  requireClassroomTaskSnapshot,
+  classroomTaskSnapshotProjection,
+  requireProjectedClassroomTaskSnapshot,
   type TaskSnapshot,
 } from '../../../classrooms/classroom-tasks/classroom-task-content';
 import {
@@ -61,10 +62,9 @@ type SubmissionAnalysisSource = Pick<
   'taskId' | 'classroomTaskId' | 'attemptNo' | 'content' | 'meta'
 > &
   WithId;
-type ClassroomTaskAnalysisSource = Pick<
-  ClassroomTask,
-  'taskId' | 'taskSnapshot'
->;
+type ClassroomTaskAnalysisSource = Pick<ClassroomTask, 'taskId'> & {
+  taskSnapshot?: unknown;
+};
 class AiFeedbackEligibilityError extends Error {}
 type TaskAnalysisSource = Pick<
   TaskSnapshot,
@@ -218,7 +218,7 @@ export class AiFeedbackProcessor {
         }
         const classroomTask = await this.classroomTaskModel
           .findById(submission.classroomTaskId)
-          .select('taskId taskSnapshot')
+          .select({ taskId: 1, taskSnapshot: classroomTaskSnapshotProjection })
           .lean<ClassroomTaskAnalysisSource>()
           .exec();
         if (
@@ -230,7 +230,7 @@ export class AiFeedbackProcessor {
             'AI_ELIGIBILITY: CLASSROOM_TASK_ASSOCIATION_INVALID',
           );
         }
-        const taskSnapshot = requireClassroomTaskSnapshot(
+        const taskSnapshot = requireProjectedClassroomTaskSnapshot(
           classroomTask.taskSnapshot,
         );
         const analysisContext = this.buildAnalysisContext(

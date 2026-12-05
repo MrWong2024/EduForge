@@ -207,6 +207,8 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroo
 
 模板条件 PATCH 在同一 spec 比较真实写入回执、详情 GET 和独立 Mongo 回读。覆盖原文与有序引用的输入、同字段竞争、混合字段整笔拒绝、不同字段并行合并、原引用缺省与显式空数组，以及首读后字段变坏时拒写。引用顺序和清空复用版本库内已有 ZIP 夹具。
 
+自由结构量规以正式 HTTP 创建模板和课堂实例，用独立 Mongo 的 `$getField` 验证字面键和值。模板套件核对列表、详情、写回执和原值条件，课堂文本合同套件核对模板修改后的冻结快照和师生响应，受控百炼套件核对 Worker 实际发送的冻结量规。投影与比较职责见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
+
 从 `backend` 目录在独立 `standard_test` 进程使用现有 `test:e2e` 入口，先确认 discovery 仅命中该文件，再以相同路径定向执行：
 
 ```powershell

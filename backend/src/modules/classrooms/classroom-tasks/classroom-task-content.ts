@@ -6,6 +6,10 @@ import {
   isTaskCourseLabel,
 } from '../../learning-tasks/task-template-fields';
 import type { Task } from '../../learning-tasks/schemas/task.schema';
+import {
+  projectRubric,
+  restoreProjectedRubric,
+} from '../../learning-tasks/rubric-projection';
 
 export type TaskSnapshot = Pick<
   Task,
@@ -51,6 +55,29 @@ export function requireClassroomTaskSnapshot(value: unknown): TaskSnapshot {
     'ClassroomTask.taskSnapshot',
     value,
     isTaskSnapshot,
+  );
+}
+
+export const classroomTaskSnapshotProjection = {
+  $cond: [
+    { $eq: [{ $type: '$taskSnapshot' }, 'object'] },
+    {
+      $mergeObjects: [
+        '$taskSnapshot',
+        { rubric: projectRubric('$taskSnapshot.rubric') },
+      ],
+    },
+    '$taskSnapshot',
+  ],
+};
+
+export function requireProjectedClassroomTaskSnapshot(
+  value: unknown,
+): TaskSnapshot {
+  return requireClassroomTaskSnapshot(
+    isTaskContentObject(value)
+      ? restoreProjectedRubric(value, 'ClassroomTask.taskSnapshot')
+      : value,
   );
 }
 

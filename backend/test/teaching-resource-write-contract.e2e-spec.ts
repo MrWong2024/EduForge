@@ -739,6 +739,155 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     });
   });
 
+  it('preserves exact BSON-shaped rubric values in template reads, receipts and expected writes', async () => {
+    const root = { $ref: 'namespace.scoring', $id: 'root-id', $db: 'root-db' };
+    const branch = {
+      $ref: 'namespace.topic',
+      $id: 'topic-id',
+      $db: 'topic-db',
+    };
+    const item = { $ref: 'namespace.step', $id: 'step-id', $db: 'step-db' };
+    const rubric = { ...root, branch, items: [item, false] };
+    const created = await post('task', {
+      ...validCreate('task'),
+      rubric,
+    }).expect(201);
+    const { id } = created.body as ResourceResponse;
+    const taskId = new Types.ObjectId(id);
+    const field = (path: string | mongo.Document, name: string) => ({
+      $getField: { field: { $literal: name }, input: path },
+    });
+    const literalValues = (path: string | mongo.Document) => ({
+      type: { $type: path },
+      ref: field(path, '$ref'),
+      id: field(path, '$id'),
+      db: field(path, '$db'),
+    });
+    const readRubric = () =>
+      collection('task')
+        .aggregate(
+          [
+            { $match: { _id: taskId, createdBy: teacherId } },
+            {
+              $project: {
+                _id: 0,
+                root: literalValues('$rubric'),
+                branch: literalValues('$rubric.branch'),
+                item: literalValues({ $arrayElemAt: ['$rubric.items', 0] }),
+                notes: '$rubric.notes',
+              },
+            },
+          ],
+          { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+        )
+        .toArray();
+    const original = await readRubric();
+    const detail = await fetchTask(id).expect(200);
+    const list = await agent
+      .get(paths.task)
+      .query({ scope: 'mine', limit: 100 })
+      .timeout(timeout)
+      .expect(200);
+    const listing = (list.body as { items: ResourceResponse[] }).items.find(
+      (entry) => entry.id === id,
+    );
+    const title = `${namespace}-bson-rubric`;
+    const renamed = await patchTask(id, { title }).expect(200);
+
+    const differentDb = await patchTask(id, {
+      title: `${namespace}-rejected-title`,
+      rubric: { notes: 'Do not write' },
+      expected: { rubric: { value: { ...rubric, $db: 'different-db' } } },
+    }).expect(409);
+    expect(differentDb.body).toHaveProperty(
+      'code',
+      'TASK_TEMPLATE_CONTENT_CONFLICT',
+    );
+    expect(await readRubric()).toEqual(original);
+    expect(await storedTask(id)).toHaveProperty('title', title);
+
+    // These occurrences would collide if the original values were derived from a hydrated DBRef.
+    const reduced = {
+      $ref: 'scoring',
+      $id: 'root-id',
+      $db: 'namespace',
+      branch: { $ref: 'topic', $id: 'topic-id', $db: 'namespace' },
+      items: [{ $ref: 'step', $id: 'step-id', $db: 'namespace' }, false],
+    };
+    const rejected = await patchTask(id, {
+      rubric: { notes: 'Do not write' },
+      expected: { rubric: { value: reduced } },
+    });
+    const afterRejection = await readRubric();
+    const updated = { ...rubric, notes: 'Updated rubric' };
+    const accepted = await patchTask(id, {
+      rubric: updated,
+      expected: {
+        rubric: {
+          value: {
+            items: rubric.items,
+            branch,
+            $db: root.$db,
+            $id: root.$id,
+            $ref: root.$ref,
+          },
+        },
+      },
+    });
+    const published = await lifecycle(id, 'publish');
+    const repeated = await lifecycle(id, 'publish');
+    const archived = await lifecycle(id, 'archive');
+    const final = await fetchTask(id).expect(200);
+
+    const receipt = (response: request.Response) => ({
+      status: response.status,
+      rubric: (response.body as ResourceResponse).rubric,
+    });
+    const storedValues = ({ $ref, $id, $db }: typeof root) => ({
+      type: 'object',
+      ref: $ref,
+      id: $id,
+      db: $db,
+    });
+    const comparisons = {
+      root: storedValues(root),
+      branch: storedValues(branch),
+      item: storedValues(item),
+    };
+    expect({
+      created: receipt(created),
+      detail: receipt(detail),
+      list: listing?.rubric,
+      renamed: receipt(renamed),
+      original,
+      rejected: {
+        status: rejected.status,
+        code: (rejected.body as ResourceResponse).code,
+      },
+      afterRejection,
+      accepted: receipt(accepted),
+      published: receipt(published),
+      repeated: receipt(repeated),
+      archived: receipt(archived),
+      final: receipt(final),
+      stored: await readRubric(),
+    }).toEqual({
+      created: { status: 201, rubric },
+      detail: { status: 200, rubric },
+      list: rubric,
+      renamed: { status: 200, rubric },
+      original: [comparisons],
+      rejected: { status: 409, code: 'TASK_TEMPLATE_CONTENT_CONFLICT' },
+      afterRejection: [comparisons],
+      accepted: { status: 200, rubric: updated },
+      published: { status: 201, rubric: updated },
+      repeated: { status: 201, rubric: updated },
+      archived: { status: 201, rubric: updated },
+      final: { status: 200, rubric: updated },
+      stored: [{ ...comparisons, notes: updated.notes }],
+    });
+  });
+
   it.each([
     { kind: 'empty', value: '' },
     { kind: 'whitespace', value: ' \t\r\n ' },

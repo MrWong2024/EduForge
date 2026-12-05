@@ -148,8 +148,8 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 
 | DTO | 字段合同 |
 | --- | --- |
-| `CreateClassroomTaskDto` | 必填 `taskId`（MongoId）；可选 `dueAt`（DateString）；可选 nested `settings` 用 `ValidateNested + Type`，仅接受 `allowLate?`（Boolean）。省略 settings 或传 {} 时 allowLate 默认 true，显式 false 保留。`settings.maxAttempts` 与 `settings.aiFeedbackMode` 已退役，夹带任何值（包括 null）均由严格白名单返回 400；不保存默认策略或替代字段。发布请求不能指定 taskSnapshot。 |
-| `UpdateClassroomTaskDto` | 至少一个扁平字段：`dueAt?`（DateString，null/空字符串清空）、`allowLate?`（Boolean，null 不合法）；空 PATCH 返回 400。不接受 `taskId/classroomId/publishedAt/createdBy/status/taskSnapshot/aiFeedbackMode/maxAttempts` 或 nested `settings`；退役的 maxAttempts 包括 null 均返回 400，与合法字段混用也整单拒绝。 |
+| `CreateClassroomTaskDto` | 必填 `taskId`（MongoId）。可选 `dueAt` 沿用 DateString 语法，须可转换为有效日期，且显式年月日须成立。可选 `settings` 为对象，仅接受 `allowLate?`（Boolean），数组返回 400。省略 settings 或传 {} 时 allowLate 默认 true，显式 false 保留。`settings.maxAttempts` 与 `settings.aiFeedbackMode` 已退役，夹带任何值（包括 null）均由严格白名单返回 400。不保存默认策略或替代字段。发布请求不能指定 taskSnapshot。 |
+| `UpdateClassroomTaskDto` | 至少提交 `dueAt?` 或 `allowLate?` 一个扁平字段。`dueAt` 沿用发布的日期校验，null 或空白字符串清空。`allowLate` 接受 Boolean，null 不合法。空 PATCH 返回 400。不接受 `taskId/classroomId/publishedAt/createdBy/status/taskSnapshot/aiFeedbackMode/maxAttempts` 或 nested `settings`。退役的 maxAttempts 包括 null 均返回 400，与合法字段混用也整单拒绝。 |
 | `UpdateClassroomTaskStatusDto` | 必填 `status`，`IsIn` 值域 `ACTIVE \| CLOSED \| RECALLED`。允许值不等同于允许状态转换，见 API Owner。 |
 | [QueryClassroomTaskDto](../../backend/src/modules/classrooms/classroom-tasks/dto/query-classroom-task.dto.ts) | 分页校验；可选 `status` 使用 `TaskStatus`（`DRAFT \| PUBLISHED \| ARCHIVED`），不要误当为实例状态筛选枚举。 |
 

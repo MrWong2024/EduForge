@@ -285,7 +285,22 @@ const createHarness = (
   };
 };
 
-const makeTaskQuery = makeThenableQuery;
+const makeTaskQuery = (result: unknown) => {
+  if (
+    result &&
+    typeof result === 'object' &&
+    'rubric' in result &&
+    result.rubric &&
+    typeof result.rubric === 'object' &&
+    !Array.isArray(result.rubric)
+  ) {
+    return makeThenableQuery({
+      ...result,
+      rubric: { json: JSON.stringify(result.rubric) },
+    });
+  }
+  return makeThenableQuery(result);
+};
 
 type TaskManagementWrite = {
   $set?: Partial<Task>;

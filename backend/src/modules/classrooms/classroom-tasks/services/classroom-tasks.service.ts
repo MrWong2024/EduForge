@@ -35,8 +35,10 @@ import { Classroom } from '../../schemas/classroom.schema';
 import { Course } from '../../../courses/schemas/course.schema';
 import { requireCourseLabel } from '../../../courses/course-persisted-label';
 import {
+  classroomTaskSnapshotProjection,
   publicTaskContent,
   requireClassroomTaskSnapshot,
+  requireProjectedClassroomTaskSnapshot,
   snapshotTask,
   type TaskSnapshot,
 } from '../classroom-task-content';
@@ -64,6 +66,11 @@ import {
 } from '../dto/publishable-task-template-response.dto';
 import { CreateSubmissionDto } from '../../../learning-tasks/dto/create-submission.dto';
 import { Task, TaskStatus } from '../../../learning-tasks/schemas/task.schema';
+import {
+  restoreProjectedRubric,
+  taskTemplateRubricProjection,
+  type WithProjectedRubric,
+} from '../../../learning-tasks/rubric-projection';
 import {
   requireTaskCourseLabel,
   requireTaskDescription,
@@ -120,8 +127,10 @@ import {
 } from '../../services/student-task-completion-status';
 
 type ClassroomTaskDates = { publishedAt?: unknown; dueAt?: unknown };
-type ClassroomTaskWithMeta = Omit<ClassroomTask, 'publishedAt' | 'dueAt'> &
-  ClassroomTaskDates &
+type ClassroomTaskWithMeta = Omit<
+  ClassroomTask,
+  'publishedAt' | 'dueAt' | 'taskSnapshot'
+> & { taskSnapshot: unknown } & ClassroomTaskDates &
   WithId &
   WithTimestamps;
 type ClassroomTaskReceiptSource = Omit<ClassroomTaskWithMeta, 'taskSnapshot'>;
@@ -240,7 +249,7 @@ const classroomTaskReceiptProjection = {
 };
 const classroomTaskResponseProjection = {
   ...classroomTaskReceiptProjection,
-  taskSnapshot: 1,
+  taskSnapshot: classroomTaskSnapshotProjection,
 };
 type HistoricalSubmissionFeedback = {
   summaryMap: Map<string, SubmissionFeedbackSummary>;
@@ -391,7 +400,8 @@ export class ClassroomTasksService {
           .findById(dto.taskId)
           .session(snapshot.session)
           .setOptions(snapshot.readOptions())
-          .lean<TaskWithMeta>()
+          .select(taskTemplateRubricProjection)
+          .lean<WithProjectedRubric<TaskWithMeta>>()
           .exec();
         if (
           !task ||
@@ -412,7 +422,10 @@ export class ClassroomTasksService {
         ) {
           throw new BadRequestException('请先修改模板难度，再发布课堂任务。');
         }
-        return { task, candidateSnapshot: snapshotTask(task) };
+        return {
+          task,
+          candidateSnapshot: snapshotTask(restoreProjectedRubric(task)),
+        };
       },
     );
     await this.aiContextReader.validateForSave(candidateSnapshot.aiContextRefs);
@@ -624,7 +637,7 @@ export class ClassroomTasksService {
     if (!hasDueAt && !hasAllowLate) {
       throw new BadRequestException('At least one updatable field is required');
     }
-    const taskSnapshot = requireClassroomTaskSnapshot(
+    const taskSnapshot = requireProjectedClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
     this.requireTaskPatchFields(classroomTask, {
@@ -755,7 +768,7 @@ export class ClassroomTasksService {
     const currentStatus = this.readTaskStatus(classroomTask.status);
     const targetStatus = dto.status;
     this.assertStatusTransition(currentStatus, targetStatus);
-    const taskSnapshot = requireClassroomTaskSnapshot(
+    const taskSnapshot = requireProjectedClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
     this.requireTaskPatchFields(classroomTask);
@@ -1080,7 +1093,7 @@ export class ClassroomTasksService {
         this.toClassroomTaskResponse(
           item,
           item.task,
-          requireClassroomTaskSnapshot(item.taskSnapshot),
+          requireProjectedClassroomTaskSnapshot(item.taskSnapshot),
           this.getPublisherSummaryFromMap(item.task.createdBy, publisherMap),
         ),
       ),
@@ -1154,7 +1167,7 @@ export class ClassroomTasksService {
     return this.toClassroomTaskResponse(
       classroomTask,
       task,
-      requireClassroomTaskSnapshot(classroomTask.taskSnapshot),
+      requireProjectedClassroomTaskSnapshot(classroomTask.taskSnapshot),
       taskPublisher,
     );
   }
@@ -1724,7 +1737,7 @@ export class ClassroomTasksService {
       .select({
         classroomId: 1,
         taskId: 1,
-        taskSnapshot: 1,
+        taskSnapshot: classroomTaskSnapshotProjection,
         status: 1,
         publishedAt: 1,
         ...persistedClassroomTaskDueAtProjection,
@@ -1747,7 +1760,7 @@ export class ClassroomTasksService {
     if (!task) {
       throw new NotFoundException('Task not found');
     }
-    const teachingContent = requireClassroomTaskSnapshot(
+    const teachingContent = requireProjectedClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
 

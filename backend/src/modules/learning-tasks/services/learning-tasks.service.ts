@@ -27,8 +27,9 @@ import {
   type ClassroomTaskTransaction,
 } from '../../../lib/classroom-task-transaction';
 import {
-  requireClassroomTaskSnapshot,
+  classroomTaskSnapshotProjection,
   requireClassroomTaskSnapshotTitle,
+  requireProjectedClassroomTaskSnapshot,
 } from '../../classrooms/classroom-tasks/classroom-task-content';
 import {
   persistedClassroomTaskDueAtProjection,
@@ -48,6 +49,11 @@ import {
   teacherSubmissionScope,
 } from './teacher-submission-scope';
 import { Task, TaskStatus } from '../schemas/task.schema';
+import {
+  restoreProjectedRubric,
+  taskTemplateRubricProjection,
+  type WithProjectedRubric,
+} from '../rubric-projection';
 import {
   isSubmissionContentRevision,
   Submission,
@@ -140,6 +146,7 @@ type TagStat = {
   count: number;
 };
 type TaskWithMeta = Task & WithId & WithTimestamps;
+type ProjectedTaskWithMeta = WithProjectedRubric<TaskWithMeta>;
 const TASK_CONTENT_FIELDS = ['description', 'rubric', 'aiContextRefs'] as const;
 type TaskContentField = (typeof TASK_CONTENT_FIELDS)[number];
 type SubmissionWithMeta = Submission & WithId & WithTimestamps;
@@ -166,9 +173,9 @@ type SubmissionViewer = Pick<AuthenticatedUser, 'id' | 'roles'>;
 type FeedbackWithMeta = Feedback & WithId & WithTimestamps;
 type ClassroomTaskDeadlineConfig = Pick<
   ClassroomTask,
-  'classroomId' | 'taskId' | 'status' | 'settings' | 'taskSnapshot'
+  'classroomId' | 'taskId' | 'status' | 'settings'
 > &
-  WithId & { dueAt?: unknown };
+  WithId & { dueAt?: unknown; taskSnapshot?: unknown };
 const classroomTaskDeadlineProjection = {
   _id: 1,
   classroomId: 1,
@@ -185,6 +192,10 @@ type ParticipationClassroomLean = Pick<Classroom, 'status'> & WithId;
 type SubmissionAuthContext = {
   classroomTask: ClassroomTaskDeadlineConfig;
   classroom: SubmissionDetailClassroomLean;
+};
+const classroomTaskRubricProjection = {
+  ...classroomTaskDeadlineProjection,
+  taskSnapshot: classroomTaskSnapshotProjection,
 };
 type SubmissionSnapshotFacts = SubmissionAuthContext & {
   hasActiveEnrollment: boolean;
@@ -285,7 +296,9 @@ export class LearningTasksService {
       _id: id,
       createdBy: new Types.ObjectId(userId),
     };
-    const task = await this.readTaskTemplateForWrite(scope);
+    const task = restoreProjectedRubric(
+      await this.readTaskTemplateForWrite(scope),
+    );
     this.assertTaskTemplateEditable(task, dto.status);
     requirePersistedDate(task.createdAt, 'Task.createdAt');
     const protectedFields = TASK_CONTENT_FIELDS.filter(
@@ -341,7 +354,9 @@ export class LearningTasksService {
       if (updated) return this.toTaskResponse(updated);
     }
 
-    const current = await this.readTaskTemplateForWrite(scope);
+    const current = restoreProjectedRubric(
+      await this.readTaskTemplateForWrite(scope),
+    );
     this.assertTaskTemplateEditable(current, dto.status);
     requirePersistedDate(current.createdAt, 'Task.createdAt');
     this.assertTaskTemplateExpectedContent(current, dto, protectedFields);
@@ -355,7 +370,9 @@ export class LearningTasksService {
 
   async publishTask(id: string, userId: string) {
     const scope = { _id: id, createdBy: new Types.ObjectId(userId) };
-    const task = await this.readTaskTemplateForWrite(scope);
+    const task = restoreProjectedRubric(
+      await this.readTaskTemplateForWrite(scope),
+    );
     this.assertTaskTemplatePublishable(task);
     requirePersistedDate(task.createdAt, 'Task.createdAt');
     if (task.status === TaskStatus.Published) return this.toTaskResponse(task);
@@ -374,7 +391,9 @@ export class LearningTasksService {
     );
     if (published) return this.toTaskResponse(published);
 
-    const current = await this.readTaskTemplateForWrite(scope);
+    const current = restoreProjectedRubric(
+      await this.readTaskTemplateForWrite(scope),
+    );
     this.assertTaskTemplatePublishable(current);
     requirePersistedDate(current.createdAt, 'Task.createdAt');
     if (current.status === TaskStatus.Published)
@@ -407,10 +426,11 @@ export class LearningTasksService {
   }
 
   private async readArchivableTaskTemplate(id: string, teacherId: string) {
-    const current = await this.readTaskTemplateForWrite({ _id: id });
-    if (current.createdBy.toString() !== teacherId) {
+    const task = await this.readTaskTemplateForWrite({ _id: id });
+    if (task.createdBy.toString() !== teacherId) {
       throw new ForbiddenException('Not allowed to archive task');
     }
+    const current = restoreProjectedRubric(task);
     readTaskVisibility(current.visibility);
     if (current.status !== TaskStatus.Published) {
       throw new BadRequestException(
@@ -425,21 +445,22 @@ export class LearningTasksService {
   private async readTaskTemplateForWrite(filter: {
     _id: string;
     createdBy?: Types.ObjectId;
-  }): Promise<TaskWithMeta> {
+  }): Promise<ProjectedTaskWithMeta> {
     const task = await this.taskModel
       .findOne(filter)
+      .select(taskTemplateRubricProjection)
       .read('primary')
-      .lean<TaskWithMeta>()
+      .lean<ProjectedTaskWithMeta>()
       .exec();
     if (!task) throw new NotFoundException('Task not found');
     return task;
   }
 
-  private writeTaskTemplate(
+  private async writeTaskTemplate(
     { $and, ...filter }: QueryFilter<Task>,
     update: UpdateQuery<Task>,
   ) {
-    return this.taskModel
+    const task = await this.taskModel
       .findOneAndUpdate(
         {
           ...filter,
@@ -453,8 +474,10 @@ export class LearningTasksService {
         update,
         { returnDocument: 'after', runValidators: true },
       )
-      .lean<TaskWithMeta>()
+      .select(taskTemplateRubricProjection)
+      .lean<ProjectedTaskWithMeta>()
       .exec();
+    return task && restoreProjectedRubric(task);
   }
 
   private taskTemplateContentCondition(
@@ -588,10 +611,11 @@ export class LearningTasksService {
     const [items, [count]] = await Promise.all([
       this.taskModel
         .find(filter)
+        .select(taskTemplateRubricProjection)
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
-        .lean<TaskWithMeta[]>()
+        .lean<ProjectedTaskWithMeta[]>()
         .exec(),
       this.taskModel
         .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
@@ -605,7 +629,7 @@ export class LearningTasksService {
     return {
       items: items.map((task) =>
         this.toTaskResponse(
-          task,
+          restoreProjectedRubric(task),
           this.getPublisherSummaryFromMap(task.createdBy, publisherMap),
         ),
       ),
@@ -616,7 +640,11 @@ export class LearningTasksService {
   }
 
   async getTask(id: string, userId: string) {
-    const task = await this.taskModel.findById(id).lean<TaskWithMeta>().exec();
+    const task = await this.taskModel
+      .findById(id)
+      .select(taskTemplateRubricProjection)
+      .lean<ProjectedTaskWithMeta>()
+      .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
     }
@@ -625,7 +653,7 @@ export class LearningTasksService {
       throw new NotFoundException('Task not found');
     }
     const publisher = await this.getPublisherSummaryById(task.createdBy);
-    return this.toTaskResponse(task, publisher);
+    return this.toTaskResponse(restoreProjectedRubric(task), publisher);
   }
 
   async createSubmissionForClassroomTask(
@@ -659,7 +687,7 @@ export class LearningTasksService {
           undefined,
           snapshot,
         );
-        requireClassroomTaskSnapshot(classroomTask.taskSnapshot);
+        requireProjectedClassroomTaskSnapshot(classroomTask.taskSnapshot);
         this.assertSubmissionReviewAdmission(candidate, dto.expectedRevision);
         const existingJob =
           await this.aiFeedbackJobService.findJobBySubmissionId(
@@ -800,7 +828,12 @@ export class LearningTasksService {
       );
     }
     this.assertExpectedRevision(expectedRevision);
-    const context = await this.loadSubmissionAuthContext(submission, snapshot);
+    const context = await this.loadSubmissionAuthContext(
+      submission,
+      snapshot,
+      undefined,
+      classroomTaskRubricProjection,
+    );
     const hasActiveEnrollment = await this.hasActiveSubmissionEnrollment(
       context.classroomTask,
       submission.studentId,
@@ -844,7 +877,7 @@ export class LearningTasksService {
     if (this.requireSubmissionRevision(submission) !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
     const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
-    const { title: taskTitle } = requireClassroomTaskSnapshot(
+    const { title: taskTitle } = requireProjectedClassroomTaskSnapshot(
       context.classroomTask.taskSnapshot,
     );
     const dueAt = readClassroomTaskDueAt(context.classroomTask.dueAt);
@@ -1904,7 +1937,7 @@ export class LearningTasksService {
         )
       : this.classroomTaskModel.findById(classroomTaskId);
     const classroomTask = await query
-      .select(classroomTaskDeadlineProjection)
+      .select(classroomTaskRubricProjection)
       .lean<ClassroomTaskDeadlineConfig>()
       .exec();
     if (!classroomTask) {
@@ -1926,7 +1959,7 @@ export class LearningTasksService {
       'submit',
       transaction,
     );
-    requireClassroomTaskSnapshot(classroomTask.taskSnapshot);
+    requireProjectedClassroomTaskSnapshot(classroomTask.taskSnapshot);
     return classroomTask;
   }
 
@@ -2458,7 +2491,15 @@ export class LearningTasksService {
       throw new ForbiddenException('Not allowed to request AI feedback');
     }
     const { classroomTask, classroom } =
-      facts ?? (await this.loadSubmissionAuthContext(submission, snapshot));
+      facts ??
+      (await this.loadSubmissionAuthContext(
+        submission,
+        snapshot,
+        undefined,
+        snapshot
+          ? classroomTaskRubricProjection
+          : classroomTaskDeadlineProjection,
+      ));
     if (teacher) {
       if (classroom.teacherId.toString() !== user.id)
         throw new ForbiddenException('Not allowed to request AI feedback');
@@ -2597,6 +2638,9 @@ export class LearningTasksService {
     submission: SubmissionWithMeta,
     snapshot?: ClassroomReadSnapshot,
     receiptBudget?: SubmissionReceiptReadBudget,
+    projection:
+      | typeof classroomTaskDeadlineProjection
+      | typeof classroomTaskRubricProjection = classroomTaskDeadlineProjection,
   ): Promise<SubmissionAuthContext> {
     const classroomTaskId = this.requireSubmissionClassroomTaskId(submission);
     const taskQuery = (snapshot?.model(this.taskModel) ?? this.taskModel)
@@ -2607,7 +2651,7 @@ export class LearningTasksService {
       snapshot?.model(this.classroomTaskModel) ?? this.classroomTaskModel
     )
       .findById(classroomTaskId)
-      .select(classroomTaskDeadlineProjection)
+      .select(projection)
       .lean<ClassroomTaskDeadlineConfig>();
     if (snapshot) {
       taskQuery.session(snapshot.session).setOptions(snapshot.readOptions());

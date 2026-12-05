@@ -4,6 +4,7 @@ import {
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
+import { isDeepStrictEqual } from 'node:util';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
@@ -88,10 +89,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       });
   };
 
-  const createPublishedClassroomTask = async (options?: {
-    dueAt?: string;
-    allowLate?: boolean;
-  }) => {
+  const createPublishedTemplate = async () => {
     const createdTask = await teacherAgent
       .post('/api/learning-tasks/tasks')
       .send({
@@ -109,6 +107,14 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       .send({})
       .expect(201);
 
+    return taskId;
+  };
+
+  const createPublishedClassroomTask = async (options?: {
+    dueAt?: string;
+    allowLate?: boolean;
+  }) => {
+    const taskId = await createPublishedTemplate();
     const payload: {
       taskId: string;
       dueAt?: string;
@@ -134,6 +140,74 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
 
     return { taskId, classroomTaskId };
   };
+
+  const readbackDatabase = () => {
+    const db = independentConnection?.db;
+    if (!db) throw new Error('Independent database is required');
+    return db;
+  };
+
+  const readOptions = () => ({
+    maxTimeMS: 5000,
+    readPreference: 'primary' as const,
+    signal: AbortSignal.timeout(5000),
+  });
+  const writeTimeout = { response: 10000, deadline: 12000 };
+  const readClassroomTasks = (filter: Record<string, Types.ObjectId>) =>
+    readbackDatabase()
+      .collection('classroomtasks')
+      .aggregate<{
+        _id: Types.ObjectId;
+        dueAt?: unknown;
+        settings?: unknown;
+        dueAtType: string;
+        settingsType: string;
+        allowLateType: string;
+      }>(
+        [
+          { $match: filter },
+          {
+            $set: {
+              dueAtType: { $type: '$dueAt' },
+              settingsType: { $type: '$settings' },
+              allowLateType: { $type: '$settings.allowLate' },
+            },
+          },
+        ],
+        readOptions(),
+      )
+      .toArray();
+
+  const observePublication = async (fields: Record<string, unknown>) => {
+    const taskId = await createPublishedTemplate();
+    const filter = { _id: new Types.ObjectId(classroomId) };
+    const classrooms = readbackDatabase().collection('classrooms');
+    const parentBefore = await classrooms.findOne(filter, readOptions());
+    const response = await teacherAgent
+      .post(`/api/classrooms/${classroomId}/tasks`)
+      .timeout(writeTimeout)
+      .send({ ...fields, taskId });
+    const rows = await readClassroomTasks({
+      classroomId: filter._id,
+      taskId: new Types.ObjectId(taskId),
+    });
+    createdClassroomTaskIds.push(...rows.map((row) => row._id.toHexString()));
+    const parentAfter = await classrooms.findOne(filter, readOptions());
+    return {
+      response,
+      rows,
+      parentChanged: !isDeepStrictEqual(parentBefore, parentAfter),
+    };
+  };
+
+  const patchDeadline = (
+    classroomTaskId: string,
+    fields: { dueAt: string | null; allowLate?: boolean },
+  ) =>
+    teacherAgent
+      .patch(`/api/classrooms/${classroomId}/tasks/${classroomTaskId}`)
+      .timeout(writeTimeout)
+      .send(fields);
 
   beforeAll(async () => {
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
@@ -325,6 +399,121 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       authTestEnvironment.restore();
     }
   });
+
+  it.each([
+    { label: 'an empty array', settings: [] },
+    { label: 'an array with an element', settings: [{ allowLate: false }] },
+  ])(
+    'rejects settings sent as $label without publishing',
+    async ({ settings }) => {
+      const { response, rows, parentChanged } = await observePublication({
+        settings,
+      });
+      expect(response.status).toBe(400);
+      expect(rows).toHaveLength(0);
+      expect(parentChanged).toBe(false);
+    },
+  );
+
+  it.each([
+    { label: 'omitted settings', fields: {}, allowLate: true },
+    { label: 'empty object', fields: { settings: {} }, allowLate: true },
+    {
+      label: 'explicit true',
+      fields: { settings: { allowLate: true } },
+      allowLate: true,
+    },
+    {
+      label: 'explicit false',
+      fields: { settings: { allowLate: false } },
+      allowLate: false,
+    },
+  ])(
+    'publishes a Boolean allowLate with $label',
+    async ({ fields, allowLate }) => {
+      const { response, rows } = await observePublication(fields);
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({ settings: { allowLate } });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        settings: { allowLate },
+        settingsType: 'object',
+        allowLateType: 'bool',
+      });
+    },
+  );
+
+  it.each(['2025-02-29T10:15:30.456Z', '2025-W09-6'])(
+    'rejects deadline %s before publication and settings writes',
+    async (dueAt) => {
+      const { response, rows, parentChanged } = await observePublication({
+        dueAt,
+      });
+      expect(response.status).toBe(400);
+      expect(rows).toHaveLength(0);
+      expect(parentChanged).toBe(false);
+
+      const { classroomTaskId } = await createPublishedClassroomTask({
+        dueAt: '2026-01-01T00:00:00.000Z',
+        allowLate: false,
+      });
+      const filter = { _id: new Types.ObjectId(classroomTaskId) };
+      const [before] = await readClassroomTasks(filter);
+      await patchDeadline(classroomTaskId, { dueAt, allowLate: true }).expect(
+        400,
+      );
+      const [after] = await readClassroomTasks(filter);
+      expect(after).toEqual(before);
+    },
+  );
+
+  it.each([
+    ['2024-02-29T10:15:30.456Z', 1709201730456],
+    ['2024-02-29T18:15:30.456+08:00', 1709201730456],
+    ['2024-02-29', 1709164800000],
+    ['0001-01-01T00:00:00.000Z', -62135596800000],
+  ] as const)(
+    'publishes and patches %s at the expected BSON millisecond',
+    async (dueAt, milliseconds) => {
+      const { response, rows } = await observePublication({ dueAt });
+      const expectedDate = new Date(milliseconds);
+      expect(response.status).toBe(201);
+      expect(response.body).toMatchObject({
+        dueAt: expectedDate.toISOString(),
+      });
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({ dueAt: expectedDate, dueAtType: 'date' });
+
+      const { classroomTaskId } = await createPublishedClassroomTask({
+        dueAt: '2026-01-01T00:00:00.000Z',
+      });
+      const patched = await patchDeadline(classroomTaskId, { dueAt }).expect(
+        200,
+      );
+      expect(patched.body).toMatchObject({ dueAt: expectedDate.toISOString() });
+      const [after] = await readClassroomTasks({
+        _id: new Types.ObjectId(classroomTaskId),
+      });
+      expect(after).toMatchObject({ dueAt: expectedDate, dueAtType: 'date' });
+    },
+  );
+
+  it.each([null, '', ' \t '])(
+    'clears a stored deadline with %p',
+    async (dueAt) => {
+      const { classroomTaskId } = await createPublishedClassroomTask({
+        dueAt: '2026-01-01T00:00:00.000Z',
+      });
+      const filter = { _id: new Types.ObjectId(classroomTaskId) };
+      const response = await patchDeadline(classroomTaskId, { dueAt }).expect(
+        200,
+      );
+      expect(response.body).not.toHaveProperty('dueAt');
+      const [after] = await readClassroomTasks(filter);
+      expect(after.dueAtType).toBe('missing');
+      expect(after).not.toHaveProperty('dueAt');
+    },
+  );
 
   it('rejects a persisted Boolean deadline without saving and accepts an epoch date', async () => {
     const { classroomTaskId } = await createPublishedClassroomTask({
