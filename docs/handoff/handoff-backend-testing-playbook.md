@@ -26,6 +26,8 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 `test/submission-edit.e2e-spec.ts` 负责同次作品修改与正式评阅受理的真实 HTTP、版本竞争、首次提交事实和部分失败续行。受控时钟覆盖准时、亚秒迟交、正常迟交，以及首次提交与编辑在受理后、资格判定前跨截止。并发教师设置已生效时，核对编辑回执采用当前设置及其判定时刻，坏设置回滚并独立回读。原生 Mongo 写入坏字段，验证完整读取及条件写竞争的通用 500，并独立回读正文、版本和编辑时间；复用正式鉴权/发布/提交与 spec-owned cleanup，不添加生产测试开关。expectedRevision 变更涉及的既有反馈/AI 请求继续保留各自原业务断言。学生作品回执用相邻版本的两次真实 PATCH 交错验证，逐项对照各自回执、最终 GET 与独立 Mongo。教师反馈 PATCH 回归比较两次 HTTP 回执、独立 Mongo 回读和反馈列表。提交争用在 HTTP 层断言状态、公开消息及内部业务码未暴露，过滤器另有白名单单测。合同明细引用 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，实际 discovery/执行及退出码归当次报告。
 
+作品回执超时回归控制暂存写入后真实查询的完成时序，核对截止后派发为零、暂存写回滚、请求收尾及独立回读。无库单测补充同一取消信号传递和读取派发断言。
+
 教学资源时间回归在 `teaching-resource-write-contract` 核对存储类型和完整 HTTP 读响应，在 `classroom-lifecycle` 独立回读入班回执失败后的协调版本和成员关系。`classroom-report-task-status` 用现行查询范围验证统计排序、迟交设置与首读后持久值变坏的条件写。三组均沿用正式 HTTP、原生 Mongo 合成夹具及独立回读。
 
 `src/modules/learning-tasks/task-difficulty-validation.spec.ts` 不连接数据库，通过实际 CreateTaskDto / UpdateTaskDto 和内存 Mongoose Task 模型验证四状态、仅 undefined 跳过及 null/异常输入拒绝，不以常量数组断言替代真实校验。

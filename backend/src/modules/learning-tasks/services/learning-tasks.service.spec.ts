@@ -69,6 +69,13 @@ const makeQuery = <T>(result: T) => {
   return chain;
 };
 
+const makeThenableQuery = (result: unknown) => {
+  const query = makeQuery(result);
+  const then: PromiseLike<unknown>['then'] = (fulfilled, rejected) =>
+    Promise.resolve<unknown>(query.exec()).then(fulfilled, rejected);
+  return { ...query, then };
+};
+
 const submissionDto: CreateSubmissionDto = {
   content: {
     codeText: 'console.log("ok");',
@@ -147,7 +154,12 @@ const createHarness = (
     'Enrollment',
     new Schema<Enrollment>(),
   );
-  jest.spyOn(enrollmentModel, 'exists').mockResolvedValue({ _id: objectId() });
+  const enrollment = makeThenableQuery({ _id: objectId() });
+  jest
+    .spyOn(enrollmentModel, 'exists')
+    .mockReturnValue(
+      enrollment as unknown as ReturnType<typeof enrollmentModel.exists>,
+    );
   const configService = { get: jest.fn(() => options.submissionCooldownMs) };
   const taskModel = {
     modelName: Task.name,
@@ -173,7 +185,7 @@ const createHarness = (
       Promise<unknown[]>,
       [Record<string, unknown>[], { session: SubmissionTestSession }]
     >(),
-    exists: jest.fn().mockResolvedValue(null),
+    exists: jest.fn(() => makeThenableQuery(null)),
     find: jest.fn(() => makeQuery<unknown[]>([])),
     findById: jest.fn<ReturnType<typeof makeQuery>, [string]>(),
     findOne: jest.fn<ReturnType<typeof makeQuery>, [Record<string, unknown>]>(),
@@ -250,6 +262,8 @@ const createHarness = (
     submissionModel,
     aiFeedbackJobService,
     enrollmentModel,
+    enrollment,
+    userModel,
     snapshotEnrollmentModel,
     snapshotFeedbackModel,
     classroomTaskModel,
@@ -271,12 +285,7 @@ const createHarness = (
   };
 };
 
-const makeTaskQuery = (result: unknown) => {
-  const query = makeQuery(result);
-  const then: PromiseLike<unknown>['then'] = (fulfilled, rejected) =>
-    Promise.resolve<unknown>(query.exec()).then(fulfilled, rejected);
-  return { ...query, then };
-};
+const makeTaskQuery = makeThenableQuery;
 
 type TaskManagementWrite = {
   $set?: Partial<Task>;
@@ -1543,7 +1552,10 @@ describe('LearningTasksService student participation status gates', () => {
 });
 
 describe('Student submission save receipt (no database)', () => {
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    jest.useRealTimers();
+  });
 
   it('returns the saved content with editing eligibility from current classroom settings', async () => {
     const h = createHarness({
@@ -1591,6 +1603,148 @@ describe('Student submission save receipt (no database)', () => {
       submissionId: h.ids.submissionId,
     });
   });
+
+  it.each([
+    ['POST', 'late result'],
+    ['POST', 'cancellation'],
+    ['PATCH', 'late result'],
+    ['PATCH', 'cancellation'],
+  ] as const)(
+    'stops %s receipt dispatch at the transaction deadline after %s',
+    async (method, completion) => {
+      const now = new Date('2026-01-02T00:00:00.000Z');
+      jest.useFakeTimers().setSystemTime(now);
+      const h = createHarness();
+      const admission = makeSubmissionTestSession();
+      const write = makeSubmissionTestSession();
+      if (method === 'PATCH')
+        h.transactionConnection.startSession.mockResolvedValueOnce(admission);
+      h.transactionConnection.startSession.mockResolvedValueOnce(write);
+
+      const saved = {
+        ...h.submission,
+        contentRevision: 1,
+        lastEditedAt: now,
+        lastEditIsLate: false,
+      };
+      const delayedWrite = makeQuery(saved);
+      const waitForReceipt = <T>(result: T) =>
+        new Promise<T>((resolve) => setTimeout(() => resolve(result), 2000));
+      delayedWrite.exec.mockImplementation(() => waitForReceipt(saved));
+      h.submissionModel.findOneAndUpdate.mockReturnValueOnce(delayedWrite);
+      h.submissionModel.create.mockImplementation(([input]) =>
+        waitForReceipt([{ ...h.submission, ...input }]),
+      );
+
+      const classroom = makeQuery(h.classroom);
+      const receiptClassroom = makeQuery(h.classroom);
+      const student = makeQuery(null);
+      const task = makeQuery(h.task);
+      const classroomTask = makeQuery(h.classroomTask);
+      const feedback = makeThenableQuery(null);
+      h.classroomModel.findById
+        .mockReturnValueOnce(classroom)
+        .mockReturnValueOnce(receiptClassroom);
+      h.userModel.findById.mockReturnValue(student);
+      h.feedbackModel.exists.mockReturnValue(feedback);
+      h.taskModel.findById
+        .mockReturnValueOnce(makeQuery(h.task))
+        .mockReturnValueOnce(task);
+      h.classroomTaskModel.findById
+        .mockReturnValueOnce(makeQuery(h.classroomTask))
+        .mockReturnValueOnce(classroomTask);
+
+      const firstRead = method === 'POST' ? feedback : classroomTask;
+      const earlierRead = method === 'POST' ? classroom : task;
+      const readsAfterFirst = () =>
+        h.enrollment.exec.mock.calls.length +
+        receiptClassroom.exec.mock.calls.length +
+        student.exec.mock.calls.length +
+        h.aiFeedbackJobService.getReviewJob.mock.calls.length +
+        (method === 'PATCH' ? feedback.exec.mock.calls.length : 0);
+      const readOptions = (query: ReturnType<typeof makeQuery>) => {
+        const call: unknown = query.setOptions.mock.calls.at(-1);
+        if (!Array.isArray(call)) return;
+        const options: unknown = call[0];
+        if (
+          typeof options === 'object' &&
+          options !== null &&
+          'signal' in options &&
+          options.signal instanceof AbortSignal &&
+          'maxTimeMS' in options
+        )
+          return { signal: options.signal, maxTimeMS: options.maxTimeMS };
+      };
+      let receivedAbort = false;
+      let releaseRead: (() => void) | undefined;
+      const holdRead = <T>(result: T) =>
+        new Promise<T>((resolve, reject) => {
+          releaseRead = () => resolve(result);
+          const signal = readOptions(firstRead)?.signal;
+          signal?.addEventListener(
+            'abort',
+            () => {
+              receivedAbort = true;
+              if (completion === 'cancellation') {
+                const reason: unknown = signal.reason;
+                const abortError: Error =
+                  reason instanceof DOMException || reason instanceof Error
+                    ? reason
+                    : new Error('Expected an abort reason');
+                reject(abortError);
+              }
+            },
+            { once: true },
+          );
+        });
+      if (method === 'POST')
+        feedback.exec.mockImplementation(() => holdRead(null));
+      else
+        classroomTask.exec.mockImplementation(() => holdRead(h.classroomTask));
+
+      const request =
+        method === 'POST'
+          ? h.service.createSubmissionForClassroomTask(
+              h.ids.taskId.toHexString(),
+              h.ids.classroomTaskId.toHexString(),
+              submissionDto,
+              h.ids.studentId.toHexString(),
+            )
+          : h.service.updateSubmission(
+              h.ids.submissionId.toHexString(),
+              { ...submissionDto, expectedRevision: 0 },
+              { id: h.ids.studentId.toHexString(), roles: [USER_ROLE_STUDENT] },
+            );
+      const rejected = expect(request).rejects.toMatchObject({
+        name: 'TimeoutError',
+      });
+      await jest.advanceTimersByTimeAsync(2000);
+      const earlierDispatches = readsAfterFirst();
+      await jest.advanceTimersByTimeAsync(8001);
+      releaseRead?.();
+      await rejected;
+
+      expect(firstRead.exec).toHaveBeenCalledTimes(1);
+      expect(readsAfterFirst() - earlierDispatches).toBe(0);
+      expect(readOptions(firstRead)?.signal).toBe(
+        readOptions(earlierRead)?.signal,
+      );
+      expect(readOptions(firstRead)?.maxTimeMS).toBe(8000);
+      expect(receivedAbort).toBe(true);
+      expect(write.abortTransaction).toHaveBeenCalledTimes(1);
+      expect(write.commitTransaction).not.toHaveBeenCalled();
+      expect(write.endSession).toHaveBeenCalledTimes(1);
+      expect(h.transactionConnection.startSession).toHaveBeenCalledTimes(
+        method === 'POST' ? 1 : 2,
+      );
+      expect(h.submissionModel.create).toHaveBeenCalledTimes(
+        method === 'POST' ? 1 : 0,
+      );
+      expect(h.submissionModel.findOneAndUpdate).toHaveBeenCalledTimes(
+        method === 'PATCH' ? 1 : 0,
+      );
+    },
+  );
 });
 
 describe('AI review detail eligibility (no database)', () => {
@@ -2655,7 +2809,9 @@ describe('Classroom submission attempt allocation (no database)', () => {
     const error = duplicate();
     const session = makeSubmissionTestSession();
     h.transactionConnection.startSession.mockResolvedValueOnce(session);
-    h.feedbackModel.exists.mockRejectedValueOnce(error);
+    const feedback = makeThenableQuery(null);
+    feedback.exec.mockRejectedValueOnce(error);
+    h.feedbackModel.exists.mockReturnValueOnce(feedback);
 
     await expect(h.submit()).rejects.toBe(error);
     expect(h.submissionModel.create).toHaveBeenCalledTimes(1);

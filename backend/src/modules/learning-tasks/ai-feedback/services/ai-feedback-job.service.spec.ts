@@ -1,5 +1,6 @@
 import { Types, type Model } from 'mongoose';
 import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
+import type { MongoTransaction } from '../../../../lib/mongo-transaction';
 import { AiFeedbackStatus } from '../interfaces/ai-feedback-status.enum';
 import {
   type AiFeedbackJob,
@@ -13,12 +14,74 @@ function stubJobRead(submissionId: Types.ObjectId, status: unknown) {
     lean: jest.fn().mockReturnThis(),
     read: jest.fn().mockReturnThis(),
     session: jest.fn().mockReturnThis(),
-    setOptions: jest.fn().mockReturnThis(),
+    setOptions: jest
+      .fn<unknown, [ReturnType<MongoTransaction['readOptions']>]>()
+      .mockReturnThis(),
     exec: jest.fn().mockResolvedValue([{ submissionId, status }]),
   };
   const find = jest.fn().mockReturnValue(query);
-  return { model: { find } as unknown as Model<AiFeedbackJob>, find, query };
+  const findOne = jest.fn().mockReturnValue(query);
+  return {
+    model: { find, findOne } as unknown as Model<AiFeedbackJob>,
+    find,
+    findOne,
+    query,
+  };
 }
+
+describe('AiFeedbackJobService.getReviewJob', () => {
+  it('makes a fresh primary read with the transaction deadline and no session', async () => {
+    const submissionId = new Types.ObjectId();
+    const job = { submissionId, status: AiFeedbackJobStatus.Running };
+    const { model, findOne, query } = stubJobRead(submissionId, job.status);
+    query.exec.mockResolvedValueOnce(job);
+    const { signal } = new AbortController();
+    const options = { maxTimeMS: 112, signal };
+    const readOptions = jest.fn(() => options);
+
+    const result = await new AiFeedbackJobService(model).getReviewJob(
+      submissionId,
+      undefined,
+      { readOptions },
+    );
+
+    expect(result).toBe(job);
+    expect(findOne).toHaveBeenCalledWith({ submissionId });
+    expect(query.read).toHaveBeenCalledWith('primary');
+    expect(query.session).not.toHaveBeenCalled();
+    expect(readOptions).toHaveBeenCalledTimes(1);
+    expect(readOptions.mock.invocationCallOrder[0]).toBeGreaterThan(
+      query.lean.mock.invocationCallOrder[0],
+    );
+    expect(readOptions.mock.invocationCallOrder[0]).toBeLessThan(
+      query.exec.mock.invocationCallOrder[0],
+    );
+    expect(query.setOptions).toHaveBeenCalledWith(options);
+    expect(query.setOptions.mock.calls[0][0]).toBe(options);
+  });
+
+  it('does not dispatch the review read if the shared deadline has expired', async () => {
+    const submissionId = new Types.ObjectId();
+    const { model, query } = stubJobRead(
+      submissionId,
+      AiFeedbackJobStatus.Running,
+    );
+    const timeout = new DOMException('The operation timed out', 'TimeoutError');
+    const signal = AbortSignal.abort(timeout);
+    const readOptions = jest.fn(() => {
+      signal.throwIfAborted();
+      return { maxTimeMS: 1, signal };
+    });
+
+    await expect(
+      new AiFeedbackJobService(model).getReviewJob(submissionId, undefined, {
+        readOptions,
+      }),
+    ).rejects.toBe(timeout);
+    expect(readOptions).toHaveBeenCalledTimes(1);
+    expect(query.exec).not.toHaveBeenCalled();
+  });
+});
 
 describe('AiFeedbackJobService.getStatusMapBySubmissionIds', () => {
   it.each([undefined, 'primary'] as const)(

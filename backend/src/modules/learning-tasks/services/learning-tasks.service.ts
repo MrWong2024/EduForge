@@ -12,7 +12,7 @@ import { AiContextReaderService } from '../ai-context/ai-context-reader.service'
 import { ConfigService } from '@nestjs/config';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
-import type { Connection, QueryFilter, UpdateQuery } from 'mongoose';
+import type { Connection, Query, QueryFilter, UpdateQuery } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
 import {
   persistedCreationDateCountStage,
@@ -190,6 +190,10 @@ type SubmissionSnapshotFacts = SubmissionAuthContext & {
   hasFeedback: boolean;
   referenceTime?: Date;
 };
+type SubmissionReceiptReadBudget = Pick<
+  ClassroomTaskTransaction,
+  'readOptions'
+>;
 type PublisherSummary = { id: string; name?: string };
 type PublisherUserLean = Pick<User, 'name'> & WithId;
 type SubmissionCooldownSource = { submittedAt?: unknown } & WithId;
@@ -768,7 +772,12 @@ export class LearningTasksService {
             .lean<SubmissionWithMeta>()
             .exec();
           return updated
-            ? this.readSubmissionSaveReceipt(user, updated, taskTitle)
+            ? this.readSubmissionSaveReceipt(
+                user,
+                updated,
+                taskTitle,
+                transaction,
+              )
             : null;
         },
         { snapshot: true, retryTransient: false },
@@ -1397,6 +1406,7 @@ export class LearningTasksService {
     submission: SubmissionWithMeta,
     user: SubmissionViewer,
     snapshot?: ClassroomReadSnapshot,
+    receiptBudget?: SubmissionReceiptReadBudget,
   ) {
     const isStudentOwner =
       hasAnyRole(user.roles, STUDENT_ROLES) &&
@@ -1404,7 +1414,11 @@ export class LearningTasksService {
     if (!isStudentOwner && !hasAnyRole(user.roles, TEACHER_ROLES)) {
       throw new ForbiddenException('Not allowed to view submission detail');
     }
-    const context = await this.loadSubmissionAuthContext(submission, snapshot);
+    const context = await this.loadSubmissionAuthContext(
+      submission,
+      snapshot,
+      receiptBudget,
+    );
     if (!isStudentOwner) {
       this.ensureTeacherCanManageSubmission(
         context.classroom,
@@ -1420,7 +1434,7 @@ export class LearningTasksService {
     if (snapshot) {
       studentQuery.session(snapshot.session).setOptions(snapshot.readOptions());
     }
-    const student = await studentQuery.exec();
+    const student = await this.execSubmissionRead(studentQuery, receiptBudget);
     return { submission, context, student, isStudentOwner };
   }
 
@@ -1428,21 +1442,31 @@ export class LearningTasksService {
     user: SubmissionViewer,
     savedSubmission: SubmissionWithMeta,
     taskTitle: string,
+    receiptBudget: SubmissionReceiptReadBudget,
   ): Promise<SubmissionDetailResponseDto> {
     // The tentative write holds the submission until commit. Read the other
     // documents outside its snapshot to see settings committed since admission.
     const { context, student } = await this.readAuthorizedSubmissionFacts(
       savedSubmission,
       user,
+      undefined,
+      receiptBudget,
     );
-    const [job, hasActiveEnrollment, feedback] = await Promise.all([
-      this.aiFeedbackJobService.getReviewJob(savedSubmission._id),
-      this.hasActiveSubmissionEnrollment(
-        context.classroomTask,
-        savedSubmission.studentId,
-      ),
+    const job = await this.aiFeedbackJobService.getReviewJob(
+      savedSubmission._id,
+      undefined,
+      receiptBudget,
+    );
+    const hasActiveEnrollment = await this.hasActiveSubmissionEnrollment(
+      context.classroomTask,
+      savedSubmission.studentId,
+      undefined,
+      receiptBudget,
+    );
+    const feedback = await this.execSubmissionRead(
       this.feedbackModel.exists({ submissionId: savedSubmission._id }),
-    ]);
+      receiptBudget,
+    );
     const facts = {
       ...context,
       hasActiveEnrollment,
@@ -1864,6 +1888,8 @@ export class LearningTasksService {
               { id: userId, roles: [...STUDENT_ROLES] },
               classroomTask,
               false,
+              undefined,
+              transaction,
             );
             return this.toSubmissionResponse(
               submission,
@@ -2163,6 +2189,7 @@ export class LearningTasksService {
     knownClassroomTask?: ClassroomTaskDeadlineConfig | null,
     knownHasJob?: boolean,
     facts?: SubmissionSnapshotFacts,
+    receiptBudget?: SubmissionReceiptReadBudget,
   ): Promise<SubmissionEditing> {
     const blocked = (reason: string, message: string): SubmissionEditing => ({
       canEdit: false,
@@ -2182,16 +2209,24 @@ export class LearningTasksService {
       submission.status === SubmissionStatus.Evaluated
     )
       return blocked('REVIEW_STARTED', '本次提交已进入评阅，不能修改作品。');
-    const [feedback, hasJob] = facts
-      ? [facts.hasFeedback, knownHasJob]
-      : await Promise.all([
+    const feedback =
+      facts?.hasFeedback ??
+      Boolean(
+        await this.execSubmissionRead(
           this.feedbackModel.exists({ submissionId: submission._id }),
-          knownHasJob === undefined
-            ? this.aiFeedbackJobService
-                .getReviewJob(submission._id)
-                .then(Boolean)
-            : Promise.resolve(knownHasJob),
-        ]);
+          receiptBudget,
+        ),
+      );
+    const hasJob =
+      knownHasJob ??
+      (!facts &&
+        Boolean(
+          await this.aiFeedbackJobService.getReviewJob(
+            submission._id,
+            undefined,
+            receiptBudget,
+          ),
+        ));
     if (feedback || hasJob)
       return blocked('REVIEW_STARTED', '本次提交已有评阅记录，不能修改作品。');
     if (
@@ -2206,11 +2241,13 @@ export class LearningTasksService {
       );
     const classroomTask =
       knownClassroomTask === undefined
-        ? await this.classroomTaskModel
-            .findById(submission.classroomTaskId)
-            .select(classroomTaskDeadlineProjection)
-            .lean<ClassroomTaskDeadlineConfig>()
-            .exec()
+        ? await this.execSubmissionRead(
+            this.classroomTaskModel
+              .findById(submission.classroomTaskId)
+              .select(classroomTaskDeadlineProjection)
+              .lean<ClassroomTaskDeadlineConfig>(),
+            receiptBudget,
+          )
         : knownClassroomTask;
     if (!classroomTask)
       return blocked(
@@ -2224,6 +2261,8 @@ export class LearningTasksService {
       (await this.hasActiveSubmissionEnrollment(
         classroomTask,
         submission.studentId,
+        undefined,
+        receiptBudget,
       ));
     if (!member)
       return blocked(
@@ -2232,11 +2271,13 @@ export class LearningTasksService {
       );
     const classroom =
       facts?.classroom ??
-      (await this.classroomModel
-        .findById(classroomTask.classroomId)
-        .select('_id status')
-        .lean<ParticipationClassroomLean>()
-        .exec());
+      (await this.execSubmissionRead(
+        this.classroomModel
+          .findById(classroomTask.classroomId)
+          .select('_id status')
+          .lean<ParticipationClassroomLean>(),
+        receiptBudget,
+      ));
     if (!classroom)
       return blocked('CLASSROOM_UNAVAILABLE', '关联班级不存在，不能修改。');
     const classroomStatus = requirePersistedField(
@@ -2470,6 +2511,7 @@ export class LearningTasksService {
     classroomTask: ClassroomTaskDeadlineConfig,
     studentId: Types.ObjectId,
     transaction?: ClassroomTaskTransaction,
+    receiptBudget?: SubmissionReceiptReadBudget,
   ): Promise<boolean> {
     const query = (
       transaction?.model(this.enrollmentModel) ?? this.enrollmentModel
@@ -2487,6 +2529,8 @@ export class LearningTasksService {
           .exec(),
       );
     }
+    if (receiptBudget)
+      return Boolean(await this.execSubmissionRead(query, receiptBudget));
     return Boolean(await query);
   }
 
@@ -2571,6 +2615,7 @@ export class LearningTasksService {
   private async loadSubmissionAuthContext(
     submission: SubmissionWithMeta,
     snapshot?: ClassroomReadSnapshot,
+    receiptBudget?: SubmissionReceiptReadBudget,
   ): Promise<SubmissionAuthContext> {
     const classroomTaskId = this.requireSubmissionClassroomTaskId(submission);
     const taskQuery = (snapshot?.model(this.taskModel) ?? this.taskModel)
@@ -2589,9 +2634,13 @@ export class LearningTasksService {
         .session(snapshot.session)
         .setOptions(snapshot.readOptions());
     }
-    const [task, classroomTask] = snapshot
-      ? ([await taskQuery.exec(), await classroomTaskQuery.exec()] as const)
-      : await Promise.all([taskQuery.exec(), classroomTaskQuery.exec()]);
+    const [task, classroomTask] =
+      snapshot || receiptBudget
+        ? ([
+            await this.execSubmissionRead(taskQuery, receiptBudget),
+            await this.execSubmissionRead(classroomTaskQuery, receiptBudget),
+          ] as const)
+        : await Promise.all([taskQuery.exec(), classroomTaskQuery.exec()]);
     if (!task) {
       throw new NotFoundException('Task not found');
     }
@@ -2618,11 +2667,23 @@ export class LearningTasksService {
         .session(snapshot.session)
         .setOptions(snapshot.readOptions());
     }
-    const classroom = await classroomQuery.exec();
+    const classroom = await this.execSubmissionRead(
+      classroomQuery,
+      receiptBudget,
+    );
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
     return { classroomTask, classroom };
+  }
+
+  private execSubmissionRead<T>(
+    query: Pick<Query<T, unknown>, 'read' | 'setOptions' | 'exec'>,
+    receiptBudget?: SubmissionReceiptReadBudget,
+  ): Promise<T> {
+    if (receiptBudget)
+      query.read('primary').setOptions(receiptBudget.readOptions());
+    return query.exec();
   }
 
   private hasFeedbackUpdateFields(dto: UpdateFeedbackDto) {

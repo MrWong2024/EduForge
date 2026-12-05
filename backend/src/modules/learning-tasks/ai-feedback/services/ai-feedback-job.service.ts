@@ -19,6 +19,7 @@ import {
 import { WithId } from '../../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
 import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
+import type { MongoTransaction } from '../../../../lib/mongo-transaction';
 
 export type AiFeedbackJobListItem = {
   id: string;
@@ -83,6 +84,7 @@ export class AiFeedbackJobService {
   async getReviewJob(
     submissionId: Types.ObjectId,
     snapshot?: ClassroomReadSnapshot,
+    readBudget?: Pick<MongoTransaction, 'readOptions'>,
   ) {
     const query = (
       snapshot?.model(this.aiFeedbackJobModel) ?? this.aiFeedbackJobModel
@@ -94,6 +96,8 @@ export class AiFeedbackJobService {
       .lean<AiReviewJob>();
     if (snapshot) {
       query.session(snapshot.session).setOptions(snapshot.readOptions());
+    } else if (readBudget) {
+      query.read('primary').setOptions(readBudget.readOptions());
     }
     return query.exec();
   }

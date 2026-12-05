@@ -888,6 +888,220 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect((await raw(created.id))?.submittedAt).toEqual(before?.submittedAt);
   });
 
+  it.each(['POST', 'PATCH'] as const)(
+    'stops dispatching %s receipt reads at the transaction deadline',
+    async (method) => {
+      const target = await publish();
+      const existing = method === 'PATCH' ? await submit(target) : undefined;
+      const classroomTaskId = new Types.ObjectId(target.id);
+      const readInstance = () =>
+        independentDatabase()
+          .collection<ClassroomTask & { __v?: number }>(
+            instances.collection.name,
+          )
+          .findOne({ _id: classroomTaskId }, readOptions());
+      const beforeInstance = await readInstance();
+      const beforeSubmission =
+        existing && (await readStoredSubmission(existing.id));
+      const scope = { classroomTaskId, studentId: userIds[1] };
+      const findReads = { before: [] as string[], after: [] as string[] };
+      const readSignals: AbortSignal[] = [];
+      const readBudgets: number[] = [];
+      let deadlineTimer: (() => void) | undefined;
+      let expireWriteDeadline: (() => void) | undefined;
+      let expired = false;
+      let signalsAborted = 0;
+      let inFlight = 0;
+      let writes = 0;
+      let commitSpy: jest.SpyInstance | undefined;
+
+      // Fire this request's real deadline callback at the selected database
+      // event. Native I/O, request timeouts and the driver's timers stay live.
+      const schedule = globalThis.setTimeout;
+      const timerSpy = jest
+        .spyOn(globalThis, 'setTimeout')
+        .mockImplementation(
+          (callback: () => void, delay, ...args: unknown[]) => {
+            if (
+              delay === 10000 &&
+              new Error().stack?.includes('withMongoOperationDeadline')
+            ) {
+              deadlineTimer = callback;
+            }
+            return schedule(callback, delay, ...args);
+          },
+        );
+      const markTentativeWrite = (session: unknown) => {
+        if (!deadlineTimer || !(session instanceof mongo.ClientSession)) {
+          throw new Error('Missing scoped submission write deadline');
+        }
+        expireWriteDeadline = deadlineTimer;
+        commitSpy ??= jest.spyOn(session, 'commitTransaction');
+      };
+      const writeCollection: Pick<mongo.Collection, 'insertOne'> & {
+        findOneAndUpdate(
+          filter: mongo.Filter<mongo.Document>,
+          update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+          options?: mongo.FindOneAndUpdateOptions,
+        ): Promise<mongo.Document | null>;
+      } = transactionSubmissions.collection;
+      const insert = writeCollection.insertOne.bind(
+        writeCollection,
+      ) as typeof writeCollection.insertOne;
+      const updateOne = writeCollection.findOneAndUpdate.bind(
+        writeCollection,
+      ) as typeof writeCollection.findOneAndUpdate;
+      const insertSpy = jest
+        .spyOn(writeCollection, 'insertOne')
+        .mockImplementation(async (document, options) => {
+          const scoped =
+            method === 'POST' && matchesId(document.classroomTaskId, target.id);
+          if (scoped) writes += 1;
+          const result = await insert(document, options);
+          if (scoped) markTentativeWrite(options?.session);
+          return result;
+        });
+      const updateSpy = jest
+        .spyOn(writeCollection, 'findOneAndUpdate')
+        .mockImplementation(async (filter, update, options) => {
+          const scoped =
+            method === 'PATCH' &&
+            !!existing &&
+            matchesId(filter._id, existing.id) &&
+            !Array.isArray(update) &&
+            update.$inc?.contentRevision === 1;
+          if (scoped) writes += 1;
+          const result = await updateOne(filter, update, options);
+          if (scoped && result) markTentativeWrite(options?.session);
+          return result;
+        });
+
+      const expire = () => {
+        const abort = expireWriteDeadline;
+        if (expired || !abort) return;
+        expired = true;
+        abort();
+      };
+      const clients = [
+        submissions.db.getClient(),
+        transactionSubmissions.db.getClient(),
+      ];
+      const watchCommand = ({
+        commandName,
+        command,
+      }: mongo.CommandStartedEvent) => {
+        const collection: unknown = command.find;
+        if (
+          commandName !== 'find' ||
+          !expireWriteDeadline ||
+          typeof collection !== 'string'
+        )
+          return;
+        (expired ? findReads.after : findReads.before).push(collection);
+        if (method === 'POST' && collection === feedback.collection.name)
+          expire();
+      };
+      const execute = Object.getOwnPropertyDescriptor(Query.prototype, 'exec')
+        ?.value as (this: Query<unknown, unknown>) => Promise<unknown>;
+      const readSpy = jest
+        .spyOn(Query.prototype, 'exec')
+        .mockImplementation(async function (this: Query<unknown, unknown>) {
+          if (!expireWriteDeadline)
+            return Reflect.apply<Query<unknown, unknown>, [], Promise<unknown>>(
+              execute,
+              this,
+              [],
+            );
+          const { signal, maxTimeMS } = this.getOptions() as {
+            signal?: unknown;
+            maxTimeMS?: unknown;
+          };
+          const onAbort = () => {
+            signalsAborted += 1;
+          };
+          if (signal instanceof AbortSignal) {
+            readSignals.push(signal);
+            signal.addEventListener('abort', onAbort);
+          }
+          if (typeof maxTimeMS === 'number') readBudgets.push(maxTimeMS);
+          inFlight += 1;
+          try {
+            const result: unknown = await Reflect.apply(execute, this, []);
+            if (
+              method === 'PATCH' &&
+              this.model.modelName === ClassroomTask.name
+            )
+              expire();
+            return result;
+          } finally {
+            if (signal instanceof AbortSignal)
+              signal.removeEventListener('abort', onAbort);
+            inFlight -= 1;
+          }
+        });
+      for (const client of clients) client.on('commandStarted', watchCommand);
+      const pending = (
+        existing
+          ? edit(existing.id)
+          : student
+              .post(instanceUrl(target.id) + '/submissions')
+              .send({ content: original })
+      )
+        .timeout({ response: 15000, deadline: 20000 })
+        .then((response) => response);
+      try {
+        const response = await pending;
+        const afterInstance = await readInstance();
+        const afterSubmissions = await storedSubmissions()
+          .find(scope, readOptions())
+          .toArray();
+        console.info('Submission receipt transaction deadline', {
+          method,
+          http: response.status,
+          readsBefore: findReads.before,
+          readsAfter: findReads.after,
+          signalsAborted,
+          writes,
+          commits: commitSpy?.mock.calls.length,
+          inFlight,
+          submissionCount: afterSubmissions.length,
+          parentVersionBefore: beforeInstance?.__v,
+          parentVersionAfter: afterInstance?.__v,
+        });
+        expectPersistedDataError(response);
+        expect(expired).toBe(true);
+        expect(writes).toBe(1);
+        expect(commitSpy).toHaveBeenCalledTimes(0);
+        expect(inFlight).toBe(0);
+        expect(afterInstance).toEqual(beforeInstance);
+        expect(afterSubmissions).toEqual(existing ? [beforeSubmission] : []);
+        expect(findReads.after).toEqual([]);
+        expect(findReads.before).toContain(
+          method === 'POST'
+            ? feedback.collection.name
+            : instances.collection.name,
+        );
+        expect(readSignals).toHaveLength(findReads.before.length);
+        expect(readBudgets).toHaveLength(findReads.before.length);
+        expect(new Set(readSignals).size).toBe(1);
+        expect(readSignals[0]?.aborted).toBe(true);
+        expect(
+          readBudgets.every((budget) => budget > 0 && budget <= 10000),
+        ).toBe(true);
+        if (method === 'POST') expect(signalsAborted).toBe(1);
+      } finally {
+        await Promise.allSettled([pending]);
+        for (const client of clients)
+          client.off('commandStarted', watchCommand);
+        readSpy.mockRestore();
+        updateSpy.mockRestore();
+        insertSpy.mockRestore();
+        commitSpy?.mockRestore();
+        timerSpy.mockRestore();
+      }
+    },
+  );
+
   it('reports current editing eligibility when a first submission was accepted before the cutoff', async () => {
     const target = await publish();
     const admittedAt = Date.now();
