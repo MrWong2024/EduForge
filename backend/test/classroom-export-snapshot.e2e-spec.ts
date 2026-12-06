@@ -762,6 +762,46 @@ describe('Classroom Export Snapshot (e2e)', () => {
         statsByClassroomTask: [],
         summary: { commonIssues },
       });
+
+      const taskDates = [
+        { _id: new Types.ObjectId(classroomTaskId), createdAt: beforeBound },
+        { _id: new Types.ObjectId(normalTaskId), createdAt: lowerBound },
+      ];
+      const classroomObjectId = new Types.ObjectId(classroom.id);
+      const taskFilter = {
+        classroomId: classroomObjectId,
+        _id: { $in: taskDates.map(({ _id }) => _id) },
+      };
+      const changed = await runAuthTestWrite(
+        database(),
+        {
+          update: 'classroomtasks',
+          updates: taskDates.map(({ _id, createdAt }) => ({
+            q: { _id, classroomId: classroomObjectId },
+            u: { $set: { createdAt } },
+          })),
+        },
+        { collection: 'classroomtasks', filter: taskFilter },
+      );
+      expect(changed).toMatchObject({ n: 2, nModified: 2 });
+      const storedTasks = await database()
+        .collection('classroomtasks')
+        .find(taskFilter, { ...dbOptions, projection: { createdAt: 1 } })
+        .sort({ createdAt: 1 })
+        .toArray();
+      expect(storedTasks).toEqual(taskDates);
+
+      const boundary = await getSnapshot(classroom.id)
+        .query({ window: '7d' })
+        .expect(200);
+      const body = boundary.body as SnapshotResponse;
+      expect(
+        body.classroomTasks.map(({ classroomTaskId }) => classroomTaskId),
+      ).toEqual([normalTaskId]);
+      expect(
+        body.statsByClassroomTask.map(({ classroomTaskId }) => classroomTaskId),
+      ).toEqual([normalTaskId]);
+      expect(body.summary.progress.publishedClassroomTasks).toBe(1);
     } finally {
       jest.useRealTimers();
     }

@@ -27,7 +27,6 @@ type ClassroomFixture = {
   courseId: Types.ObjectId;
   teacherId?: Types.ObjectId;
   status: string;
-  createdAt?: unknown;
 };
 
 type TeacherFixture = {
@@ -156,7 +155,6 @@ const createHarness = (data: HarnessData = {}) => {
     publishedAt: addDays(-1),
   };
   const classrooms = (data.classrooms ?? [classroom]).map((item) => ({
-    createdAt: new Date('2025-09-01T00:00:00.000Z'),
     ...item,
     teacherId: item.teacherId ?? objectId(),
   }));
@@ -818,16 +816,20 @@ describe('StudentLearningDashboardService', () => {
       studentId.toString(),
       expect.objectContaining({ session }),
     );
-    const reads = [
-      harness.userModel.findById.mock.results[0],
-      harness.classroomModel.find.mock.results[0],
-    ];
-    for (const read of reads) {
-      if (read?.type !== 'return') {
-        throw new Error('Expected a dashboard query');
-      }
-      expect(read.value.session).toHaveBeenCalledWith(session);
+    const userRead = harness.userModel.findById.mock.results[0];
+    const classroomRead = harness.classroomModel.find.mock.results[0];
+    if (userRead?.type !== 'return' || classroomRead?.type !== 'return') {
+      throw new Error('Expected a dashboard query');
     }
+    expect(userRead.value.session).toHaveBeenCalledWith(session);
+    expect(classroomRead.value.session).toHaveBeenCalledWith(session);
+    expect(classroomRead.value.select).toHaveBeenCalledWith(
+      '_id name courseId teacherId status',
+    );
+    expect(classroomRead.value.sort).toHaveBeenCalledWith({
+      createdAt: -1,
+      _id: 1,
+    });
     expect(harness.classroomTaskModel.aggregate.mock.calls[0][1]).toMatchObject(
       { session },
     );

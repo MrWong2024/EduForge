@@ -56,7 +56,6 @@ type FeedbackFixture = {
   source: FeedbackSource;
   severity: FeedbackSeverity;
   tags?: string[];
-  createdAt?: unknown;
 };
 
 type HarnessOptions = {
@@ -116,10 +115,7 @@ const createHarness = (options: HarnessOptions = {}) => {
     options.submissions?.[0]?.classroomTaskId ?? objectId();
   const taskId = options.submissions?.[0]?.taskId ?? objectId();
   const submissions = options.submissions ?? [];
-  const feedbacks = (options.feedbacks ?? []).map((feedback) => ({
-    createdAt: new Date(0),
-    ...feedback,
-  }));
+  const feedbacks = options.feedbacks ?? [];
   const activeStudentIds =
     options.activeStudentIds ??
     Array.from(

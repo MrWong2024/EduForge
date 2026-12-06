@@ -233,8 +233,6 @@ type SubmissionDetailItem = {
 };
 type LatestSubmissionFeedback = CompletionFeedback &
   Pick<Feedback, 'type' | 'message' | 'suggestion' | 'tags'>;
-type OrderedSubmissionFeedback = LatestSubmissionFeedback &
-  Pick<WithTimestamps, 'createdAt'>;
 const classroomTaskReceiptProjection = {
   _id: 1,
   classroomId: 1,
@@ -1802,11 +1800,9 @@ export class ClassroomTasksService {
           snapshot,
         )
       : [];
-    const latestAiFeedbacks = latestFeedbacks.filter((feedback) => {
-      if (feedback.source !== FeedbackSource.AI) return false;
-      requirePersistedDate(feedback.createdAt, 'Feedback.createdAt');
-      return true;
-    });
+    const latestAiFeedbacks = latestFeedbacks.filter(
+      (feedback) => feedback.source === FeedbackSource.AI,
+    );
 
     const submissionItems = submissions.map((submission) => {
       const submissionId = submission._id.toString();
@@ -2356,10 +2352,8 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1 })
-      .select(
-        '-_id submissionId source severity type message suggestion tags createdAt',
-      )
-      .lean<OrderedSubmissionFeedback[]>()
+      .select('-_id submissionId source severity type message suggestion tags')
+      .lean<LatestSubmissionFeedback[]>()
       .exec();
   }
 
@@ -2393,15 +2387,12 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1 })
-      .select(
-        '-_id submissionId source severity type message suggestion tags createdAt',
-      )
-      .lean<OrderedSubmissionFeedback[]>()
+      .select('-_id submissionId source severity type message suggestion tags')
+      .lean<LatestSubmissionFeedback[]>()
       .cursor();
     try {
       // Retain each feedback in the summary, and cap only its preview.
-      for await (const { submissionId, createdAt, ...item } of cursor) {
-        requirePersistedDate(createdAt, 'Feedback.createdAt');
+      for await (const { submissionId, ...item } of cursor) {
         const id = submissionId.toString();
         let group = feedbackBySubmission.get(id);
         if (!group) {

@@ -439,10 +439,11 @@ describe('Classroom Dashboards (e2e)', () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(dateStudent, timingStudentEmail, studentPassword);
 
+    const dateCourseCode = `DD${timingStudentId.toHexString()}`;
     const course = await teacherAgent
       .post('/api/courses')
       .send({
-        code: `DD${timingStudentId.toHexString()}`,
+        code: dateCourseCode,
         name: 'Dashboard publication dates',
         term: '2026-Spring',
       })
@@ -463,21 +464,55 @@ describe('Classroom Dashboards (e2e)', () => {
         .expect(201);
       return id;
     };
-    const currentClassroom = await createAndJoin('Current dashboard page');
-    const laterClassroom = await createAndJoin('Later dashboard page');
+    const [currentClassroom, laterClassroom] = [
+      await createAndJoin('First dashboard tie'),
+      await createAndJoin('Second dashboard tie'),
+    ].sort();
+    const hiddenClassroom = await createAndJoin('Hidden dashboard page');
     const day = 24 * 60 * 60 * 1000;
     const now = Date.now();
+    const sharedCreatedAt = new Date(now - 60 * day);
+    const visibleClassroomIds = [currentClassroom, laterClassroom].map(
+      (id) => new Types.ObjectId(id),
+    );
+    const classrooms = db.collection<{ _id: Types.ObjectId; createdAt: Date }>(
+      classroomModel.collection.name,
+    );
     expect(
-      (
-        await db
-          .collection(classroomModel.collection.name)
-          .updateOne(
-            { _id: new Types.ObjectId(laterClassroom), teacherId },
-            { $set: { createdAt: new Date(now - 60 * day) } },
-            { timeoutMS: 5000 },
-          )
-      ).matchedCount,
-    ).toBe(1);
+      await classrooms.updateMany(
+        { _id: { $in: visibleClassroomIds }, teacherId },
+        { $set: { createdAt: sharedCreatedAt } },
+        { maxTimeMS: 5000 },
+      ),
+    ).toMatchObject({ matchedCount: 2, modifiedCount: 2 });
+    const storedClassrooms = await classrooms
+      .find(
+        {
+          _id: {
+            $in: [...visibleClassroomIds, new Types.ObjectId(hiddenClassroom)],
+          },
+          teacherId,
+        },
+        {
+          projection: { _id: 1, createdAt: 1 },
+          readPreference: 'primary',
+          maxTimeMS: 5000,
+          signal: AbortSignal.timeout(5000),
+        },
+      )
+      .toArray();
+    expect(storedClassrooms).toHaveLength(3);
+    const classroomDates = new Map(
+      storedClassrooms.map(({ _id, createdAt }) => [
+        _id.toHexString(),
+        createdAt,
+      ]),
+    );
+    expect(classroomDates.get(currentClassroom)).toEqual(sharedCreatedAt);
+    expect(classroomDates.get(laterClassroom)).toEqual(sharedCreatedAt);
+    expect(classroomDates.get(hiddenClassroom)?.getTime()).toBeGreaterThan(
+      sharedCreatedAt.getTime(),
+    );
 
     const current = await createAdditionalTask(
       'Current due date',
@@ -588,6 +623,17 @@ describe('Classroom Dashboards (e2e)', () => {
       expect(response.body).toMatchObject({ total: 2, limit: 1 });
       const { items } = response.body as StudentDashboardResponse;
       expect(items.map(({ classroom }) => classroom.id)).toEqual([room]);
+      expect(items[0].classroom).toMatchObject({
+        courseId: dateCourseId,
+        status: 'ACTIVE',
+        course: {
+          id: dateCourseId,
+          code: dateCourseCode,
+          name: 'Dashboard publication dates',
+          term: '2026-Spring',
+        },
+        teacher: { id: teacherId.toHexString(), name: null, employeeNo: null },
+      });
       expect(
         items[0].tasks.map(({ classroomTaskId }) => classroomTaskId),
       ).toEqual(ids);
@@ -601,6 +647,12 @@ describe('Classroom Dashboards (e2e)', () => {
     }
     expectPage(restoredHistory, currentClassroom, [current.id, historical.id]);
     expectPage(restoredSecondPage, laterClassroom, [offPage.id]);
+    const beyondVisiblePages = await dashboard(3).expect(200);
+    expect(beyondVisiblePages.body).toMatchObject({
+      total: 2,
+      page: 3,
+      items: [],
+    });
   });
 
   it('keeps the task list and archive advice on the same read during publication', async () => {

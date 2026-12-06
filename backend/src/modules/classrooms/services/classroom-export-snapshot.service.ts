@@ -13,7 +13,6 @@ import {
 import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
 import { Course, isCourseStatus } from '../../courses/schemas/course.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
-import { requirePersistedDate } from '../../../common/persistence/persisted-date';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
   persistedClassroomTaskSettingsProjection,
@@ -53,7 +52,7 @@ type ClassroomTaskSnapshotLean = Pick<
   ClassroomTask,
   'taskId' | 'publishedAt' | 'dueAt'
 > &
-  WithId & { createdAt?: unknown; settings?: unknown };
+  WithId & { settings?: unknown };
 type SubmissionStatsByTaskAgg = {
   _id: Types.ObjectId;
   total: number;
@@ -186,7 +185,6 @@ export class ClassroomExportSnapshotService {
         taskId: 1,
         publishedAt: 1,
         ...persistedClassroomTaskDueAtProjection,
-        createdAt: 1,
         ...persistedClassroomTaskSettingsProjection,
       })
       .sort({ createdAt: 1, _id: 1 })
@@ -194,10 +192,7 @@ export class ClassroomExportSnapshotService {
       .setOptions(snapshot.readOptions())
       .lean<ClassroomTaskSnapshotLean[]>()
       .exec();
-    const classroomTaskIds = classroomTasks.map((task) => {
-      requirePersistedDate(task.createdAt, 'ClassroomTask.createdAt');
-      return task._id;
-    });
+    const classroomTaskIds = classroomTasks.map((task) => task._id);
 
     const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
       classroom._id,

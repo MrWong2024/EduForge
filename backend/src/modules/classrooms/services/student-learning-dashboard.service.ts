@@ -46,7 +46,11 @@ import {
   groupCompletionFeedbacksBySubmissionId,
 } from './student-task-completion-status';
 
-type ClassroomLean = Classroom & WithId & { createdAt?: unknown };
+type ClassroomLean = Pick<
+  Classroom,
+  'name' | 'courseId' | 'teacherId' | 'status'
+> &
+  WithId;
 type TeacherLean = Pick<User, 'name' | 'employeeNo'> & WithId;
 type CourseLean = Pick<Course, 'name' | 'term' | 'code'> & WithId;
 type StudentTaskVisibilityStatus =
@@ -166,6 +170,7 @@ export class StudentLearningDashboardService {
       })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
+      .select('_id name courseId teacherId status')
       .sort({ createdAt: -1, _id: 1 })
       .lean<ClassroomLean[]>()
       .exec();
@@ -256,12 +261,10 @@ export class StudentLearningDashboardService {
       }
     }
 
-    const visibleClassrooms = activeClassrooms.filter((classroom) => {
-      const tasks = tasksByClassroom.get(classroom._id.toString()) ?? [];
-      if (tasks.length === 0) return false;
-      requirePersistedDate(classroom.createdAt, 'Classroom.createdAt');
-      return true;
-    });
+    const visibleClassrooms = activeClassrooms.filter(
+      (classroom) =>
+        (tasksByClassroom.get(classroom._id.toString())?.length ?? 0) > 0,
+    );
     const total = visibleClassrooms.length;
     const classrooms = visibleClassrooms.slice(
       (page - 1) * limit,

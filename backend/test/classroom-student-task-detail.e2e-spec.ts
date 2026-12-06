@@ -662,6 +662,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
           ...firstFeedback,
           severity: FeedbackSeverity.Info,
           message: 'A newer historical AI remark',
+          suggestion: 'Keep the historical input check',
           createdAt: new Date('2024-01-02T00:00:00.000Z'),
         },
         {
@@ -682,11 +683,14 @@ describe('Classroom Student Task Detail (e2e)', () => {
       topTags: [{ tag: 'correctness', count: 2 }],
     });
     expect(limited.feedbackItems).toEqual([
-      expect.objectContaining({
+      {
         source: FeedbackSource.AI,
+        type: FeedbackType.Design,
         severity: FeedbackSeverity.Info,
         message: 'A newer historical AI remark',
-      }),
+        suggestion: 'Keep the historical input check',
+        tags: ['correctness'],
+      },
     ]);
     const withoutPreview = readHistoricalRow(await readDetail(false));
     expect(withoutPreview.feedbackSummary).toEqual(limited.feedbackSummary);
@@ -978,15 +982,23 @@ describe('Classroom Student Task Detail (e2e)', () => {
       ...feedback,
       severity: FeedbackSeverity.Info,
       message: 'A newer AI observation',
+      suggestion: 'Retain the input validation',
       createdAt: new Date('2024-01-02T00:00:00.000Z'),
     };
     await feedbackModel.create(newerFeedback);
     const limited = await readDetail(1);
     const full = await readDetail(5);
     const noPreview = await readDetail();
-    expect(
-      limited.latest?.feedbackItems?.map(({ severity }) => severity),
-    ).toEqual([FeedbackSeverity.Info]);
+    expect(limited.latest?.feedbackItems).toEqual([
+      {
+        source: FeedbackSource.AI,
+        type: FeedbackType.Design,
+        severity: FeedbackSeverity.Info,
+        message: 'A newer AI observation',
+        suggestion: 'Retain the input validation',
+        tags: ['correctness'],
+      },
+    ]);
     expect(full.latest?.feedbackItems?.map(({ severity }) => severity)).toEqual(
       [FeedbackSeverity.Info, FeedbackSeverity.Error],
     );
@@ -1006,7 +1018,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
       ...teacherPriority,
       previewCount: 2,
     });
-    expect(noPreview.latest?.feedbackItems).toBeUndefined();
+    expect(noPreview.latest).not.toHaveProperty('feedbackItems');
     expect(observe(noPreview, 'preview disabled')).toEqual(teacherPriority);
   });
 });
