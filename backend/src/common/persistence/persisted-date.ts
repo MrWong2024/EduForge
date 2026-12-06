@@ -11,8 +11,6 @@ export type PersistedTimestampField = `${
 export type PersistedDateField =
   PersistedTimestampField | 'ClassroomTask.publishedAt' | 'ClassroomTask.dueAt';
 
-const maxDateMilliseconds = 8_640_000_000_000_000;
-
 export function requirePersistedDate(
   value: unknown,
   field: PersistedDateField,
@@ -23,15 +21,4 @@ export function requirePersistedDate(
     (date): date is Date =>
       date instanceof Date && Number.isFinite(date.getTime()),
   );
-}
-
-// Use on the original scalar field before a sort or accumulator loses it.
-export function persistedDateIsValidExpression(path: string) {
-  return {
-    $and: [
-      { $eq: [{ $type: path }, 'date'] },
-      { $gte: [path, new Date(-maxDateMilliseconds)] },
-      { $lte: [path, new Date(maxDateMilliseconds)] },
-    ],
-  };
 }

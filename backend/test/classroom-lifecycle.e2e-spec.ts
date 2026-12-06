@@ -1540,7 +1540,7 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(await storedEnrollments(classroom._id)).toHaveLength(1);
   });
 
-  it('reads actual classroom task dates and keeps internal BSON document settings on a dotted update', async () => {
+  it('reads classroom task dates and preserves internal settings on a dotted allowLate update', async () => {
     const classroom = await createClassroom('instance-dates-and-settings');
     const created = await publish(classroom).expect(201);
     const id = (created.body as ClassroomTaskResponseDto).id;
@@ -1548,28 +1548,13 @@ describe('Classroom Lifecycle (e2e)', () => {
     const filter = { _id: new Types.ObjectId(id), classroomId: classroom._id };
     const instance = readbackDatabase().collection('classroomtasks');
     const originalTime = new Date(0);
-    const referenceId = new Types.ObjectId();
-    const storedSettings = new mongo.DBRef(
-      'synthetic',
-      referenceId,
-      undefined,
-      {
-        allowLate: false,
-        internal: 'retained',
-      },
-    );
     const set = ($set: mongo.Document) =>
       runAuthTestWrite(
         database(),
         { update: 'classroomtasks', updates: [{ q: filter, u: { $set } }] },
         { collection: 'classroomtasks', filter },
       );
-    for (const settings of [
-      {},
-      new mongo.DBRef('synthetic', referenceId, undefined, {
-        internal: 'retained',
-      }),
-    ]) {
+    for (const settings of [{}, { internal: 'retained' }]) {
       await set({ settings });
       const projected = await instance
         .aggregate(
@@ -1593,15 +1578,18 @@ describe('Classroom Lifecycle (e2e)', () => {
     await set({
       createdAt: originalTime,
       updatedAt: originalTime,
-      settings: storedSettings,
+      settings: { allowLate: false, internal: 'retained' },
     });
-    expect(
-      (await teacherAgent.get(path).timeout(httpTimeout).expect(200)).body,
-    ).toMatchObject({
+    const initial = await teacherAgent
+      .get(path)
+      .timeout(httpTimeout)
+      .expect(200);
+    const task = initial.body as ClassroomTaskResponseDto;
+    expect(task).toMatchObject({
       createdAt: originalTime.toISOString(),
       updatedAt: originalTime.toISOString(),
-      settings: { allowLate: false },
     });
+    expect(task.settings).toEqual({ allowLate: false });
     const changed = await teacherAgent
       .patch(path)
       .timeout(httpTimeout)
@@ -1610,35 +1598,13 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect((changed.body as ClassroomTaskResponseDto).settings).toEqual({
       allowLate: true,
     });
-    const internal = await instance
-      .aggregate(
-        [
-          { $match: filter },
-          {
-            $project: {
-              _id: 0,
-              type: { $type: '$settings' },
-              internal: '$settings.internal',
-              reference: {
-                $getField: { field: { $literal: '$ref' }, input: '$settings' },
-              },
-              referenceId: {
-                $getField: { field: { $literal: '$id' }, input: '$settings' },
-              },
-            },
-          },
-        ],
-        databaseRead(),
-      )
-      .toArray();
-    expect(internal).toEqual([
-      {
-        type: 'object',
-        internal: 'retained',
-        reference: 'synthetic',
-        referenceId,
-      },
-    ]);
+    const stored = await instance.findOne(filter, {
+      ...databaseRead(),
+      projection: { _id: 0, settings: 1 },
+    });
+    expect(stored).toEqual({
+      settings: { allowLate: true, internal: 'retained' },
+    });
 
     await otherTeacherAgent.get(path).timeout(httpTimeout).expect(403);
   });

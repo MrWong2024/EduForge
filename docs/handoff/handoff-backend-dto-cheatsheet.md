@@ -426,7 +426,7 @@ summary、taskTrend 和学生 metrics 均有 `evidenceSummary={sourceUncertainCo
 - Task 的新写入值域由 CreateTaskDto / UpdateTaskDto 与 Schema 共同约束：字段缺失或空串 `""` 表示未设置，三个准确英文值 `easy/medium/hard` 表示标准档位。创建省略不设置默认档位，PATCH 省略保留原值，显式空串清空；仅 undefined 跳过字段校验，null、空白、未知值、中文标签、大小写或首尾空格变体、数组、对象及数字均拒绝，不做值转换。UI 选项与安全显示约定由 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) 维护。
 - 难度查询合同：`QueryTaskDto` 与 `QueryPublishableTaskTemplateDto` 的可选 `difficulty` 仅接受准确单值 `easy/medium/hard`；省略表示不限制。显式空串、空白、未知值、大小写变体或数组均返回 400，不 trim、不转大小写、不推断别名。写入允许空串不代表查询也允许空串。
 - `visibility: PRIVATE | SHARED` 是模板和发布候选的必有字段。请求值 trim + uppercase，空白视为未传。创建省略时写入 `PRIVATE`，PATCH 省略时保留原值。
-- 模板列表和发布候选的 `courseLabel=未分类` 只匹配字段缺省或标量 `未分类`。具名分类只匹配同名标量。items 与 total 共用同一筛选条件。scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
+- 模板列表和发布候选按 `courseLabel` 筛选时，`未分类` 匹配字段缺省或值为 `未分类` 的模板；具名分类按指定值筛选。items 与 total 共用同一筛选条件。scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
 - `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。模板列表和详情直接使用已对齐的描述与课程分类，仍校验并返回正式可见的资料引用。写回执使用实际保存的描述，保留分类和资料引用校验。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。`publisher={id,name?}|null`，不返回完整 User。
 
 ### ZIP 资料引用配置
