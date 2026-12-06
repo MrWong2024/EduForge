@@ -1,5 +1,4 @@
 import { Mongoose, Types } from 'mongoose';
-import { persistedDateIsValidExpression } from '../../../common/persistence/persisted-date';
 import { persistedCourseLabelIsValidExpression } from '../course-persisted-label';
 import { CourseSchema, CourseStatus } from '../schemas/course.schema';
 import { CoursesService } from './courses.service';
@@ -139,13 +138,8 @@ describe('CoursesService updateCourse', () => {
     expect(courseModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
     expect(courseModel.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        status: { $in: [CourseStatus.Active], $not: { $type: 'array' } },
-        $expr: {
-          $and: [
-            persistedDateIsValidExpression('$createdAt'),
-            persistedCourseLabelIsValidExpression,
-          ],
-        },
+        status: { $in: [CourseStatus.Active] },
+        $expr: persistedCourseLabelIsValidExpression,
       }),
       { $set: { name: 'B' } },
       { returnDocument: 'after', runValidators: true },

@@ -2,7 +2,6 @@ import {
   hasSameTeacherFeedbackTime,
   isTeacherFeedbackByViewer,
   matchesTeacherFeedbackWrite,
-  matchesTeacherFeedbackWriteReceipt,
   resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
   type AuthoredTeacherFeedbackItem,
@@ -119,7 +118,7 @@ export function findPersistedTeacherFeedback(
 ): TeacherFeedbackItem | undefined {
   const submissionId = work.detail.id;
   if (!submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId) ||
-    !matchesTeacherFeedbackWriteReceipt(receipt, request)) return;
+    !matchesTeacherFeedbackWrite(receipt, request)) return;
   const matching = work.feedback.items.filter((item) => isSameObjectId(item.id, receipt.id));
   const [saved] = matching;
   return matching.length === 1 &&

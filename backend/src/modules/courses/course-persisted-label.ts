@@ -30,14 +30,6 @@ export const persistedCourseLabelIsValidExpression = {
   ],
 };
 
-export function persistedCourseLabelDiffersExpression(label: string) {
-  return {
-    $not: [
-      { $and: [isBsonStringCourseLabel, { $eq: ['$courseLabel', label] }] },
-    ],
-  };
-}
-
 export function requireCourseLabel(
   value: unknown,
 ): TaskCourseLabel | undefined {

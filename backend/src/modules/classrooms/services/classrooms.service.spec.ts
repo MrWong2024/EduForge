@@ -324,7 +324,7 @@ describe('ClassroomsService updateClassroom', () => {
     expect(classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
     expect(classroomModel.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
-        status: { $in: [ClassroomStatus.Active], $not: { $type: 'array' } },
+        status: { $in: [ClassroomStatus.Active] },
       }),
       { $set: { name: 'B' } },
       { returnDocument: 'after', runValidators: true },

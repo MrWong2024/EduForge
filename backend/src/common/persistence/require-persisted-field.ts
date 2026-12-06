@@ -7,7 +7,6 @@ type PersistedField =
   | 'Session.createdAt'
   | 'Session.updatedAt'
   | 'Task.visibility'
-  | 'Task.description'
   | 'Task.aiContextRefs'
   | 'Task.courseLabel'
   | 'Task.rubric'

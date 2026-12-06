@@ -75,6 +75,7 @@ test("snapshot envelope rejects corrupt official fields in the presence of succe
     { meta: { ...snapshot.meta, notes: "旧的截断提示" } },
     { meta: { ...snapshot.meta, notes: ["有效文本", 1] } },
     { meta: { ...snapshot.meta, window: "all" } },
+    { classroomTasks: {} },
     { summary: [] },
     { summary: undefined },
   ]) {
@@ -83,20 +84,12 @@ test("snapshot envelope rejects corrupt official fields in the presence of succe
   }
 });
 
-test("snapshot preserves nullable classroom dates and rejects malformed dates in the task rows", () => {
+test("snapshot preserves classroom task rows with nullable dates in the raw export", () => {
   const publishedAt = "1970-01-01T00:00:00.000Z";
   const dueAt = "1969-12-31T23:59:59.999Z";
   const task = { classroomTaskId: "64a001122334455667788992", taskId: "64a001122334455667788993", allowLate: true };
   const classroomTasks = [{ ...task, publishedAt, dueAt }, { ...task, publishedAt: null, dueAt: null }];
   expect(toExportSnapshotResponse({ ...snapshot, classroomTasks }).raw.classroomTasks).toBe(classroomTasks);
-  for (const dates of [
-    { publishedAt, dueAt: "0" },
-    { publishedAt: [publishedAt], dueAt },
-    { publishedAt },
-  ]) {
-    expect(() => toExportSnapshotResponse({ ...snapshot, classroomTasks: [{ ...task, ...dates }] }))
-      .toThrow("Invalid classroom export snapshot response");
-  }
 });
 
 test("snapshot preview displays the nested progress, AI, issues and late summaries", () => {

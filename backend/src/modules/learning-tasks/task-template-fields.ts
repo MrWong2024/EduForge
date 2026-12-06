@@ -34,7 +34,6 @@ export function isTaskAiContextRefs(value: unknown): value is AiContextRef[] {
     !value.every(
       (reference): reference is AiContextRef =>
         isTaskContentObject(reference) &&
-        Object.keys(reference).length === 2 &&
         Object.hasOwn(reference, 'archivePath') &&
         Object.hasOwn(reference, 'entryPaths') &&
         isNonBlankTaskText(reference.archivePath) &&
@@ -74,7 +73,7 @@ const OMITTED_COURSE_LABEL = { courseLabel: { $exists: false } };
 
 export function taskCourseLabelFilter(label: string): QueryFilter<Task> {
   const exact: QueryFilter<Task> = {
-    courseLabel: { $eq: label, $not: { $type: 'array' } },
+    courseLabel: label,
   };
   return label === TASK_COURSE_LABEL_UNCLASSIFIED
     ? { $or: [OMITTED_COURSE_LABEL, exact] }
@@ -85,7 +84,7 @@ export const VALID_TASK_COURSE_LABEL_FILTER: QueryFilter<Task> = {
   $or: [
     OMITTED_COURSE_LABEL,
     {
-      courseLabel: { $in: [...TASK_COURSE_LABELS], $not: { $type: 'array' } },
+      courseLabel: { $in: [...TASK_COURSE_LABELS] },
     },
   ],
 };

@@ -15,14 +15,10 @@ import {
 import { Course, CourseStatus, isCourseStatus } from '../schemas/course.schema';
 import {
   courseSummaryProjection,
-  persistedCourseLabelDiffersExpression,
   persistedCourseLabelIsValidExpression,
   requireCourseLabel,
 } from '../course-persisted-label';
-import {
-  persistedDateIsValidExpression,
-  requirePersistedDate,
-} from '../../../common/persistence/persisted-date';
+import { requirePersistedDate } from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { CreateCourseDto } from '../dto/create-course.dto';
@@ -104,10 +100,7 @@ export class CoursesService {
       ...(courseLabel !== undefined && { courseLabel }),
     };
     const differences: QueryFilter<Course>[] = Object.entries($set).map(
-      ([field, value]) =>
-        field === 'courseLabel' && courseLabel !== undefined
-          ? { $expr: persistedCourseLabelDiffersExpression(courseLabel) }
-          : { [field]: { $ne: value } },
+      ([field, value]) => ({ [field]: { $ne: value } }),
     );
     if (clearCourseLabel) {
       differences.push({ courseLabel: { $exists: true } });
@@ -151,25 +144,29 @@ export class CoursesService {
               $in: hasBaseFieldUpdate
                 ? [CourseStatus.Active]
                 : [CourseStatus.Active, CourseStatus.Archived],
-              $not: { $type: 'array' },
             },
             $or: differences,
-            $expr: {
-              $and: [
-                persistedDateIsValidExpression('$createdAt'),
-                ...(!hasCourseLabel
-                  ? [persistedCourseLabelIsValidExpression]
-                  : []),
-              ],
-            },
+            ...(!hasCourseLabel && {
+              $expr: persistedCourseLabelIsValidExpression,
+            }),
           },
           { $set, ...(clearCourseLabel && { $unset: { courseLabel: 1 } }) },
           { returnDocument: 'after', runValidators: true },
         )
         .select(courseResponseProjection)
-        .lean<CourseWithMeta>()
+        .lean<CourseRead>()
         .exec();
-      if (updated) return this.toCourseWriteResponse(updated);
+      if (updated) {
+        return this.toCourseResponse(updated, {
+          courseLabel: requireCourseLabel(updated.courseLabel),
+          status: updated.status,
+          createdAt: updated.createdAt,
+          updatedAt: requirePersistedDate(
+            updated.updatedAt,
+            'Course.updatedAt',
+          ),
+        });
+      }
 
       const current = await readCourse();
       if (isSatisfied(current)) return this.toCourseWriteResponse(current);

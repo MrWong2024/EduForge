@@ -23,7 +23,6 @@ import { normalizeAiStatus } from "@/lib/learning-tasks/ai-review";
 import {
   getStudentTaskDetailPath,
   getStudentTaskViewerId,
-  getTaskSubmissionHistoryIds,
 } from "@/lib/learning-tasks/read-task-submission-history";
 import { paths } from "@/lib/routes/paths";
 import {
@@ -527,7 +526,7 @@ export default async function StudentTaskDetailPage({
           })}
         </div>
       </div>
-      {!viewModel.data.submissionsAvailable ? (
+      {viewModel.data.submissionHistoryIds === null ? (
         <ErrorState title="提交历史暂不可用" description="请刷新任务与历史后核对。" />
       ) : viewModel.data.submissions.length === 0 ? (
         <EmptyState
@@ -584,7 +583,7 @@ export default async function StudentTaskDetailPage({
     {
       identity: viewModel.submissionIdentity,
       viewerId: viewModel.viewerId,
-      historyIds: getTaskSubmissionHistoryIds(viewModel.data),
+      historyIds: viewModel.data.submissionHistoryIds,
       canSubmit,
       submitDisabledMessage,
     },

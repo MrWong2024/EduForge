@@ -114,9 +114,9 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 
 - Course、Classroom、ClassroomTask、Task、Submission、Feedback 的 `createdAt` 和 `updatedAt` 由 Mongoose timestamps 维护。日期按[数据库规范 §6](../database-conventions.md#当前数据契约与存量对齐)在各入口用于原有窗口、排序、计算和响应。纪元、纪元以前和相同时间均可读取。首次提交事实仍取 `submittedAt`。
 - 分页总数沿用同一查询范围，包括实际参与过滤的关联模板状态。教师看板需要班龄时使用班级自己的 `createdAt`。无提交时最近提交时间为 null。
-- 入班在同一事务内校验班级回执，失败时回滚协调写和成员变更。课堂任务设置及状态更新在原条件写中同时约束回执依赖的创建时间和迟交设置，保留字段级更新。条件未命中时以原有的主节点复读区分竞争和已确认的数据异常。
+- 入班在同一事务内校验班级回执，失败时回滚协调写和成员变更。课堂任务设置及状态更新在写入前校验本次操作及回执实际依赖的既有字段，设置更新保留字段级写入。
 - 迟交判定在确实过期并需要判定时消费严格的 `allowLate`。合法省略意味着允许迟交。完整响应、写入回执和教学导出的公共投影保留 `settings` 的缺省与对象形状，对合法对象只取 `allowLate`，在实际消费时校验该值。设置 PATCH 保留库中未提交的内部 Mixed 键。
-- 课堂实例发布时写入 `publishedAt`，已提供的 `dueAt` 转为日期。正式写入以省略表示无截止。纪元、纪元前日期和截止早于或等于发布均有效。设置 PATCH 清空使用 `$unset`。课堂配置及状态写的原子谓词保护回执需要的发布时间和未被本次覆盖的截止时间，仍由原有主节点复读区分一般争用和数据异常。
+- 课堂实例发布时写入 `publishedAt`，已提供的 `dueAt` 转为日期。正式写入以省略表示无截止。纪元、纪元前日期和截止早于或等于发布均有效。设置 PATCH 清空使用 `$unset`。
 - 作品的迟交事实继续取受理时刻，下一次编辑资格使用回执判定时刻和当时读取到的设置，回执读取共用原事务截止。学生看板对无截止任务依发布时间分组与排序。周报保留 `createdAt` 窗口并读取到期所需的 `dueAt`，AI 学习分析沿用 `publishedAt` 窗口与排序。过程性评价的任务范围见 [Card 08G](#service-card-08g)。
 
 ## Service Card 03
@@ -192,7 +192,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Consistency / State / Idempotency:
   - 发布前在同一只读快照内检查班级 owner 和明确的 ACTIVE 状态，以及模板发布态与归属或共享资格。使用选出的 Task 形成候选 taskSnapshot，在发布写入前通过公共字段校验入口验证候选，并在事务外通过 AiContextReaderService 校验引用资料一次。写事务及其重试使用同一已选定的快照。写事务重验所属班级为 ACTIVE，递增 Classroom 版本键并关闭该次时间戳更新，再用同一 session 插入状态为 ACTIVE 的 ClassroomTask。与 [Card 04](#service-card-04) 的删班和入班竞争同一 Classroom。实例插入明确命中 `unique(classroomId,taskId)` 时按重复发布拒绝。
   - 新课堂发布写路径同时检查来源难度符合 [Task 写入值域](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family) 或缺失；非法值返回 400，提示先修改模板难度，不生成非法新快照。持久化快照的难度保留原字符串，包括合法空串。
-  - 实例配置更新与生命周期分开处理。状态写入匹配班级、实例和本次读取到的精确合法源状态。配置写入要求当时仍为 ACTIVE 或 CLOSED，因而可以与关闭交错。两类写入均在生效前校验冻结的发布快照，成功回执复用该快照，状态、设置和时间等可变字段取实际更新结果。未命中由既有主节点复读区分当前状态和实际读取字段的数据异常。撤回与首次提交的父实例协调写竞争同一文档；状态更新不以关联作品为前置条件，保留的 RECALLED 实例仍占用同班模板唯一键。公开转换与竞争结果见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
+  - 实例配置更新与生命周期分开处理。状态写入匹配班级、实例和本次读取到的精确合法源状态。配置写入要求当时仍为 ACTIVE 或 CLOSED，因而可以与关闭交错。两类写入均在生效前校验冻结的发布快照，成功回执复用该快照，状态、设置和时间字段取同一次写入返回的文档。未命中时从主节点复读实例状态，按缺失、状态拒绝或写冲突分流。撤回与首次提交的父实例协调写竞争同一文档；状态更新不以关联作品为前置条件，保留的 RECALLED 实例仍占用同班模板唯一键。公开转换与竞争结果见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 教师删除事务先按班级和实例主键写入父文档删除，再在同一 session 顺序检查 `Submission` 和 `AiFeedbackJob` 的直接引用。有任一引用即抛出业务冲突，回滚父文档删除。删除与 [Card 08](#service-card-08) 的提交协调写竞争同一 ClassroomTask。并发终态及公开错误见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 复用课堂事务执行器的写入路径共用本节规则。每次事务调用从单调时钟计算 10 秒截止，事务体、明确可重试的尝试、提交和确认共用剩余量。到期不发起业务写入、新尝试或提交确认。在途提交明确成功时按成功处理。事务专池关闭驱动自适应重试，首次提交可能只带 `RetryableWriteError` 标签。应用按公开错误类型、标签和明确排除项判断，结果未知时只允许在预算内确认一次同一 session 的同一事务，不重跑事务体。
   - 事务使用同一数据库内的专用连接池。驱动公开会话 API 的收尾使用该池的有限连接、排队及 socket 阶段，并等待已发操作、必要的 abort 和 session 释放。10 秒约束应用发起操作的时间，完成收尾和 HTTP 返回可能晚于该截止。
@@ -215,10 +215,10 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: `ConfigService`、`TaskModel`、`SubmissionModel`、`FeedbackModel`、`ClassroomTaskModel`、`ClassroomModel`、`UserModel`、`EnrollmentModel`、`AiFeedbackJobService`、`AiContextReaderService`。
 - Consistency / State / Idempotency:
   - 编辑、首次发布和归档以作者及允许的状态执行单文档条件更新，成功响应取写后文档。PATCH 仅写入提交的字段，显式 status 作为状态条件。编辑依赖现有 ZIP 引用或实际发布草稿时，写入同时匹配 AiContextReaderService 已验证的引用数组及顺序。显式替换引用时验证并写入替换值。首次发布时间与 DRAFT → PUBLISHED 在同一次更新中写入。条件未命中后从主节点复读并按入口归属判定结果，公开合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-  - 模板 PATCH 将本次写入字段的原值条件加入同一次 Mongo 更新。服务端按数据值核对原文、完整对象与有序数组，再用读取到的存储字面值约束对应字段。条件写同时防止发布回执依赖的持久化值在首读之后变坏。未命中时从主节点复读，先确认作者和状态，再区分坏库、内容冲突与普通写冲突。字段格式见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
+  - 模板 PATCH 将本次写入字段的原值条件加入同一次 Mongo 更新。服务端按数据值核对原文、完整对象与有序数组，再用读取到的存储字面值约束对应字段。写谓词仍约束模板可见性和分类。未命中时从主节点复读，先确认作者和状态，再区分已确认的持久化异常、内容冲突与普通写冲突。字段格式见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
   - 量规仍作为 BSON 对象保存。消费量规的查询及写后投影在 Mongo 用 `$toString` 编码对象，应用还原 JSON 字面值后用于响应及原值核对，字段缺省和 null 各自保留。原值条件继续以存储对象作为 `$literal` 加入原子写入。
   - 模板承担资产管理，ClassroomTask 承担教学运行态。内容编辑不隐式改变状态，同状态输入忽略后继续编辑。重复发布保持幂等，归档不检查或级联 ClassroomTask 引用。归档是模板终态，作品写入经课堂实例进入；路由见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-  - 模板读取按当前教师及确切的共享标记构造范围，权限合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。分类为治理坐标，不作为 Course 外键或发布一致性约束；分类筛选与发布候选共用 DTO owner 的精确标量与缺省合同。
+  - 模板读取按当前教师及确切的共享标记构造范围，权限合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。分类为治理坐标，不作为 Course 外键或发布一致性约束。分类筛选与发布候选共用正式枚举和未分类的缺省匹配规则。
   - listTasks 按已认证教师与正式 scope 构造作者和可见性范围，并与 status、knowledgeModule、courseLabel、difficulty 取交集。同一完整 filter 在 skip/limit 前应用于 items 与 countDocuments，保留原排序。难度按保存值精确匹配，省略难度时不排除未知、缺失或空串值。查询值域见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
   - Submission 的 classroomTaskId 在 Schema 与内部创建入口必填；attemptNo 分配、冷却及创建时的既有提交查询始终按 classroomTaskId + studentId。旧通用写入口拒绝。实例提交要求有发布快照，逐次保存源码与说明，模板当前状态不参与准入。提交事务用同一快照核对有效学生成员、班级和实例 ACTIVE，并按该视图的截止规则受理。该事务递增父 ClassroomTask 的现有版本键并插入 Submission，两次写入共同提交或回滚。父实例协调写保留原有的 `updatedAt`。
   - 每轮编号冲突重读启动的事务有独立的 10 秒预算，遵循 [Card 07](#service-card-07) 的共同事务规则。POST 和 PATCH 的成功回执在暂存写入后、提交前生成。每条回执查询在派发时取写入事务的剩余量与同一取消信号。需要当前状态时，从主节点在写入快照外读取。到期停止派发并按事务规则回滚及释放会话。
@@ -226,7 +226,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 首提与后续提交保存作品，不创建 AI Job、不写 reviewStartedAt；无 Job 时返回 NOT_REQUESTED。手工申请在同一只读快照核对提交、实例与班级关联和发布快照。学生同时核对本人归属、有效成员和班级/实例运行态，教师沿用班级 ownership。合法受理后继续按作品版本固定评阅，并由 `ensureJobForSubmission` 幂等创建或返回已有 Job。
   - 教师反馈 PATCH 复用 submission 管理上下文。按反馈 ID、submissionId、TEACHER 来源及 `createdBy` 等于当前教师执行单文档 `findOneAndUpdate`，用 `$set` 更新显式提供的白名单字段。条件未命中时从主节点复读，并在判断冲突前重新核对来源和作者。响应取该写操作直接返回的写后文档。仅命中既有反馈复合唯一键的 E11000 映射为重复反馈冲突，其余错误继续传播。
   - 本次要改的正文或建议若携带原文预期，则加入同一 `findOneAndUpdate` 谓词。授权核对成立后，原文条件未命中返回专用 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`，整笔无写入。其他字段的并行更新保留，写后回执继续使用本次文档。
-  - 同次作品修改用命名连接的只读快照核对本人、课堂关联和发布快照、有效成员、班级与任务运行态及历史 Feedback/Job。首读前和受理前跨过所读截止规则的边界时，在原预算内重新读取受理条件。受理时间同时用于判断和写入修改时间及迟交事实。合法受理后按 `_id + 持久化标量版本等于 expectedRevision + 已提交且未进入评阅` 单文档条件更新内容并递增 revision。PATCH 在短事务内执行条件写并生成回执。保存事实取当次写入值，下一次编辑资格取生成回执时的时刻及此时读到的课堂任务设置。回执依赖的坏值使本次写入回滚。条件写遇到正常争用时沿用主节点复读，不重跑写入。读取到缺失或非法的版本时复用通用持久化异常。写前校验成功回执所需的编号和首次提交事实，条件写匹配 `attemptNo`。未命中沿用一次主节点复读，确认数据异常时返回通用 500，正常竞争仍返回 409。评阅状态异常继续拒绝写入。历史 Feedback 或任意状态 Job 禁止编辑，创建冷却只用于新尝试。首次提交事实沿用原值。
+  - 同次作品修改用命名连接的只读快照核对本人、课堂关联和发布快照、有效成员、班级与任务运行态、作品版本和评阅状态及历史 Feedback/Job。首读前和受理前跨过所读截止规则的边界时，在原预算内重新读取受理条件。受理时间同时用于判断和写入修改时间及迟交事实。合法受理后按作品 ID、当前学生、持久化标量版本等于 `expectedRevision`、已提交且未进入评阅执行单文档条件更新并递增版本。条件写未命中时从主节点复读评阅和编辑状态，按既有规则返回 409，不重跑写入。PATCH 在短事务内使用写后文档校验回执所需的尝试编号和首次提交事实，校验失败回滚本次写入。编辑保留原尝试编号和首次提交事实，下一次编辑资格使用回执判定时刻及当时的课堂任务设置。历史 Feedback 或任意状态 Job 禁止编辑，创建冷却只用于新尝试。
   - 评阅固定：新增教师反馈与师生手动 AI request 先完成各自的权限、关联及业务输入校验，AI request 还校验其依赖的发布快照，再以同一持久化标量版本条件原子写入 reviewStartedAt，成功即正式受理；已有有效固定时间且 revision 相同允许继续合法评阅。学生先保存则旧评阅 409；评阅先受理则旧编辑 409，绝不读取新版替换 expectedRevision 重放。GET/轮询/资格读取无固定写入。
   - 教师新增反馈的评阅固定与创建同事务提交。确认命中反馈重复键后，在快照内校验原反馈和固定写，坏回执时间使本次事务回滚。已确认回滚的普通插入失败沿用评阅固定。提交结果不明时由客户端保留草稿并显式读取详情或反馈列表。AI Job 的固定与创建沿用既有流程，Job 始终沿 submissionId 唯一键幂等，已进入 FAILED/DEAD/SUCCEEDED 的 Job 保留原状态。
   - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按原键回查并核对作者及完整 payload，完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。
@@ -420,7 +420,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 聚合实例 AI Job、错误及 AI 反馈运行指标。
 - Upstream: 课堂任务 AI metrics 入口。
 - Downstream / Dependencies: 直接依赖 `ClassroomModel`、`ClassroomTaskModel`、`FeedbackModel`、`AiFeedbackMetricsAggregator`；Job 数量、状态、attempts 与 error 聚合通过 `AiFeedbackMetricsAggregator` 完成，后者直接持有 `AiFeedbackJobModel`。
-- Consistency / State / Idempotency: Job 和 AI 反馈在命名连接的同一只读快照串行聚合，分别按 `updatedAt` 和 `createdAt` 过滤窗口。反馈总数、作品均值和热门标签由同一次 Feedback 聚合产生，均值分母为该范围内实际有 AI 反馈的作品数。共享聚合器校验范围内实际参与统计的状态、认领次数和错误字段，按精确规范 `lastError` 为每条 Job 归类一次，并保留 Provider 细分码。当前 schema 缺少延迟计算所需数据，不以伪造值填充延迟指标。
+- Consistency / State / Idempotency: Job 和 AI 反馈在命名连接的同一只读快照串行聚合，分别按 `updatedAt` 和 `createdAt` 过滤窗口。反馈总数、作品均值和热门标签由同一次 Feedback 聚合产生，均值分母为该范围内实际有 AI 反馈的作品数。平均认领次数用持久化 `attempts` 的总和除以范围内 Job 数量，包含零次认领和合法历史终态。聚合器继续校验状态和错误字段，按精确规范 `lastError` 为每条 Job 归类一次，并保留 Provider 细分码。当前 schema 缺少延迟计算所需数据，不以伪造值填充延迟指标。
 - Isolation: 校验 classroom.teacherId 与实例归属；所有统计按 classroomTaskId，反馈必要时通过 submissions 关联隔离。
 - Side Effects: 只读 aggregate。
 - Important Performance / Recovery: 前置 `$match`。Job 与 Feedback 分别聚合，仅反馈标签分支展开数组，关闭 includeTags 时省略标签分支。

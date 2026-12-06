@@ -59,7 +59,9 @@ class ExpectedAiContextRefsDto {
   @ValidateBy({
     name: 'isTaskAiContextRefs',
     validator: {
-      validate: isTaskAiContextRefs,
+      validate: (value: unknown) =>
+        isTaskAiContextRefs(value) &&
+        value.every((reference) => Object.keys(reference).length === 2),
       defaultMessage: () =>
         'value must contain canonical AI context references',
     },

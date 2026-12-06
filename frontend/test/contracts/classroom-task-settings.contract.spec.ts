@@ -48,7 +48,7 @@ test("publish receipt confirms the target and each explicitly sent setting", () 
   )).toEqual({ id, dueAt: undefined, allowLate: false });
 });
 
-test("publishing without a deadline requires a published template and a receipt without a deadline", () => {
+test("publishing without a deadline confirms the receipt omits the deadline", () => {
   const classroomId = "64aa0011bb22cc33dd44ee51";
   const taskId = "64aa0011bb22cc33dd44ee52";
   const id = "64aa0011bb22cc33dd44ee53";
@@ -61,11 +61,6 @@ test("publishing without a deadline requires a published template and a receipt 
   expect(() => readPublishedClassroomTask(
     { ...receipt, dueAt: "2026-11-22T01:43:00.000Z" }, classroomId, request,
   )).toThrow("Unexpected classroom task publish response");
-  for (const status of ["DRAFT", "ARCHIVED"]) {
-    expect(() => readPublishedClassroomTask(
-      { ...receipt, task: { ...receipt.task, status } }, classroomId, request,
-    )).toThrow("Unexpected classroom task publish response");
-  }
   expect(readPublishedClassroomTask(receipt, classroomId, request))
     .toEqual({ id, dueAt: undefined, allowLate: true });
   expect(toClassroomTask({ ...receipt, task: { ...receipt.task, status: "ARCHIVED" } }).taskStatus)

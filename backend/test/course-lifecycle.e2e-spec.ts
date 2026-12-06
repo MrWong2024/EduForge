@@ -1223,7 +1223,10 @@ describe('Course Lifecycle (e2e)', () => {
     await seedTimestamp();
     const empty = await patch(courseId, {}).expect(200);
     const { name } = empty.body as CourseSummary;
-    const same = await patch(courseId, { name }).expect(200);
+    const same = await patch(courseId, {
+      name,
+      courseLabel: ' 通用编程 ',
+    }).expect(200);
     expect(same.body).toEqual(empty.body);
     expect(empty.body).toMatchObject({
       updatedAt: referenceTimestamp.toISOString(),
@@ -1333,6 +1336,13 @@ describe('Course Lifecycle (e2e)', () => {
     expect(await storedCourse(courseId)).toMatchObject({
       code,
       courseLabel: 'Python 程序设计',
+    });
+    const unclassified = await patch(courseId, {
+      courseLabel: '未分类',
+    }).expect(200);
+    expect(unclassified.body).toMatchObject({ courseLabel: '未分类' });
+    expect(await storedCourse(courseId)).toMatchObject({
+      courseLabel: '未分类',
     });
   });
 
@@ -1457,20 +1467,6 @@ describe('Course Lifecycle (e2e)', () => {
       expect(await readType()).toBe(type);
       expect(await storedCourse(courseId)).toEqual(before);
       expect(await storedClassrooms(courseId)).toEqual(classroomsBefore);
-
-      const overwritten = await patch(courseId, {
-        courseLabel: ' 通用编程 ',
-      }).expect(200);
-      expect(overwritten.body).toMatchObject({ courseLabel: '通用编程' });
-      expect(await readType()).toBe('string');
-      const unclassified = await patch(courseId, {
-        courseLabel: '未分类',
-      }).expect(200);
-      expect(unclassified.body).toMatchObject({ courseLabel: '未分类' });
-      expect(await readType()).toBe('string');
-      const cleared = await patch(courseId, { courseLabel: null }).expect(200);
-      expect(cleared.body).not.toHaveProperty('courseLabel');
-      expect(await readType()).toBe('missing');
     },
   );
 

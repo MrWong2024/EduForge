@@ -111,7 +111,7 @@ const emptyAssessment = {
 
 test("process assessment retains accepted scores when the auxiliary name is for another classroom", async () => {
   const reportPayload = { ...emptyAssessment, total: 1, items: [{ ...assessmentStudent, score: 75 }] };
-  const expected = { classroomId, window: "30d", page: 1, limit: 100 } as const;
+  const expected = { classroomId, window: "30d" } as const;
   const read = (namePayload: Promise<unknown>) => Promise.all([
     Promise.resolve(toProcessAssessmentResponse(reportPayload, expected)),
     readProcessAssessmentClassroomName(classroomId, namePayload),
@@ -182,8 +182,8 @@ test("process assessment rejects old pagination, old rows, and bad formal rows",
   })).toThrow();
 });
 
-test("process assessment verifies the classroom, window, page and limit echoed for the request", () => {
-  const expected = { classroomId, window: "30d", page: 1, limit: 100 } as const;
+test("process assessment confirms the requested classroom and window", () => {
+  const expected = { classroomId, window: "30d" } as const;
   expect(toProcessAssessmentResponse({
     ...emptyAssessment, classroomId: classroomId.toUpperCase(),
   }, expected)).toMatchObject({ classroomId: classroomId.toUpperCase(), window: "30d" });
@@ -194,8 +194,6 @@ test("process assessment verifies the classroom, window, page and limit echoed f
     { window: "7d" },
     { window: "24h" },
     { window: undefined },
-    { page: 2 },
-    { limit: 99 },
   ]) {
     expect(() => toProcessAssessmentResponse({ ...emptyAssessment, ...wrongEcho }, expected)).toThrow();
   }

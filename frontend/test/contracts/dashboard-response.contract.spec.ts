@@ -94,11 +94,12 @@ test("teacher dashboard cannot replace required facts with old list, count, ID o
   }
 });
 
+const submissionId = "65ab0011bb22cc33dd44ee55";
 const submittedWithoutFeedback = {
   status: "NO_FEEDBACK",
   severity: null,
   source: null,
-  latestSubmissionId: "submission-a",
+  latestSubmissionId: submissionId,
   teacherFeedbackCount: 0,
   aiFeedbackCount: 0,
   teacherWorstSeverity: null,
@@ -115,7 +116,7 @@ const studentTask = {
   studentVisibilityStatus: "CURRENT",
   isHistorical: false,
   myLatestSubmission: {
-    submissionId: "submission-a",
+    submissionId,
     attemptNo: 2,
     createdAt: "2026-10-01T12:00:00.000Z",
     aiFeedbackStatus: "NOT_REQUESTED",
@@ -144,14 +145,9 @@ test("dashboard dates preserve legal null and epoch without accepting malformed 
     .toMatchObject({ publishedAt: epoch, dueAt: epoch });
   expect(toDashboardResponse({ ...teacherDashboard, tasks: [{ ...teacherTask, dueAt: epoch }] }).tasks[0].dueAt).toBe(epoch);
   for (const date of [undefined, false, "0", [epoch]]) {
-    expect(() => readStudentTask({ ...studentTask, publishedAt: date })).toThrow("Invalid student dashboard response");
     expect(() => readStudentTask({ ...studentTask, dueAt: date })).toThrow("Invalid student dashboard response");
     expect(() => toDashboardResponse({ ...teacherDashboard, tasks: [{ ...teacherTask, dueAt: date }] }))
       .toThrow("Invalid classroom dashboard response");
-    expect(() => toDashboardResponse({
-      ...teacherDashboard,
-      archiveSuggestion: { ...teacherDashboard.archiveSuggestion, latestActiveTaskDueAt: date },
-    })).toThrow("Invalid classroom dashboard response");
   }
 });
 
@@ -231,8 +227,8 @@ const myTask = {
   classroomTask: { id: "instance-a", status: "ACTIVE", publishedAt: "2026-10-01T00:00:00.000Z" },
   task: { title: "正式任务", description: "任务说明", knowledgeModule: "输入与输出" },
   me: { studentId: "student-a" },
-  submissions: [{ id: "submission-a", attemptNo: 2 }],
-  latest: { submissionId: "submission-a", attemptNo: 2, aiFeedbackStatus: "NOT_REQUESTED" },
+  submissions: [{ id: submissionId, attemptNo: 2, createdAt: studentTask.myLatestSubmission.createdAt }],
+  latest: { submissionId, attemptNo: 2, aiFeedbackStatus: "NOT_REQUESTED" },
   completionStatus: submittedWithoutFeedback,
   participationStatus: {
     reason: "ACTIVE",
@@ -264,14 +260,14 @@ test("student task detail keeps its own latest projection and exact participatio
     }).participationStatus).toBeUndefined();
   }
   expect(toMyTaskDetailResponse({ ...myTask, latest: null, completionStatus: notSubmitted, submissions: [] }))
-    .toMatchObject({ latest: null, completionStatus: notSubmitted, submissions: [], submissionsAvailable: true });
+    .toMatchObject({ latest: null, completionStatus: notSubmitted, submissions: [], submissionHistoryIds: [] });
   expect(toMyTaskDetailResponse({ ...myTask, latest: { id: "legacy-submission" } }).latest).toBeUndefined();
   expect(toMyTaskDetailResponse({ ...myTask, latest: undefined, myLatestSubmission: studentTask.myLatestSubmission }).latest)
     .toBeUndefined();
   expect(() => toMyTaskDetailResponse({ data: myTask })).toThrow("Invalid classroom response");
 });
 
-test("student dashboard and detail share complete, source-consistent completion facts", () => {
+test("student dashboard and detail read the formal completion facts", () => {
   const readBoth = (completionStatus: unknown) => [
     toMyTaskDetailResponse({ ...myTask, completionStatus }).completionStatus,
     toStudentDashboardResponse({
@@ -300,16 +296,13 @@ test("student dashboard and detail share complete, source-consistent completion 
   for (const malformed of [
     { status: "QUALIFIED" },
     { ...qualified, teacherFeedbackCount: undefined },
-    { ...qualified, teacherFeedbackCount: 0 },
     { ...qualified, teacherFeedbackCount: 1.5 },
     { ...qualified, aiFeedbackCount: "1" },
     { ...qualified, aiWorstSeverity: undefined },
-    { ...qualified, severity: "WARN" },
-    { ...qualified, teacherWorstSeverity: null },
-    { ...qualified, source: "AI", aiWorstSeverity: "INFO" },
-    { ...qualified, latestSubmissionId: "different-submission" },
-    { ...submittedWithoutFeedback, teacherFeedbackCount: 1, teacherWorstSeverity: "INFO" },
-    notSubmitted,
+    { ...qualified, status: "UNKNOWN" },
+    { ...qualified, severity: "urgent" },
+    { ...qualified, source: "SYSTEM" },
+    { ...qualified, latestSubmissionId: 42 },
   ]) {
     for (const status of readBoth(malformed)) {
       expect(status).toBeUndefined();
@@ -342,20 +335,16 @@ test("student dashboard reads formal visibility and history flags", () => {
   }
 });
 
-test("student task detail fails closed on contradictory participation facts", () => {
+test("student task detail requires boolean participation flags and a nullable message", () => {
   for (const malformed of [
-    { ...myTask.participationStatus, reason: "CLASSROOM_NOT_ACTIVE" },
-    { ...myTask.participationStatus, canRequestAiFeedback: false },
-    { ...myTask.participationStatus, readOnly: true },
-    { ...myTask.participationStatus, message: "只读" },
+    { ...myTask.participationStatus, readOnly: undefined },
+    { ...myTask.participationStatus, canSubmit: "true" },
+    { ...myTask.participationStatus, canRequestAiFeedback: 1 },
+    { ...myTask.participationStatus, message: [] },
   ]) {
     expect(toMyTaskDetailResponse({ ...myTask, participationStatus: malformed }).participationStatus)
       .toBeUndefined();
   }
-  expect(toMyTaskDetailResponse({
-    ...myTask,
-    classroomTask: { ...myTask.classroomTask, status: "CLOSED" },
-  }).participationStatus).toBeUndefined();
 });
 
 test("student task detail distinguishes omitted, boolean, and invalid late settings", () => {

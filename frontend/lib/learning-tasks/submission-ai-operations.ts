@@ -4,7 +4,6 @@ import type {
 } from "../api/types-student";
 import {
   normalizeAiStatus,
-  toAiReview,
   type AiReview,
   type AiStatus,
 } from "./ai-review";
@@ -217,7 +216,6 @@ export class SubmissionAiOperations {
 export function hasCompleteAiReview(detail: SubmissionDetailResponse): boolean {
   return (
     normalizeAiStatus(detail.aiFeedbackStatus) !== undefined &&
-    detail.aiReview !== undefined &&
-    toAiReview(detail.raw.aiReview) !== undefined
+    detail.aiReview !== undefined
   );
 }

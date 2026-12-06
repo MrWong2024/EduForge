@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { type Connection, Model, mongo, Types } from 'mongoose';
+import { type Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -594,8 +594,9 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     expect(await tasks.findOne(task)).not.toHaveProperty('dueAt');
   });
 
-  it('guards retained publication and deadline dates at the classroom write', async () => {
+  it('clears a deadline and checks a retained publication date before writing', async () => {
     const { classroomTaskId } = await createPublishedClassroomTask({
+      dueAt: '2041-01-01T00:00:00.000Z',
       allowLate: true,
     });
     const db = independentConnection?.db;
@@ -603,55 +604,19 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     const tasks = db.collection('classroomtasks');
     const filter = { _id: new Types.ObjectId(classroomTaskId) };
     const taskUrl = `/api/classrooms/${classroomId}/tasks/${classroomTaskId}`;
-    const before = await tasks.findOne(filter);
-    const collection: {
-      findOneAndUpdate(
-        filter: mongo.Filter<mongo.Document>,
-        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
-        options?: mongo.FindOneAndUpdateOptions,
-      ): Promise<mongo.Document | null>;
-    } = classroomTaskModel.collection;
-    const write = collection.findOneAndUpdate.bind(
-      collection,
-    ) as typeof collection.findOneAndUpdate;
-    const badDeadline = [new Date(0)];
-    let result: mongo.Document | null | undefined;
-    const intercept = jest
-      .spyOn(collection, 'findOneAndUpdate')
-      .mockImplementationOnce(async (scope, update, options) => {
-        expect(scope._id).toEqual(filter._id);
-        expect(
-          (await tasks.updateOne(filter, { $set: { dueAt: badDeadline } }))
-            .modifiedCount,
-        ).toBe(1);
-        const outcome = await write(scope, update, options);
-        result = outcome;
-        return outcome;
-      });
-    try {
-      const failure = await teacherAgent
-        .patch(`${taskUrl}/status`)
-        .send({ status: 'CLOSED' })
-        .expect(500);
-      expect(failure.body).toEqual({
-        statusCode: 500,
-        message: 'Internal Server Error',
-      });
-      expect(intercept).toHaveBeenCalledTimes(1);
-      expect(result).toBeNull();
-      expect(await tasks.findOne(filter)).toEqual({
-        ...before,
-        dueAt: badDeadline,
-      });
-    } finally {
-      intercept.mockRestore();
-    }
-    // An explicit deadline overwrite follows the ordinary settings contract.
-    await teacherAgent
+    expect(await tasks.findOne(filter)).toMatchObject({
+      dueAt: new Date('2041-01-01T00:00:00.000Z'),
+      settings: { allowLate: true },
+    });
+    const cleared = await teacherAgent
       .patch(taskUrl)
       .send({ dueAt: null, allowLate: false })
       .expect(200);
-    expect(await tasks.findOne(filter)).not.toHaveProperty('dueAt');
+    expect(cleared.body).not.toHaveProperty('dueAt');
+    expect(cleared.body).toMatchObject({ settings: { allowLate: false } });
+    const stored = await tasks.findOne(filter);
+    expect(stored).not.toHaveProperty('dueAt');
+    expect(stored).toMatchObject({ settings: { allowLate: false } });
 
     const dateText = new Date(0).toISOString();
     await tasks.updateOne(filter, { $set: { publishedAt: dateText } });

@@ -462,8 +462,6 @@ export default async function ProcessAssessmentPage({
       data: toProcessAssessmentResponse(payload, {
         classroomId,
         window: queryState.window,
-        page: queryState.page,
-        limit: PROCESS_ASSESSMENT_PAGE_SIZE,
       }),
       window: queryState.window,
       excludedTaskIds: queryState.excludedTaskIds,

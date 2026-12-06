@@ -14,10 +14,7 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
 import type { Connection, Query, QueryFilter, UpdateQuery } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
-import {
-  persistedDateIsValidExpression,
-  requirePersistedDate,
-} from '../../../common/persistence/persisted-date';
+import { requirePersistedDate } from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
@@ -146,7 +143,8 @@ type TagStat = {
   count: number;
 };
 type TaskWithMeta = Task & WithId & WithTimestamps;
-type ProjectedTaskWithMeta = WithProjectedRubric<TaskWithMeta>;
+type TaskWriteRow = TaskWithMeta & { createdAt: Date };
+type ProjectedTaskWithMeta = WithProjectedRubric<TaskWriteRow>;
 type TaskReadRow = Omit<TaskWithMeta, 'courseLabel'> &
   Required<WithTimestamps> & { courseLabel?: TaskCourseLabel };
 const TASK_CONTENT_FIELDS = ['description', 'rubric', 'aiContextRefs'] as const;
@@ -158,7 +156,7 @@ type SubmissionEditState = Pick<
   'status' | 'reviewStartedAt' | 'lastEditedAt' | 'lastEditIsLate'
 >;
 type SubmissionRevision = Pick<Submission, 'contentRevision'>;
-type SubmissionConflictRow = WithId & SubmissionEditState & SubmissionRevision;
+type SubmissionConflictRow = WithId & SubmissionEditState;
 const submissionResponseProjection = {
   _id: 1,
   taskId: 1,
@@ -310,7 +308,11 @@ export class LearningTasksService {
       createdBy: new Types.ObjectId(userId),
       publishedAt: initialStatus === TaskStatus.Published ? now : undefined,
     });
-    return this.toTaskWriteResponse(task.toObject());
+    const created: TaskWithMeta = task.toObject();
+    return this.toTaskWriteResponse({
+      ...created,
+      createdAt: requirePersistedDate(created.createdAt, 'Task.createdAt'),
+    });
   }
 
   async updateTask(id: string, dto: UpdateTaskDto, userId: string) {
@@ -488,11 +490,7 @@ export class LearningTasksService {
         {
           ...filter,
           ...VALID_TASK_VISIBILITY_FILTER,
-          $and: [
-            VALID_TASK_COURSE_LABEL_FILTER,
-            { $expr: persistedDateIsValidExpression('$createdAt') },
-            ...($and ?? []),
-          ],
+          $and: [VALID_TASK_COURSE_LABEL_FILTER, ...($and ?? [])],
         },
         update,
         { returnDocument: 'after', runValidators: true },
@@ -745,7 +743,7 @@ export class LearningTasksService {
     dto: UpdateSubmissionDto,
     user: SubmissionViewer,
   ): Promise<SubmissionDetailResponseDto> {
-    const { submission, attemptNo, taskTitle, lastEditedAt, lastEditIsLate } =
+    const { submission, taskTitle, lastEditedAt, lastEditIsLate } =
       await runClassroomReadSnapshot(
         this.classroomTaskTransactionConnection,
         (snapshot) =>
@@ -770,14 +768,6 @@ export class LearningTasksService {
                   this.submissionRevisionFilter(dto.expectedRevision),
                   { reviewStartedAt: { $exists: false } },
                 ],
-                $expr: {
-                  $and: [
-                    { $eq: ['$attemptNo', attemptNo] },
-                    {
-                      $in: [{ $type: '$attemptNo' }, ['int', 'long', 'double']],
-                    },
-                  ],
-                },
                 status: SubmissionStatus.Submitted,
               },
               {
@@ -895,17 +885,14 @@ export class LearningTasksService {
         message: editing.message,
       });
     }
-    requireSubmissionFirstFacts(submission);
     if (this.requireSubmissionRevision(submission) !== expectedRevision)
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
-    const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
     const { title: taskTitle } = requireProjectedClassroomTaskSnapshot(
       context.classroomTask.taskSnapshot,
     );
     const dueAt = readClassroomTaskDueAt(context.classroomTask.dueAt);
     return {
       submission,
-      attemptNo,
       taskTitle,
       lastEditedAt,
       lastEditIsLate: dueAt !== undefined && lastEditedAt > dueAt,
@@ -1087,7 +1074,11 @@ export class LearningTasksService {
               insertError = error;
               throw error;
             });
-          return this.toFeedbackWriteResponse(feedback[0]);
+          const created: FeedbackWithMeta = feedback[0];
+          return this.toFeedbackWriteResponse(
+            created,
+            requirePersistedDate(created.createdAt, 'Feedback.createdAt'),
+          );
         },
         { snapshot: true, distinguishUnconfirmedCommit: true },
       );
@@ -1129,7 +1120,10 @@ export class LearningTasksService {
               JSON.stringify([...payload.tags].sort())
           )
             return null;
-          return this.toFeedbackWriteResponse(existing);
+          return this.toFeedbackWriteResponse(
+            existing,
+            requirePersistedDate(existing.createdAt, 'Feedback.createdAt'),
+          );
         },
         { snapshot: true },
       );
@@ -1218,7 +1212,7 @@ export class LearningTasksService {
     if (dto.scoreHint !== undefined) {
       fields.scoreHint = dto.scoreHint;
     }
-    let updated: FeedbackWithMeta | null;
+    let updated: (FeedbackWithMeta & { createdAt: Date }) | null;
     try {
       updated = await this.feedbackModel
         .findOneAndUpdate(
@@ -1227,13 +1221,12 @@ export class LearningTasksService {
             submissionId: feedback.submissionId,
             source: FeedbackSource.Teacher,
             createdBy: { $eq: authorId, $not: { $type: 'array' } },
-            $expr: persistedDateIsValidExpression('$createdAt'),
             ...expectedText,
           },
           { $set: fields },
           { returnDocument: 'after', runValidators: true },
         )
-        .lean<FeedbackWithMeta>()
+        .lean<FeedbackWithMeta & { createdAt: Date }>()
         .exec();
     } catch (error) {
       if (this.isFeedbackUniqueKeyViolation(error)) {
@@ -1259,7 +1252,6 @@ export class LearningTasksService {
       if (!this.readTeacherFeedbackAuthor(current).equals(userId)) {
         throw new ForbiddenException('Not allowed to update feedback');
       }
-      requirePersistedDate(current.createdAt, 'Feedback.createdAt');
       if (
         expectedText.message !== undefined ||
         expectedText.suggestion !== undefined
@@ -1271,7 +1263,7 @@ export class LearningTasksService {
       }
       throw new ForbiddenException('Not allowed to update feedback');
     }
-    return this.toFeedbackWriteResponse(updated);
+    return this.toFeedbackWriteResponse(updated, updated.createdAt);
   }
 
   async listFeedback(submissionId: string, user: SubmissionViewer) {
@@ -1650,12 +1642,11 @@ export class LearningTasksService {
     };
   }
 
-  private toTaskWriteResponse(task: TaskWithMeta): TaskResponseDto {
+  private toTaskWriteResponse(task: TaskWriteRow): TaskResponseDto {
     return this.toTaskResponse({
       ...task,
       courseLabel: requireTaskCourseLabel(task.courseLabel),
       visibility: readTaskVisibility(task.visibility),
-      createdAt: requirePersistedDate(task.createdAt, 'Task.createdAt'),
       updatedAt: requirePersistedDate(task.updatedAt, 'Task.updatedAt'),
     });
   }
@@ -2091,15 +2082,9 @@ export class LearningTasksService {
   private submissionRevisionFilter(
     expectedRevision: number,
   ): QueryFilter<Submission> {
-    // Match the stored scalar and the numeric BSON types read as JS numbers
-    // for safe integers. MongoDB field equality can also match array elements.
+    // Compare the stored value as a whole. Field equality can match array elements.
     return {
-      $expr: {
-        $and: [
-          { $eq: ['$contentRevision', expectedRevision] },
-          { $in: [{ $type: '$contentRevision' }, ['int', 'long', 'double']] },
-        ],
-      },
+      $expr: { $eq: ['$contentRevision', expectedRevision] },
     };
   }
 
@@ -2130,14 +2115,9 @@ export class LearningTasksService {
     const current = await this.submissionModel
       .findById(submissionId)
       .read('primary')
-      .select(
-        '_id contentRevision status reviewStartedAt lastEditedAt lastEditIsLate',
-      )
+      .select('_id status reviewStartedAt lastEditedAt lastEditIsLate')
       .lean<SubmissionConflictRow>()
       .exec();
-    if (current) {
-      this.requireSubmissionRevision(current);
-    }
     if (current && !this.hasValidSubmissionState(current))
       this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
     if (
@@ -2217,13 +2197,13 @@ export class LearningTasksService {
       // Do not replace the caller's revision with the newly read revision.
       const query = submissions
         .findById(submission._id)
-        .lean<SubmissionWithMeta>();
+        .select('_id status reviewStartedAt lastEditedAt lastEditIsLate')
+        .lean<SubmissionConflictRow>();
       if (transaction)
         query
           .session(transaction.session)
           .setOptions(transaction.readOptions());
       const current = await query.exec();
-      if (current) this.requireSubmissionRevision(current);
       if (current && !this.hasValidSubmissionState(current))
         this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
       this.throwSubmissionConflict('SUBMISSION_REVISION_CONFLICT');
@@ -2865,10 +2845,11 @@ export class LearningTasksService {
 
   private toFeedbackWriteResponse(
     feedback: FeedbackWithMeta,
+    createdAt: Date,
   ): FeedbackResponseDto {
     const fields = {
       ...this.feedbackResponseFields(feedback),
-      createdAt: requirePersistedDate(feedback.createdAt, 'Feedback.createdAt'),
+      createdAt,
       updatedAt: requirePersistedDate(feedback.updatedAt, 'Feedback.updatedAt'),
     };
     if (feedback.source === FeedbackSource.Teacher) {

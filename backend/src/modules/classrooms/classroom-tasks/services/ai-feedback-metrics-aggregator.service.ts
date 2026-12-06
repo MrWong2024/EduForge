@@ -9,8 +9,6 @@ import {
 } from '../../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import {
   readAiJobErrorCode,
-  requireAiJobAttempts,
-  requireAiJobBudgetVersion,
   requireAiJobStatus,
 } from '../../../learning-tasks/ai-feedback/lib/ai-job-persistence';
 import {
@@ -22,12 +20,11 @@ type AiJobMetricsBucket = {
   _id: {
     classroomTaskId: Types.ObjectId;
     status: unknown;
-    attempts?: unknown;
-    budgetVersion?: unknown;
     lastErrorType: unknown;
     lastError?: unknown;
   };
   count: number;
+  attemptTotal?: number;
 };
 
 type TopTagAgg = {
@@ -147,24 +144,16 @@ export class AiFeedbackMetricsAggregator {
 
     const pipeline: PipelineStage[] = [
       { $match: match },
-      // Group exact persisted values so validation covers every contributing Job.
       {
         $group: {
           _id: {
             classroomTaskId: '$classroomTaskId',
             status: '$status',
-            ...(includeAvgAttempts
-              ? {
-                  attempts: '$attempts',
-                  attemptsType: { $type: '$attempts' },
-                  budgetVersion: '$budgetVersion',
-                  budgetVersionType: { $type: '$budgetVersion' },
-                }
-              : {}),
             lastError: '$lastError',
             lastErrorType: { $type: '$lastError' },
           },
           count: { $sum: 1 },
+          ...(includeAvgAttempts && { attemptTotal: { $sum: '$attempts' } }),
         },
       },
     ];
@@ -181,7 +170,7 @@ export class AiFeedbackMetricsAggregator {
     const aggregated = await aggregation.exec();
     const taskAttemptTotals = new Map<string, number>();
     const taskErrorMap = new Map<string, Map<string, number>>();
-    for (const { _id, count } of aggregated) {
+    for (const { _id, count, attemptTotal } of aggregated) {
       const taskId = _id.classroomTaskId.toString();
       const current = result.get(taskId) ?? this.createEmptyMetrics();
       const status = requireAiJobStatus(_id.status);
@@ -198,15 +187,10 @@ export class AiFeedbackMetricsAggregator {
       current.jobs.total += count;
       current.jobs[STATUS_BUCKET[status]] += count;
       result.set(taskId, current);
-      if (includeAvgAttempts) {
-        const budgetVersion = requireAiJobBudgetVersion(
-          status,
-          _id.budgetVersion,
-        );
-        const attempts = requireAiJobAttempts(_id.attempts, budgetVersion);
+      if (attemptTotal !== undefined) {
         taskAttemptTotals.set(
           taskId,
-          (taskAttemptTotals.get(taskId) ?? 0) + attempts * count,
+          (taskAttemptTotals.get(taskId) ?? 0) + attemptTotal,
         );
       }
       if (code) {

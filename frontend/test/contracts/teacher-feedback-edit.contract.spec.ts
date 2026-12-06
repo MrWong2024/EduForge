@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  hasSameTeacherFeedbackTime,
   isTeacherFeedbackByViewer,
   resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
@@ -415,6 +416,9 @@ test("POST confirms only a complete matching teacher receipt, including an exist
   expect(toTeacherFeedbackWriteReceipt(
     { ...feedback, tags: ["other"] }, submissionId, viewerId, { ...createRequest, tags: undefined },
   )).not.toBeNull();
+  expect(toTeacherFeedbackWriteReceipt(
+    { ...feedback, tags: ["other"] }, submissionId, viewerId, { ...createRequest, tags: [] },
+  )).toMatchObject({ tags: ["other"] });
   for (const changed of [
     { type: undefined },
     { severity: undefined },
@@ -463,8 +467,6 @@ test("POST recovery checks the original receipt before accepting later edits to 
   const currentPage = reviewedPage([changed]);
   const [current] = currentPage.feedback.items;
   expect(findPersistedTeacherFeedback(currentPage, receipt, viewerId, request)).toBe(current);
-  expect(findPersistedTeacherFeedback(currentPage, { ...receipt, tags: ["style"] }, viewerId, request))
-    .toBeUndefined();
 });
 
 test("a body-only PATCH confirms the sent body even when unsent fields change", () => {
@@ -641,11 +643,11 @@ test("a list begun before the PATCH receipt cannot roll back its equal-time body
   );
   if (!confirmed) throw new Error("Missing matching receipt");
   const [sameTimestamp, newer] = toTeacherFeedbackListResponse([
-    { ...feedback, updatedAt: "2026-11-25T08:02:00.000Z" },
+    { ...feedback, updatedAt: "2026-11-25T16:02:00+08:00" },
     {
       ...feedback,
       message: "正文 C",
-      updatedAt: "2026-11-25T08:03:00.000Z",
+      updatedAt: "2026-11-25T02:03:00-06:00",
     },
   ]).items;
 
@@ -672,10 +674,10 @@ test("a list read issued after the PATCH receipt can incorporate an equal-time e
   const opened = toTeacherFeedbackEditValues(confirmed);
   const draft = { ...opened, suggestion: "  我正在修改\n\n" };
   const [combined] = toTeacherFeedbackListResponse([
-    { ...savedFeedback, suggestion: "另一个标签已保存建议" },
+    { ...savedFeedback, updatedAt: "2026-11-25T16:02:00+08:00", suggestion: "另一个标签已保存建议" },
   ]).items;
 
-  expect(combined.updatedAt).toBe(confirmed.updatedAt);
+  expect(hasSameTeacherFeedbackTime(combined, confirmed)).toBe(true);
   const resolved = resolveTeacherFeedbackItem(combined, confirmed, confirmed);
   expect(toTeacherFeedbackEditValues(resolved)).toMatchObject({
     message: "  正文 B\n\n",

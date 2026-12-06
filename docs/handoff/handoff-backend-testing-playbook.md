@@ -24,13 +24,13 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 `src/modules/auth/services/auth-index-initialization.spec.ts` 的数据库用途为 `none`，通过实际 Nest `TestingModule.init()` 验证 `SessionService` 和 `PasswordResetService` 初始化期间不会主动调用索引写入入口。
 
-`test/submission-edit.e2e-spec.ts` 负责同次作品修改与正式评阅受理的真实 HTTP、版本竞争、首次提交事实和部分失败续行。受控时钟覆盖准时、亚秒迟交、正常迟交，以及首次提交与编辑在受理后、资格判定前跨截止。并发教师设置已生效时，核对编辑回执采用当前设置及其判定时刻，坏设置回滚并独立回读。原生 Mongo 写入坏字段，验证完整读取及条件写竞争的通用 500，并独立回读正文、版本和编辑时间；复用正式鉴权/发布/提交与 spec-owned cleanup，不添加生产测试开关。expectedRevision 变更涉及的既有反馈/AI 请求继续保留各自原业务断言。学生作品回执用相邻版本的两次真实 PATCH 交错验证，逐项对照各自回执、最终 GET 与独立 Mongo。教师反馈 PATCH 回归比较两次 HTTP 回执、独立 Mongo 回读和反馈列表。提交争用在 HTTP 层断言状态、公开消息及内部业务码未暴露，过滤器另有白名单单测。合同明细引用 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，实际 discovery/执行及退出码归当次报告。
+`test/submission-edit.e2e-spec.ts` 负责同次作品修改与正式评阅受理的真实 HTTP、版本竞争、首次提交事实和部分失败续行。受控时钟覆盖准时、亚秒迟交、正常迟交，以及首次提交与编辑在受理后、资格判定前跨截止。并发教师设置已生效时，核对编辑回执采用当前设置及其判定时刻。完整读取所需字段异常时返回通用 500，编辑回执依赖的首次提交事实或设置异常时回滚，并独立回读正文、版本和编辑时间。复用正式鉴权/发布/提交与 spec-owned cleanup，不添加生产测试开关。expectedRevision 变更涉及的既有反馈/AI 请求继续保留各自原业务断言。学生作品回执用相邻版本的两次真实 PATCH 交错验证，逐项对照各自回执、最终 GET 与独立 Mongo。教师反馈 PATCH 回归比较两次 HTTP 回执、独立 Mongo 回读和反馈列表。提交争用在 HTTP 层断言状态、公开消息及内部业务码未暴露，过滤器另有白名单单测。合同明细引用 [Service Card 08](./handoff-backend-service-map.md#service-card-08)，实际 discovery/执行及退出码归当次报告。
 
 作品回执超时回归控制暂存写入后真实查询的完成时序，核对截止后派发为零、暂存写回滚、请求收尾及独立回读。无库单测补充同一取消信号传递和读取派发断言。
 
-`classroom-task-deadline.e2e-spec.ts` 覆盖课堂日期真实落库、无截止清空、恰在截止时准时和纪元日期。与布尔截止、坏发布时间及并发改坏未覆盖字段对照，独立回读作品、版本、协调写、课堂状态和时间戳。`course-lifecycle.e2e-spec.ts` 以带空白字符串和数组验证课程更新回执的必要校验及班级创建事务回滚。`classroom-text-task-contract.e2e-spec.ts` 对照发布候选默认优先排序和显式分类筛选，并用发布后修改模板验证课堂设置和状态回执仍使用原发布快照。
+`classroom-task-deadline.e2e-spec.ts` 覆盖课堂日期真实落库、无截止清空、恰在截止时准时和纪元日期。仍用独立回读核对布尔截止导致的首次提交与编辑拒绝，以及发布时间在设置首读时异常导致的拒绝。`course-lifecycle.e2e-spec.ts` 覆盖合法分类变更、同值不写、显式清空及并发，并核对课程更新和建班首读确认分类异常时保持原状态。`classroom-text-task-contract.e2e-spec.ts` 对照发布候选默认优先排序和显式分类筛选，核对实际课堂发布对冻结内容的校验，以及发布后修改模板时设置和状态回执仍使用原发布快照。
 
-教学资源时间回归在 `teaching-resource-write-contract` 核对存储类型和完整 HTTP 读响应，在 `classroom-lifecycle` 独立回读入班回执失败后的协调版本和成员关系。`classroom-report-task-status` 用现行查询范围验证统计排序、迟交设置与首读后持久值变坏的条件写。三组均沿用正式 HTTP、原生 Mongo 合成夹具及独立回读。
+教学资源时间回归在 `teaching-resource-write-contract` 核对存储类型和完整 HTTP 读响应，在 `classroom-lifecycle` 独立回读入班回执失败后的协调版本和成员关系。`classroom-report-task-status` 验证统计范围与排序、迟交设置，以及配置与状态的合法并发和写后回执。三组均沿用正式 HTTP、Mongo 合成夹具及独立回读。
 
 `src/modules/learning-tasks/task-difficulty-validation.spec.ts` 不连接数据库，通过实际 CreateTaskDto / UpdateTaskDto 和内存 Mongoose Task 模型验证四状态、仅 undefined 跳过及 null/异常输入拒绝，不以常量数组断言替代真实校验。
 
@@ -205,7 +205,7 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroo
 
 该 spec 同时覆盖模板编辑、发布和归档的请求交错，以及首次发布时间和局部字段的真实写入结果。`src/modules/learning-tasks/services/learning-tasks.service.spec.ts` 负责写入条件、入口权限差异、无写入编辑和原子更新落空后的分流。引用竞争由 [ZIP 定向验收](#zip-资料证据与夹具) 承担。写入条件见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
 
-模板条件 PATCH 在同一 spec 比较真实写入回执、详情 GET 和独立 Mongo 回读。覆盖原文与有序引用的输入、同字段竞争、混合字段整笔拒绝、不同字段并行合并、原引用缺省与显式空数组，以及首读后字段变坏时拒写。引用顺序和清空复用版本库内已有 ZIP 夹具。
+模板条件 PATCH 在同一 spec 比较真实写入回执、详情 GET 和独立 Mongo 回读。覆盖原文与有序引用的输入、同字段竞争、混合字段整笔拒绝、不同字段并行合并，以及原引用缺省与显式空数组。引用顺序和清空复用版本库内已有 ZIP 夹具。
 
 自由结构量规以正式 HTTP 创建模板和课堂实例，用独立 Mongo 的 `$getField` 验证字面键和值。模板套件核对列表、详情、写回执和原值条件，课堂文本合同套件核对模板修改后的冻结快照和师生响应，受控百炼套件核对 Worker 实际发送的冻结量规。投影与比较职责见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
 
@@ -311,7 +311,7 @@ npm.cmd run test:e2e -- --listTests --runInBand --runTestsByPath ./test/classroo
 npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-task-submission-cooldown.e2e-spec.ts
 ```
 
-作品编号与正文契约复用 `submission-edit`、`classroom-task-submission-cooldown`、课堂作品/轨迹/复盘/看板/分析及受控 `learning-tasks.ai-feedback.bailian-context` 的 HTTP E2E。原生回读覆盖坏编号拒写、PATCH 写前标量交错，以及 Worker 终态、锁、Provider 调用、预留和反馈。按第 4 节发现并执行，沿用本手册的 `standard_test` 隔离及清理规则。
+作品编号与正文契约复用 `submission-edit`、`classroom-task-submission-cooldown`、课堂作品/轨迹/复盘/看板/分析及受控 `learning-tasks.ai-feedback.bailian-context` 的 HTTP E2E。独立 Mongo 回读核对新尝试编号分配、同一作品保存后的原编号与版本推进，以及 Worker 终态、锁、Provider 调用、预留和反馈。按第 4 节发现并执行，沿用本手册的 `standard_test` 隔离及清理规则。
 
 ### import-users 定向离线回归
 

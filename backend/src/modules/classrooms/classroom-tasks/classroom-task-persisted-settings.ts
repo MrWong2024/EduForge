@@ -1,22 +1,12 @@
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 
-// Project the original BSON type before the driver can conflate an embedded
-// DBRef-shaped document and a deprecated non-document BSON pointer.
 export const persistedClassroomTaskSettingsProjection = {
   settings: {
-    $switch: {
-      branches: [
-        {
-          case: { $eq: [{ $type: '$settings' }, 'missing'] },
-          then: '$$REMOVE',
-        },
-        {
-          case: { $eq: [{ $type: '$settings' }, 'object'] },
-          then: { allowLate: '$settings.allowLate' },
-        },
-      ],
-      default: null,
-    },
+    $cond: [
+      { $eq: [{ $type: '$settings' }, 'missing'] },
+      '$$REMOVE',
+      { allowLate: '$settings.allowLate' },
+    ],
   },
 };
 
@@ -42,27 +32,5 @@ export function readPersistedClassroomTaskSettings(
       settings.allowLate,
       (allowLate): allowLate is boolean => typeof allowLate === 'boolean',
     ),
-  };
-}
-
-export function persistedClassroomTaskSettingsAreValidExpression(
-  path: string,
-  { includeAllowLate = true }: { includeAllowLate?: boolean } = {},
-) {
-  const settingsType = { $type: path };
-  if (!includeAllowLate) {
-    return { $in: [settingsType, ['missing', 'object']] };
-  }
-
-  return {
-    $or: [
-      { $eq: [settingsType, 'missing'] },
-      {
-        $and: [
-          { $eq: [settingsType, 'object'] },
-          { $in: [{ $type: `${path}.allowLate` }, ['missing', 'bool']] },
-        ],
-      },
-    ],
   };
 }

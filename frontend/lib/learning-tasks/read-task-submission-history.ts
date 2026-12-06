@@ -8,10 +8,7 @@ import {
   confirmSubmissionViewer,
   type ReadSubmissionJson,
 } from "./read-submission-with-feedback";
-import {
-  canConfirmSubmissionHistory,
-  readDistinctSubmissionHistoryIds,
-} from "./text-submission";
+import { canConfirmSubmissionHistory } from "./text-submission";
 
 export function getStudentTaskViewerId(
   detail: MyTaskDetailResponse,
@@ -23,14 +20,6 @@ export function getStudentTaskViewerId(
     detail.classroomTask.id !== classroomTaskId.toLowerCase()
   ) return null;
   return readPageAccountId(detail.me.studentId);
-}
-
-export function getTaskSubmissionHistoryIds(
-  detail: MyTaskDetailResponse,
-): string[] | null {
-  if (!detail.submissionsAvailable) return null;
-  const ids = readDistinctSubmissionHistoryIds(detail.submissions.map(({ id }) => id));
-  return ids === null ? null : [...ids];
 }
 
 export function getStudentTaskDetailPath(
@@ -53,10 +42,7 @@ export function getTaskHistoryConfirmation(
   refreshing: boolean,
 ): "here" | "elsewhere" | null {
   if (check === "unstarted") {
-    return !refreshing && displayedHistory !== null &&
-      readDistinctSubmissionHistoryIds(displayedHistory) !== null
-      ? "elsewhere"
-      : null;
+    return !refreshing && displayedHistory !== null ? "elsewhere" : null;
   }
   return Array.isArray(check) && canConfirmSubmissionHistory(check, displayedHistory, refreshing)
     ? "here"
@@ -81,7 +67,7 @@ export async function readTaskSubmissionHistoryForViewer(
 
     const detail = toMyTaskDetailResponse(payload);
     const detailViewer = getStudentTaskViewerId(detail, classroomId, classroomTaskId);
-    const history = getTaskSubmissionHistoryIds(detail);
+    const history = detail.submissionHistoryIds;
     if (!detailViewer || !history) return { mode: "unavailable", status: 503 };
 
     await confirmSubmissionViewer({ id: viewerId, role: "STUDENT" }, readJson, signal);

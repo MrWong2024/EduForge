@@ -49,7 +49,6 @@ import {
 } from "../../lib/learning-tasks/read-submission-with-feedback";
 import {
   getTaskHistoryConfirmation,
-  getTaskSubmissionHistoryIds,
   readTaskSubmissionHistoryForViewer,
 } from "../../lib/learning-tasks/read-task-submission-history";
 import { SUBMISSION_LANGUAGE_OPTIONS } from "../../lib/learning-tasks/submission-language";
@@ -119,7 +118,6 @@ test("teacher classroom submissions reject wrapped lists and mixed rows with leg
     { ...classroomSubmissionPage, items: null, data: classroomSubmissionPage },
     { items: [classroomSubmission], pagination: classroomSubmissionPage },
     { ...classroomSubmissionPage, total: "1" },
-    { ...classroomSubmissionPage, total: 0 },
     { ...classroomSubmissionPage, page: 0 },
     { ...classroomSubmissionPage, page: 1.5 },
     { ...classroomSubmissionPage, limit: 0 },
@@ -670,11 +668,13 @@ test("compact submission projections require real attempt numbers while empty re
 test("teacher feedback groups keep teacher and AI records in descending creation time without mutating input", () => {
   const newerTeacherId = "f00000000000000000000003";
   const newerAiId = "f00000000000000000000004";
+  const sameTimeTeacherId = "f00000000000000000000005";
   const items = toTeacherFeedbackListResponse([
     teacherFeedback,
     aiFeedback,
-    { ...teacherFeedback, id: newerTeacherId, createdAt: "2026-11-01T03:00:00.000Z" },
+    { ...teacherFeedback, id: newerTeacherId, createdAt: "2026-11-01T00:00:00-03:00" },
     { ...aiFeedback, id: newerAiId, createdAt: "2026-11-01T04:00:00.000Z" },
+    { ...teacherFeedback, id: sameTimeTeacherId, createdAt: "2026-11-01T09:00:00+08:00" },
   ], submissionId).items;
   const before = JSON.stringify(items);
   Object.freeze(items);
@@ -683,6 +683,7 @@ test("teacher feedback groups keep teacher and AI records in descending creation
   expect(grouped.teacher.map((item) => item.id)).toEqual([
     newerTeacherId,
     teacherFeedback.id,
+    sameTimeTeacherId,
   ]);
   expect(grouped.ai.map((item) => item.id)).toEqual([newerAiId, aiFeedback.id]);
   expect(grouped.teacher[0]).toBe(items[2]);
@@ -1866,7 +1867,7 @@ test("a late empty page history cannot stand in for the explicit check after an 
   };
   const oldPageRead = Promise.withResolvers<unknown>();
   oldPageRead.resolve({ ...payload, submissions: [] });
-  const oldHistory = getTaskSubmissionHistoryIds(toMyTaskDetailResponse(await oldPageRead.promise));
+  const oldHistory = toMyTaskDetailResponse(await oldPageRead.promise).submissionHistoryIds;
   expect(oldHistory).toStrictEqual([]);
   expect(canConfirmSubmissionHistory(null, oldHistory, false)).toBe(false);
 
@@ -1899,11 +1900,11 @@ test("a late empty page history cannot stand in for the explicit check after an 
 test("local recovery can confirm an authoritative empty history, but not a missing list", () => {
   expect(canConfirmSubmissionHistory([], null, false)).toBe(false);
   for (const response of [{}, { submissions: null }]) {
-    expect(getTaskSubmissionHistoryIds(toMyTaskDetailResponse({ ...activeStudentTask, ...response }))).toBeNull();
+    expect(toMyTaskDetailResponse({ ...activeStudentTask, ...response }).submissionHistoryIds).toBeNull();
   }
   expect(() => toMyTaskDetailResponse({ ...activeStudentTask, submissions: [null] }))
     .toThrow("Invalid submission attempt number");
-  const refreshed = getTaskSubmissionHistoryIds(toMyTaskDetailResponse({ ...activeStudentTask, submissions: [] }));
+  const refreshed = toMyTaskDetailResponse({ ...activeStudentTask, submissions: [] }).submissionHistoryIds;
   expect(refreshed).toStrictEqual([]);
   expect(canConfirmSubmissionHistory([], refreshed, false)).toBe(true);
   expect(getTaskHistoryConfirmation("unstarted", refreshed, false)).toBe("elsewhere");
@@ -1912,18 +1913,20 @@ test("local recovery can confirm an authoritative empty history, but not a missi
   expect(getTaskHistoryConfirmation("failed", refreshed, false)).toBeNull();
 });
 
-test("history confirmation compares ObjectId identities independent of order and rejects invalid histories", () => {
+test("history confirmation compares two parsed ObjectId histories independent of order and case", () => {
   const a = historySubmissionId;
   const b = otherHistorySubmissionId;
-  const valid = [a, b];
-  expect(canConfirmSubmissionHistory(valid, [b.toUpperCase(), a.toUpperCase()], false)).toBe(true);
-  for (const rejected of [[a, a], [a, a.toUpperCase()], [a, "bad-id"], [a, ` ${b}`], [a]]) {
-    expect(canConfirmSubmissionHistory(rejected, valid, false)).toBe(false);
-    expect(canConfirmSubmissionHistory(valid, rejected, false)).toBe(false);
-  }
-  expect(canConfirmSubmissionHistory([a, a], [a, a], false)).toBe(false);
-  expect(canConfirmSubmissionHistory(["bad-id"], ["bad-id"], false)).toBe(false);
-  expect(getTaskHistoryConfirmation("unstarted", [a, a], false)).toBeNull();
+  const readIds = (...ids: string[]) => toMyTaskDetailResponse({
+    ...activeStudentTask,
+    submissions: ids.map((id, index) => ({ id, attemptNo: index + 1 })),
+  }).submissionHistoryIds;
+  const checked = readIds(a, b);
+  const displayed = readIds(b.toUpperCase(), a.toUpperCase());
+  expect(checked).toEqual([a, b]);
+  expect(displayed).toEqual([b, a]);
+  expect(canConfirmSubmissionHistory(checked, displayed, false)).toBe(true);
+  expect(canConfirmSubmissionHistory(checked, readIds(a), false)).toBe(false);
+  expect(canConfirmSubmissionHistory(readIds(a), displayed, false)).toBe(false);
 });
 
 const historyStudentId = "a".repeat(24);
@@ -1947,14 +1950,12 @@ test("a history reread rejects invalid rows and recovers with formal unique IDs"
   const a = historySubmissionId;
   const b = otherHistorySubmissionId;
   for (const submissions of [
-    [{ id: a, attemptNo: 1 }, { id: a.toUpperCase(), attemptNo: 2 }],
     [{ id: a, attemptNo: 1 }, { id: "bad-id", attemptNo: 2 }],
     [{ id: a, attemptNo: 1 }, { attemptNo: 2 }],
   ]) {
     const payload = { ...historyDetails, submissions };
     const detail = toMyTaskDetailResponse(payload);
-    expect(detail.submissionsAvailable).toBe(false);
-    expect(getTaskSubmissionHistoryIds(detail)).toBeNull();
+    expect(detail.submissionHistoryIds).toBeNull();
     await expect(readHistory(async () => payload))
       .resolves.toStrictEqual({ mode: "unavailable", status: 503 });
   }

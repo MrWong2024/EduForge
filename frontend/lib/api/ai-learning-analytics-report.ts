@@ -71,7 +71,6 @@ async function loadReport(
   }
   const report = toAiLearningAnalyticsReportResponse(payload);
   assertAiLearningAnalyticsRequestContext(report.overview.context, classroomId, query);
-  assertAiLearningAnalyticsRequestContext(report.students.context, classroomId, query);
   return { mode: "ready", ...report };
 }
 

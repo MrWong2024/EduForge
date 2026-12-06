@@ -192,15 +192,13 @@ export const canCreateTextSubmission = (
   savedSubmissionId: string | null,
 ): boolean => !inFlight && !resultUncertain && savedSubmissionId === null;
 
-export function readDistinctSubmissionHistoryIds(
+export function readSubmissionHistoryIds(
   values: readonly unknown[],
-): Set<string> | null {
-  const ids = new Set<string>();
+): string[] | null {
+  const ids: string[] = [];
   for (const value of values) {
     if (!isObjectIdString(value)) return null;
-    const id = value.toLowerCase();
-    if (ids.has(id)) return null;
-    ids.add(id);
+    ids.push(value.toLowerCase());
   }
   return ids;
 }
@@ -211,11 +209,9 @@ export function canConfirmSubmissionHistory(
   refreshing: boolean,
 ): boolean {
   if (refreshing || !checkedHistory || !displayedHistory) return false;
-  const checkedIds = readDistinctSubmissionHistoryIds(checkedHistory);
-  const displayedIds = readDistinctSubmissionHistoryIds(displayedHistory);
-  return checkedIds !== null && displayedIds !== null &&
-    checkedIds.size === displayedIds.size &&
-    [...checkedIds].every((id) => displayedIds.has(id));
+  const displayedIds = new Set(displayedHistory);
+  return checkedHistory.length === displayedHistory.length &&
+    checkedHistory.every((id) => displayedIds.has(id));
 }
 
 export const getSavedSubmissionHref = (

@@ -32,7 +32,6 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
-import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { parseCsv } from '../scripts/import-users-csv';
 import { hashPassword } from '../src/modules/users/password.utils';
 import { User, UserStatus } from '../src/modules/users/schemas/user.schema';
@@ -1264,80 +1263,6 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     ).toEqual(otherBefore);
   });
 
-  it.each(['createdAt', 'settings.allowLate'] as const)(
-    'does not apply a classroom task PATCH when %s becomes invalid after the first read',
-    async (field) => {
-      if (!app) throw new Error('REPORT_STATUS_APP_REQUIRED');
-      const id = await publish(`receipt-race-${field}`);
-      const before = await storedInstance(id);
-      const filter = { _id: before._id };
-      const mutate = ($set: mongo.Document) =>
-        runAuthTestWrite(
-          database(),
-          { update: 'classroomtasks', updates: [{ q: filter, u: { $set } }] },
-          { collection: 'classroomtasks', filter },
-        );
-      const corrupt =
-        field === 'createdAt' ? before.createdAt?.toISOString() : [false];
-      const original = field === 'createdAt' ? before.createdAt : true;
-      const collection = app.get<Model<ClassroomTask>>(
-        getModelToken(ClassroomTask.name),
-      ).collection as unknown as {
-        findOneAndUpdate: (
-          filter: mongo.Filter<mongo.Document>,
-          update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
-          options?: mongo.FindOneAndUpdateOptions,
-        ) => Promise<mongo.Document | null>;
-      };
-      const write = collection.findOneAndUpdate.bind(
-        collection,
-      ) as typeof collection.findOneAndUpdate;
-      let attempted = false;
-      let mongoResult: unknown;
-      const interleave = jest
-        .spyOn(collection, 'findOneAndUpdate')
-        .mockImplementation(async (...args) => {
-          const target: unknown = args[0]._id;
-          if (
-            !attempted &&
-            (target === id ||
-              (target instanceof Types.ObjectId && target.equals(filter._id)))
-          ) {
-            attempted = true;
-            const reply = await mutate({ [field]: corrupt });
-            expect(reply.nModified).toBe(1);
-            const result = await write(...args);
-            mongoResult = result;
-            return result;
-          }
-          return write(...args);
-        });
-
-      try {
-        const response =
-          field === 'createdAt'
-            ? await patchSettings(id, { dueAt: '2041-01-01T00:00:00.000Z' })
-            : await patchStatus(id, 'CLOSED');
-        expect(response.status).toBe(500);
-        expect(response.body).toMatchObject({
-          statusCode: 500,
-          message: 'Internal server error',
-        });
-        expect(attempted).toBe(true);
-        expect(mongoResult).toBeNull();
-        const after = await storedInstance(id);
-        expect(after).toEqual(
-          field === 'createdAt'
-            ? { ...before, createdAt: corrupt }
-            : { ...before, settings: { allowLate: corrupt } },
-        );
-      } finally {
-        interleave.mockRestore();
-        await mutate({ [field]: original });
-      }
-    },
-  );
-
   it.each(['ACTIVE', 'CLOSED'] as const)(
     'recalls a submitted %s instance and preserves authorized history and weekly activity',
     async (source) => {
@@ -1588,8 +1513,6 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       allowLate: false,
       status: 403,
     },
-    { form: 'explicit null', settings: null, status: 500 },
-    { form: 'date parent', settings: new Date(0), status: 500 },
     { form: 'array parent', settings: [{ allowLate: false }], status: 500 },
     { form: 'string child', settings: { allowLate: 'false' }, status: 500 },
     { form: 'array child', settings: { allowLate: [false] }, status: 500 },

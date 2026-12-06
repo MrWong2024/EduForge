@@ -83,7 +83,7 @@ it.each(['Unknown course', ' 通用编程 ', '', null])(
   },
 );
 
-it('rejects extra persisted reference keys before copying them into a snapshot', () => {
+it('copies only archivePath and entryPaths from stored references into a snapshot', () => {
   const reference = {
     archivePath: 'teacher/book.zip',
     entryPaths: ['guide.md'],
@@ -98,10 +98,9 @@ it('rejects extra persisted reference keys before copying them into a snapshot',
     status: TaskStatus.Published,
     createdBy: new Types.ObjectId(),
   };
-  expect(() => requireClassroomTaskSnapshot(task)).toThrow(
-    'Internal Server Error',
-  );
-  expect(() => snapshotTask(task)).toThrow('Internal Server Error');
+  expect(snapshotTask(task).aiContextRefs).toEqual([
+    { archivePath: reference.archivePath, entryPaths: reference.entryPaths },
+  ]);
 });
 
 it('rejects duplicate entries in a persisted reference array', () => {

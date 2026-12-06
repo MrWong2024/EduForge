@@ -119,7 +119,7 @@
 - 班级任务实例：`/teacher/classrooms/:id/tasks/page.tsx` + 发布/生命周期/编辑组件 -> `/api/proxy/classrooms/:id/tasks*`。
   - 对应后端：`GET/POST /api/classrooms/:classroomId/tasks`、`GET/PATCH/DELETE /api/classrooms/:classroomId/tasks/:classroomTaskId` 及 `PATCH /api/classrooms/:classroomId/tasks/:classroomTaskId/status`。
   - 发布表单只发送既有截止与迟交设置。列表各项、详情和写回执使用正式实例 `id`、模板关联 `taskId`、模板状态 `task.status` 和可按合同省略的 `settings.allowLate`。教学内容取嵌套发布快照。详情核对班级和实例身份。修改截止时，设置回执须回显同一时刻或确认清空，无法确认时沿用核对流程。实例配置与状态动作分开发送。学生或教师可在提交详情主动申请 AI 反馈。
-  - 发布回执核对班级、实例、模板、实例 `ACTIVE` 和快照 `task.status=PUBLISHED`，并核对本次发送的迟交布尔值。请求省略截止时，回执须表示无截止。显式截止按同一时刻核对。矛盾时保留选择并提示核对课堂任务列表，刷新只读取。普通任务详情仍展示归档模板状态。
+  - 发布回执核对班级、实例、模板、实例 `ACTIVE` 和本次发送的迟交布尔值。来源模板须已发布，由服务端在同一模板上执行准入并冻结快照。请求省略截止时，回执须表示无截止。显式截止按同一时刻核对。矛盾时保留选择并提示核对课堂任务列表，刷新只读取。普通任务详情仍展示归档模板状态。
   - 开放实例的迟交缺省和显式 `true` 同样允许迟交，显式 `false` 保留截止限制。教师窗口和学生表单使用同一规则，课堂、实例状态和参与资格优先。非法设置走已有读取失败。
   - 完整课堂实例、写回执和学生任务详情要求正式日期字符串 `publishedAt`，`dueAt` 省略时表示无截止。看板和导出保留各自约定的 `null`。日期畸形时进入已有加载失败或写后核对，学生任务详情在显式重试取得合法响应前不展示提交表单。
   - `ClassroomTaskLifecycleActions` 用实例的 `classroomTaskId` 发起状态 PATCH 或实例 DELETE；源模板 `taskId` 用于发布。删除仅凭 `409` 且 `code=CLASSROOM_TASK_NOT_EMPTY` 展示非空拒绝，空实例资格由后端判定。删除请求失败或结果不明时，后续写入须由教师重新确认；状态、删除与历史读取合同见 [Backend API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
@@ -144,18 +144,18 @@
 
 - 学生看板：`student/dashboard/page.tsx` -> `/api/proxy/classrooms/mine/dashboard` -> `GET /api/classrooms/mine/dashboard`。
   - 看板使用顶层分页和各项内的 `classroom/tasks`。任务完成状态取 `completionStatus`，最新作品使用 `myLatestSubmission` 中的正式编号和 AI 状态。无作品时 `myLatestSubmission` 为 null。
-  - 历史及时间可见性分别取正式 `isHistorical` 与 `studentVisibilityStatus`。看板与任务详情共同核对完成状态的八个正式字段及其关系，无可采纳结论显示“暂无结论”。允许有反馈记录但暂无可判定结果，按正式 `NO_FEEDBACK` 展示。
+  - 历史及时间可见性分别取正式 `isHistorical` 与 `studentVisibilityStatus`。看板与任务详情共同读取完成状态的正式字段，核对值域和基本类型。无可采纳结论显示“暂无结论”，正式 `NO_FEEDBACK` 可同时有反馈记录。
 - 加入班级：`JoinClassroomForm` -> `/api/proxy/classrooms/join` -> `POST /api/classrooms/join`。
   - 注意：只提交 joinCode，入班权限与重复入班由后端判定。
 - 学生任务详情：`student/classrooms/:cid/tasks/:ctid/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/my-task-detail`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/my-task-detail`。
-  - 详情使用正式 `latest`、`completionStatus`、`participationStatus`。参与原因限定 `ACTIVE/CLASSROOM_NOT_ACTIVE/CLASSROOM_TASK_NOT_ACTIVE`，与课堂和实例状态及三项资格布尔值核对后才开放入口。课程精简摘要和按请求选项省略的反馈预览沿用各自合同。
+  - 详情使用正式 `latest`、`completionStatus`、`participationStatus`。参与原因限定 `ACTIVE/CLASSROOM_NOT_ACTIVE/CLASSROOM_TASK_NOT_ACTIVE`，按正式 `readOnly/canSubmit/canRequestAiFeedback` 展示和控制入口。课程精简摘要和按请求选项省略的反馈预览沿用各自合同。
   - 注意：完整响应要求正式 `task` 对象和非空白 `title`，描述和知识模块按冻结快照原文展示。缺少必需的任务对象或标题时进入详情加载错误流程。合法响应消费 `participationStatus`；模板当前状态不作为前端阻断依据。前端历史展示按 `createdAt` 倒序，使用各作品的正式编号，排序不改变后端 latest、完成状态及参与资格。
   - AI 反馈预览沿用该 GET 的 `includeFeedbackItems`（默认 `true`）和 `feedbackLimit`（默认 `5`，页面档位为 `3`、`5`、`10`、`20`）。每次提交只展示自己的精简 `submissions[i].feedbackItems`，保留服务端顺序与正文原文，教师评语不进入 AI 预览。开启时空数组表示零条，缺失、非数组或损坏的 AI 行仅令本次预览暂不可用，历史与完整反馈链接继续展示。关闭时允许省略数组。历史行的 AI 状态按正式枚举展示。
   - 基础信息难度直接读取正式响应的 `viewModel.data.task.difficulty`，复用上述共享显示规则；沿用后端 task 投影，不查询实时模板补值。
 - 学生提交：`SubmissionForm` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`POST /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
-  - 提交入口使用后端 canSubmit=true。content 中的源码和可选说明原样发送，说明按 Unicode 码点校验。首次提交以响应根对象的正式 ObjectId `id` 和合法 `contentRevision` 确认成功。确认后锁定表单并进入该作品详情，query 用于返回导航。结果未确认时显式核对历史，逐项验证正式 ID 并比较身份集合。拒绝重复、缺失和非法 ID，接受顺序不同、大小写等价或双方均为空的合法历史。核对沿用账号和任务范围检查，全程不重发 POST。冷却、关闭和迟交提示按实际公开错误匹配，最终资格由后端校验。
+  - 提交入口使用后端 canSubmit=true。content 中的源码和可选说明原样发送，说明按 Unicode 码点校验。首次提交以响应根对象的正式 ObjectId `id` 和合法 `contentRevision` 确认成功。确认后锁定表单并进入该作品详情，query 用于返回导航。任务详情一次读取并规范化历史行的 ObjectId，页面和显式核对复用该结果。缺少正式 ID 或 ID 格式不合法时历史不可用。结果未确认时比较两次读取的历史身份集合，接受顺序不同、大小写等价或双方均为空。核对沿用账号和任务范围检查，全程不重发 POST。冷却、关闭和迟交提示按实际公开错误匹配，最终资格由后端校验。
 - `student/submissions/:id/page.tsx` 走 [师生共用的作品与反馈组合读取](#33-teacher-任务--提交--反馈)。学生提交详情仅在处理中或已安排重试时发起状态驱动的组合刷新。
   - `EditSubmissionForm` 经同源 BFF PATCH 同一 submission，无净变化时按钮禁用且提交入口不发请求。多行文本仅在比较时将 CRLF/CR 视为 LF，不据此改写发送值；language 保留非空字符串原文，包括纯空白，不 trim 或替换为默认值。真实保存按 [Backend DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 发送与已明确接纳的原文基准绑定的 `expectedRevision` 及完整 `content`：未改字段取该基准原文，改动字段取当前输入，说明仍显式发送。取消不写，成功采用权威详情；完整详情要求合法 revision 和编辑资格。读取失败或详情不完整时沿用页面加载错误流程，写回执不完整时保留草稿并进入核对。
   - 草稿绑定当前作品、页面访问、学生和 `expectedRevision`。成功回执须与当前作品 ID 一致并推进版本。保存结果未知时保留草稿并暂停保存，显式复读核对原账号及同一作品，用户确认后才推进原文及版本基准。核对过程不重发 PATCH，普通刷新不替换草稿的起始版本。
@@ -185,7 +185,7 @@
   - AI 指标状态分布只使用 `summary.jobs` 的五项状态，`total` 用于总数。标签和错误分别来自 `feedback.topTags` 与 `errors`。保留零作业、`avgLatencyMs: null`、小数均值与空标签。反馈总数大于零时仍展示指标。
 - 过程性评价 JSON：`process-assessment/page.tsx` -> `/api/proxy/classrooms/:id/process-assessment`。
   - 对应后端：`GET /api/classrooms/:classroomId/process-assessment`。
-  - 学生行和分页从顶层 `items/page/limit/total` 读取。核对正式回显的 `classroomId/window/page/limit`，班级比较使用 ObjectId 身份。页码接受有限正整数，limit 为 1～100，total 为非负安全整数。保留零分、短页及合法大页码空页。越界空页提供返回有效页的入口。
+  - 学生行和分页从顶层 `items/page/limit/total` 读取。核对响应的 `classroomId/window`，班级比较使用 ObjectId 身份。页码接受有限正整数，limit 为 1～100，total 为非负安全整数。保留零分、短页及合法大页码空页。越界空页提供返回有效页的入口。
   - 评价直接使用正式 `generatedAt` 和 `rubric`。计数为非负安全整数，覆盖率与评价权重为 0～1 数值，得分按 0～100 分展示，反馈均值保留小数。
   - 页头名称辅助读取一次 `GET classrooms/:classroomId`，与现有加载并行，经 `toClassroomDetailResponse` 核对请求班级后取名。辅助读取失败或响应错班时显示班名占位，已确认的成绩、分页和 CSV 继续可用。评价主体错班进入整页加载失败。
   - window 适配：前端接受 `term | 7d | 30d | all`，其中 `term` 仅用于旧链接兼容并可传给后端；`24h` 与其他未知或非法值统一通过现有 query parser 规范化为默认 `all`。JSON 与 CSV 共用同一解析后的 window。
@@ -193,7 +193,7 @@
 - 过程性评价 CSV：`process-assessment/page.tsx` -> `buildProxyPath("classrooms/:id/process-assessment.csv")`。
   - 对应后端：`GET /api/classrooms/:classroomId/process-assessment.csv`。
   - “下载全班 CSV”继续走 `/api/proxy/**`，固定传 `scope=all`，使用页面解析后的 `window` 和 `excludedTaskIds`，不携带页面 `page` 或 `limit`。
-- AI 反馈介入成效分析主页使用 `/api/proxy/classrooms/:id/ai-learning-analytics/report`。根对象提供完整的 `overview`、`students`，两区分别复用独立概览和学生列表适配器，并核对同一快照、班级总人数和分页。班级 ID 按 ObjectId 比较。两区都核对本次窗口和排除范围，学生区使用请求中的页码、页大小和筛选构造查询。正式学生分页接受有限正整数页码和 1～100 的整数 `limit`。保留筛选前的 `activeStudentsTotal`、筛选后的 `total`、短页和越界空页。
+- AI 反馈介入成效分析主页使用 `/api/proxy/classrooms/:id/ai-learning-analytics/report`。根对象提供完整的 `overview`、`students`，两区分别复用独立概览和学生列表适配器。两区由服务端的同一上下文生成，用概览核对本次请求的班级、窗口和排除任务范围。班级 ID 按 ObjectId 比较。继续核对两区的班级、窗口、生成时刻和学生总人数。学生区使用请求中的页码、页大小和筛选构造查询。正式学生分页接受有限正整数页码和 1～100 的整数 `limit`。保留筛选前的 `activeStudentsTotal`、筛选后的 `total`、短页和越界空页。
   - 正常只发一次分析 GET，课堂任务候选独立读取。分析 URL 支持逗号分隔和重复的 `excludedTaskIds`；有效 ObjectId 转为小写并按首次出现去重，候选框、请求和返回链接使用同一身份。非法非空 ID 保留原有请求错误。参数作用范围及人数口径见 [Backend API Classrooms](./handoff-backend-api-map.md#classrooms) 与 [DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
   - 仅在传输故障或 HTTP 5xx 时另发一次独立授权的 overview GET，只传 `window` 和 `excludedTaskIds`。概览通过正式形状和目标核对后显示，学生区保留读取错误。4xx、畸形或错目标的 200 进入页面错误。其他公开错误行为见 [Route Map](./handoff-frontend-route-map.md#2-teacher-路由)。
 - AI 反馈介入成效分析学生详情：`ai-learning-analytics/students/[studentId]/page.tsx` -> `/api/proxy/classrooms/:id/ai-learning-analytics/students/:studentId` -> `GET /api/classrooms/:classroomId/ai-learning-analytics/students/:studentId`。

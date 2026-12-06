@@ -3694,64 +3694,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(stored).toMatchObject({ contentRevision: 0, content: original });
   });
 
-  it('rejects a scalar-to-array attemptNo race before content, revision or edit time can change', async () => {
-    const created = await submit(await publish());
-    const before = await readStoredSubmission(created.id);
-    if (!before) throw new Error('Submission fixture missing');
-    const collection = transactionSubmissions.collection;
-    const write = collection.findOneAndUpdate.bind(
-      collection,
-    ) as typeof collection.findOneAndUpdate;
-    const attempts: ReturnType<typeof write>[] = [];
-    let corruptedAttempt:
-      Awaited<ReturnType<typeof readStoredSubmission>> | undefined;
-    const spy = jest
-      .spyOn(collection, 'findOneAndUpdate')
-      .mockImplementation((...args) => {
-        if (!matchesId(args[0]._id, created.id)) return write(...args);
-        const attempt =
-          attempts.length === 0
-            ? (async () => {
-                expect(
-                  await writeFirstFactsFixture(created.id, {
-                    $set: { attemptNo: [before.attemptNo] },
-                  }),
-                ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-                corruptedAttempt = await readStoredSubmission(created.id);
-                expect(corruptedAttempt).toMatchObject({
-                  attemptNo: [before.attemptNo],
-                });
-                return write(...args);
-              })()
-            : write(...args);
-        attempts.push(attempt);
-        return attempt;
-      });
-    try {
-      const conflict = await edit(created.id).expect(409);
-      expect(conflict.body).toMatchObject({
-        statusCode: 409,
-        code: 'SUBMISSION_REVISION_CONFLICT',
-      });
-      expect(await Promise.all(attempts)).toEqual([null]);
-      expect(await readStoredSubmission(created.id)).toEqual(corruptedAttempt);
-      expect(corruptedAttempt).toMatchObject({
-        content: before.content,
-        contentRevision: before.contentRevision,
-        updatedAt: before.updatedAt,
-      });
-      expect(corruptedAttempt).not.toHaveProperty('lastEditedAt');
-      expect(corruptedAttempt).not.toHaveProperty('lastEditIsLate');
-      await noReviewRecords(created.id);
-    } finally {
-      try {
-        await Promise.allSettled(attempts);
-      } finally {
-        spy.mockRestore();
-      }
-    }
-  });
-
   it('rejects a missing revision on editing, feedback, and AI writes without backfill', async () => {
     const created = await submit(await publish());
     await removeStoredRevision(created.id);
@@ -3785,73 +3727,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       }),
     );
   });
-
-  it.each(['content PATCH', 'review pin'] as const)(
-    'rejects %s when a real conditional write sees the revision removed after admission',
-    async (entry) => {
-      const created = await submit(await publish());
-      const before = await readStoredSubmission(created.id);
-      expect(before).toMatchObject({ content: original, contentRevision: 0 });
-      expect(before).not.toHaveProperty('reviewStartedAt');
-      const collection = transactionSubmissions.collection;
-      const write = collection.findOneAndUpdate.bind(
-        collection,
-      ) as typeof collection.findOneAndUpdate;
-      const attempts: ReturnType<typeof write>[] = [];
-      let removed: Awaited<ReturnType<typeof readStoredSubmission>> | undefined;
-      const spy = jest
-        .spyOn(collection, 'findOneAndUpdate')
-        .mockImplementation((...args) => {
-          const [filter, update] = args;
-          if (!matchesId(filter._id, created.id)) return write(...args);
-          const attempt =
-            attempts.length === 0
-              ? (async () => {
-                  expect(Array.isArray(update)).toBe(entry === 'review pin');
-                  await removeStoredRevision(created.id);
-                  removed = await readStoredSubmission(created.id);
-                  expect(removed).toMatchObject({ content: original });
-                  expect(removed).not.toHaveProperty('contentRevision');
-                  expect(removed).not.toHaveProperty('reviewStartedAt');
-                  return write(...args);
-                })()
-              : write(...args);
-          attempts.push(attempt);
-          return attempt;
-        });
-      try {
-        const response = await (entry === 'content PATCH'
-          ? edit(created.id)
-          : giveFeedback(created.id));
-        const results = await Promise.all(attempts);
-        expect(attempts).toHaveLength(1);
-        expect(results).toEqual([null]);
-        expectPersistedDataError(response);
-        expect(await readStoredSubmission(created.id)).toEqual(removed);
-        await noReviewRecords(created.id);
-        console.info(
-          JSON.stringify({
-            stage: 'submission-revision-removed-before-write',
-            entry,
-            initialRevision: before?.contentRevision,
-            http: response.status,
-            writeAttempts: attempts.length,
-            matched: results[0] !== null,
-            missingRevisionPreserved: true,
-            reviewStartedAtPresent: false,
-            feedbacks: 0,
-            jobs: 0,
-          }),
-        );
-      } finally {
-        try {
-          await Promise.allSettled(attempts);
-        } finally {
-          spy.mockRestore();
-        }
-      }
-    },
-  );
 
   it('returns the legal maximum revision and rejects an edit that would overflow it', async () => {
     const created = await submit(await publish());

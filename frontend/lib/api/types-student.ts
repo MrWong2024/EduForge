@@ -4,6 +4,7 @@ import {
   type ClassroomTaskContent,
 } from "@/lib/api/classroom-task-content";
 import {
+  isClassroomTaskTimestamp,
   isNullableClassroomTaskTimestamp,
   readClassroomTaskDates,
 } from "@/lib/api/classroom-task-dates";
@@ -35,7 +36,7 @@ import {
 } from "@/lib/learning-tasks/ai-review";
 import {
   isValidContentRevision,
-  readDistinctSubmissionHistoryIds,
+  readSubmissionHistoryIds,
 } from "@/lib/learning-tasks/text-submission";
 
 type UnknownRecord = Record<string, unknown>;
@@ -177,7 +178,7 @@ export type MyTaskDetailResponse = {
   task: ClassroomTaskContent;
   me: UnknownRecord;
   submissions: (UnknownRecord & { attemptNo: number })[];
-  submissionsAvailable: boolean;
+  submissionHistoryIds: string[] | null;
   latest: (UnknownRecord & { submissionId: string }) | null | undefined;
   completionStatus?: StudentTaskCompletionStatus;
   participationStatus?: StudentTaskParticipationStatus;
@@ -271,7 +272,6 @@ const toStudentDashboardTaskItem = (
   const { publishedAt, dueAt, studentVisibilityStatus, isHistorical } = record;
   if (
     !classroomTaskId || !title ||
-    !isNullableClassroomTaskTimestamp(publishedAt) ||
     !isNullableClassroomTaskTimestamp(dueAt) ||
     !isStudentTaskVisibilityStatus(studentVisibilityStatus) ||
     typeof isHistorical !== "boolean"
@@ -284,14 +284,11 @@ const toStudentDashboardTaskItem = (
     classroomTaskId,
     taskId: asString(record.taskId),
     title,
-    publishedAt,
+    publishedAt: publishedAt as string | null,
     dueAt,
     myLatestSubmission,
     mySubmissionsCount: requireStudentDashboardNumber(record.mySubmissionsCount, 0),
-    completionStatus: toStudentTaskCompletionStatus(
-      record.completionStatus,
-      myLatestSubmission?.submissionId ?? null,
-    ),
+    completionStatus: toStudentTaskCompletionStatus(record.completionStatus),
     studentVisibilityStatus,
     isHistorical,
   };
@@ -315,12 +312,6 @@ const isCompletionSource = (
   value: unknown,
 ): value is StudentTaskCompletionSource =>
   value === "TEACHER" || value === "AI";
-
-const conclusionSeverity = {
-  QUALIFIED: "INFO",
-  QUALIFIED_WITH_WARNINGS: "WARN",
-  UNQUALIFIED: "ERROR",
-} as const;
 
 const isFeedbackCount = (value: unknown): value is number =>
   typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
@@ -352,7 +343,6 @@ const toStudentDashboardLatestSubmission = (
 
 const toStudentTaskCompletionStatus = (
   value: unknown,
-  expectedLatestSubmissionId: string | null | undefined,
 ): StudentTaskCompletionStatus | undefined => {
   const record = asRecord(value);
   const {
@@ -363,26 +353,10 @@ const toStudentTaskCompletionStatus = (
     !isCompletionStatusValue(status) ||
     (severity !== null && !isCompletionSeverity(severity)) ||
     (source !== null && !isCompletionSource(source)) ||
-    expectedLatestSubmissionId === undefined || latestSubmissionId !== expectedLatestSubmissionId ||
+    (latestSubmissionId !== null && typeof latestSubmissionId !== "string") ||
     !isFeedbackCount(teacherFeedbackCount) || !isFeedbackCount(aiFeedbackCount) ||
-    (teacherWorstSeverity !== null && (!isCompletionSeverity(teacherWorstSeverity) || teacherFeedbackCount === 0)) ||
-    (aiWorstSeverity !== null && (!isCompletionSeverity(aiWorstSeverity) || aiFeedbackCount === 0))
-  ) {
-    return undefined;
-  }
-
-  if (status === "NOT_SUBMITTED" || status === "NO_FEEDBACK") {
-    if (
-      severity !== null || source !== null || teacherWorstSeverity !== null || aiWorstSeverity !== null ||
-      (status === "NOT_SUBMITTED" && (latestSubmissionId !== null || teacherFeedbackCount !== 0 || aiFeedbackCount !== 0)) ||
-      (status === "NO_FEEDBACK" && latestSubmissionId === null)
-    ) return undefined;
-  } else if (
-    latestSubmissionId === null ||
-    severity !== conclusionSeverity[status] ||
-    (source === "TEACHER"
-      ? teacherWorstSeverity !== severity
-      : source !== "AI" || teacherWorstSeverity !== null || aiWorstSeverity !== severity)
+    (teacherWorstSeverity !== null && !isCompletionSeverity(teacherWorstSeverity)) ||
+    (aiWorstSeverity !== null && !isCompletionSeverity(aiWorstSeverity))
   ) {
     return undefined;
   }
@@ -391,7 +365,7 @@ const toStudentTaskCompletionStatus = (
     status,
     severity,
     source,
-    latestSubmissionId: expectedLatestSubmissionId,
+    latestSubmissionId,
     teacherFeedbackCount,
     aiFeedbackCount,
     teacherWorstSeverity,
@@ -401,27 +375,23 @@ const toStudentTaskCompletionStatus = (
 
 const toStudentTaskParticipationStatus = (
   value: unknown,
-  classroomStatus: ClassroomStatus,
-  classroomTaskStatus: ClassroomTaskStatus,
 ): StudentTaskParticipationStatus | undefined => {
   const record = asRecord(value);
   const { reason, readOnly, canSubmit, canRequestAiFeedback, message } = record;
-  const expectedReason = classroomStatus !== "ACTIVE"
-    ? "CLASSROOM_NOT_ACTIVE"
-    : classroomTaskStatus !== "ACTIVE" ? "CLASSROOM_TASK_NOT_ACTIVE" : "ACTIVE";
-  const active = expectedReason === "ACTIVE";
   if (
-    reason !== expectedReason || readOnly !== !active ||
-    canSubmit !== active || canRequestAiFeedback !== active ||
-    (active ? message !== null : !asString(message))
+    (reason !== "ACTIVE" && reason !== "CLASSROOM_NOT_ACTIVE" && reason !== "CLASSROOM_TASK_NOT_ACTIVE") ||
+    typeof readOnly !== "boolean" ||
+    typeof canSubmit !== "boolean" ||
+    typeof canRequestAiFeedback !== "boolean" ||
+    (message !== null && typeof message !== "string")
   ) return undefined;
 
   return {
     readOnly,
     canSubmit,
     canRequestAiFeedback,
-    reason: expectedReason,
-    message: typeof message === "string" ? message : null,
+    reason,
+    message,
   };
 };
 
@@ -459,12 +429,7 @@ const toStudentDashboardClassroomItem = (
 };
 
 function readFeedbackTimestamp(value: unknown): string {
-  if (typeof value === "string") {
-    const instant = Date.parse(value);
-    if (Number.isFinite(instant) && new Date(instant).toISOString() === value) {
-      return value;
-    }
-  }
+  if (isClassroomTaskTimestamp(value)) return value;
   throw new Error("Invalid feedback timestamp");
 }
 
@@ -595,19 +560,12 @@ export const toMyTaskDetailResponse = (
     task: requireClassroomTaskContent(record.task),
     me: asRecord(safeGet(record, "me", undefined)),
     submissions,
-    submissionsAvailable:
-      Array.isArray(rawSubmissions) &&
-      readDistinctSubmissionHistoryIds(submissions.map(({ id }) => id)) !== null,
+    submissionHistoryIds: Array.isArray(rawSubmissions)
+      ? readSubmissionHistoryIds(submissions.map(({ id }) => id))
+      : null,
     latest,
-    completionStatus: toStudentTaskCompletionStatus(
-      record.completionStatus,
-      latest === null ? null : latest?.submissionId,
-    ),
-    participationStatus: toStudentTaskParticipationStatus(
-      record.participationStatus,
-      classroomStatus,
-      classroomTaskStatus,
-    ),
+    completionStatus: toStudentTaskCompletionStatus(record.completionStatus),
+    participationStatus: toStudentTaskParticipationStatus(record.participationStatus),
     raw: record,
   };
 };

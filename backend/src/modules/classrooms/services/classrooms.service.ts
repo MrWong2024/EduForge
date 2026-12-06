@@ -8,10 +8,7 @@ import {
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, Types, mongo, type Connection } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
-import {
-  persistedDateIsValidExpression,
-  requirePersistedDate,
-} from '../../../common/persistence/persisted-date';
+import { requirePersistedDate } from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
@@ -82,9 +79,9 @@ type CourseSummaryLean = Pick<
   WithId;
 type StudentUserLean = Pick<
   User,
-  'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'
+  'email' | 'roles' | 'status' | 'name' | 'studentNo' | 'employeeNo'
 > &
-  WithId & { roles?: unknown };
+  WithId;
 type ClassroomStudentItem = {
   id: string;
   email: string;
@@ -266,17 +263,24 @@ export class ClassroomsService {
             $in: hasName
               ? [ClassroomStatus.Active]
               : [ClassroomStatus.Active, ClassroomStatus.Archived],
-            $not: { $type: 'array' },
           },
           $or: differences,
-          $expr: persistedDateIsValidExpression('$createdAt'),
         },
         { $set },
         { returnDocument: 'after', runValidators: true },
       )
-      .lean<ClassroomWithMeta>()
+      .lean<ClassroomRead>()
       .exec();
-    if (updated) return this.toClassroomWriteResponse(updated, course);
+    if (updated) {
+      return this.toClassroomResponse(updated, course, {
+        status: updated.status,
+        createdAt: updated.createdAt,
+        updatedAt: requirePersistedDate(
+          updated.updatedAt,
+          'Classroom.updatedAt',
+        ),
+      });
+    }
 
     const current = await readClassroom();
     if (isSatisfied(current))
@@ -907,7 +911,7 @@ export class ClassroomsService {
       items.push({
         id: user._id.toString(),
         email: user.email,
-        roles: requireUserRoles(user.roles),
+        roles: user.roles,
         status: membership.status,
         name: user.name ?? null,
         studentNo: user.studentNo ?? null,

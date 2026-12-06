@@ -1223,7 +1223,6 @@ export const readPublishedClassroomTask = (
     !isSameObjectId(task.classroomId, classroomId) ||
     !isSameObjectId(task.taskId, request.taskId) ||
     task.status !== "ACTIVE" ||
-    task.taskStatus !== "PUBLISHED" ||
     typeof task.allowLate !== "boolean" ||
     (requestedAllowLate !== undefined && task.allowLate !== requestedAllowLate) ||
     !matchesDeadline
@@ -1396,7 +1395,7 @@ const toTeacherClassroomArchiveSuggestion = (
 ): TeacherClassroomArchiveSuggestion => {
   const record = asRecord(value);
   const { suggested, latestActiveTaskDueAt } = record;
-  if (typeof suggested !== "boolean" || !isNullableClassroomTaskTimestamp(latestActiveTaskDueAt)) {
+  if (typeof suggested !== "boolean") {
     throw new Error("Invalid classroom dashboard response");
   }
 
@@ -1405,7 +1404,7 @@ const toTeacherClassroomArchiveSuggestion = (
     reason: normalizeTeacherClassroomArchiveSuggestionReason(record.reason),
     message: asNullableString(record.message) ?? null,
     lastSubmissionAt: asNullableString(record.lastSubmissionAt) ?? null,
-    latestActiveTaskDueAt,
+    latestActiveTaskDueAt: latestActiveTaskDueAt as string | null,
     inactiveDays: asNullableNumber(record.inactiveDays) ?? null,
   };
 };
@@ -1798,7 +1797,7 @@ const isReportPageSize = (value: number): boolean => isReportPageNumber(value) &
 
 export const toProcessAssessmentResponse = (
   payload: unknown,
-  expected?: Pick<ProcessAssessmentResponse, "classroomId" | "window" | "page" | "limit">,
+  expected?: Pick<ProcessAssessmentResponse, "classroomId" | "window">,
 ): ProcessAssessmentResponse => {
   const root = asRecord(payload);
   const error = new Error("Invalid process assessment response");
@@ -1817,7 +1816,7 @@ export const toProcessAssessmentResponse = (
   }
   if (expected && (
     !isSameObjectId(classroomId, expected.classroomId) ||
-    window !== expected.window || page !== expected.page || limit !== expected.limit
+    window !== expected.window
   )) {
     throw error;
   }
@@ -2263,11 +2262,7 @@ export const toExportSnapshotResponse = (
     !Array.isArray(notes) ||
     !notes.every((note) => typeof note === "string") ||
     summary !== record.summary ||
-    !Array.isArray(classroomTasks) ||
-    !classroomTasks.every((item) => {
-      const { publishedAt, dueAt } = asRecord(item);
-      return isNullableClassroomTaskTimestamp(publishedAt) && isNullableClassroomTaskTimestamp(dueAt);
-    })
+    !Array.isArray(classroomTasks)
   ) {
     throw new Error(errorMessage);
   }
@@ -2362,9 +2357,7 @@ export const toClassroomTaskSubmissionsResponse = (
     page < 1 ||
     !isClassroomSubmissionCount(limit) ||
     limit < 1 ||
-    limit > 100 ||
-    items.length > limit ||
-    items.length > total
+    limit > 100
   ) {
     throw new Error("Invalid classroom task submissions response");
   }
@@ -2391,10 +2384,10 @@ export const isTeacherFeedbackByViewer = (
   isSameObjectId(item.submissionId, submissionId) &&
   isSameObjectId(item.createdBy, viewerId);
 
-const matchesTeacherFeedbackTags = (actual: string[], requested?: string[]): boolean => {
+const matchesTeacherFeedbackTags = (actual: string[], requested: string[]): boolean => {
   // The write API normalizes the requested tags and treats an empty selection as "other".
   const expected = new Set(
-    (requested ?? [])
+    requested
       .map((tag) => tag.trim().toLowerCase().replace(/[ _]+/g, "-").replace(/-+/g, "-"))
       .filter(Boolean),
   );
@@ -2413,17 +2406,6 @@ export const matchesTeacherFeedbackWrite = (
   (request.scoreHint === undefined || item.scoreHint === request.scoreHint) &&
   (request.tags === undefined || matchesTeacherFeedbackTags(item.tags, request.tags));
 
-export const matchesTeacherFeedbackWriteReceipt = (
-  item: AuthoredTeacherFeedbackItem,
-  request: TeacherFeedbackWriteRequest,
-): boolean => {
-  if (!matchesTeacherFeedbackWrite(item, request)) return false;
-  if (!("expectedRevision" in request)) return true;
-  return (
-    (request.tags !== undefined || matchesTeacherFeedbackTags(item.tags))
-  );
-};
-
 export const toTeacherFeedbackWriteReceipt = (
   payload: unknown,
   submissionId: string,
@@ -2435,7 +2417,7 @@ export const toTeacherFeedbackWriteReceipt = (
     const item = toFeedbackItem(payload, submissionId);
     return isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
       (feedbackId === undefined || isSameObjectId(item.id, feedbackId)) &&
-      matchesTeacherFeedbackWriteReceipt(item, request)
+      matchesTeacherFeedbackWrite(item, request)
       ? item
       : null;
   } catch {

@@ -974,10 +974,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const native = database().collection(tasks.collection.name);
     const corrupt: Array<{
       scope: { _id: Types.ObjectId; createdBy: Types.ObjectId };
-      courseLabel: string | string[] | null;
+      courseLabel: string | null;
     }> = [];
     try {
-      for (const courseLabel of [null, '', ['未分类'], ['Java 程序设计']]) {
+      for (const courseLabel of [null, '']) {
         const scope = {
           _id: new Types.ObjectId(await createSample()),
           createdBy: userIds[0],
@@ -1285,7 +1285,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         .send({ title: 'Must remain unchanged', visibility: 'PRIVATE' }),
       await teacherA.post(`${ownedUrl}/archive`).send({}),
       await teacherA.post(`${ownedUrl}/publish`).send({}),
-      await teacherA.post(`${classroom}/tasks`).send({ taskId: owned }),
     ];
     for (const response of responses) expectGenericPersistedDataError(response);
     await teacherA.get(`${collection}/${foreign}`).expect(404);
@@ -3223,20 +3222,8 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       legalCourseLabel: undefined,
       invalidValue: null,
     },
-    {
-      caseName: 'aiContextRefs extra keys',
-      field: 'aiContextRefs',
-      legalCourseLabel: undefined,
-      invalidValue: [
-        {
-          archivePath: 'teacher/book.zip',
-          entryPaths: ['guide.md'],
-          unexpected: 'not part of a reference',
-        },
-      ],
-    },
   ])(
-    'rejects $caseName before template updates or snapshot operations',
+    'rejects $caseName when validating classroom snapshot content',
     async ({ caseName, field, legalCourseLabel, invalidValue }) => {
       const title = namespace + '-snapshot-' + caseName;
       const knowledgeModule = namespace + '-template-corruption-' + caseName;
@@ -3306,22 +3293,26 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
             .expect(500),
         );
       }
-      for (const response of [
-        await teacherA
-          .patch(templateUrl)
-          .send({ title: 'Must remain unchanged' })
-          .expect(500),
-        await teacherA
-          .post(templateUrl + '/publish')
-          .send({})
-          .expect(500),
-        await teacherA
-          .post(templateUrl + '/archive')
-          .send({})
-          .expect(500),
+      if (field !== 'description') {
+        for (const response of [
+          await teacherA
+            .patch(templateUrl)
+            .send({ title: 'Must remain unchanged' })
+            .expect(500),
+          await teacherA
+            .post(templateUrl + '/publish')
+            .send({})
+            .expect(500),
+          await teacherA
+            .post(templateUrl + '/archive')
+            .send({})
+            .expect(500),
+        ])
+          expectGenericPersistedDataError(response);
+      }
+      expectGenericPersistedDataError(
         await teacherA.post(createUrl).send({ taskId: templateId }).expect(500),
-      ])
-        expectGenericPersistedDataError(response);
+      );
       if (field === 'aiContextRefs') {
         const response = await teacherA
           .get(classroomUrl + '/publishable-task-templates')

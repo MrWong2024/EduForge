@@ -342,46 +342,13 @@ describe('Classroom Students List (e2e)', () => {
     for (const item of allItems) {
       expect(item).toHaveProperty('id');
       expect(item).toHaveProperty('email');
-      expect(item).toHaveProperty('roles');
+      expect(item.roles).toEqual(['student']);
       expect(item).toHaveProperty('status');
       expect(item).toHaveProperty('name');
       expect(item).toHaveProperty('studentNo');
       expect(item).toHaveProperty('employeeNo');
       expect(item).toHaveProperty('joinedAt');
       expect(item).not.toHaveProperty('passwordHash');
-    }
-  });
-
-  it('rejects a selected member with corrupt roles only for an authorized reader', async () => {
-    const reader = independent?.db;
-    if (!reader)
-      throw new Error('Classroom members independent readback required');
-    const accounts = reader.collection(userModel.collection.name);
-    const scope = { _id: new Types.ObjectId(studentAId) };
-    expect(
-      (await accounts.updateOne(scope, { $set: { roles: 'student' } }))
-        .modifiedCount,
-    ).toBe(1);
-    const path = `/api/classrooms/${classroomId}/students`;
-    try {
-      await otherTeacherAgent.get(path).expect(404);
-      await studentBAgent.get(path).expect(403);
-      const response = await ownerTeacherAgent.get(path).expect(500);
-      const { timestamp, ...details } = response.body as Record<
-        string,
-        unknown
-      >;
-      expect(typeof timestamp).toBe('string');
-      expect(details).toEqual({
-        statusCode: 500,
-        path,
-        message: 'Internal server error',
-      });
-      expect(
-        await accounts.findOne(scope, { projection: { roles: 1 } }),
-      ).toMatchObject({ roles: 'student' });
-    } finally {
-      await accounts.updateOne(scope, { $set: { roles: ['student'] } });
     }
   });
 

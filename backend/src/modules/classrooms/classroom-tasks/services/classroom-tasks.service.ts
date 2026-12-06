@@ -6,18 +6,13 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
+import { requirePersistedDate } from '../../../../common/persistence/persisted-date';
 import {
-  persistedDateIsValidExpression,
-  requirePersistedDate,
-} from '../../../../common/persistence/persisted-date';
-import {
-  persistedClassroomTaskDueAtIsValidExpression,
   persistedClassroomTaskDueAtProjection,
   readClassroomTaskDueAt,
   requireClassroomTaskPublishedAt,
 } from '../classroom-task-persisted-dates';
 import {
-  persistedClassroomTaskSettingsAreValidExpression,
   persistedClassroomTaskSettingsProjection,
   readPersistedClassroomTaskSettings,
 } from '../classroom-task-persisted-settings';
@@ -75,7 +70,6 @@ import { taskCourseLabelFilter } from '../../../learning-tasks/task-template-fie
 import type { TaskCourseLabel } from '../../../learning-tasks/task-course-labels.constants';
 import { TASK_DIFFICULTY_WRITE_VALUES } from '../../../learning-tasks/task-difficulty-filter.constants';
 import {
-  readTaskVisibility,
   SHARED_TASK_VISIBILITY_FILTER,
   TASK_VISIBILITY_SHARED,
 } from '../../../learning-tasks/task-template-visibility.constants';
@@ -427,7 +421,6 @@ export class ClassroomTasksService {
         ) {
           throw new NotFoundException('Task not found');
         }
-        readTaskVisibility(task.visibility);
         if (task.status !== TaskStatus.Published) {
           throw new BadRequestException('Task must be published');
         }
@@ -691,21 +684,9 @@ export class ClassroomTasksService {
         {
           ...scope,
           $expr: {
-            $and: [
-              {
-                $in: [
-                  '$status',
-                  [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
-                ],
-              },
-              persistedDateIsValidExpression('$createdAt'),
-              persistedDateIsValidExpression('$publishedAt'),
-              ...(hasDueAt
-                ? []
-                : [persistedClassroomTaskDueAtIsValidExpression('$dueAt')]),
-              persistedClassroomTaskSettingsAreValidExpression('$settings', {
-                includeAllowLate: !hasAllowLate,
-              }),
+            $in: [
+              '$status',
+              [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
             ],
           },
         },
@@ -713,15 +694,11 @@ export class ClassroomTasksService {
         { returnDocument: 'after' },
       )
       .select(classroomTaskReceiptProjection)
-      .lean<ClassroomTaskReceiptSource>()
+      .lean<ClassroomTaskPublicSource>()
       .exec();
     if (!updatedClassroomTask) {
       const current = await this.readAfterTaskWriteMiss(scope);
       this.assertSettingsEditable(this.readTaskStatus(current.status));
-      this.requireTaskPatchFields(current, {
-        includeAllowLate: !hasAllowLate,
-        includeDueAt: !hasDueAt,
-      });
       throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
     }
 
@@ -734,10 +711,11 @@ export class ClassroomTasksService {
       throw new NotFoundException('Task not found');
     }
 
-    return this.toCheckedClassroomTaskReceipt(
+    return this.toClassroomTaskResponse(
       updatedClassroomTask,
       task,
       taskSnapshot,
+      updatedClassroomTask.settings?.allowLate,
     );
   }
 
@@ -793,21 +771,13 @@ export class ClassroomTasksService {
       .findOneAndUpdate(
         {
           ...scope,
-          $expr: {
-            $and: [
-              { $eq: ['$status', currentStatus] },
-              persistedDateIsValidExpression('$createdAt'),
-              persistedDateIsValidExpression('$publishedAt'),
-              persistedClassroomTaskDueAtIsValidExpression('$dueAt'),
-              persistedClassroomTaskSettingsAreValidExpression('$settings'),
-            ],
-          },
+          $expr: { $eq: ['$status', currentStatus] },
         },
         { $set: { status: targetStatus } },
         { returnDocument: 'after' },
       )
       .select(classroomTaskReceiptProjection)
-      .lean<ClassroomTaskReceiptSource>()
+      .lean<ClassroomTaskPublicSource>()
       .exec();
     if (!updatedClassroomTask) {
       const current = await this.readAfterTaskWriteMiss(scope);
@@ -815,7 +785,6 @@ export class ClassroomTasksService {
         this.readTaskStatus(current.status),
         targetStatus,
       );
-      this.requireTaskPatchFields(current);
       throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
     }
 
@@ -828,10 +797,11 @@ export class ClassroomTasksService {
       throw new NotFoundException('Task not found');
     }
 
-    return this.toCheckedClassroomTaskReceipt(
+    return this.toClassroomTaskResponse(
       updatedClassroomTask,
       task,
       taskSnapshot,
+      updatedClassroomTask.settings?.allowLate,
     );
   }
 
@@ -842,18 +812,8 @@ export class ClassroomTasksService {
     const task = await this.classroomTaskModel
       .findOne(scope)
       .read('primary')
-      .select({
-        status: 1,
-        createdAt: 1,
-        publishedAt: 1,
-        ...persistedClassroomTaskDueAtProjection,
-        ...persistedClassroomTaskSettingsProjection,
-      })
-      .lean<
-        Pick<ClassroomTask, 'status' | 'settings'> &
-          Pick<WithTimestamps, 'createdAt'> &
-          ClassroomTaskDates
-      >()
+      .select('status')
+      .lean<Pick<ClassroomTask, 'status'>>()
       .exec();
     if (!task) throw new NotFoundException('Classroom task not found');
     return task;
@@ -1110,6 +1070,7 @@ export class ClassroomTasksService {
           item,
           item.task,
           readProjectedPublicClassroomTaskSnapshot(item.taskSnapshot),
+          readPersistedClassroomTaskSettings(item)?.allowLate,
           this.getPublisherSummaryFromMap(item.task.createdBy, publisherMap),
         ),
       ),
@@ -1184,6 +1145,7 @@ export class ClassroomTasksService {
       classroomTask,
       task,
       readProjectedPublicClassroomTaskSnapshot(classroomTask.taskSnapshot),
+      readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
       taskPublisher,
     );
   }
@@ -2474,6 +2436,7 @@ export class ClassroomTasksService {
       },
       task,
       teachingContent,
+      readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
     );
   }
 
@@ -2481,6 +2444,7 @@ export class ClassroomTasksService {
     classroomTask: ClassroomTaskPublicSource,
     task: ClassroomTaskTemplateMetadata,
     teachingContent: PublicTaskContent,
+    allowLate: boolean | undefined,
     taskPublisher?: PublisherSummary | null,
   ): ClassroomTaskResponseDto {
     return {
@@ -2490,9 +2454,7 @@ export class ClassroomTasksService {
       status: classroomTask.status,
       publishedAt: classroomTask.publishedAt,
       dueAt: classroomTask.dueAt,
-      settings: {
-        allowLate: readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
-      },
+      settings: { allowLate },
       createdBy: classroomTask.createdBy.toString(),
       createdAt: classroomTask.createdAt,
       updatedAt: classroomTask.updatedAt,

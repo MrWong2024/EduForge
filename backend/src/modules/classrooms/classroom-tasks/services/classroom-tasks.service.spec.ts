@@ -20,15 +20,6 @@ import { AiFeedbackJob } from '../../../learning-tasks/ai-feedback/schemas/ai-fe
 import { AiFeedbackJobService } from '../../../learning-tasks/ai-feedback/services/ai-feedback-job.service';
 import { LearningTasksService } from '../../../learning-tasks/services/learning-tasks.service';
 import { WithId } from '../../../../common/types/with-id.type';
-import { persistedDateIsValidExpression } from '../../../../common/persistence/persisted-date';
-import {
-  persistedClassroomTaskDueAtIsValidExpression,
-  persistedClassroomTaskDueAtProjection,
-} from '../classroom-task-persisted-dates';
-import {
-  persistedClassroomTaskSettingsAreValidExpression,
-  persistedClassroomTaskSettingsProjection,
-} from '../classroom-task-persisted-settings';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
@@ -2121,11 +2112,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
 
   const loseWrite = (
     harness: ReturnType<typeof setup>,
-    latest: {
-      status?: unknown;
-      createdAt?: unknown;
-      settings?: unknown;
-    } | null,
+    latest: { status: unknown } | null,
   ) => {
     harness.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(
       makeQuery(null),
@@ -2137,26 +2124,9 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     return reread;
   };
 
-  const guardedScope = (
-    harness: ReturnType<typeof setup>,
-    status: object,
-    includeAllowLate = true,
-    includeDueAt = true,
-  ) => ({
+  const guardedScope = (harness: ReturnType<typeof setup>, status: object) => ({
     ...harness.scope,
-    $expr: {
-      $and: [
-        status,
-        persistedDateIsValidExpression('$createdAt'),
-        persistedDateIsValidExpression('$publishedAt'),
-        ...(includeDueAt
-          ? [persistedClassroomTaskDueAtIsValidExpression('$dueAt')]
-          : []),
-        persistedClassroomTaskSettingsAreValidExpression('$settings', {
-          includeAllowLate,
-        }),
-      ],
-    },
+    $expr: status,
   });
 
   const expectScopedRereadWithoutReplay = (
@@ -2172,13 +2142,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
       harness.scope,
     );
     expect(reread.read).toHaveBeenCalledWith('primary');
-    expect(reread.select).toHaveBeenCalledWith({
-      status: 1,
-      createdAt: 1,
-      publishedAt: 1,
-      ...persistedClassroomTaskDueAtProjection,
-      ...persistedClassroomTaskSettingsProjection,
-    });
+    expect(reread.select).toHaveBeenCalledWith('status');
     expect(reread.read.mock.invocationCallOrder[0]).toBeLessThan(
       reread.select.mock.invocationCallOrder[0],
     );
@@ -2204,26 +2168,6 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     });
   };
 
-  it('rejects malformed createdAt and retained allowLate on the existing primary reread', async () => {
-    const statusWrite = setup(CLASSROOM_TASK_STATUS_ACTIVE);
-    const statusReread = loseWrite(statusWrite, {
-      createdAt: '2026-01-01T00:00:00.000Z',
-    });
-    await expect(
-      statusWrite.setStatus(CLASSROOM_TASK_STATUS_CLOSED),
-    ).rejects.toMatchObject({ status: 500 });
-    expectScopedRereadWithoutReplay(statusWrite, statusReread);
-
-    const settingsWrite = setup(CLASSROOM_TASK_STATUS_ACTIVE);
-    const settingsReread = loseWrite(settingsWrite, {
-      settings: { allowLate: [false] },
-    });
-    await expect(
-      settingsWrite.setSettings({ dueAt: null }),
-    ).rejects.toMatchObject({ status: 500 });
-    expectScopedRereadWithoutReplay(settingsWrite, settingsReread);
-  });
-
   it('returns a valid concurrent allowLate from the write result when it was not patched', async () => {
     const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
     harness.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(
@@ -2240,7 +2184,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     expect(result.settings).toEqual({ allowLate: false });
     expect(result.task.title).toBe(harness.initialTask.taskSnapshot.title);
     expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-      guardedScope(harness, editableSettings, true, false),
+      guardedScope(harness, editableSettings),
       { $unset: { dueAt: 1 } },
       { returnDocument: 'after' },
     );
@@ -2476,7 +2420,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
       });
 
       expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-        guardedScope(harness, editableSettings, false, false),
+        guardedScope(harness, editableSettings),
         { $set: { dueAt, 'settings.allowLate': false } },
         { returnDocument: 'after' },
       );
@@ -2497,7 +2441,7 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
     });
 
     expect(harness.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-      guardedScope(harness, editableSettings, true, false),
+      guardedScope(harness, editableSettings),
       { $unset: { dueAt: 1 } },
       { returnDocument: 'after' },
     );

@@ -4,7 +4,6 @@ import { Enrollment } from '../../classrooms/enrollments/schemas/enrollment.sche
 import { ConfigService } from '@nestjs/config';
 import { Model, mongo, Mongoose, Schema, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
-import { persistedDateIsValidExpression } from '../../../common/persistence/persisted-date';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
@@ -738,21 +737,18 @@ describe('LearningTasksService task template conditional writes (no database)', 
     },
   );
 
-  it.each([
-    ['publish', { courseLabel: [TASK_COURSE_LABEL_UNCLASSIFIED] }],
-    ['archive', { aiContextRefs: [{ ...references()[0], extra: true }] }],
-  ] as const)(
-    '%s refuses bad fields needed for its success receipt before writing',
-    async (operation, badFields) => {
-      const h = setup(operation);
-      h.taskModel.findOne.mockReturnValueOnce(
-        makeTaskQuery({ ...h.task, ...badFields }),
-      );
-      await expect(invoke(h, operation)).rejects.toMatchObject({ status: 500 });
-      expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
-      expect(h.validateForSave).not.toHaveBeenCalled();
-    },
-  );
+  it('refuses a noncanonical course label before publishing', async () => {
+    const h = setup('publish');
+    h.taskModel.findOne.mockReturnValueOnce(
+      makeTaskQuery({
+        ...h.task,
+        courseLabel: ` ${TASK_COURSE_LABEL_UNCLASSIFIED} `,
+      }),
+    );
+    await expect(invoke(h, 'publish')).rejects.toMatchObject({ status: 500 });
+    expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
+    expect(h.validateForSave).not.toHaveBeenCalled();
+  });
 
   it.each(['patch', 'publish'] as const)(
     '%s preserves author-scoped not-found without attempting a write',
@@ -889,7 +885,6 @@ describe('LearningTasksService task template conditional writes (no database)', 
         },
         $and: [
           VALID_TASK_COURSE_LABEL_FILTER,
-          { $expr: persistedDateIsValidExpression('$createdAt') },
           {
             $expr: {
               $eq: [
@@ -2379,7 +2374,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
         submissionId: h.ids.submissionId,
         source: FeedbackSource.Teacher,
         createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
-        $expr: persistedDateIsValidExpression('$createdAt'),
       },
       {
         $set: {
@@ -2431,7 +2425,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
         submissionId: h.ids.submissionId,
         source: FeedbackSource.Teacher,
         createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
-        $expr: persistedDateIsValidExpression('$createdAt'),
         message,
       },
       { $set: { message: 'New text' } },
@@ -2465,21 +2458,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
     expect(reread.read).toHaveBeenCalledTimes(1);
     expect(reread.read).toHaveBeenCalledWith('primary');
     expect(reread.exec).toHaveBeenCalledTimes(1);
-  });
-
-  it('rejects a corrupt creation date observed after a feedback PATCH miss', async () => {
-    const h = setup();
-    h.feedbackModel.findById
-      .mockReturnValueOnce(makeQuery(h.feedback))
-      .mockReturnValueOnce(
-        makeQuery({ ...h.feedback, createdAt: [new Date(0)] }),
-      );
-    h.feedbackModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(null));
-    await expect(h.update({ message: 'New text' })).rejects.toMatchObject({
-      status: 500,
-    });
-    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
-    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
   it.each([

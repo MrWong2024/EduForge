@@ -163,7 +163,7 @@ Notes:
 - 新实例默认 ACTIVE。关闭（`ACTIVE -> CLOSED`）停止新提交，保留作品和反馈，实例仍可纳入过程性评价。恢复提交（`CLOSED -> ACTIVE`）沿用原截止时间和迟交设置，能否提交仍由提交入口按实际规则判定。
 - ACTIVE 或 CLOSED 均可撤回为 RECALLED，包括已有作品的实例。撤回停止新提交，保留作品、反馈和 AI Job，历史记录沿用既有读取权限。过程性评价排除该实例及其贡献；周报仍按既有活动时间口径统计，聚合边界见 [Service Card 08G](./handoff-backend-service-map.md#service-card-08g) 和 [08B](./handoff-backend-service-map.md#service-card-08b)。RECALLED 是生命周期终态，状态 PATCH 拒绝后续流转（`400`）。
 - 实例配置 PATCH 与状态 PATCH 分离，发布参数仅在 ACTIVE/CLOSED 可编辑。重复提交当前实例状态返回 `400`。输入和返回字段见 [DTO ClassroomTask](./handoff-backend-dto-cheatsheet.md#classroomtask-dto--response-family)。
-- 教师对同一实例的配置或状态竞争写入使用条件更新，写前校验冻结快照，成功仍为 `200`。条件未命中后按原班级范围从主节点复读实例状态、创建时间、发布时间、截止时间和设置，回执所需字段确认异常时返回通用 `500`。实例不存在时返回 `404`。状态拒绝该操作时沿用 `400`，仍允许时返回普通 `409` 并提示刷新后再操作。服务端不自动重试，不增加业务错误码。
+- 教师对同一实例的配置或状态竞争写入使用条件更新。写前校验冻结快照及回执所需的现有数据，成功返回 `200`，日期和迟交设置来自同次更新的写后文档。条件未命中后按原班级范围从主节点复读实例状态。实例不存在时返回 `404`。状态拒绝该操作时沿用 `400`，仍允许时返回普通 `409` 并提示刷新后再操作。服务端不自动重试，不增加业务错误码。
 - 删除要求教师是路径中班级的 owner，且实例属于该班级。班级不可见、实例不存在或实例与班级不匹配时返回 `404`。ACTIVE、CLOSED、RECALLED 实例无直接关联记录时均可删除，成功返回 `200` 和 `{ ok: true }`，保留班级、源模板及其他班级的同模板实例。只要有 `Submission` 或 `AiFeedbackJob` 的 `classroomTaskId` 指向该实例，就返回 `409` 和 `code=CLASSROOM_TASK_NOT_EMPTY`，实例及关联记录全部保留。删除不级联，也不触发撤回。成功后再次删除或向该实例提交返回 `404`。
 - 教师删除与学生首次提交竞争同一空的 ACTIVE 实例时，删除先提交则 DELETE `200`、POST `404`，实例与作品均不存在。学生先提交则 POST `201`、DELETE `409`（`CLASSROOM_TASK_NOT_EMPTY`），实例保留，且该学生恰有一条 `attemptNo=1` 的作品。事务内的父实例写入见 [Service Card 07](./handoff-backend-service-map.md#service-card-07) 和 [08](./handoff-backend-service-map.md#service-card-08)。
 - 教师撤回与学生首次提交竞争同一空的 ACTIVE 实例时，撤回先写入则 PATCH `200`、POST `409`，终态 RECALLED 且无作品。学生先提交则 POST `201`、PATCH `200`，终态 RECALLED 并保留一条 `attemptNo=1` 的作品。
