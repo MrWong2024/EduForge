@@ -38,7 +38,6 @@ import {
   publicClassroomTaskSnapshotProjection,
   publicTaskContent,
   readProjectedPublicClassroomTaskSnapshot,
-  requireClassroomTaskSnapshot,
   requireProjectedClassroomTaskSnapshot,
   snapshotTask,
   type PublicTaskContent,
@@ -455,7 +454,7 @@ export class ClassroomTasksService {
 
     const classroomObjectId = new Types.ObjectId(classroomId);
     const taskObjectId = new Types.ObjectId(dto.taskId);
-    const classroomTask = await runClassroomTaskTransaction(
+    return runClassroomTaskTransaction(
       this.classroomTaskTransactionConnection,
       async (transaction) => {
         const { session } = transaction;
@@ -508,7 +507,11 @@ export class ClassroomTasksService {
             ],
             { session },
           );
-          return instance.toObject<ClassroomTaskWithMeta>();
+          return this.toCheckedClassroomTaskReceipt(
+            instance.toObject<ClassroomTaskReceiptSource>(),
+            task,
+            candidateSnapshot,
+          );
         } catch (error) {
           if (this.isClassroomTaskPublishCollision(error)) {
             throw new BadRequestException(
@@ -518,11 +521,6 @@ export class ClassroomTasksService {
           throw error;
         }
       },
-    );
-    return this.toCheckedClassroomTaskReceipt(
-      classroomTask,
-      task,
-      requireClassroomTaskSnapshot(classroomTask.taskSnapshot),
     );
   }
 

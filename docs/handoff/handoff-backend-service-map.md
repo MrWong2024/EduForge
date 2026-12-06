@@ -367,7 +367,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 学生详情在同一快照内先确认课堂归属与目标学生的 ACTIVE 成员资格，再读取分析任务。成员结果用于当前请求，无需复读全班名单。
   - 各读取入口按 classroomId、ClassroomTask.publishedAt 窗口及排除项筛选明确为 ACTIVE 或 CLOSED 的课堂任务。按 `publishedAt asc, classroomTaskId asc` 稳定排序。入选任务保留完整提交链。
   - 每个 studentId + classroomTaskId 最多一个标准样本；稳定提交顺序为 `attemptNo asc, submittedAt asc, submissionId asc`。requested 表示存在任意 Job；delivered 要求 SUCCEEDED Job 加该提交至少一条实际 AI Feedback，排除已知 stub。成功空反馈没有可用评价；实际 INFO 条目可以有零 ERROR/WARN 负荷。历史来源缺失的实际反馈可作记录对照，但不能被推定为真实 Provider 或相同模型。
-  - V1.2 取代旧“首个后续版本”口径：基线从有效反馈中按可确认的 Job.updatedAt 完成时间取最早项，同刻以稳定提交顺序打破平局。较早 attempt 后补评不能把基线移向更晚。实际保存的 `contentRevision=0` 且没有编辑时间时，使用有效的 `submittedAt` 作为内容形成时间。正版本须有有效且不早于首次提交的 `lastEditedAt`。已选作品的版本与持久化 `submittedAt` 必须通过通用校验。合法作品缺少可靠编辑时间或 Job 完成时间时保留 `TIME_UNKNOWN`，内容形成时间无法确定时为 null。可独立确认的提交、再次提交及反馈交付仍计入。
+  - V1.2 取代旧“首个后续版本”口径：基线从有效反馈中按可确认的 Job.updatedAt 完成时间取最早项，同刻以稳定提交顺序打破平局。较早 attempt 后补评不能把基线移向更晚。分析直接使用已保存的 `contentRevision` 和 `submittedAt`。版本为 0 且未编辑时，用 `submittedAt` 作为内容形成时间。正版本须有 `lastEditedAt`，编辑时间须不早于首次提交。缺少可靠编辑时间或 Job 完成时间时保留 `TIME_UNKNOWN`，内容形成时间无法确定时为 null。可独立确认的提交、再次提交及反馈交付仍计入。
   - 后续版本必须是基线以外的提交，且内容形成时间严格晚于基线反馈完成时间，不要求 attemptNo 更大；反馈前创建、反馈后修改的旧 attempt 可以入选。从有有效反馈的后续版本中，按内容形成时间取最新比较终点，同刻稳定打破平局，不按 Job 完成先后选择。基线已冻结，不虚构同一提交的历史 revision；每次只读重算，不持久化结果。
   - 新增提交与作品更新分开：resubmitted 只计基线反馈完成后新建的其它 Submission；revised 计可确认的后续作品更新，包括编辑已有提交。代码变化检查所有现存可确认后续版本是否至少一份不同于基线，仅归一 CRLF/LF，不 trim、不删注释或改变大小写；说明/语言更新可算 revised，但不冒充代码变化。未保存完整编辑历史，不能还原全部“改后又改回”过程。
   - 分析只投影源码字段供文本比较，在实际比较时校验源码值。语言和本次未比较的坏源码不影响其余可计算统计。

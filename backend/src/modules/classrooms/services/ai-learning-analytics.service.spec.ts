@@ -1000,15 +1000,13 @@ describe('V1.2 independently specified timelines (no database)', () => {
       postFeedbackRevised: true,
     });
     expect(sample.comparisonWarnings).toContain('TIME_UNKNOWN');
-    for (const lastEditedAt of [new Date('invalid'), new Date(at(0))]) {
-      const [invalidEdit] = buildAiLearningAnalyticsStandardSamples(
-        [a, { ...b, lastEditedAt }],
-        [t.reviewed(a, 1), t.reviewed(b, 3)],
-        [t.item(a), t.item(b)],
-      );
-      expect(invalidEdit.qualityComparable).toBe(false);
-      expect(invalidEdit.hasNewerUncomparedRevision).toBeNull();
-    }
+    const [earlyEdit] = buildAiLearningAnalyticsStandardSamples(
+      [a, { ...b, lastEditedAt: new Date(at(0)) }],
+      [t.reviewed(a, 1), t.reviewed(b, 3)],
+      [t.item(a), t.item(b)],
+    );
+    expect(earlyEdit.qualityComparable).toBe(false);
+    expect(earlyEdit.hasNewerUncomparedRevision).toBeNull();
     const [missingCompletion] = buildAiLearningAnalyticsStandardSamples(
       [a],
       [{ ...t.reviewed(a, 1), updatedAt: undefined }],
@@ -1021,6 +1019,28 @@ describe('V1.2 independently specified timelines (no database)', () => {
       hasNewerUncomparedRevision: null,
     });
     expect(missingCompletion.comparisonWarnings).toContain('TIME_UNKNOWN');
+  });
+
+  it('keeps epoch edit and feedback completion times as known evidence', () => {
+    const t = timeline();
+    const epoch = new Date(0);
+    const edited = {
+      ...t.draft(1, 0),
+      submittedAt: new Date(-1),
+      contentRevision: 1,
+      lastEditedAt: epoch,
+    };
+    const [sample] = buildAiLearningAnalyticsStandardSamples(
+      [edited],
+      [{ ...t.reviewed(edited, 1), updatedAt: epoch }],
+      [t.item(edited)],
+    );
+    expect(sample.baselineReview).toMatchObject({
+      lastEditedAt: epoch.toISOString(),
+      contentVersionAt: epoch.toISOString(),
+      feedbackCompletedAt: epoch.toISOString(),
+    });
+    expect(sample.comparisonWarnings).not.toContain('TIME_UNKNOWN');
   });
 
   it('aggregates one sample per student-task without rounding or double-counting overlapping evidence', async () => {

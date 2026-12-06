@@ -38,7 +38,7 @@
 
 - 新密码先 trim，规范化后至少 8 个 Unicode 码点，UTF-8 最多 72 字节；登录密码与 `currentPassword` 保留原文、不 trim，分别至少 6 个和 1 个 Unicode 码点，UTF-8 同样最多 72 字节。字符数量不使用 UTF-16 length，超字节输入不截断，也不进行旧超长密码兼容比较。
 - DTO 负责字符串等结构校验，Service 与正式导入复用共享密码 helper；字符串密码策略拒绝返回 400 与 `PASSWORD_POLICY_VIOLATION`，非字符串、非法邮箱等结构校验仍为 400。新密码不能与当前密码相同，原有拒绝语义保留。
-- 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；可选 code 仅按 HTTP 状态与已公开业务码配对白名单投影。除下述认证 400 外，[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 已承诺的非空删除、禁止迟交和提交冷却错误保留对应 code；指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。不展开任意异常对象，不透传作品版本/评阅冲突的内部 code/reason 或其它扩展字段。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
+- 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；可选 code 仅按 HTTP 状态与已公开业务码配对白名单投影。除下述认证 400 外，[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 已承诺的非空删除、禁止迟交和提交冷却错误保留对应 code。作品版本竞争的 409 公开 `SUBMISSION_REVISION_CONFLICT`。指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。异常对象中的内部原因及其他扩展字段保持私有。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
 - 认证 400 继续仅公开 `PASSWORD_POLICY_VIOLATION`、`RESET_TOKEN_INVALID` 两个 code；无效重置凭据的 message 为 `Reset token is invalid`。
 
 ### Auth public responses
@@ -182,7 +182,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 - 上述创建/提交响应与详情共同提供 `contentRevision:number`、`lastEditedAt:Date|null`、`lastEditIsLate:boolean|null`、`reviewStartedAt:Date|null` 和 `editing={canEdit:boolean,reason:string|null,message:string|null}`。新建显式保存 `contentRevision=0`，修改时间对为 null。成功响应中的版本为非负安全整数。编辑入口及主节点冲突复读仍校验版本。非法评阅时间或状态仍会关闭编辑资格。
 - `editing.reason`：可编辑时 null；稳定阻断值为 `INVALID_STATE | REVIEW_STARTED | NOT_OWNER | CLASSROOM_TASK_REQUIRED | CLASSROOM_TASK_UNAVAILABLE | TASK_MISMATCH | ENROLLMENT_INACTIVE | CLASSROOM_UNAVAILABLE | CLASSROOM_ARCHIVED | CLASSROOM_TASK_CLOSED | DEADLINE_PASSED | UNAVAILABLE`。客户端仅在有效 revision 且明确 canEdit=true 时开入口，资格不等同于 AI 申请资格。
 - `submittedAt/isLate/lateBySeconds` 始终保留首次提交事实，`createdAt` 保留记录创建时刻；`lastEditedAt/lastEditIsLate` 仅由实际内容保存成对更新，按保存时当前 dueAt/allowLate 判定。`updatedAt` 不是内容修改时间；`reviewStartedAt` 表示正式受理评阅，之后不自动清除，不表示 Feedback/Job 已创建。
-- 版本/评阅状态冲突及反馈幂等 payload 不一致返回 409。正式 HTTP 沿用全局错误响应 `{statusCode,timestamp,path,message}`，不透传 Service 异常中的内部 code/reason；客户端按已知 message 并读取权威详情核对原因。拒绝和恢复流程见 Service Owner。
+- 版本/评阅状态冲突及反馈幂等 payload 不一致返回 409。作品版本竞争在全局错误响应中公开 `code: SUBMISSION_REVISION_CONFLICT`，评阅状态和反馈幂等冲突沿用原有公开消息。客户端读取权威详情核对原因。拒绝和恢复流程见 Service Owner。
 - `aiFeedbackStatus` 值域 `NOT_REQUESTED | PENDING | RUNNING | SUCCEEDED | FAILED | DEAD`，无 job 显式返回 `NOT_REQUESTED`。首提与后续 attempt 在尚无手工 request 或其它既有评阅事实时均为 NOT_REQUESTED，不因提交自动进入评阅。
 - 详情新增 `aiReview={provider,canRequest,requestBlockReason,failure,retryScheduled,nextRetryAt,inputCoverage,usage}`：
   - provider 为 `bailian | stub | null`；canRequest 仅表示当前用户符合 A1 申请资格且尚无 Job，允许时 requestBlockReason=null，否则为安全中文原因。授权及 POST 幂等合同见 API Owner。
@@ -427,7 +427,7 @@ summary、taskTrend 和学生 metrics 均有 `evidenceSummary={sourceUncertainCo
 - 难度查询合同：`QueryTaskDto` 与 `QueryPublishableTaskTemplateDto` 的可选 `difficulty` 仅接受准确单值 `easy/medium/hard`；省略表示不限制。显式空串、空白、未知值、大小写变体或数组均返回 400，不 trim、不转大小写、不推断别名。写入允许空串不代表查询也允许空串。
 - `visibility: PRIVATE | SHARED` 是模板和发布候选的必有字段。请求值 trim + uppercase，空白视为未传。创建省略时写入 `PRIVATE`，PATCH 省略时保留原值。
 - 模板列表和发布候选的 `courseLabel=未分类` 只匹配字段缺省或标量 `未分类`。具名分类只匹配同名标量。items 与 total 共用同一筛选条件。scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。完整响应校验实际保存的描述、引用与课程分类。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。`publisher={id,name?}|null`，不返回完整 User。
+- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。模板列表和详情直接使用已对齐的描述与课程分类，仍校验并返回正式可见的资料引用。写回执校验实际依赖的描述、分类及资料引用。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。`publisher={id,name?}|null`，不返回完整 User。
 
 ### ZIP 资料引用配置
 

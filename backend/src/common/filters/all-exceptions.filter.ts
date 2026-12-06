@@ -60,6 +60,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
               candidate === 'CLASSROOM_TASK_NOT_EMPTY' ||
               candidate === 'PAGE_ACCOUNT_MISMATCH' ||
               candidate === 'TASK_TEMPLATE_CONTENT_CONFLICT' ||
+              candidate === 'SUBMISSION_REVISION_CONFLICT' ||
               candidate === 'TEACHER_FEEDBACK_TEXT_CONFLICT')) ||
           (status === 429 && candidate === 'SUBMISSION_COOLDOWN_ACTIVE')
         ) {

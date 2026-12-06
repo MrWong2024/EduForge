@@ -671,6 +671,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       attemptNo: 1,
       language: original.language,
       content: original,
+      lastEditIsLate: null,
       editing: { canEdit: true, reason: null, message: null },
     });
     expect(await detail(teacher, created.id)).toMatchObject({
@@ -1873,9 +1874,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const conflict = responses.find((r) => r.status === 409)!.body as object;
     expect(conflict).toMatchObject({
       statusCode: 409,
+      code: 'SUBMISSION_REVISION_CONFLICT',
       message: '作品内容已变化，请查看最新提交并核对草稿后明确继续。',
     });
-    expect(conflict).not.toHaveProperty('code');
     await noReviewRecords(created.id);
   });
 
@@ -2750,6 +2751,36 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .send({ suggestion: 'denied' })
       .expect(403);
     expect(await feedback.collection.findOne(aiScope)).toEqual(storedAi);
+
+    const nativeFeedback = independentDatabase().collection(
+      feedback.collection.name,
+    );
+    const readAi = async () => {
+      const response = await student.get(url).expect(200);
+      return (response.body as FeedbackReceipt[]).find(
+        ({ id }) => id === ai._id.toHexString(),
+      );
+    };
+    expect(
+      await nativeFeedback.updateOne(
+        aiScope,
+        { $set: { createdBy: userIds[0] } },
+        { timeoutMS: 5000 },
+      ),
+    ).toMatchObject({ modifiedCount: 1 });
+    expect(await readAi()).toMatchObject({
+      createdBy: userIds[0].toHexString(),
+    });
+    expect(
+      await nativeFeedback.updateOne(
+        aiScope,
+        { $set: { createdBy: userIds[0].toHexString() } },
+        { timeoutMS: 5000 },
+      ),
+    ).toMatchObject({ modifiedCount: 1 });
+    const legacyAi = await readAi();
+    expect(legacyAi).toMatchObject({ source: FeedbackSource.AI });
+    expect(legacyAi).not.toHaveProperty('createdBy');
   });
 
   it('returns genuine epoch feedback dates and rejects bad timestamps before a write commits', async () => {
@@ -3697,7 +3728,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         return attempt;
       });
     try {
-      await edit(created.id);
+      const conflict = await edit(created.id).expect(409);
+      expect(conflict.body).toMatchObject({
+        statusCode: 409,
+        code: 'SUBMISSION_REVISION_CONFLICT',
+      });
       expect(await Promise.all(attempts)).toEqual([null]);
       expect(await readStoredSubmission(created.id)).toEqual(corruptedAttempt);
       expect(corruptedAttempt).toMatchObject({
@@ -3848,6 +3883,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       { status: 'UNKNOWN' },
       { lastEditIsLate: true },
       { lastEditedAt: '2026-01-01', lastEditIsLate: false },
+      {
+        lastEditedAt: new Date('2026-01-01T00:00:00Z'),
+        lastEditIsLate: 'false',
+      },
     ];
     for (const fields of invalidFields) {
       const created = await submit(await publish());
@@ -3858,8 +3897,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .updateOne({ _id: new Types.ObjectId(created.id) }, { $set: fields });
       const before = await raw(created.id);
       const invalidRevision = 'contentRevision' in fields;
-      if (!invalidRevision)
-        expect((await detail(student, created.id)).editing.canEdit).toBe(false);
+      if (!invalidRevision) {
+        const response = await detail(student, created.id);
+        expect(response.editing.canEdit).toBe(false);
+        if ('lastEditIsLate' in fields) {
+          expect(response.lastEditIsLate).toBe(
+            typeof fields.lastEditIsLate === 'boolean'
+              ? fields.lastEditIsLate
+              : null,
+          );
+        }
+      }
       for (const response of [
         await edit(created.id),
         await giveFeedback(created.id),

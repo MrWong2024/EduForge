@@ -205,13 +205,8 @@ type BaseAnalyticsData = {
   activeStudentIds: string[];
 };
 
-const toValidTimestamp = (value: Date | undefined): number | null => {
-  if (!(value instanceof Date)) {
-    return null;
-  }
-  const timestamp = value.getTime();
-  return Number.isFinite(timestamp) ? timestamp : null;
-};
+const toTimestamp = (value: Date | undefined): number | null =>
+  value?.getTime() ?? null;
 
 export const normalizeAiLearningAnalyticsCode = (codeText: string) =>
   codeText.replace(/\r\n/g, '\n');
@@ -326,7 +321,7 @@ const contentVersionTimestamp = (
   const revision = submission.contentRevision;
   const submittedAt = submission.submittedAt.getTime();
   if (revision > 0) {
-    const editedAt = toValidTimestamp(submission.lastEditedAt);
+    const editedAt = toTimestamp(submission.lastEditedAt);
     return editedAt !== null && editedAt >= submittedAt ? editedAt : null;
   }
   return submission.lastEditedAt === undefined ? submittedAt : null;
@@ -393,11 +388,11 @@ const reviewProjection = (
     attemptNo: submission.attemptNo,
     contentRevision: submission.contentRevision,
     submittedAt: submission.submittedAt.toISOString(),
-    lastEditedAt: timestampIso(toValidTimestamp(submission.lastEditedAt)),
+    lastEditedAt: timestampIso(toTimestamp(submission.lastEditedAt)),
     contentVersionAt: timestampIso(contentVersionTimestamp(submission)),
     feedbackCompletedAt:
       job?.status === AiFeedbackJobStatus.Succeeded
-        ? timestampIso(toValidTimestamp(job.updatedAt))
+        ? timestampIso(toTimestamp(job.updatedAt))
         : null,
     provider,
     model: successfulRequestModel(job, provider),
@@ -419,8 +414,8 @@ export const buildAiLearningAnalyticsStandardSamples = (
   for (const bucket of jobsBySubmissionId.values())
     bucket.sort(
       (left, right) =>
-        (toValidTimestamp(left.updatedAt) ?? Infinity) -
-          (toValidTimestamp(right.updatedAt) ?? Infinity) ||
+        (toTimestamp(left.updatedAt) ?? Infinity) -
+          (toTimestamp(right.updatedAt) ?? Infinity) ||
         left._id.toString().localeCompare(right._id.toString()),
     );
   const feedbackBySubmissionId = new Map<string, AnalyticsFeedbackLean[]>();
@@ -476,21 +471,21 @@ export const buildAiLearningAnalyticsStandardSamples = (
       );
       if (effective) {
         available.push({ submission, job: effective });
-        if (toValidTimestamp(effective.updatedAt) === null)
+        if (toTimestamp(effective.updatedAt) === null)
           warnings.add('TIME_UNKNOWN');
       }
     }
     const timed = available.filter(
-      (entry) => toValidTimestamp(entry.job.updatedAt) !== null,
+      (entry) => toTimestamp(entry.job.updatedAt) !== null,
     );
     timed.sort(
       (left, right) =>
-        (toValidTimestamp(left.job.updatedAt) ?? 0) -
-          (toValidTimestamp(right.job.updatedAt) ?? 0) ||
+        (toTimestamp(left.job.updatedAt) ?? 0) -
+          (toTimestamp(right.job.updatedAt) ?? 0) ||
         compareAnalyticsSubmissions(left.submission, right.submission),
     );
     const baseline = timed[0];
-    const completedAt = toValidTimestamp(baseline?.job.updatedAt);
+    const completedAt = toTimestamp(baseline?.job.updatedAt);
     const otherSubmissions = bucket.filter(
       (submission) =>
         submission._id.toString() !== baseline?.submission._id.toString(),

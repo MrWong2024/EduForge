@@ -185,13 +185,13 @@ type FeedbackReadRow = Omit<FeedbackWithMeta, 'source' | 'createdBy'> &
   Required<WithTimestamps> &
   (
     | { source: FeedbackSource.Teacher; createdBy: Types.ObjectId }
-    | { source: FeedbackSource.AI; createdBy?: Types.ObjectId }
+    | { source: FeedbackSource.AI; createdBy?: unknown }
   );
 type ClassroomTaskDeadlineConfig = Pick<
   ClassroomTask,
-  'classroomId' | 'taskId' | 'status' | 'settings'
+  'classroomId' | 'taskId' | 'status' | 'settings' | 'dueAt'
 > &
-  WithId & { dueAt?: unknown; taskSnapshot?: unknown };
+  WithId & { taskSnapshot?: unknown };
 const classroomTaskDeadlineProjection = {
   _id: 1,
   classroomId: 1,
@@ -222,6 +222,10 @@ type SubmissionSnapshotFacts = SubmissionAuthContext & {
   referenceTime?: Date;
   beforeSnapshot?: Date;
 };
+type SubmissionEligibilityMode = 'read' | 'write';
+type AiRequestEligibilityContext =
+  | { mode: 'write'; snapshot: ClassroomReadSnapshot }
+  | { mode: SubmissionEligibilityMode; facts: SubmissionSnapshotFacts };
 type SubmissionReceiptReadBudget = Pick<
   ClassroomTaskTransaction,
   'readOptions'
@@ -704,8 +708,7 @@ export class LearningTasksService {
         const classroomTask = await this.ensureCanRequestAiFeedback(
           candidate,
           user,
-          undefined,
-          snapshot,
+          { mode: 'write', snapshot },
         );
         requireProjectedClassroomTaskSnapshot(classroomTask.taskSnapshot);
         this.assertSubmissionReviewAdmission(candidate, dto.expectedRevision);
@@ -871,6 +874,7 @@ export class LearningTasksService {
     const editing = await this.getSubmissionEditing(
       submission,
       user,
+      'write',
       context.classroomTask,
       Boolean(job),
       {
@@ -1377,10 +1381,16 @@ export class LearningTasksService {
             : await this.hasSubmissionFeedback(submission._id, snapshot),
           referenceTime: snapshot.referenceTime,
         };
-        const reason = await this.aiRequestBlockReason(submission, user, facts);
+        const reason = await this.aiRequestBlockReason(
+          submission,
+          user,
+          facts,
+          'read',
+        );
         const editing = await this.getSubmissionEditing(
           submission,
           user,
+          'read',
           context.classroomTask,
           Boolean(job),
           facts,
@@ -1500,10 +1510,12 @@ export class LearningTasksService {
       savedSubmission,
       user,
       facts,
+      'write',
     );
     const editing = await this.getSubmissionEditing(
       savedSubmission,
       user,
+      'write',
       context.classroomTask,
       Boolean(job),
       facts,
@@ -1908,6 +1920,7 @@ export class LearningTasksService {
             const editing = await this.getSubmissionEditing(
               submission,
               { id: userId, roles: [...STUDENT_ROLES] },
+              'write',
               classroomTask,
               false,
               undefined,
@@ -1990,7 +2003,6 @@ export class LearningTasksService {
       throw new ForbiddenException('Not allowed to submit classroom tasks');
     await this.ensureStudentParticipationContextIsActive(
       classroomTask,
-      'submit',
       transaction,
     );
     requireProjectedClassroomTaskSnapshot(classroomTask.taskSnapshot);
@@ -2063,7 +2075,10 @@ export class LearningTasksService {
     return {
       contentRevision: submission.contentRevision,
       lastEditedAt: submission.lastEditedAt ?? null,
-      lastEditIsLate: submission.lastEditIsLate ?? null,
+      lastEditIsLate:
+        typeof submission.lastEditIsLate === 'boolean'
+          ? submission.lastEditIsLate
+          : null,
       reviewStartedAt: submission.reviewStartedAt ?? null,
     };
   }
@@ -2222,6 +2237,7 @@ export class LearningTasksService {
   private async getSubmissionEditing(
     submission: SubmissionWithMeta,
     user: SubmissionViewer,
+    mode: SubmissionEligibilityMode,
     knownClassroomTask?: ClassroomTaskDeadlineConfig | null,
     knownHasJob?: boolean,
     facts?: SubmissionSnapshotFacts,
@@ -2316,24 +2332,17 @@ export class LearningTasksService {
       ));
     if (!classroom)
       return blocked('CLASSROOM_UNAVAILABLE', '关联班级不存在，不能修改。');
-    const classroomStatus = requirePersistedField(
-      'Classroom.status',
-      classroom.status,
-      isClassroomStatus,
-    );
-    if (classroomStatus !== ClassroomStatus.Active)
+    if (!this.isSubmissionClassroomActive(classroom, mode))
       return blocked('CLASSROOM_ARCHIVED', '班级已归档，不能修改本次提交。');
-    const taskStatus = requirePersistedField(
-      'ClassroomTask.status',
-      classroomTask.status,
-      isClassroomTaskStatus,
-    );
-    if (taskStatus !== CLASSROOM_TASK_STATUS_ACTIVE)
+    if (!this.isSubmissionClassroomTaskActive(classroomTask, mode))
       return blocked(
         'CLASSROOM_TASK_CLOSED',
         '课堂任务已关闭，不能修改本次提交。',
       );
-    const dueAt = readClassroomTaskDueAt(classroomTask.dueAt);
+    const dueAt =
+      mode === 'read'
+        ? classroomTask.dueAt
+        : readClassroomTaskDueAt(classroomTask.dueAt);
     const isLate =
       dueAt !== undefined &&
       (facts?.referenceTime?.getTime() ?? Date.now()) > dueAt.getTime();
@@ -2491,10 +2500,11 @@ export class LearningTasksService {
   private async aiRequestBlockReason(
     submission: SubmissionWithMeta,
     user: SubmissionViewer,
-    facts?: SubmissionSnapshotFacts,
+    facts: SubmissionSnapshotFacts,
+    mode: SubmissionEligibilityMode,
   ): Promise<string | null> {
     try {
-      await this.ensureCanRequestAiFeedback(submission, user, facts);
+      await this.ensureCanRequestAiFeedback(submission, user, { facts, mode });
       return null;
     } catch (error) {
       // Only the existing eligibility exceptions are public blocking reasons.
@@ -2518,23 +2528,22 @@ export class LearningTasksService {
   private async ensureCanRequestAiFeedback(
     submission: SubmissionWithMeta,
     user: SubmissionViewer,
-    facts?: SubmissionSnapshotFacts,
-    snapshot?: ClassroomReadSnapshot,
+    context: AiRequestEligibilityContext,
   ) {
     const teacher = hasAnyRole(user.roles, TEACHER_ROLES);
     const student = hasAnyRole(user.roles, STUDENT_ROLES);
     if (!teacher && !(student && submission.studentId.toString() === user.id)) {
       throw new ForbiddenException('Not allowed to request AI feedback');
     }
+    const facts = 'facts' in context ? context.facts : undefined;
+    const snapshot = 'snapshot' in context ? context.snapshot : undefined;
     const { classroomTask, classroom } =
       facts ??
       (await this.loadSubmissionAuthContext(
         submission,
         snapshot,
         undefined,
-        snapshot
-          ? classroomTaskRubricProjection
-          : classroomTaskDeadlineProjection,
+        classroomTaskRubricProjection,
       ));
     if (teacher) {
       if (classroom.teacherId.toString() !== user.id)
@@ -2549,18 +2558,12 @@ export class LearningTasksService {
         ));
       if (!member)
         throw new ForbiddenException('Not allowed to request AI feedback');
-      if (facts || snapshot) {
-        this.assertStudentParticipationContextIsActive(
-          classroom,
-          classroomTask,
-          'requestAi',
-        );
-      } else {
-        await this.ensureStudentParticipationContextIsActive(
-          classroomTask,
-          'requestAi',
-        );
-      }
+      this.assertStudentParticipationContextIsActive(
+        classroom,
+        classroomTask,
+        'requestAi',
+        context.mode,
+      );
     }
     return classroomTask;
   }
@@ -2594,7 +2597,6 @@ export class LearningTasksService {
 
   private async ensureStudentParticipationContextIsActive(
     classroomTask: ClassroomTaskDeadlineConfig,
-    operation: 'submit' | 'requestAi',
     transaction?: ClassroomTaskTransaction,
   ) {
     const classroomModel = transaction
@@ -2616,7 +2618,8 @@ export class LearningTasksService {
     this.assertStudentParticipationContextIsActive(
       classroom,
       classroomTask,
-      operation,
+      'submit',
+      'write',
     );
   }
 
@@ -2624,31 +2627,54 @@ export class LearningTasksService {
     classroom: ParticipationClassroomLean,
     classroomTask: ClassroomTaskDeadlineConfig,
     operation: 'submit' | 'requestAi',
+    mode: SubmissionEligibilityMode,
   ) {
-    const classroomStatus = requirePersistedField(
-      'Classroom.status',
-      classroom.status,
-      isClassroomStatus,
-    );
-    if (classroomStatus !== ClassroomStatus.Active) {
+    if (!this.isSubmissionClassroomActive(classroom, mode)) {
       throw new ConflictException(
         operation === 'submit'
           ? '班级已归档，不能继续提交该任务。'
           : '班级已归档，不能请求 AI 反馈。',
       );
     }
-    const taskStatus = requirePersistedField(
-      'ClassroomTask.status',
-      classroomTask.status,
-      isClassroomTaskStatus,
-    );
-    if (taskStatus !== CLASSROOM_TASK_STATUS_ACTIVE) {
+    if (!this.isSubmissionClassroomTaskActive(classroomTask, mode)) {
       throw new ConflictException(
         operation === 'submit'
           ? '课堂任务已关闭，不能继续提交。'
           : '课堂任务已关闭，不能请求 AI 反馈。',
       );
     }
+  }
+
+  private isSubmissionClassroomActive(
+    classroom: ParticipationClassroomLean,
+    mode: SubmissionEligibilityMode,
+  ): boolean {
+    const { status } = classroom;
+    return (
+      (mode === 'read'
+        ? status
+        : requirePersistedField(
+            'Classroom.status',
+            status,
+            isClassroomStatus,
+          )) === ClassroomStatus.Active
+    );
+  }
+
+  private isSubmissionClassroomTaskActive(
+    classroomTask: ClassroomTaskDeadlineConfig,
+    mode: SubmissionEligibilityMode,
+  ): boolean {
+    const { status } = classroomTask;
+    return (
+      (mode === 'read'
+        ? status
+        : requirePersistedField(
+            'ClassroomTask.status',
+            status,
+            isClassroomTaskStatus,
+          )) === CLASSROOM_TASK_STATUS_ACTIVE
+    );
   }
 
   private ensureTeacherCanManageSubmission(
@@ -2802,7 +2828,9 @@ export class LearningTasksService {
     );
   }
 
-  private feedbackResponseFields(feedback: FeedbackWithMeta) {
+  private feedbackResponseFields(
+    feedback: Omit<FeedbackWithMeta, 'createdBy'>,
+  ) {
     return {
       id: feedback._id.toString(),
       submissionId: feedback.submissionId.toString(),
@@ -2831,7 +2859,10 @@ export class LearningTasksService {
     return {
       ...fields,
       source: feedback.source,
-      createdBy: feedback.createdBy?.toHexString(),
+      createdBy:
+        feedback.createdBy instanceof Types.ObjectId
+          ? feedback.createdBy.toHexString()
+          : undefined,
     };
   }
 

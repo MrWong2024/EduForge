@@ -127,6 +127,11 @@ describe('AllExceptionsFilter', () => {
       'TASK_TEMPLATE_CONTENT_CONFLICT',
       '任务模板内容已被修改，请核对当前保存的内容后再保存。',
     ],
+    [
+      409,
+      'SUBMISSION_REVISION_CONFLICT',
+      '作品内容已变化，请查看最新提交并核对草稿后明确继续。',
+    ],
   ] as const)(
     'projects only the public code for %s %s and preserves its message',
     (status, code, message) => {
@@ -272,6 +277,7 @@ describe('AllExceptionsFilter', () => {
     [409, 'CLASSROOM_TASK_NOT_EMPTY'],
     [409, 'PAGE_ACCOUNT_MISMATCH'],
     [409, 'TASK_TEMPLATE_CONTENT_CONFLICT'],
+    [409, 'SUBMISSION_REVISION_CONFLICT'],
     [409, 'TEACHER_FEEDBACK_TEXT_CONFLICT'],
     [429, 'SUBMISSION_COOLDOWN_ACTIVE'],
   ];
@@ -309,7 +315,6 @@ describe('AllExceptionsFilter', () => {
   );
 
   it.each([
-    'SUBMISSION_REVISION_CONFLICT',
     'SUBMISSION_REVIEW_STARTED',
     'SUBMISSION_INVALID_STATE',
     'FEEDBACK_PAYLOAD_CONFLICT',

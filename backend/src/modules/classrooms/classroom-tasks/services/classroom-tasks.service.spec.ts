@@ -685,6 +685,29 @@ describe('ClassroomTasksService createClassroomTask transaction', () => {
     expect(harness.classroomTaskModel.create).not.toHaveBeenCalled();
   });
 
+  it('aborts the publication write when the generated receipt timestamp is invalid', async () => {
+    const harness = setup();
+    harness.classroomTaskModel.create.mockResolvedValueOnce([
+      {
+        toObject: () => ({
+          ...harness.classroomTask,
+          status: CLASSROOM_TASK_STATUS_ACTIVE,
+          updatedAt: new Date(NaN),
+        }),
+      },
+    ]);
+
+    await expect(harness.publish()).rejects.toMatchObject({ status: 500 });
+    expect(harness.classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+    expect(harness.classroomTaskModel.create).toHaveBeenCalledTimes(1);
+    expect(harness.transactionSession.abortTransaction).toHaveBeenCalledTimes(
+      1,
+    );
+    expect(harness.transactionSession.commitTransaction).toHaveBeenCalledTimes(
+      1,
+    );
+  });
+
   it.each([
     ['ARCHIVED', 400],
     [undefined, 500],
