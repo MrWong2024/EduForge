@@ -28,7 +28,7 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 作品回执超时回归控制暂存写入后真实查询的完成时序，核对截止后派发为零、暂存写回滚、请求收尾及独立回读。无库单测补充同一取消信号传递和读取派发断言。
 
-`classroom-task-deadline.e2e-spec.ts` 覆盖课堂日期真实落库、无截止清空、恰在截止时准时和纪元日期。与布尔截止、坏发布时间及并发改坏未覆盖字段对照，独立回读作品、版本、协调写、课堂状态和时间戳。`course-lifecycle.e2e-spec.ts` 以带空白字符串和数组验证正常读取遇到非法课程分类时的通用异常及班级摘要写入回滚。`classroom-text-task-contract.e2e-spec.ts` 对照发布候选默认优先排序和显式分类筛选，并用发布后修改模板验证课堂设置和状态回执仍使用原发布快照。
+`classroom-task-deadline.e2e-spec.ts` 覆盖课堂日期真实落库、无截止清空、恰在截止时准时和纪元日期。与布尔截止、坏发布时间及并发改坏未覆盖字段对照，独立回读作品、版本、协调写、课堂状态和时间戳。`course-lifecycle.e2e-spec.ts` 以带空白字符串和数组验证课程更新回执的必要校验及班级创建事务回滚。`classroom-text-task-contract.e2e-spec.ts` 对照发布候选默认优先排序和显式分类筛选，并用发布后修改模板验证课堂设置和状态回执仍使用原发布快照。
 
 教学资源时间回归在 `teaching-resource-write-contract` 核对存储类型和完整 HTTP 读响应，在 `classroom-lifecycle` 独立回读入班回执失败后的协调版本和成员关系。`classroom-report-task-status` 用现行查询范围验证统计排序、迟交设置与首读后持久值变坏的条件写。三组均沿用正式 HTTP、原生 Mongo 合成夹具及独立回读。
 
@@ -38,7 +38,7 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 AI 反馈介入分析的 `ai-learning-analytics.service.spec.ts` 以独立固定时间线与手算结果覆盖 V1.2 配对、来源与时间缺证、空值和聚合。`test/classroom-ai-learning-analytics.e2e-spec.ts` 负责正式提交、修改、手动申请后的字段读取、入口一致性、授权隔离、筛选、只读副作用和精确清理。统计 E2E 可构造套件自有的 Job/Feedback 完成事实，用于验证读取计算。现行算法与字段分别归 [Service](./handoff-backend-service-map.md#service-card-08i) 和 [DTO](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
 
-学生分析详情使用同一条原生坏发布时间任务对照在班、已移出、外班和非所有者请求，并在恢复日期后验证在班学生可读。
+学生分析详情对照在班、已移出、外班和非所有者请求，并以独立回读的发布时间核对授权响应。
 
 ## 3. 最低充分证据选择
 
@@ -222,7 +222,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/teaching-resource-wr
 
 该 spec 同时承担教师对同一课堂任务实例的配置/状态并发条件写入证据，通过正式 HTTP 与 Mongo 终态核对成功、按当前资源/状态安全拒绝以及不覆盖已生效修改；正常顺序更新与 ACTIVE/CLOSED 配置编辑仍按既有门禁验证。公开竞争结果与无自动重试边界见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
 
-过程性评价用合法发布时间核对有限窗口下界、全量与显式排除，并对照 JSON、CSV 的任务分母。课程总览、周报、教学快照与过程性评价的作品计数用合法 BSON 日期核对 `createdAt` 窗口。课堂报表的异常日期用例核对看板、轨迹与复盘的排序日期、AI 分析的 `publishedAt` 窗口，以及周报和导出实际读取的到期与展示日期。
+过程性评价用合法发布时间核对有限窗口下界、全量与显式排除，并对照 JSON、CSV 的任务分母。课程总览、周报、教学快照与过程性评价的作品计数用合法 BSON 日期核对 `createdAt` 窗口。课堂报表用合法日期核对看板、轨迹与复盘的排序、AI 分析的 `publishedAt` 窗口，以及周报和导出的到期与展示日期。
 
 从 `backend` 目录在独立 `standard_test` 进程使用现有 `test:e2e` 入口，先确认 discovery 仅命中该文件，再以相同路径定向执行：
 
@@ -294,7 +294,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-lifecycle.
 
 同一套件分别验证成员在班时的进行中统计、移出后才形成的 Job 和标签，以及下一次 GET 的当前成员和历史归档建议。三个学生入口的受权结果和最新尝试变化也在此核对，旧作后到的反馈按作品 ID 留在历史。教师轨迹使用 `classroom-learning-trajectory.e2e-spec.ts` 的第三次未评阅尝试对照，核对最新趋势及第二次尝试的后到反馈各自归属。
 
-学生看板的发布时间回归以原生坏值对照默认历史过滤、显式包含历史、无截止及班级分页，并在恢复日期后核对返回顺序和 total。
+学生看板用合法日期对照默认历史过滤、显式包含历史及班级分页。同毫秒班级按 `_id` 确定顺序，无可见任务的班级不占分页名额，total 取可见班级总数。
 
 ### 课堂提交冷却定向验收
 

@@ -906,6 +906,36 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     expect(await sessionsForUser()).toEqual(active);
   });
 
+  it('returns roles from the session admission transaction after a concurrent change', async () => {
+    const user = await makeUser(UserStatus.Active, 'student');
+    const accounts = independentDatabase().collection(users.collection.name);
+    const admit = sessionService.createUserSession.bind(
+      sessionService,
+    ) as typeof sessionService.createUserSession;
+    const interleave = jest
+      .spyOn(sessionService, 'createUserSession')
+      .mockImplementationOnce(async (...args) => {
+        const change = await accounts.updateOne(
+          { _id: user.id, roles: ['student'] },
+          { $set: { roles: ['teacher'] } },
+          { timeoutMS: 5000 },
+        );
+        expect(change.modifiedCount).toBe(1);
+        return admit(...args);
+      });
+    try {
+      const response = await login(user).expect(201);
+      expect(response.body).toMatchObject({
+        id: user.id.toHexString(),
+        roles: ['teacher'],
+      });
+      expect(interleave).toHaveBeenCalledTimes(1);
+      await probe(cookieFrom(response)).expect(200);
+    } finally {
+      interleave.mockRestore();
+    }
+  });
+
   it('rolls back quota coordination when roles become invalid before admission', async () => {
     if (!importConnection?.db)
       throw new Error('AUTH_TEST_INDEPENDENT_READBACK_REQUIRED');

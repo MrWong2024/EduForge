@@ -3,11 +3,6 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import {
-  persistedDateIsValidExpression,
-  requirePersistedDate,
-  requireValidPersistedDateAggregate,
-} from '../../../common/persistence/persisted-date';
-import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
@@ -15,15 +10,10 @@ import {
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { QueryClassroomDto } from '../dto/query-classroom.dto';
 import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
-import {
-  persistedClassroomTaskDueAtProjection,
-  readClassroomTaskDueAt,
-  requireClassroomTaskPublishedAt,
-} from '../classroom-tasks/classroom-task-persisted-dates';
+import { persistedClassroomTaskDueAtProjection } from '../classroom-tasks/classroom-task-persisted-dates';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { CLASSROOM_TASK_STATUS_ACTIVE } from '../classroom-tasks/classroom-task-status.constants';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
-import { requireSubmissionAttemptNo } from '../../learning-tasks/submission-persisted-fields';
 import {
   Feedback,
   FeedbackSource,
@@ -59,11 +49,10 @@ type StudentTaskVisibilityStatus =
 type SubmissionStats = {
   _id: Types.ObjectId;
   count: number;
-  hasInvalidCreatedAt: boolean;
   latest: {
     _id: Types.ObjectId;
-    attemptNo?: unknown;
-    createdAt?: unknown;
+    attemptNo: number;
+    createdAt: Date;
   };
 };
 
@@ -72,15 +61,11 @@ type ClassroomTaskStudentAggregateItem = {
   classroomId: Types.ObjectId;
   taskId: Types.ObjectId;
   taskSnapshot?: unknown;
-  publishedAt?: unknown;
-  dueAt?: unknown;
+  publishedAt: Date;
+  dueAt?: Date;
 };
 
-type ClassroomTaskStudentItem = Omit<
-  ClassroomTaskStudentAggregateItem,
-  'dueAt'
-> & {
-  dueAt?: Date;
+type ClassroomTaskStudentItem = ClassroomTaskStudentAggregateItem & {
   sortTime: number;
   studentVisibilityStatus: StudentTaskVisibilityStatus;
   isHistorical: boolean;
@@ -229,18 +214,14 @@ export class StudentLearningDashboardService {
     const now = Date.now();
     const visibleClassroomTasks = rawClassroomTasks
       .map((task): ClassroomTaskStudentItem => {
-        const dueAt = readClassroomTaskDueAt(task.dueAt);
-        const sortTime = (
-          dueAt ?? requireClassroomTaskPublishedAt(task.publishedAt)
-        ).getTime();
+        const sortTime = (task.dueAt ?? task.publishedAt).getTime();
         const studentVisibilityStatus = this.getStudentTaskVisibilityStatus(
           sortTime,
-          dueAt !== undefined,
+          task.dueAt !== undefined,
           now,
         );
         return {
           ...task,
-          dueAt,
           sortTime,
           studentVisibilityStatus,
           isHistorical: studentVisibilityStatus === 'HISTORICAL',
@@ -342,43 +323,15 @@ export class StudentLearningDashboardService {
                     classroomTaskId: 1,
                     attemptNo: 1,
                     createdAt: 1,
-                    validAttemptNo: {
-                      $cond: [
-                        {
-                          $in: [
-                            { $type: '$attemptNo' },
-                            ['int', 'long', 'double'],
-                          ],
-                        },
-                        {
-                          $and: [
-                            { $gte: ['$attemptNo', 1] },
-                            { $lte: ['$attemptNo', Number.MAX_SAFE_INTEGER] },
-                            { $eq: ['$attemptNo', { $trunc: '$attemptNo' }] },
-                          ],
-                        },
-                        false,
-                      ],
-                    },
-                    validCreatedAt:
-                      persistedDateIsValidExpression('$createdAt'),
                   },
                 },
                 {
                   $group: {
                     _id: '$classroomTaskId',
                     count: { $sum: 1 },
-                    hasInvalidCreatedAt: {
-                      $max: { $not: ['$validCreatedAt'] },
-                    },
                     latest: {
                       $top: {
-                        // A malformed candidate makes the latest-attempt selection invalid.
-                        sortBy: {
-                          validAttemptNo: 1,
-                          attemptNo: -1,
-                          createdAt: -1,
-                        },
+                        sortBy: { attemptNo: -1, createdAt: -1 },
                         output: {
                           _id: '$_id',
                           attemptNo: '$attemptNo',
@@ -394,26 +347,7 @@ export class StudentLearningDashboardService {
             .exec();
 
     const submissionStatsMap = new Map(
-      submissionStatsRows.map((entry) => {
-        requireValidPersistedDateAggregate(
-          'Submission.createdAt',
-          entry.hasInvalidCreatedAt,
-        );
-        return [
-          entry._id.toString(),
-          {
-            ...entry,
-            latest: {
-              ...entry.latest,
-              attemptNo: requireSubmissionAttemptNo(entry.latest.attemptNo),
-              createdAt: requirePersistedDate(
-                entry.latest.createdAt,
-                'Submission.createdAt',
-              ),
-            },
-          },
-        ];
-      }),
+      submissionStatsRows.map((entry) => [entry._id.toString(), entry]),
     );
     const latestSubmissionIds = submissionStatsRows.map(
       (entry) => entry.latest._id,
@@ -474,9 +408,7 @@ export class StudentLearningDashboardService {
               classroomTaskId: task._id.toString(),
               taskId: taskKey,
               title: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
-              publishedAt: requireClassroomTaskPublishedAt(
-                task.publishedAt,
-              ).toISOString(),
+              publishedAt: task.publishedAt.toISOString(),
               dueAt: task.dueAt?.toISOString() ?? null,
               studentVisibilityStatus: task.studentVisibilityStatus,
               isHistorical: task.isHistorical,

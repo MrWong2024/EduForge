@@ -33,14 +33,15 @@ import {
 } from '../../../../lib/classroom-task-transaction';
 import { Classroom } from '../../schemas/classroom.schema';
 import { Course } from '../../../courses/schemas/course.schema';
-import { requireCourseLabel } from '../../../courses/course-persisted-label';
 import {
   classroomTaskSnapshotProjection,
+  publicClassroomTaskSnapshotProjection,
   publicTaskContent,
+  readProjectedPublicClassroomTaskSnapshot,
   requireClassroomTaskSnapshot,
   requireProjectedClassroomTaskSnapshot,
   snapshotTask,
-  type TaskSnapshot,
+  type PublicTaskContent,
 } from '../classroom-task-content';
 import { ClassroomTask } from '../schemas/classroom-task.schema';
 import { CreateClassroomTaskDto } from '../dto/create-classroom-task.dto';
@@ -71,11 +72,8 @@ import {
   taskTemplateRubricProjection,
   type WithProjectedRubric,
 } from '../../../learning-tasks/rubric-projection';
-import {
-  requireTaskCourseLabel,
-  requireTaskDescription,
-  taskCourseLabelFilter,
-} from '../../../learning-tasks/task-template-fields';
+import { taskCourseLabelFilter } from '../../../learning-tasks/task-template-fields';
+import type { TaskCourseLabel } from '../../../learning-tasks/task-course-labels.constants';
 import { TASK_DIFFICULTY_WRITE_VALUES } from '../../../learning-tasks/task-difficulty-filter.constants';
 import {
   readTaskVisibility,
@@ -88,11 +86,6 @@ import {
   FeedbackSource,
 } from '../../../learning-tasks/schemas/feedback.schema';
 import { Submission } from '../../../learning-tasks/schemas/submission.schema';
-import {
-  requireSubmissionFirstFacts,
-  requireSubmissionFirstLateness,
-} from '../../../learning-tasks/submission-first-facts';
-import { requireSubmissionAttemptNo } from '../../../learning-tasks/submission-persisted-fields';
 import { User } from '../../../users/schemas/user.schema';
 import {
   ClassroomStatus,
@@ -134,28 +127,55 @@ type ClassroomTaskWithMeta = Omit<
   WithId &
   WithTimestamps;
 type ClassroomTaskReceiptSource = Omit<ClassroomTaskWithMeta, 'taskSnapshot'>;
-type StudentTaskDetailLean = Pick<
-  ClassroomTaskWithMeta,
-  '_id' | 'classroomId' | 'taskId' | 'taskSnapshot' | 'status' | 'settings'
+type ClassroomTaskPublicSource = Omit<
+  ClassroomTaskReceiptSource,
+  keyof ClassroomTaskDates | keyof WithTimestamps
 > &
-  ClassroomTaskDates;
+  Pick<ClassroomTask, 'publishedAt' | 'dueAt'> &
+  Required<WithTimestamps>;
+type ClassroomTaskPublicRead = ClassroomTaskPublicSource & {
+  taskSnapshot?: unknown;
+};
+type StudentTaskDetailLean = Pick<
+  ClassroomTaskPublicRead,
+  | '_id'
+  | 'classroomId'
+  | 'taskId'
+  | 'taskSnapshot'
+  | 'status'
+  | 'settings'
+  | 'publishedAt'
+  | 'dueAt'
+>;
 type ClassroomTaskTemplateMetadata = Pick<Task, 'createdBy' | 'status'>;
-type ClassroomTaskWithTask = ClassroomTaskWithMeta & {
+type ClassroomTaskWithTask = ClassroomTaskPublicRead & {
   task: ClassroomTaskTemplateMetadata;
 };
 type ClassroomWithMeta = Classroom & WithId & WithTimestamps;
 type ClassroomWithCourseLean = Pick<Classroom, 'courseId'> & WithId;
-type CourseWithLabelLean = WithId & { courseLabel?: unknown };
+type CourseWithLabelLean = Pick<Course, 'courseLabel'> & WithId;
 type ClassroomOwnerLean = Pick<Classroom, 'teacherId'> & WithId;
 type ClassroomTaskOwnerLean = Pick<ClassroomTask, 'classroomId'> & WithId;
 type PublisherSummary = { id: string; name?: string };
 type PublisherUserLean = Pick<User, 'name'> & WithId;
 type TaskWithMeta = Task & WithId & WithTimestamps;
-type PublishableTaskTemplateAgg = TaskWithMeta & {
-  __courseLabelPriority?: number;
-};
-type StudentTaskSubmissionLean = WithId &
-  Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
+type PublishableTaskTemplateAgg = Pick<
+  Task,
+  | 'title'
+  | 'description'
+  | 'knowledgeModule'
+  | 'visibility'
+  | 'difficulty'
+  | 'status'
+  | 'createdBy'
+  | 'publishedAt'
+> &
+  WithId &
+  Required<WithTimestamps> & { courseLabel?: TaskCourseLabel };
+type StudentTaskSubmissionLean = WithId & { createdAt: Date } & Pick<
+    Submission,
+    'attemptNo'
+  >;
 type ClassroomTaskSubmissionLean = Pick<
   Submission,
   | 'taskId'
@@ -164,9 +184,10 @@ type ClassroomTaskSubmissionLean = Pick<
   | 'submittedAt'
   | 'isLate'
   | 'lateBySeconds'
+  | 'attemptNo'
   | 'status'
 > &
-  WithId & { attemptNo?: unknown };
+  WithId;
 type SubmissionStudentLean = Pick<
   User,
   'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'
@@ -247,22 +268,21 @@ const classroomTaskReceiptProjection = {
 };
 const classroomTaskResponseProjection = {
   ...classroomTaskReceiptProjection,
+  taskSnapshot: publicClassroomTaskSnapshotProjection,
+};
+const classroomTaskWriteSourceProjection = {
+  ...classroomTaskReceiptProjection,
   taskSnapshot: classroomTaskSnapshotProjection,
 };
 type HistoricalSubmissionFeedback = {
   summaryMap: Map<string, SubmissionFeedbackSummary>;
   itemsMap?: Map<string, NonNullable<SubmissionDetailItem['feedbackItems']>>;
 };
-type LearningTrajectorySubmissionRow = Pick<
+type LearningTrajectorySubmission = Pick<
   Submission,
-  'studentId' | 'isLate' | 'lateBySeconds'
+  'studentId' | 'isLate' | 'lateBySeconds' | 'attemptNo'
 > &
-  WithId &
-  Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
-type LearningTrajectorySubmission = LearningTrajectorySubmissionRow & {
-  attemptNo: number;
-  createdAt: Date;
-};
+  WithId & { createdAt: Date };
 type LearningTrajectoryStudentLean = Pick<
   User,
   'email' | 'name' | 'studentNo'
@@ -499,7 +519,7 @@ export class ClassroomTasksService {
         }
       },
     );
-    return this.toClassroomTaskResponse(
+    return this.toCheckedClassroomTaskReceipt(
       classroomTask,
       task,
       requireClassroomTaskSnapshot(classroomTask.taskSnapshot),
@@ -621,7 +641,7 @@ export class ClassroomTasksService {
     };
     const classroomTask = await this.classroomTaskModel
       .findOne(scope)
-      .select(classroomTaskResponseProjection)
+      .select(classroomTaskWriteSourceProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
@@ -716,7 +736,7 @@ export class ClassroomTasksService {
       throw new NotFoundException('Task not found');
     }
 
-    return this.toClassroomTaskResponse(
+    return this.toCheckedClassroomTaskReceipt(
       updatedClassroomTask,
       task,
       taskSnapshot,
@@ -756,7 +776,7 @@ export class ClassroomTasksService {
     };
     const classroomTask = await this.classroomTaskModel
       .findOne(scope)
-      .select(classroomTaskResponseProjection)
+      .select(classroomTaskWriteSourceProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
@@ -810,7 +830,7 @@ export class ClassroomTasksService {
       throw new NotFoundException('Task not found');
     }
 
-    return this.toClassroomTaskResponse(
+    return this.toCheckedClassroomTaskReceipt(
       updatedClassroomTask,
       task,
       taskSnapshot,
@@ -955,7 +975,7 @@ export class ClassroomTasksService {
     const filter =
       andFilters.length === 1 ? andFilters[0] : { $and: andFilters };
 
-    const classroomCourseLabel = requireCourseLabel(course?.courseLabel);
+    const classroomCourseLabel = course?.courseLabel;
     const shouldPrioritizeCourseLabel = classroomCourseLabel !== undefined;
     const addFieldsStage: PipelineStage[] = shouldPrioritizeCourseLabel
       ? [
@@ -1091,7 +1111,7 @@ export class ClassroomTasksService {
         this.toClassroomTaskResponse(
           item,
           item.task,
-          requireProjectedClassroomTaskSnapshot(item.taskSnapshot),
+          readProjectedPublicClassroomTaskSnapshot(item.taskSnapshot),
           this.getPublisherSummaryFromMap(item.task.createdBy, publisherMap),
         ),
       ),
@@ -1128,7 +1148,7 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .select(classroomTaskResponseProjection)
-      .lean<ClassroomTaskWithMeta>()
+      .lean<ClassroomTaskPublicRead>()
       .exec();
     if (!classroomTask) {
       throw new NotFoundException('Classroom task not found');
@@ -1165,7 +1185,7 @@ export class ClassroomTasksService {
     return this.toClassroomTaskResponse(
       classroomTask,
       task,
-      requireProjectedClassroomTaskSnapshot(classroomTask.taskSnapshot),
+      readProjectedPublicClassroomTaskSnapshot(classroomTask.taskSnapshot),
       taskPublisher,
     );
   }
@@ -1523,7 +1543,7 @@ export class ClassroomTasksService {
       .setOptions(snapshot.readOptions())
       .select('_id studentId attemptNo createdAt isLate lateBySeconds')
       .sort({ studentId: 1, attemptNo: 1, createdAt: 1 })
-      .lean<LearningTrajectorySubmissionRow[]>()
+      .lean<LearningTrajectorySubmission[]>()
       .exec();
     const studentPublicMap = new Map<string, LearningTrajectoryStudentLean>();
     for (const student of students) {
@@ -1559,14 +1579,7 @@ export class ClassroomTasksService {
     for (const submission of submissions) {
       const studentId = submission.studentId.toString();
       const bucket = submissionsByStudentId.get(studentId) ?? [];
-      bucket.push({
-        ...submission,
-        attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
-        createdAt: requirePersistedDate(
-          submission.createdAt,
-          'Submission.createdAt',
-        ),
-      });
+      bucket.push(submission);
       submissionsByStudentId.set(studentId, bucket);
     }
 
@@ -1620,7 +1633,8 @@ export class ClassroomTasksService {
               submissionId: submission._id.toString(),
               attemptNo: submission.attemptNo,
               createdAt: submission.createdAt.toISOString(),
-              ...requireSubmissionFirstLateness(submission),
+              isLate: submission.isLate,
+              lateBySeconds: submission.lateBySeconds,
               aiFeedbackStatus:
                 statusMap.get(submission._id.toString()) ??
                 AiFeedbackStatus.NotRequested,
@@ -1713,7 +1727,7 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .select('_id name courseId status')
-      .lean<ClassroomWithMeta>()
+      .lean<Pick<Classroom, 'name' | 'courseId' | 'status'> & WithId>()
       .exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
@@ -1735,7 +1749,7 @@ export class ClassroomTasksService {
       .select({
         classroomId: 1,
         taskId: 1,
-        taskSnapshot: classroomTaskSnapshotProjection,
+        taskSnapshot: publicClassroomTaskSnapshotProjection,
         status: 1,
         publishedAt: 1,
         ...persistedClassroomTaskDueAtProjection,
@@ -1758,7 +1772,7 @@ export class ClassroomTasksService {
     if (!task) {
       throw new NotFoundException('Task not found');
     }
-    const teachingContent = requireProjectedClassroomTaskSnapshot(
+    const teachingContent = readProjectedPublicClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
 
@@ -1809,11 +1823,8 @@ export class ClassroomTasksService {
       const isLatest = submission._id.equals(latestSubmissionId);
       const base: SubmissionDetailItem = {
         id: submissionId,
-        attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
-        createdAt: requirePersistedDate(
-          submission.createdAt,
-          'Submission.createdAt',
-        ),
+        attemptNo: submission.attemptNo,
+        createdAt: submission.createdAt,
         aiFeedbackStatus:
           statusMap.get(submissionId) ?? AiFeedbackStatus.NotRequested,
         feedbackSummary: isLatest
@@ -1842,12 +1853,8 @@ export class ClassroomTasksService {
     const completionStatus = latestSubmission
       ? buildCompletionStatus(latestSubmission.id, latestFeedbacks)
       : buildNotSubmittedCompletionStatus();
-    const classroomStatus = requirePersistedField(
-      'Classroom.status',
-      classroom.status,
-      isClassroomStatus,
-    );
-    const classroomTaskStatus = this.readTaskStatus(classroomTask.status);
+    const classroomStatus = classroom.status;
+    const classroomTaskStatus = classroomTask.status;
     const participationStatus = this.buildStudentTaskParticipationStatus(
       classroomStatus,
       classroomTaskStatus,
@@ -1865,8 +1872,8 @@ export class ClassroomTasksService {
         classroomId: classroomTask.classroomId.toString(),
         taskId: classroomTask.taskId.toString(),
         status: classroomTaskStatus,
-        publishedAt: requireClassroomTaskPublishedAt(classroomTask.publishedAt),
-        dueAt: readClassroomTaskDueAt(classroomTask.dueAt),
+        publishedAt: classroomTask.publishedAt,
+        dueAt: classroomTask.dueAt,
         settings: {
           allowLate:
             readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
@@ -2311,8 +2318,10 @@ export class ClassroomTasksService {
         studentNo: student?.studentNo ?? null,
         employeeNo: student?.employeeNo ?? null,
       },
-      attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
-      ...requireSubmissionFirstFacts(submission),
+      attemptNo: submission.attemptNo,
+      submittedAt: submission.submittedAt,
+      isLate: submission.isLate,
+      lateBySeconds: submission.lateBySeconds,
       status: submission.status,
       aiFeedbackStatus,
       feedbackCount,
@@ -2423,60 +2432,79 @@ export class ClassroomTasksService {
   }
 
   private toPublishableTaskTemplateItemResponse(
-    task: TaskWithMeta,
+    task: PublishableTaskTemplateAgg,
     publisher?: PublisherSummary | null,
   ): PublishableTaskTemplateItemResponseDto {
     const createdById = task.createdBy.toString();
     return {
       id: task._id.toString(),
       title: task.title,
-      description: requireTaskDescription(task.description),
+      description: task.description,
       knowledgeModule: task.knowledgeModule,
-      courseLabel: requireTaskCourseLabel(task.courseLabel),
-      visibility: readTaskVisibility(task.visibility),
+      courseLabel: task.courseLabel,
+      visibility: task.visibility,
       difficulty: task.difficulty,
       status: task.status,
       createdBy: createdById,
       createdById,
       publisher: publisher ?? this.toPublisherSummary(task.createdBy, null),
-      createdAt: requirePersistedDate(task.createdAt, 'Task.createdAt'),
-      updatedAt: requirePersistedDate(task.updatedAt, 'Task.updatedAt'),
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
       publishedAt: task.publishedAt,
     };
   }
 
-  private toClassroomTaskResponse(
+  private toCheckedClassroomTaskReceipt(
     classroomTask: ClassroomTaskReceiptSource,
     task: ClassroomTaskTemplateMetadata,
-    teachingContent: TaskSnapshot,
+    teachingContent: PublicTaskContent,
+  ): ClassroomTaskResponseDto {
+    return this.toClassroomTaskResponse(
+      {
+        ...classroomTask,
+        status: this.readTaskStatus(classroomTask.status),
+        publishedAt: requireClassroomTaskPublishedAt(classroomTask.publishedAt),
+        dueAt: readClassroomTaskDueAt(classroomTask.dueAt),
+        createdAt: requirePersistedDate(
+          classroomTask.createdAt,
+          'ClassroomTask.createdAt',
+        ),
+        updatedAt: requirePersistedDate(
+          classroomTask.updatedAt,
+          'ClassroomTask.updatedAt',
+        ),
+      },
+      task,
+      teachingContent,
+    );
+  }
+
+  private toClassroomTaskResponse(
+    classroomTask: ClassroomTaskPublicSource,
+    task: ClassroomTaskTemplateMetadata,
+    teachingContent: PublicTaskContent,
     taskPublisher?: PublisherSummary | null,
-  ) {
+  ): ClassroomTaskResponseDto {
     return {
       id: classroomTask._id.toString(),
       classroomId: classroomTask.classroomId.toString(),
       taskId: classroomTask.taskId.toString(),
-      status: this.readTaskStatus(classroomTask.status),
-      publishedAt: requireClassroomTaskPublishedAt(classroomTask.publishedAt),
-      dueAt: readClassroomTaskDueAt(classroomTask.dueAt),
+      status: classroomTask.status,
+      publishedAt: classroomTask.publishedAt,
+      dueAt: classroomTask.dueAt,
       settings: {
         allowLate: readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
       },
       createdBy: classroomTask.createdBy.toString(),
-      createdAt: requirePersistedDate(
-        classroomTask.createdAt,
-        'ClassroomTask.createdAt',
-      ),
-      updatedAt: requirePersistedDate(
-        classroomTask.updatedAt,
-        'ClassroomTask.updatedAt',
-      ),
+      createdAt: classroomTask.createdAt,
+      updatedAt: classroomTask.updatedAt,
       taskPublisher:
         taskPublisher ?? this.toPublisherSummary(task.createdBy, null),
       task: {
         ...publicTaskContent(teachingContent),
         status: task.status,
       },
-    } as ClassroomTaskResponseDto;
+    };
   }
 
   private async getPublisherSummaryById(

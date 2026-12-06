@@ -421,7 +421,7 @@ describe('Classroom Dashboards (e2e)', () => {
     );
   });
 
-  it('reads publication dates only for visibility or the returned dashboard page', async () => {
+  it('filters historical tasks before pagination and keeps the classroom tie order', async () => {
     const db = readbackConnection?.db;
     if (!db)
       throw new Error('Missing independent dashboard fixture connection');
@@ -527,22 +527,15 @@ describe('Classroom Dashboards (e2e)', () => {
       laterClassroom,
     );
     const instances = db.collection(classroomTaskModel.collection.name);
-    const setDates = async (
-      id: string,
-      publishedAt: Date | string,
-      dueAt?: Date,
-    ) => {
+    const setDates = async (id: string, publishedAt: Date, dueAt: Date) => {
       const result = await instances.updateOne(
         { _id: new Types.ObjectId(id) },
-        dueAt === undefined
-          ? { $set: { publishedAt }, $unset: { dueAt: '' } }
-          : { $set: { publishedAt, dueAt } },
+        { $set: { publishedAt, dueAt } },
         { timeoutMS: 5000 },
       );
       expect(result.matchedCount).toBe(1);
     };
     const publication = new Date(now - 45 * day);
-    const badPublication = publication.toISOString();
     const pastDeadline = new Date(now - 31 * day);
     const futureDeadline = new Date(now + day);
     const dashboard = (page = 1, includeHistorical = false) =>
@@ -552,69 +545,8 @@ describe('Classroom Dashboards (e2e)', () => {
         ...(includeHistorical ? { includeHistorical } : {}),
       });
 
-    await setDates(historical.id, badPublication, pastDeadline);
-    expect(
-      await instances
-        .aggregate(
-          [
-            { $match: { _id: new Types.ObjectId(historical.id) } },
-            {
-              $project: {
-                _id: 0,
-                publishedAt: { $type: '$publishedAt' },
-                dueAt: { $type: '$dueAt' },
-              },
-            },
-          ],
-          { readPreference: 'primary', timeoutMS: 5000 },
-        )
-        .toArray(),
-    ).toEqual([{ publishedAt: 'string', dueAt: 'date' }]);
-    const defaultWithHidden = await dashboard();
-    const includeHistoricalWithBadDate = await dashboard(1, true);
-
-    await setDates(historical.id, badPublication);
-    const requiredForVisibility = await dashboard();
     await setDates(historical.id, publication, pastDeadline);
-    const restoredDefault = await dashboard();
-    const restoredHistory = await dashboard(1, true);
-
-    await setDates(offPage.id, badPublication, futureDeadline);
-    const differentPage = await dashboard();
-    const requestedBadPage = await dashboard(2);
     await setDates(offPage.id, publication, futureDeadline);
-    const restoredSecondPage = await dashboard(2);
-
-    expect({
-      defaultWithHidden: defaultWithHidden.status,
-      includeHistorical: includeHistoricalWithBadDate.status,
-      requiredForVisibility: requiredForVisibility.status,
-      restoredDefault: restoredDefault.status,
-      restoredHistory: restoredHistory.status,
-      differentPage: differentPage.status,
-      requestedBadPage: requestedBadPage.status,
-      restoredSecondPage: restoredSecondPage.status,
-    }).toEqual({
-      defaultWithHidden: 200,
-      includeHistorical: 500,
-      requiredForVisibility: 500,
-      restoredDefault: 200,
-      restoredHistory: 200,
-      differentPage: 200,
-      requestedBadPage: 500,
-      restoredSecondPage: 200,
-    });
-
-    for (const response of [
-      includeHistoricalWithBadDate,
-      requiredForVisibility,
-      requestedBadPage,
-    ]) {
-      expect(response.body).toEqual({
-        statusCode: 500,
-        message: 'Internal Server Error',
-      });
-    }
     const expectPage = (
       response: request.Response,
       room: string,
@@ -638,15 +570,12 @@ describe('Classroom Dashboards (e2e)', () => {
         items[0].tasks.map(({ classroomTaskId }) => classroomTaskId),
       ).toEqual(ids);
     };
-    for (const response of [
-      defaultWithHidden,
-      restoredDefault,
-      differentPage,
-    ]) {
-      expectPage(response, currentClassroom, [current.id]);
-    }
-    expectPage(restoredHistory, currentClassroom, [current.id, historical.id]);
-    expectPage(restoredSecondPage, laterClassroom, [offPage.id]);
+    expectPage(await dashboard().expect(200), currentClassroom, [current.id]);
+    expectPage(await dashboard(1, true).expect(200), currentClassroom, [
+      current.id,
+      historical.id,
+    ]);
+    expectPage(await dashboard(2).expect(200), laterClassroom, [offPage.id]);
     const beyondVisiblePages = await dashboard(3).expect(200);
     expect(beyondVisiblePages.body).toMatchObject({
       total: 2,
@@ -1459,7 +1388,6 @@ describe('Classroom Dashboards (e2e)', () => {
           {
             _id: new Types.ObjectId(classroomTaskId),
             count: 2,
-            hasInvalidCreatedAt: false,
             latest: {
               _id: latestSubmissionId,
               attemptNo: 4,
@@ -1469,7 +1397,6 @@ describe('Classroom Dashboards (e2e)', () => {
           {
             _id: new Types.ObjectId(pendingTaskId),
             count: 1,
-            hasInvalidCreatedAt: false,
             latest: {
               _id: pendingSubmissionId,
               attemptNo: 1,

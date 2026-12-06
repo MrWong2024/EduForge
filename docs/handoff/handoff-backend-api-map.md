@@ -110,13 +110,13 @@ Notes:
 Notes:
 
 - 教师管理与报表入口要求 teacher owner；班级详情允许 owner teacher 或当前正式学生成员。成员权威来源为 Enrollment，不回退 legacy studentIds。
-- 看板、课程总览、周报、过程性评价、教学导出快照及课堂复盘包的迟交统计使用统计范围内实际保存的布尔 `isLate`。所依赖的标量损坏时返回通用 `500`。以 `createdAt` 定义的窗口仍按记录创建时间筛选。
+- 看板、课程总览、周报、过程性评价、教学导出快照及课堂复盘包在各自统计范围内按 `isLate === true` 计入迟交。以 `createdAt` 定义的窗口仍按记录创建时间筛选。
 - 建班允许本人 `ACTIVE` 或 `ARCHIVED` 课程。课程不存在或不属于当前教师时返回 `404`，本人课程状态损坏时返回通用 `500`。移出学生时，授权后若回执所需的班级状态或已存在的关联课程状态损坏，返回通用 `500`，成员关系保持原样。
 - 编辑与归档交错时，归档先写入则含名称的 PATCH 整笔返回 `400 Archived classrooms cannot be updated`。编辑先写入时两项均可成功，归档回执包含已保存名称。DELETE 先删除空班级时，在途的资料更新或归档返回 `404 Classroom not found`。PATCH 条件写未命中后，若复读确认班级仍允许本次修改且目标值已满足，返回 200 并沿用当前 `updatedAt`。若仍允许修改但目标值未满足，返回通用 `409 Conflict`，保留其他写入方已保存的值。PATCH 成功返回 200，兼容 POST archive 成功返回 201。
 - 正式成员列表仅 owner teacher 可读，非 owner 返回 `404`；默认 ACTIVE，显式包含移除成员时返回 ACTIVE + REMOVED 历史。数据及选项解析见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)，默认成员排序和读取策略见 [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
-- 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED 实例不返回。已读取且用于看板决策的非法实例状态触发通用 500。既有实例不因关联模板非 PUBLISHED 而消失。统计范围与返回任务集合一致，默认排除 REMOVED 学生历史提交贡献；归档建议只作提示，不自动改变班级状态。
+- 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED 实例不返回。既有实例不因关联模板非 PUBLISHED 而消失。统计范围与返回任务集合一致，默认排除 REMOVED 学生历史提交贡献；归档建议只作提示，不自动改变班级状态。
 - 学生看板要求当前 Enrollment ACTIVE，默认只展示 ACTIVE 班级内 ACTIVE 课堂任务。模板变为 ARCHIVED/DRAFT 不影响既有实例可见性。有截止时间的任务在截止后 30 天内仍显示为近期过期，更早的归为历史；无截止时间的任务在发布后 90 天内显示，更早的归为历史。includeHistorical 仅放开时间窗口，不放开班级或课堂任务状态边界。
-- 学生看板在无截止时校验决定可见性的发布时间，并校验当前返回页每条任务的发布时间。有合法截止且按截止被排除的任务，或其他班级页面中仅用于展示的发布时间，不影响当前页。
+- 学生看板用截止时间决定任务的时间可见性，无截止时使用发布时间。当前页返回各任务的发布时间。
 - 学生看板的 `myLatestSubmission.aiFeedbackStatus` 和 `completionStatus` 使用同一读取时点的最新作品 Job 与反馈。完成态优先采用教师反馈，见 [Service Card 06](./handoff-backend-service-map.md#service-card-06)。
 - 看板的状态字段、公开摘要及缺失关联兼容见 [DTO Dashboard / Student state](./handoff-backend-dto-cheatsheet.md#teacher--student-dashboard-response-family)；归档建议与任务筛选计算分别见 [Service Card 05](./handoff-backend-service-map.md#service-card-05) / [06](./handoff-backend-service-map.md#service-card-06)。
 - Weekly report 是 teacher owner 的班级进度/风险/AI 概览，学生范围为当前 Enrollment ACTIVE；窗口与公开数据见 [DTO Weekly report](./handoff-backend-dto-cheatsheet.md#weekly-report)，内部计算见 [Service Card 08B](./handoff-backend-service-map.md#service-card-08b)。

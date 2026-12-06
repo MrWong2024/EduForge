@@ -45,7 +45,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: Auth 与 Session 协作，校验登录凭据、注销会话并为认证 Guard 解析会话。
 - Upstream: 认证入口；`SessionAuthGuard` 的登录态校验。
 - Downstream / Dependencies: `UserModel`、`SessionModel`、`SessionService` 与共享密码 helper。
-- Consistency / State / Idempotency: 在事务外核对账号状态和密码，随后校验登录实际依赖的已存角色。`SessionService` 使用该次校验读取的 `credentialVersion` 做最终准入，事务提交确认后才返回登录 Cookie。主节点的一条快照聚合按合法 token 的 hash 关联 Session 和 active User，先核对到期及凭据版本，再校验当前角色。坏角色走通用持久化异常，合法角色变更对同一有效会话生效。成功后向 Guard 提供内部 `sessionId/credentialVersion`。
+- Consistency / State / Idempotency: 在事务外核对账号状态和密码。`SessionService` 使用首查的 `credentialVersion` 做最终准入，登录回执使用准入事务取得的角色，事务提交确认后才返回登录 Cookie。主节点的一条快照聚合按合法 token 的 hash 关联 Session 和 active User，先核对到期及凭据版本，再校验当前角色。坏角色走通用持久化异常，合法角色变更对同一有效会话生效。成功后向 Guard 提供内部 `sessionId/credentialVersion`。
 - Isolation: 会话与用户身份按 `userId` 关联，不使用课堂任务隔离键。
 - Side Effects: 登录/注销通过 SessionService 写入或删除会话；验证过程可删除过期会话。
 - 师生顶栏注销复用 `SessionAuthGuard` 的页面账号检查。真实会话匹配后才进入注销处理。账号冲突在 Guard 返回，注销服务和清 Cookie 均未执行。退出成功仍以注销回执为准。
@@ -112,11 +112,11 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 
 ### 教学资源持久化时间与迟交设置
 
-- Course、Classroom、ClassroomTask、Task、Submission、Feedback 的 `createdAt` 和 `updatedAt` 由 Mongoose timestamps 维护。授权入口实际消费时要求字段自身是 JavaScript 可表示的标量 BSON Date。纪元、纪元以前和相同时间均可读取，各入口沿用自身的时间顺序规则。首次提交事实仍取 `submittedAt`。
-- 列表、看板、轨迹、复盘和过程性评价在原授权及窗口范围内校验正常读取已取得且实际依赖的时间字段。分页总数沿用同一查询范围，包括实际参与过滤的关联模板状态。教师看板需要班龄时使用班级自己的 `createdAt`。无提交时最近提交时间为 null。
+- Course、Classroom、ClassroomTask、Task、Submission、Feedback 的 `createdAt` 和 `updatedAt` 由 Mongoose timestamps 维护。日期按[数据库规范 §6](../database-conventions.md#当前数据契约与存量对齐)在各入口用于原有窗口、排序、计算和响应。纪元、纪元以前和相同时间均可读取。首次提交事实仍取 `submittedAt`。
+- 分页总数沿用同一查询范围，包括实际参与过滤的关联模板状态。教师看板需要班龄时使用班级自己的 `createdAt`。无提交时最近提交时间为 null。
 - 入班在同一事务内校验班级回执，失败时回滚协调写和成员变更。课堂任务设置及状态更新在原条件写中同时约束回执依赖的创建时间和迟交设置，保留字段级更新。条件未命中时以原有的主节点复读区分竞争和已确认的数据异常。
 - 迟交判定在确实过期并需要判定时消费严格的 `allowLate`。合法省略意味着允许迟交。完整响应、写入回执和教学导出的公共投影保留 `settings` 的缺省与对象形状，对合法对象只取 `allowLate`，在实际消费时校验该值。设置 PATCH 保留库中未提交的内部 Mixed 键。
-- 课堂实例发布时写入 `publishedAt`，已提供的 `dueAt` 转为日期。正式写入以省略表示无截止，普通投影后的日期在实际消费时校验。纪元、纪元前日期和截止早于或等于发布均有效。设置 PATCH 清空使用 `$unset`。课堂配置及状态写的原子谓词保护回执需要的发布时间和未被本次覆盖的截止时间，仍由原有主节点复读区分一般争用和数据异常。
+- 课堂实例发布时写入 `publishedAt`，已提供的 `dueAt` 转为日期。正式写入以省略表示无截止。纪元、纪元前日期和截止早于或等于发布均有效。设置 PATCH 清空使用 `$unset`。课堂配置及状态写的原子谓词保护回执需要的发布时间和未被本次覆盖的截止时间，仍由原有主节点复读区分一般争用和数据异常。
 - 作品的迟交事实继续取受理时刻，下一次编辑资格使用回执判定时刻和当时读取到的设置，回执读取共用原事务截止。学生看板对无截止任务依发布时间分组与排序。周报保留 `createdAt` 窗口并读取到期所需的 `dueAt`，AI 学习分析沿用 `publishedAt` 窗口与排序。过程性评价的任务范围见 [Card 08G](#service-card-08g)。
 
 ## Service Card 03
@@ -124,7 +124,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Service: `backend/src/modules/courses/services/courses.service.ts`
 - Domain / Responsibility: 课程持久化、状态动作及空课程删除。
 - Upstream: 课程管理入口。
-- 完整课程、总览及包含课程分类的班级摘要直接投影 `courseLabel`，校验读到的值是否缺省或精确命中白名单，包含“未分类”。课程更新在原条件写中保护回执所需的未修改分类，允许显式覆盖或 `$unset` 清空。依赖摘要的班级写入在原事务内校验，失败时回滚。
+- 完整课程、总览及包含课程分类的班级摘要直接投影 `courseLabel`，保留省略和“未分类”枚举。课程更新在原条件写中保护回执所需的未修改分类，允许显式覆盖或 `$unset` 清空。依赖摘要的班级写入在原事务内校验，失败时回滚。
 - Downstream / Dependencies: `CourseModel`、`ClassroomModel`、`UserModel`，删除复用既有课堂事务连接。
 - Consistency / State / Idempotency: `unique(createdBy,code)` 防重复课程。条件写按课程 ID、`createdBy` 和合法状态匹配，含基础字段的更新要求明确为 ACTIVE。首读和写失配后的单次复读均从 `primary` 核对实际存储状态。存在实际变化时一次应用全部显式字段，含显式清空分类。省略名称的纯归档保留并发改名。以写后文档构造回执，目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。条件写失配后若仍允许本次修改且目标值未满足，返回 409，不重放写入。删除在事务内先按课程 ID 和归属删除父文档，再用同一 session 检查全部班级引用，有引用即回滚。删除与 [Card 04](#service-card-04) 的建班协调写竞争同一 Course，遵循 [Card 07](#service-card-07) 的事务期限与重试规则。
 - Isolation: Service 内 `ensureTeacher` 校验及 `createdBy` 归属过滤；课程分类只是分类坐标，不是额外实体绑定。
@@ -176,7 +176,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 按学生有效成员关系组织当前学习任务，关联最新提交、AI 状态与完成态。
 - Upstream: `ClassroomsService`，由其执行学生角色校验。
 - Downstream / Dependencies: `ClassroomModel`、`CourseModel`、`ClassroomTaskModel`、`SubmissionModel`、`FeedbackModel`、`UserModel`、`AiFeedbackJobService`、`EnrollmentService`。
-- Consistency / State / Idempotency: ACTIVE Enrollment、ACTIVE 班级与实例、最新尝试及对应 Job 和反馈均在同一命名连接的只读快照内串行读取。模板当前状态不参与运行态过滤。先按截止时间或无截止任务的发布时间确定可见性，再分页班级分组。无可见任务的班级不形成空分组，total 从最终分组计算。有截止任务的发布时间在当前页投影时校验。
+- Consistency / State / Idempotency: ACTIVE Enrollment、ACTIVE 班级与实例、最新尝试及对应 Job 和反馈均在同一命名连接的只读快照内串行读取。模板当前状态不参与运行态过滤。先按截止时间或无截止任务的发布时间确定可见性，再分页班级分组。无可见任务的班级不形成空分组，total 从最终分组计算。最新尝试按 `attemptNo`、`createdAt` 依次降序选取。
 - Isolation: 提交查询限定学生本人及最终返回的 `classroomTaskIds`，同时校验字段 BSON 类型为标量 ObjectId；不查询无关联提交，也不以同模板唯一实例推测归属。完成态只读取 `myLatestSubmission.submissionId` 的反馈，不按 taskId、classroomTaskId 或 studentId 粗聚合历史反馈。
 - Side Effects: 只读。
 - Important Performance / Recovery: 批量读取当前页班级的课程和教师。MongoDB 按任务实例返回实际提交条数和最近一次提交的轻量字段，按尝试号、创建时间依次判定最近记录。用这些最近提交 ID 按 [Card 07](#service-card-07) 的只读快照约定读取 Job 与完成态反馈。无提交保留空最新提交状态，无 Job 使用 NOT_REQUESTED。完成态来源与严重度优先级见 [Card 08D](#service-card-08dfeature-my-task-detail-z3)。

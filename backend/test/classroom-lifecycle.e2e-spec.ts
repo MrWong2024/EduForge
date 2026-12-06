@@ -1259,14 +1259,13 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(await storedClassroom(alreadyArchived._id)).toEqual(alreadyArchived);
   });
 
-  it('rejects reading and writing a classroom without stored status after authorization', async () => {
+  it('rejects writes to a classroom without stored status after authorization', async () => {
     const classroom = await createClassroom('legacy-update-status', {}, true);
     const stored = await storedClassroom(classroom._id);
     expect(stored).not.toBeNull();
     expect(stored).not.toHaveProperty('status');
 
     const errors = [
-      await fetch(classroom).expect(500),
       await patch(classroom, { name: assignEditedName(classroom) }).expect(500),
       await patch(classroom, { status: ClassroomStatus.Active }).expect(500),
       await archive(classroom).expect(500),
@@ -1428,6 +1427,71 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(rejoined[0].removedAt ?? null).toBeNull();
   });
 
+  it.each(['archived', 'reassigned'] as const)(
+    'keeps a join bound to its original classroom when the invitation is %s',
+    async (change) => {
+      const original = await createClassroom(`join-${change}-original`);
+      const other = await createClassroom(`join-${change}-other`);
+      const collection: {
+        findOneAndUpdate(
+          filter: mongo.Filter<mongo.Document>,
+          mutation: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+          options?: mongo.FindOneAndUpdateOptions,
+        ): Promise<mongo.Document | null>;
+      } = transactionClassroomModel.collection;
+      const update = collection.findOneAndUpdate.bind(
+        collection,
+      ) as typeof collection.findOneAndUpdate;
+      const interleave = jest
+        .spyOn(collection, 'findOneAndUpdate')
+        .mockImplementationOnce(async (filter, mutation, options) => {
+          expect(filter).toMatchObject({
+            _id: original._id,
+            joinCode: original.joinCode,
+            status: { $eq: ClassroomStatus.Active },
+          });
+          if (change === 'archived') {
+            await archive(original).expect(201);
+          } else {
+            const reply = await runAuthTestWrite(
+              database(),
+              {
+                update: 'classrooms',
+                updates: [
+                  {
+                    q: { _id: original._id, joinCode: original.joinCode },
+                    u: {
+                      $set: {
+                        joinCode: randomBytes(4).toString('hex').toUpperCase(),
+                      },
+                    },
+                  },
+                  {
+                    q: { _id: other._id, joinCode: other.joinCode },
+                    u: { $set: { joinCode: original.joinCode } },
+                  },
+                ],
+              },
+              {
+                collection: 'classrooms',
+                filter: { _id: { $in: [original._id, other._id] } },
+              },
+            );
+            expect(reply.nModified).toBe(2);
+          }
+          return update(filter, mutation, options);
+        });
+      try {
+        await join(original).expect(change === 'archived' ? 400 : 404);
+        expect(interleave).toHaveBeenCalledTimes(1);
+        expect(await storedEnrollments(original._id)).toEqual([]);
+        expect(await storedEnrollments(other._id)).toEqual([]);
+      } finally {
+        interleave.mockRestore();
+      }
+    },
+  );
+
   it('rolls back the classroom coordination write when a join receipt cannot read createdAt', async () => {
     const classroom = await createClassroom('join-invalid-created-at');
     const filter = { _id: classroom._id };
@@ -1451,10 +1515,6 @@ describe('Classroom Lifecycle (e2e)', () => {
     });
     expect(await storedClassroom(classroom._id)).toEqual(before);
     expect(await storedEnrollments(classroom._id)).toEqual([]);
-    await teacherAgent
-      .get(classroomPath(classroom))
-      .timeout(httpTimeout)
-      .expect(500);
     await otherTeacherAgent
       .get(classroomPath(classroom))
       .timeout(httpTimeout)
@@ -1580,14 +1640,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       },
     ]);
 
-    await set({ updatedAt: originalTime.toISOString() });
-    const rejected = await teacherAgent
-      .get(path)
-      .timeout(httpTimeout)
-      .expect(500);
-    expect(rejected.body).toMatchObject({ message: 'Internal server error' });
     await otherTeacherAgent.get(path).timeout(httpTimeout).expect(403);
-    await set({ updatedAt: originalTime });
   });
 
   it.each(['Classroom.status', 'Course.status'] as const)(

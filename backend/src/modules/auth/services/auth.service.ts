@@ -22,7 +22,6 @@ type UserWithMeta = WithId &
   Pick<WithTimestamps, 'createdAt'> &
   Pick<User, 'email' | 'status' | 'credentialVersion'> & {
     passwordHash?: string;
-    roles?: unknown;
   };
 type SessionAuthentication = WithId &
   Pick<Session, 'credentialVersion' | 'expiresAt'> & {
@@ -42,7 +41,7 @@ export class AuthService {
     const password = validateLoginPassword(dto.password);
     const user = await this.userModel
       .findOne({ email, status: UserStatus.Active })
-      .select('email roles status credentialVersion createdAt +passwordHash')
+      .select('email status credentialVersion createdAt +passwordHash')
       .lean<UserWithMeta>()
       .exec();
     if (!user || !user.passwordHash) {
@@ -54,7 +53,6 @@ export class AuthService {
       throw new UnauthorizedException('Unauthorized');
     }
 
-    requireUserRoles(user.roles);
     const admitted = await this.sessionService.createUserSession(
       user._id,
       user.credentialVersion,

@@ -28,15 +28,7 @@ import {
   FeedbackSource,
 } from '../../learning-tasks/schemas/feedback.schema';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
-import { requireSubmissionSubmittedAt } from '../../learning-tasks/submission-first-facts';
-import {
-  requireSubmissionAttemptNo,
-  requireSubmissionText,
-} from '../../learning-tasks/submission-persisted-fields';
-import {
-  isSubmissionContentRevision,
-  Submission,
-} from '../../learning-tasks/schemas/submission.schema';
+import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import { User } from '../../users/schemas/user.schema';
 import {
   hasAnyRole,
@@ -45,7 +37,6 @@ import {
 import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
-import { requireClassroomTaskPublishedAt } from '../classroom-tasks/classroom-task-persisted-dates';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
@@ -105,20 +96,17 @@ type ClassroomTaskAnalyticsLean = Pick<
 > &
   WithId & { taskSnapshot?: unknown };
 type StudentPublicLean = Pick<User, 'name' | 'studentNo'> & WithId;
-type RawAnalyticsSubmissionLean = Pick<
+type AnalyticsSubmissionLean = Pick<
   Submission,
-  'classroomTaskId' | 'studentId' | 'lastEditedAt'
+  | 'classroomTaskId'
+  | 'studentId'
+  | 'lastEditedAt'
+  | 'attemptNo'
+  | 'contentRevision'
+  | 'submittedAt'
 > & {
-  attemptNo?: unknown;
-  content?: unknown;
-  contentRevision?: unknown;
-  submittedAt?: unknown;
+  content: Pick<Submission['content'], 'codeText'>;
 } & WithId;
-type AnalyticsSubmissionLean = Omit<
-  RawAnalyticsSubmissionLean,
-  'attemptNo' | 'contentRevision' | 'submittedAt'
-> &
-  Pick<Submission, 'attemptNo' | 'contentRevision' | 'submittedAt'>;
 type AnalyticsJobLean = Pick<AiFeedbackJob, 'submissionId'> &
   WithId & {
     updatedAt?: Date;
@@ -227,19 +215,6 @@ const toValidTimestamp = (value: Date | undefined): number | null => {
 
 export const normalizeAiLearningAnalyticsCode = (codeText: string) =>
   codeText.replace(/\r\n/g, '\n');
-
-const analyticsCode = (content: unknown) => {
-  const codeText =
-    typeof content === 'object' &&
-    content !== null &&
-    !Array.isArray(content) &&
-    'codeText' in content
-      ? content.codeText
-      : undefined;
-  return normalizeAiLearningAnalyticsCode(
-    requireSubmissionText(codeText, 'content.codeText'),
-  );
-};
 
 const compareAnalyticsSubmissions = (
   left: AnalyticsSubmissionLean,
@@ -430,7 +405,7 @@ const reviewProjection = (
 };
 
 export const buildAiLearningAnalyticsStandardSamples = (
-  submissions: RawAnalyticsSubmissionLean[],
+  submissions: AnalyticsSubmissionLean[],
   jobs: AnalyticsJobLean[],
   feedbackItems: AnalyticsFeedbackLean[],
 ): AiLearningAnalyticsStandardSample[] => {
@@ -464,14 +439,7 @@ export const buildAiLearningAnalyticsStandardSamples = (
       ':' +
       submission.classroomTaskId.toString();
     const bucket = grouped.get(key) ?? [];
-    const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
-    const contentRevision = requirePersistedField(
-      'Submission.contentRevision',
-      submission.contentRevision,
-      isSubmissionContentRevision,
-    );
-    const submittedAt = requireSubmissionSubmittedAt(submission.submittedAt);
-    bucket.push({ ...submission, attemptNo, contentRevision, submittedAt });
+    bucket.push(submission);
     grouped.set(key, bucket);
   }
   const samples: AiLearningAnalyticsStandardSample[] = [];
@@ -545,8 +513,10 @@ export const buildAiLearningAnalyticsStandardSamples = (
       baseline !== undefined &&
       laterVersions.some(
         (submission) =>
-          analyticsCode(submission.content) !==
-          analyticsCode(baseline.submission.content),
+          normalizeAiLearningAnalyticsCode(submission.content.codeText) !==
+          normalizeAiLearningAnalyticsCode(
+            baseline.submission.content.codeText,
+          ),
       );
     const comparable = available.filter((entry) =>
       laterVersions.includes(entry.submission),
@@ -1111,7 +1081,7 @@ export class AiLearningAnalyticsService {
       classroomTaskId: classroomTask._id.toString(),
       taskId: classroomTask.taskId.toString(),
       taskSnapshot: classroomTask.taskSnapshot,
-      publishedAt: requireClassroomTaskPublishedAt(classroomTask.publishedAt),
+      publishedAt: classroomTask.publishedAt,
     }));
 
     return {
@@ -1203,7 +1173,7 @@ export class AiLearningAnalyticsService {
       })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .lean<RawAnalyticsSubmissionLean[]>()
+      .lean<AnalyticsSubmissionLean[]>()
       .exec();
     if (submissions.length === 0) {
       return [];

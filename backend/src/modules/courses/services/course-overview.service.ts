@@ -10,20 +10,12 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import { Course, isCourseStatus } from '../schemas/course.schema';
-import {
-  courseSummaryProjection,
-  requireCourseLabel,
-} from '../course-persisted-label';
-import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
+import { Course } from '../schemas/course.schema';
+import { courseSummaryProjection } from '../course-persisted-label';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
-import {
-  assertSubmissionLatenessAggregate,
-  hasInvalidSubmissionLateness,
-  isLateSubmission,
-} from '../../learning-tasks/submission-lateness-aggregation';
+import { isLateSubmission } from '../../learning-tasks/submission-lateness-aggregation';
 import { EnrollmentService } from '../../classrooms/enrollments/services/enrollment.service';
 import {
   CourseOverviewSortField,
@@ -41,9 +33,7 @@ import {
 import { WithId } from '../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../common/types/with-timestamps.type';
 
-type CourseLean = Omit<Course, 'courseLabel'> &
-  WithId &
-  WithTimestamps & { courseLabel?: unknown };
+type CourseLean = Course & WithId;
 type ClassroomLean = Classroom & WithId & WithTimestamps;
 
 type ClassroomTasksAgg = {
@@ -54,7 +44,6 @@ type ClassroomTasksAgg = {
 
 type SubmissionDistinctPairAgg = {
   _id: { classroomTaskId: Types.ObjectId; studentId: Types.ObjectId };
-  hasInvalidIsLate: boolean;
   hasLate: number;
   lateSubmissionsCount: number;
 };
@@ -167,12 +156,7 @@ export class CourseOverviewService {
     if (!course) {
       throw new NotFoundException('Course not found');
     }
-    const courseStatus = requirePersistedField(
-      'Course.status',
-      course.status,
-      isCourseStatus,
-    );
-    const courseLabel = requireCourseLabel(course.courseLabel);
+    const { status: courseStatus, courseLabel } = course;
 
     const classroomFilter = {
       courseId: courseObjectId,
@@ -286,7 +270,6 @@ export class CourseOverviewService {
                     classroomTaskId: '$classroomTaskId',
                     studentId: '$studentId',
                   },
-                  hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
                   hasLate: {
                     $max: {
                       $cond: [isLateSubmission, 1, 0],
@@ -319,7 +302,6 @@ export class CourseOverviewService {
       ) {
         continue;
       }
-      assertSubmissionLatenessAggregate(pair.hasInvalidIsLate);
       const current = distinctStudentsMap.get(classroomId) ?? new Set<string>();
       current.add(studentId);
       distinctStudentsMap.set(classroomId, current);

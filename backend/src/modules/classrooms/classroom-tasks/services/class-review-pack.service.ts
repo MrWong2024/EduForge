@@ -1,11 +1,11 @@
 import {
   BadRequestException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types, type Connection } from 'mongoose';
-import { requirePersistedDate } from '../../../../common/persistence/persisted-date';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
@@ -25,23 +25,15 @@ import {
   FeedbackType,
 } from '../../../learning-tasks/schemas/feedback.schema';
 import { Submission } from '../../../learning-tasks/schemas/submission.schema';
-import { requireSubmissionIsLate } from '../../../learning-tasks/submission-first-facts';
-import { requireSubmissionAttemptNo } from '../../../learning-tasks/submission-persisted-fields';
 import { User } from '../../../users/schemas/user.schema';
 import { EnrollmentService } from '../../enrollments/services/enrollment.service';
 import { AiFeedbackJobService } from '../../../learning-tasks/ai-feedback/services/ai-feedback-job.service';
 import { AiFeedbackStatus } from '../../../learning-tasks/ai-feedback/interfaces/ai-feedback-status.enum';
 import { AiFeedbackMetricsAggregator } from './ai-feedback-metrics-aggregator.service';
 import { WithId } from '../../../../common/types/with-id.type';
-import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
 
-type ReviewSubmissionLean = Pick<Submission, 'studentId' | 'isLate'> &
-  WithId &
-  Pick<WithTimestamps, 'createdAt'> & { attemptNo?: unknown };
-type ReviewSubmission = ReviewSubmissionLean & {
-  attemptNo: number;
-  createdAt: Date;
-};
+type ReviewSubmission = Pick<Submission, 'studentId' | 'isLate' | 'attemptNo'> &
+  WithId & { createdAt: Date };
 type ReviewClassroomTaskLean = Pick<ClassroomTask, 'classroomId'> & WithId;
 type IssueTagAgg = { tag: string; count: number };
 type IssueTypeAgg = { type: FeedbackType; count: number };
@@ -273,7 +265,7 @@ export class ClassReviewPackService {
             .setOptions(snapshot.readOptions())
             .select('_id studentId attemptNo createdAt isLate')
             .sort({ studentId: 1, attemptNo: 1, createdAt: 1 })
-            .lean<ReviewSubmissionLean[]>()
+            .lean<ReviewSubmission[]>()
             .exec();
     const submissionIds = submissions.map((submission) => submission._id);
     const submissionAttemptMap = new Map<string, number>();
@@ -285,12 +277,8 @@ export class ClassReviewPackService {
     for (const submission of submissions) {
       const submissionId = submission._id.toString();
       const studentId = submission.studentId.toString();
-      const attemptNo = requireSubmissionAttemptNo(submission.attemptNo);
-      const createdAt = requirePersistedDate(
-        submission.createdAt,
-        'Submission.createdAt',
-      );
-      if (requireSubmissionIsLate(submission.isLate)) {
+      const { attemptNo, createdAt } = submission;
+      if (submission.isLate === true) {
         lateSubmissionsCount += 1;
         lateStudentIdSet.add(studentId);
       }
@@ -299,11 +287,7 @@ export class ClassReviewPackService {
       attemptsCountByStudentId.set(studentId, currentCount + 1);
       const currentLatest = latestSubmissionByStudentId.get(studentId);
       if (!currentLatest) {
-        latestSubmissionByStudentId.set(studentId, {
-          ...submission,
-          attemptNo,
-          createdAt,
-        });
+        latestSubmissionByStudentId.set(studentId, submission);
         continue;
       }
       const currentTime = currentLatest.createdAt.getTime();
@@ -312,11 +296,7 @@ export class ClassReviewPackService {
         nextTime > currentTime ||
         (nextTime === currentTime && attemptNo > currentLatest.attemptNo)
       ) {
-        latestSubmissionByStudentId.set(studentId, {
-          ...submission,
-          attemptNo,
-          createdAt,
-        });
+        latestSubmissionByStudentId.set(studentId, submission);
       }
     }
 
@@ -779,14 +759,14 @@ export class ClassReviewPackService {
         const existing = dedupedByFeedbackId.get(feedbackId);
 
         if (!existing) {
+          const attemptNo = submissionAttemptMap.get(submissionId);
+          if (attemptNo === undefined) throw new InternalServerErrorException();
           const matchedTagSet = new Set<string>();
           matchedTagSet.add(matchedTag);
           dedupedByFeedbackId.set(feedbackId, {
             feedbackId,
             submissionId,
-            attemptNo: requireSubmissionAttemptNo(
-              submissionAttemptMap.get(submissionId),
-            ),
+            attemptNo,
             severity: sample.severity,
             type: sample.type,
             message: sample.message,

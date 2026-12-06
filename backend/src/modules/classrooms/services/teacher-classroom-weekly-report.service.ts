@@ -11,19 +11,11 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
-import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
-import {
-  persistedClassroomTaskDueAtProjection,
-  readClassroomTaskDueAt,
-} from '../classroom-tasks/classroom-task-persisted-dates';
+import { Classroom } from '../schemas/classroom.schema';
+import { persistedClassroomTaskDueAtProjection } from '../classroom-tasks/classroom-task-persisted-dates';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
-import {
-  assertSubmissionLatenessAggregate,
-  hasInvalidSubmissionLateness,
-  isLateSubmission,
-} from '../../learning-tasks/submission-lateness-aggregation';
+import { isLateSubmission } from '../../learning-tasks/submission-lateness-aggregation';
 import { User } from '../../users/schemas/user.schema';
 import {
   TEACHER_ROLES,
@@ -41,11 +33,10 @@ import { WithId } from '../../../common/types/with-id.type';
 
 type WeeklyClassroomLean = Pick<Classroom, 'name' | 'courseId' | 'status'> &
   WithId;
-type WeeklyTaskLean = WithId & { dueAt?: unknown };
+type WeeklyTaskLean = WithId & Pick<ClassroomTask, 'dueAt'>;
 type SubmittedStudentsAgg = {
   _id: null;
   studentIds: Types.ObjectId[];
-  hasInvalidIsLate: boolean;
   lateSubmissionsCount: number;
   lateStudentIds: (Types.ObjectId | null)[];
 };
@@ -203,10 +194,9 @@ export class TeacherClassroomWeeklyReportService {
     }
     const classroomTasks = await classroomTaskQuery.exec();
     const classroomTaskIds = classroomTasks.map((task) => task._id);
-    const dueClassroomTasks = classroomTasks.filter((task) => {
-      const dueAt = readClassroomTaskDueAt(task.dueAt);
-      return dueAt !== undefined && dueAt <= now;
-    }).length;
+    const dueClassroomTasks = classroomTasks.filter(
+      ({ dueAt }) => dueAt !== undefined && dueAt <= now,
+    ).length;
     const classroomStudentIdsRaw = snapshot
       ? await this.enrollmentService.listActiveStudentIds(
           classroom._id,
@@ -270,11 +260,7 @@ export class TeacherClassroomWeeklyReportService {
         id: classroom._id.toString(),
         name: classroom.name,
         courseId: classroom.courseId.toString(),
-        status: requirePersistedField(
-          'Classroom.status',
-          classroom.status,
-          isClassroomStatus,
-        ),
+        status: classroom.status,
       },
       window: windowLabel,
       generatedAt: now.toISOString(),
@@ -340,7 +326,6 @@ export class TeacherClassroomWeeklyReportService {
         $group: {
           _id: null,
           studentIds: { $addToSet: '$studentId' },
-          hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
           lateSubmissionsCount: {
             $sum: {
               $cond: [isLateSubmission, 1, 0],
@@ -363,7 +348,6 @@ export class TeacherClassroomWeeklyReportService {
     }
     const [stats] = await aggregation.exec();
     if (!stats) return result;
-    assertSubmissionLatenessAggregate(stats.hasInvalidIsLate);
     for (const studentId of stats.studentIds) {
       result.submittedStudentIdSet.add(studentId.toString());
     }

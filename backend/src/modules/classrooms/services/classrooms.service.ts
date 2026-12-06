@@ -73,9 +73,13 @@ import { WithTimestamps } from '../../../common/types/with-timestamps.type';
 import { AiLearningAnalyticsService } from './ai-learning-analytics.service';
 
 type ClassroomWithMeta = Classroom & WithId & WithTimestamps;
+type ClassroomRead = ClassroomWithMeta & Required<WithTimestamps>;
 type ClassroomOwnerLean = Pick<Classroom, 'teacherId'> & WithId;
-type CourseSummaryLean = Pick<Course, 'code' | 'name' | 'term' | 'status'> &
-  WithId & { courseLabel?: unknown };
+type CourseSummaryLean = Pick<
+  Course,
+  'code' | 'name' | 'term' | 'status' | 'courseLabel'
+> &
+  WithId;
 type StudentUserLean = Pick<
   User,
   'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'
@@ -172,7 +176,7 @@ export class ClassroomsService {
             if (!course) {
               throw new NotFoundException('Course not found');
             }
-            const courseSummary = this.toCourseSummary(course);
+            const courseSummary = this.toCourseWriteSummary(course);
 
             const classroomModel = transaction.model(this.classroomModel);
             transaction.remainingMs();
@@ -198,7 +202,7 @@ export class ClassroomsService {
             }
           },
         );
-        return this.toClassroomResponse(classroom, courseSummary ?? null);
+        return this.toClassroomWriteResponse(classroom, courseSummary);
       } catch (error) {
         if (!(error instanceof ClassroomJoinCodeCollision)) throw error;
         if (attempt === ClassroomsService.JOIN_CODE_ATTEMPTS - 1) {
@@ -248,10 +252,11 @@ export class ClassroomsService {
       (status === undefined || classroom.status === status);
 
     const classroom = await readClassroom();
-    const course =
-      (await this.findCourseSummaryById(classroom.courseId)) ?? null;
+    const course = this.toCourseWriteSummary(
+      await this.findCourseForSummary(classroom.courseId),
+    );
     if (isSatisfied(classroom))
-      return this.toClassroomResponse(classroom, course);
+      return this.toClassroomWriteResponse(classroom, course);
 
     const updated = await this.classroomModel
       .findOneAndUpdate(
@@ -271,10 +276,11 @@ export class ClassroomsService {
       )
       .lean<ClassroomWithMeta>()
       .exec();
-    if (updated) return this.toClassroomResponse(updated, course);
+    if (updated) return this.toClassroomWriteResponse(updated, course);
 
     const current = await readClassroom();
-    if (isSatisfied(current)) return this.toClassroomResponse(current, course);
+    if (isSatisfied(current))
+      return this.toClassroomWriteResponse(current, course);
     throw new ConflictException();
   }
 
@@ -332,7 +338,7 @@ export class ClassroomsService {
       filter.courseId = new Types.ObjectId(query.courseId);
     }
     if (query.status) {
-      filter.status = { $eq: query.status, $not: { $type: 'array' } };
+      filter.status = query.status;
     }
 
     const [items, [count]] = await Promise.all([
@@ -341,7 +347,7 @@ export class ClassroomsService {
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
-        .lean<ClassroomWithMeta[]>()
+        .lean<ClassroomRead[]>()
         .exec(),
       this.classroomModel
         .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
@@ -353,12 +359,11 @@ export class ClassroomsService {
     );
 
     return {
-      items: await Promise.all(
-        items.map((classroom) =>
-          this.toClassroomResponse(
-            classroom,
-            courseMap.get(classroom.courseId.toString()) ?? null,
-          ),
+      items: items.map((classroom) =>
+        this.toClassroomResponse(
+          classroom,
+          courseMap.get(classroom.courseId.toString()),
+          classroom,
         ),
       ),
       total: count?.total ?? 0,
@@ -384,7 +389,7 @@ export class ClassroomsService {
       .findById(id)
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .lean<ClassroomWithMeta>()
+      .lean<ClassroomRead>()
       .exec();
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
@@ -395,14 +400,20 @@ export class ClassroomsService {
     const isStudent = hasAnyRole(roles, STUDENT_ROLES);
     const isOwner = classroom.teacherId.toString() === userId;
 
-    if (isTeacher && isOwner) {
-      return this.toClassroomResponse(classroom, undefined, snapshot);
+    if (!(isTeacher && isOwner)) {
+      if (!isStudent) {
+        throw new ForbiddenException('Not allowed to view classroom');
+      }
+      await this.assertStudentInClassroomActive(
+        classroom._id,
+        userId,
+        snapshot,
+      );
     }
-    if (!isStudent) {
-      throw new ForbiddenException('Not allowed to view classroom');
-    }
-    await this.assertStudentInClassroomActive(classroom._id, userId, snapshot);
-    return this.toClassroomResponse(classroom, undefined, snapshot);
+    const course = this.toCourseSummary(
+      await this.findCourseForSummary(classroom.courseId, snapshot),
+    );
+    return this.toClassroomResponse(classroom, course, classroom);
   }
 
   async getDashboard(id: string, userId: string, includeClosedTasks = false) {
@@ -597,14 +608,12 @@ export class ClassroomsService {
     await this.ensureStudent(userId);
     const target = await this.classroomModel
       .findOne({ joinCode: dto.joinCode })
-      .select('_id status')
-      .lean<Pick<Classroom, 'status'> & WithId>()
+      .select('_id')
+      .lean<WithId>()
       .exec();
     if (!target) {
       throw new NotFoundException('Classroom not found');
     }
-    requirePersistedField('Classroom.status', target.status, isClassroomStatus);
-
     // Keep retries bound to this classroom even if its join code is reused.
     const scope = { _id: target._id, joinCode: dto.joinCode };
     return runClassroomTaskTransaction(
@@ -649,14 +658,13 @@ export class ClassroomsService {
           throw new NotFoundException('Classroom not found');
         }
 
-        const course = await this.findCourseSummaryById(
-          joinedClassroom.courseId,
-          transaction,
+        const course = this.toCourseWriteSummary(
+          await this.findCourseForSummary(
+            joinedClassroom.courseId,
+            transaction,
+          ),
         );
-        const response = await this.toClassroomResponse(
-          joinedClassroom,
-          course ?? null,
-        );
+        const response = this.toClassroomWriteResponse(joinedClassroom, course);
         await this.enrollmentService.enrollStudent(
           joinedClassroom._id,
           userId,
@@ -680,11 +688,10 @@ export class ClassroomsService {
           .lean<ClassroomWithMeta>()
           .exec();
         if (!classroom) throw new NotFoundException('Classroom not found');
-        const response = await this.toClassroomResponse(
-          classroom,
-          undefined,
-          transaction,
+        const course = this.toCourseWriteSummary(
+          await this.findCourseForSummary(classroom.courseId, transaction),
         );
+        const response = this.toClassroomWriteResponse(classroom, course);
         await this.enrollmentService.removeStudent(
           classroom._id,
           studentId,
@@ -756,28 +763,16 @@ export class ClassroomsService {
     );
   }
 
-  private async toClassroomResponse(
+  private toClassroomWriteResponse(
     classroom: ClassroomWithMeta,
-    course: ClassroomCourseSummaryDto | null | undefined = undefined,
-    snapshot?: ClassroomTaskTransaction,
+    course: ClassroomCourseSummaryDto | undefined,
   ) {
-    const status = requirePersistedField(
-      'Classroom.status',
-      classroom.status,
-      isClassroomStatus,
-    );
-    const courseSummary =
-      course === undefined
-        ? await this.findCourseSummaryById(classroom.courseId, snapshot)
-        : (course ?? undefined);
-    return {
-      id: classroom._id.toString(),
-      courseId: classroom.courseId.toString(),
-      course: courseSummary,
-      name: classroom.name,
-      teacherId: classroom.teacherId.toString(),
-      joinCode: classroom.joinCode,
-      status,
+    return this.toClassroomResponse(classroom, course, {
+      status: requirePersistedField(
+        'Classroom.status',
+        classroom.status,
+        isClassroomStatus,
+      ),
       createdAt: requirePersistedDate(
         classroom.createdAt,
         'Classroom.createdAt',
@@ -786,13 +781,35 @@ export class ClassroomsService {
         classroom.updatedAt,
         'Classroom.updatedAt',
       ),
-    } as ClassroomResponseDto;
+    });
   }
 
-  private async findCourseSummaryById(
+  private toClassroomResponse(
+    classroom: ClassroomWithMeta,
+    course: ClassroomCourseSummaryDto | undefined,
+    {
+      status,
+      createdAt,
+      updatedAt,
+    }: Pick<ClassroomResponseDto, 'status' | 'createdAt' | 'updatedAt'>,
+  ): ClassroomResponseDto {
+    return {
+      id: classroom._id.toString(),
+      courseId: classroom.courseId.toString(),
+      course,
+      name: classroom.name,
+      teacherId: classroom.teacherId.toString(),
+      joinCode: classroom.joinCode,
+      status,
+      createdAt,
+      updatedAt,
+    };
+  }
+
+  private findCourseForSummary(
     courseId: Types.ObjectId,
     snapshot?: ClassroomTaskTransaction,
-  ): Promise<ClassroomCourseSummaryDto | undefined> {
+  ): Promise<CourseSummaryLean | null> {
     const model = snapshot
       ? snapshot.model(this.courseModel)
       : this.courseModel;
@@ -803,7 +820,7 @@ export class ClassroomsService {
     if (snapshot) {
       query.session(snapshot.session).setOptions(snapshot.readOptions());
     }
-    return this.toCourseSummary(await query.exec());
+    return query.exec();
   }
 
   private async getCourseSummaryMap(
@@ -844,13 +861,22 @@ export class ClassroomsService {
       code: course.code,
       name: course.name,
       term: course.term,
+      courseLabel: course.courseLabel,
+      status: course.status,
+    };
+  }
+
+  private toCourseWriteSummary(course: CourseSummaryLean | null) {
+    if (!course) return undefined;
+    return this.toCourseSummary({
+      ...course,
       courseLabel: requireCourseLabel(course.courseLabel),
       status: requirePersistedField(
         'Course.status',
         course.status,
         isCourseStatus,
       ),
-    };
+    });
   }
 
   private async assertStudentInClassroomActive(

@@ -1413,34 +1413,6 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
 });
 
 describe('ClassroomTasksService getLearningTrajectory feedback', () => {
-  it('rejects a bad attempt time that would affect the result even with details off', async () => {
-    const { ids } = createHarness();
-    const bad = submissionFixture({
-      classroomTaskId: ids.classroomTaskId,
-      taskId: ids.taskId,
-      studentId: ids.studentId,
-      attemptNo: 1,
-      createdAt: new Date(NaN),
-    });
-    const good = submissionFixture({
-      classroomTaskId: ids.classroomTaskId,
-      taskId: ids.taskId,
-      studentId: ids.studentId,
-      attemptNo: 2,
-      createdAt: new Date(0),
-    });
-    const harness = createHarness({ submissions: [bad, good] });
-
-    await expect(
-      harness.service.getLearningTrajectory(
-        harness.ids.classroomId.toString(),
-        harness.ids.classroomTaskId.toString(),
-        { includeAttempts: 'false' },
-        harness.ids.studentId.toString(),
-      ),
-    ).rejects.toMatchObject({ status: 500 });
-  });
-
   it('reads all attempt counts and AI summary in one scoped aggregation', async () => {
     const base = createHarness();
     const submission = submissionFixture({

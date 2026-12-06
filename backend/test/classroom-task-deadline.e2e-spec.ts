@@ -657,8 +657,6 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     await tasks.updateOne(filter, { $set: { publishedAt: dateText } });
     const corrupted = await tasks.findOne(filter);
     expect(corrupted?.publishedAt).toBe(dateText);
-    await teacherAgent.get(taskUrl).expect(500);
-    await teacherAgent.get(`/api/classrooms/${classroomId}/tasks`).expect(500);
     await teacherAgent.patch(taskUrl).send({ allowLate: true }).expect(500);
     expect(await tasks.findOne(filter)).toEqual(corrupted);
 

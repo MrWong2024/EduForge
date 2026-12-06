@@ -6,39 +6,20 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import {
-  Classroom,
-  ClassroomStatus,
-  isClassroomStatus,
-} from '../schemas/classroom.schema';
-import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
-import {
-  persistedDateIsValidExpression,
-  requirePersistedDate,
-  requireValidPersistedDateAggregate,
-} from '../../../common/persistence/persisted-date';
+import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import {
   requireClassroomTaskSnapshotKnowledgeModule,
   requireClassroomTaskSnapshotTitle,
 } from '../classroom-tasks/classroom-task-content';
-import {
-  persistedClassroomTaskDueAtProjection,
-  readClassroomTaskDueAt,
-  requireClassroomTaskPublishedAt,
-} from '../classroom-tasks/classroom-task-persisted-dates';
+import { persistedClassroomTaskDueAtProjection } from '../classroom-tasks/classroom-task-persisted-dates';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
-  isClassroomTaskStatus,
   type ClassroomTaskStatus,
 } from '../classroom-tasks/classroom-task-status.constants';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
-import {
-  assertSubmissionLatenessAggregate,
-  hasInvalidSubmissionLateness,
-  isLateSubmission,
-} from '../../learning-tasks/submission-lateness-aggregation';
+import { isLateSubmission } from '../../learning-tasks/submission-lateness-aggregation';
 import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
@@ -53,7 +34,7 @@ import { WithId } from '../../../common/types/with-id.type';
 import { TaskStatus } from '../../learning-tasks/schemas/task.schema';
 import { User } from '../../users/schemas/user.schema';
 
-type ClassroomLean = Classroom & WithId & { createdAt?: unknown };
+type ClassroomLean = Classroom & WithId & { createdAt: Date };
 
 type ClassroomTaskDashboardRow = {
   _id: Types.ObjectId;
@@ -85,11 +66,9 @@ type SubmissionStats = {
   _id: Types.ObjectId;
   countedSubmissionIds: Types.ObjectId[];
   distinctStudentsSubmitted: number;
-  hasInvalidIsLate: boolean;
   lateSubmissionsCount: number;
   lateStudentIds: Types.ObjectId[];
-  latestSubmissionAt: unknown;
-  hasInvalidCreatedAt: boolean;
+  latestSubmissionAt: Date;
 };
 
 type AiFeedbackStats = {
@@ -153,12 +132,6 @@ export class TeacherClassroomDashboardService {
     if (!classroom) {
       throw new NotFoundException('Classroom not found');
     }
-    requirePersistedField(
-      'Classroom.status',
-      classroom.status,
-      isClassroomStatus,
-    );
-
     const classroomObjectId = new Types.ObjectId(id);
     const visibleStatuses =
       this.getVisibleClassroomTaskStatuses(includeClosedTasks);
@@ -198,25 +171,11 @@ export class TeacherClassroomDashboardService {
         ...snapshot.readOptions(),
       })
       .exec();
-    for (const task of classroomTasks) {
-      requirePersistedField(
-        'ClassroomTask.status',
-        task.classroomTaskStatus,
-        isClassroomTaskStatus,
-      );
-    }
     const visibleStatusSet = new Set<string>(visibleStatuses);
-    const visibleClassroomTasks = classroomTasks
-      .filter(
-        (task) =>
-          task.hasTaskTemplate &&
-          visibleStatusSet.has(task.classroomTaskStatus),
-      )
-      .map((task) => ({
-        ...task,
-        publishedAt: requireClassroomTaskPublishedAt(task.publishedAt),
-        dueAt: readClassroomTaskDueAt(task.dueAt),
-      }));
+    const visibleClassroomTasks = classroomTasks.filter(
+      (task) =>
+        task.hasTaskTemplate && visibleStatusSet.has(task.classroomTaskStatus),
+    );
 
     const classroomTaskIds = visibleClassroomTasks.map((task) => task._id);
     const activeStudentIds = await this.enrollmentService.listActiveStudentIds(
@@ -240,21 +199,9 @@ export class TeacherClassroomDashboardService {
             snapshot,
           )
         : [];
-    for (const row of submissionStats) {
-      assertSubmissionLatenessAggregate(row.hasInvalidIsLate);
-    }
     const lastSubmissionAt = submissionStats.reduce<Date | null>(
-      (latest, stat) => {
-        requireValidPersistedDateAggregate(
-          'Submission.createdAt',
-          stat.hasInvalidCreatedAt,
-        );
-        const candidate = requirePersistedDate(
-          stat.latestSubmissionAt,
-          'Submission.createdAt',
-        );
-        return !latest || candidate > latest ? candidate : latest;
-      },
+      (latest, { latestSubmissionAt }) =>
+        !latest || latestSubmissionAt > latest ? latestSubmissionAt : latest,
       null,
     );
     const archiveSuggestion = this.buildArchiveSuggestion(
@@ -511,19 +458,11 @@ export class TeacherClassroomDashboardService {
         $group: {
           _id: '$classroomTaskId',
           latestSubmissionAt: { $max: '$createdAt' },
-          hasInvalidCreatedAt: {
-            $max: { $not: [persistedDateIsValidExpression('$createdAt')] },
-          },
           countedSubmissionIds: {
             $addToSet: { $cond: ['$countsTowardTask', '$_id', null] },
           },
           studentIds: {
             $addToSet: { $cond: ['$countsTowardTask', '$studentId', null] },
-          },
-          hasInvalidIsLate: {
-            $max: {
-              $and: ['$countsTowardTask', hasInvalidSubmissionLateness],
-            },
           },
           lateSubmissionsCount: { $sum: { $cond: [countedLate, 1, 0] } },
           lateStudentIdsRaw: {
@@ -534,14 +473,12 @@ export class TeacherClassroomDashboardService {
       {
         $project: {
           latestSubmissionAt: 1,
-          hasInvalidCreatedAt: 1,
           countedSubmissionIds: {
             $setDifference: ['$countedSubmissionIds', [null]],
           },
           distinctStudentsSubmitted: {
             $size: { $setDifference: ['$studentIds', [null]] },
           },
-          hasInvalidIsLate: 1,
           lateSubmissionsCount: 1,
           lateStudentIds: { $setDifference: ['$lateStudentIdsRaw', [null]] },
         },
@@ -711,11 +648,7 @@ export class TeacherClassroomDashboardService {
       now,
       -TeacherClassroomDashboardService.ARCHIVE_SUGGESTION_NEW_CLASSROOM_GRACE_DAYS,
     );
-    const classroomCreatedAt = requirePersistedDate(
-      classroom.createdAt,
-      'Classroom.createdAt',
-    );
-    return classroomCreatedAt.getTime() >= threshold.getTime();
+    return classroom.createdAt.getTime() >= threshold.getTime();
   }
 
   private hasRecentSubmission(lastSubmissionAt: Date | null, now: Date) {

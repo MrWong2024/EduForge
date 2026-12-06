@@ -100,6 +100,7 @@ import {
   VALID_TASK_TEACHING_TEXT_FILTER,
 } from '../task-template-fields';
 import type { AiContextRef } from '../ai-context/ai-context.types';
+import type { TaskCourseLabel } from '../task-course-labels.constants';
 import {
   readTaskVisibility,
   SHARED_TASK_VISIBILITY_FILTER,
@@ -147,9 +148,18 @@ type TagStat = {
 };
 type TaskWithMeta = Task & WithId & WithTimestamps;
 type ProjectedTaskWithMeta = WithProjectedRubric<TaskWithMeta>;
+type TaskReadRow = Omit<TaskWithMeta, 'courseLabel'> &
+  Required<WithTimestamps> & { courseLabel?: TaskCourseLabel };
 const TASK_CONTENT_FIELDS = ['description', 'rubric', 'aiContextRefs'] as const;
 type TaskContentField = (typeof TASK_CONTENT_FIELDS)[number];
 type SubmissionWithMeta = Submission & WithId & WithTimestamps;
+type SubmissionReadRow = SubmissionWithMeta & Required<WithTimestamps>;
+type SubmissionEditState = Pick<
+  Submission,
+  'status' | 'reviewStartedAt' | 'lastEditedAt' | 'lastEditIsLate'
+>;
+type SubmissionRevision = Pick<Submission, 'contentRevision'>;
+type SubmissionConflictRow = WithId & SubmissionEditState & SubmissionRevision;
 const submissionResponseProjection = {
   _id: 1,
   taskId: 1,
@@ -171,6 +181,12 @@ const submissionResponseProjection = {
 };
 type SubmissionViewer = Pick<AuthenticatedUser, 'id' | 'roles'>;
 type FeedbackWithMeta = Feedback & WithId & WithTimestamps;
+type FeedbackReadRow = Omit<FeedbackWithMeta, 'source' | 'createdBy'> &
+  Required<WithTimestamps> &
+  (
+    | { source: FeedbackSource.Teacher; createdBy: Types.ObjectId }
+    | { source: FeedbackSource.AI; createdBy?: Types.ObjectId }
+  );
 type ClassroomTaskDeadlineConfig = Pick<
   ClassroomTask,
   'classroomId' | 'taskId' | 'status' | 'settings'
@@ -180,10 +196,13 @@ const classroomTaskDeadlineProjection = {
   _id: 1,
   classroomId: 1,
   taskId: 1,
-  taskSnapshot: 1,
   status: 1,
   ...persistedClassroomTaskDueAtProjection,
   ...persistedClassroomTaskSettingsProjection,
+} as const;
+const classroomTaskTitleProjection = {
+  ...classroomTaskDeadlineProjection,
+  'taskSnapshot.title': 1,
 } as const;
 type SubmissionDetailStudentLean = Pick<User, 'name'> & WithId;
 type SubmissionDetailClassroomLean = Pick<Classroom, 'teacherId' | 'status'> &
@@ -288,7 +307,7 @@ export class LearningTasksService {
       createdBy: new Types.ObjectId(userId),
       publishedAt: initialStatus === TaskStatus.Published ? now : undefined,
     });
-    return this.toTaskResponse(task.toObject());
+    return this.toTaskWriteResponse(task.toObject());
   }
 
   async updateTask(id: string, dto: UpdateTaskDto, userId: string) {
@@ -351,7 +370,7 @@ export class LearningTasksService {
           ...(clearsCourseLabel && { $unset: { courseLabel: 1 } }),
         },
       );
-      if (updated) return this.toTaskResponse(updated);
+      if (updated) return this.toTaskWriteResponse(updated);
     }
 
     const current = restoreProjectedRubric(
@@ -361,7 +380,7 @@ export class LearningTasksService {
     requirePersistedDate(current.createdAt, 'Task.createdAt');
     this.assertTaskTemplateExpectedContent(current, dto, protectedFields);
     if (!hasWrite && isDeepStrictEqual(current.aiContextRefs, references)) {
-      return this.toTaskResponse(current);
+      return this.toTaskWriteResponse(current);
     }
     throw new ConflictException(
       LearningTasksService.TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE,
@@ -375,7 +394,8 @@ export class LearningTasksService {
     );
     this.assertTaskTemplatePublishable(task);
     requirePersistedDate(task.createdAt, 'Task.createdAt');
-    if (task.status === TaskStatus.Published) return this.toTaskResponse(task);
+    if (task.status === TaskStatus.Published)
+      return this.toTaskWriteResponse(task);
 
     await this.aiContextReader.validateForSave(task.aiContextRefs);
     const published = await this.writeTaskTemplate(
@@ -389,7 +409,7 @@ export class LearningTasksService {
       },
       { $set: { status: TaskStatus.Published, publishedAt: new Date() } },
     );
-    if (published) return this.toTaskResponse(published);
+    if (published) return this.toTaskWriteResponse(published);
 
     const current = restoreProjectedRubric(
       await this.readTaskTemplateForWrite(scope),
@@ -397,7 +417,7 @@ export class LearningTasksService {
     this.assertTaskTemplatePublishable(current);
     requirePersistedDate(current.createdAt, 'Task.createdAt');
     if (current.status === TaskStatus.Published)
-      return this.toTaskResponse(current);
+      return this.toTaskWriteResponse(current);
     throw new ConflictException(
       LearningTasksService.TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE,
     );
@@ -417,7 +437,7 @@ export class LearningTasksService {
       },
       { $set: { status: TaskStatus.Archived } },
     );
-    if (archived) return this.toTaskResponse(archived);
+    if (archived) return this.toTaskWriteResponse(archived);
 
     await this.readArchivableTaskTemplate(id, teacherId);
     throw new ConflictException(
@@ -615,7 +635,7 @@ export class LearningTasksService {
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
-        .lean<ProjectedTaskWithMeta[]>()
+        .lean<WithProjectedRubric<TaskReadRow>[]>()
         .exec(),
       this.taskModel
         .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
@@ -643,7 +663,7 @@ export class LearningTasksService {
     const task = await this.taskModel
       .findById(id)
       .select(taskTemplateRubricProjection)
-      .lean<ProjectedTaskWithMeta>()
+      .lean<WithProjectedRubric<TaskReadRow>>()
       .exec();
     if (!task) {
       throw new NotFoundException('Task not found');
@@ -914,7 +934,7 @@ export class LearningTasksService {
           .sort({ attemptNo: 1 })
           .session(snapshot.session)
           .setOptions(snapshot.readOptions())
-          .lean<SubmissionWithMeta[]>()
+          .lean<SubmissionReadRow[]>()
           .exec();
         return this.projectSubmissionList(submissions, snapshot);
       },
@@ -973,7 +993,7 @@ export class LearningTasksService {
       .limit(safeLimit)
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .lean<SubmissionWithMeta[]>()
+      .lean<SubmissionReadRow[]>()
       .exec();
     const [count] = await submissions
       .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
@@ -990,7 +1010,7 @@ export class LearningTasksService {
   }
 
   private async projectSubmissionList(
-    submissions: SubmissionWithMeta[],
+    submissions: SubmissionReadRow[],
     snapshot: ClassroomReadSnapshot,
   ) {
     const statusMap =
@@ -1001,6 +1021,7 @@ export class LearningTasksService {
       );
     return submissions.map((submission) =>
       this.toSubmissionResponse(
+        submission,
         submission,
         statusMap.get(submission._id.toString()) ??
           AiFeedbackStatus.NotRequested,
@@ -1064,7 +1085,7 @@ export class LearningTasksService {
               insertError = error;
               throw error;
             });
-          return this.toFeedbackResponse(feedback[0]);
+          return this.toFeedbackWriteResponse(feedback[0]);
         },
         { snapshot: true, distinguishUnconfirmedCommit: true },
       );
@@ -1106,7 +1127,7 @@ export class LearningTasksService {
               JSON.stringify([...payload.tags].sort())
           )
             return null;
-          return this.toFeedbackResponse(existing);
+          return this.toFeedbackWriteResponse(existing);
         },
         { snapshot: true },
       );
@@ -1248,7 +1269,7 @@ export class LearningTasksService {
       }
       throw new ForbiddenException('Not allowed to update feedback');
     }
-    return this.toFeedbackResponse(updated);
+    return this.toFeedbackWriteResponse(updated);
   }
 
   async listFeedback(submissionId: string, user: SubmissionViewer) {
@@ -1282,7 +1303,7 @@ export class LearningTasksService {
     const query = (snapshot?.model(this.feedbackModel) ?? this.feedbackModel)
       .find({ submissionId })
       .sort({ createdAt: 1 })
-      .lean<FeedbackWithMeta[]>();
+      .lean<FeedbackReadRow[]>();
     if (snapshot) {
       query.session(snapshot.session).setOptions(snapshot.readOptions());
     }
@@ -1418,6 +1439,9 @@ export class LearningTasksService {
       submission,
       snapshot,
       receiptBudget,
+      receiptBudget
+        ? classroomTaskDeadlineProjection
+        : classroomTaskTitleProjection,
     );
     if (!isStudentOwner) {
       this.ensureTeacherCanManageSubmission(
@@ -1426,7 +1450,6 @@ export class LearningTasksService {
         'Not allowed to view submission detail',
       );
     }
-    this.requireSubmissionRevision(submission);
     const studentQuery = (snapshot?.model(this.userModel) ?? this.userModel)
       .findById(submission.studentId)
       .select('_id name')
@@ -1452,6 +1475,7 @@ export class LearningTasksService {
       undefined,
       receiptBudget,
     );
+    this.requireSubmissionReceiptFields(savedSubmission);
     const job = await this.aiFeedbackJobService.getReviewJob(
       savedSubmission._id,
       undefined,
@@ -1589,16 +1613,16 @@ export class LearningTasksService {
   }
 
   private toTaskResponse(
-    task: TaskWithMeta,
+    task: TaskReadRow,
     publisher?: PublisherSummary | null,
   ): TaskResponseDto {
     return {
       id: task._id.toString(),
       title: task.title,
-      description: requireTaskDescription(task.description),
+      description: task.description,
       knowledgeModule: task.knowledgeModule,
-      courseLabel: requireTaskCourseLabel(task.courseLabel),
-      visibility: readTaskVisibility(task.visibility),
+      courseLabel: task.courseLabel,
+      visibility: task.visibility,
       difficulty: task.difficulty,
       rubric: task.rubric,
       aiContextRefs: requireTaskAiContextRefs(task.aiContextRefs)?.map(
@@ -1610,10 +1634,21 @@ export class LearningTasksService {
       status: task.status,
       createdBy: task.createdBy.toString(),
       publisher: publisher ?? this.toPublisherSummary(task.createdBy, null),
-      createdAt: requirePersistedDate(task.createdAt, 'Task.createdAt'),
-      updatedAt: requirePersistedDate(task.updatedAt, 'Task.updatedAt'),
+      createdAt: task.createdAt,
+      updatedAt: task.updatedAt,
       publishedAt: task.publishedAt,
     };
+  }
+
+  private toTaskWriteResponse(task: TaskWithMeta): TaskResponseDto {
+    return this.toTaskResponse({
+      ...task,
+      description: requireTaskDescription(task.description),
+      courseLabel: requireTaskCourseLabel(task.courseLabel),
+      visibility: readTaskVisibility(task.visibility),
+      createdAt: requirePersistedDate(task.createdAt, 'Task.createdAt'),
+      updatedAt: requirePersistedDate(task.updatedAt, 'Task.updatedAt'),
+    });
   }
 
   private async getPublisherSummaryById(
@@ -1705,6 +1740,7 @@ export class LearningTasksService {
 
   private toSubmissionResponse(
     submission: SubmissionWithMeta,
+    { createdAt, updatedAt }: Required<WithTimestamps>,
     aiFeedbackStatus: AiFeedbackStatus = AiFeedbackStatus.NotRequested,
     editing: SubmissionEditing = {
       canEdit: false,
@@ -1718,34 +1754,24 @@ export class LearningTasksService {
       classroomTaskId:
         this.requireSubmissionClassroomTaskId(submission).toString(),
       studentId: submission.studentId.toString(),
-      attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
+      attemptNo: submission.attemptNo,
       ...this.submissionVersionFields(submission),
       editing,
       content: {
-        codeText: requireSubmissionText(
-          submission.content?.codeText,
-          'content.codeText',
-        ),
-        language: requireSubmissionText(
-          submission.content?.language,
-          'content.language',
-        ),
-        submissionNote: submission.content?.submissionNote ?? '',
+        codeText: submission.content.codeText,
+        language: submission.content.language,
+        submissionNote: submission.content.submissionNote ?? '',
       },
       meta: submission.meta
         ? { aiUsageDeclaration: submission.meta.aiUsageDeclaration }
         : undefined,
       status: submission.status,
       aiFeedbackStatus,
-      ...requireSubmissionFirstFacts(submission),
-      createdAt: requirePersistedDate(
-        submission.createdAt,
-        'Submission.createdAt',
-      ),
-      updatedAt: requirePersistedDate(
-        submission.updatedAt,
-        'Submission.updatedAt',
-      ),
+      submittedAt: submission.submittedAt,
+      isLate: submission.isLate,
+      lateBySeconds: submission.lateBySeconds,
+      createdAt,
+      updatedAt,
     };
   }
 
@@ -1757,10 +1783,7 @@ export class LearningTasksService {
     aiReview: AiReviewSummary,
     editing: SubmissionEditing,
   ): SubmissionDetailResponseDto {
-    const language = requireSubmissionText(
-      submission.content?.language,
-      'content.language',
-    );
+    const { language } = submission.content;
     return {
       id: submission._id.toString(),
       taskId: submission.taskId.toString(),
@@ -1775,14 +1798,13 @@ export class LearningTasksService {
       language,
       content: {
         language,
-        codeText: requireSubmissionText(
-          submission.content?.codeText,
-          'content.codeText',
-        ),
-        submissionNote: submission.content?.submissionNote ?? '',
+        codeText: submission.content.codeText,
+        submissionNote: submission.content.submissionNote ?? '',
       },
-      ...requireSubmissionFirstFacts(submission),
-      attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
+      submittedAt: submission.submittedAt,
+      isLate: submission.isLate,
+      lateBySeconds: submission.lateBySeconds,
+      attemptNo: submission.attemptNo,
       ...this.submissionVersionFields(submission),
       editing,
       aiFeedbackStatus,
@@ -1891,8 +1913,20 @@ export class LearningTasksService {
               undefined,
               transaction,
             );
+            const stored: SubmissionWithMeta = submission;
+            this.requireSubmissionReceiptFields(stored);
             return this.toSubmissionResponse(
-              submission,
+              stored,
+              {
+                createdAt: requirePersistedDate(
+                  stored.createdAt,
+                  'Submission.createdAt',
+                ),
+                updatedAt: requirePersistedDate(
+                  stored.updatedAt,
+                  'Submission.updatedAt',
+                ),
+              },
               AiFeedbackStatus.NotRequested,
               editing,
             );
@@ -1990,7 +2024,15 @@ export class LearningTasksService {
     return value instanceof Date && Number.isFinite(value.getTime());
   }
 
-  private requireSubmissionRevision(submission: SubmissionWithMeta): number {
+  private requireSubmissionReceiptFields(submission: SubmissionWithMeta): void {
+    this.requireSubmissionRevision(submission);
+    requireSubmissionAttemptNo(submission.attemptNo);
+    requireSubmissionText(submission.content?.codeText, 'content.codeText');
+    requireSubmissionText(submission.content?.language, 'content.language');
+    requireSubmissionFirstFacts(submission);
+  }
+
+  private requireSubmissionRevision(submission: SubmissionRevision): number {
     return requirePersistedField(
       'Submission.contentRevision',
       submission.contentRevision,
@@ -1998,7 +2040,7 @@ export class LearningTasksService {
     );
   }
 
-  private hasValidSubmissionState(submission: SubmissionWithMeta): boolean {
+  private hasValidSubmissionState(submission: SubmissionEditState): boolean {
     if (
       submission.reviewStartedAt !== undefined &&
       !this.isValidDate(submission.reviewStartedAt)
@@ -2019,17 +2061,10 @@ export class LearningTasksService {
 
   private submissionVersionFields(submission: SubmissionWithMeta) {
     return {
-      contentRevision: this.requireSubmissionRevision(submission),
-      lastEditedAt: this.isValidDate(submission.lastEditedAt)
-        ? submission.lastEditedAt
-        : null,
-      lastEditIsLate:
-        typeof submission.lastEditIsLate === 'boolean'
-          ? submission.lastEditIsLate
-          : null,
-      reviewStartedAt: this.isValidDate(submission.reviewStartedAt)
-        ? submission.reviewStartedAt
-        : null,
+      contentRevision: submission.contentRevision,
+      lastEditedAt: submission.lastEditedAt ?? null,
+      lastEditIsLate: submission.lastEditIsLate ?? null,
+      reviewStartedAt: submission.reviewStartedAt ?? null,
     };
   }
 
@@ -2083,12 +2118,13 @@ export class LearningTasksService {
     const current = await this.submissionModel
       .findById(submissionId)
       .read('primary')
-      .lean<SubmissionWithMeta>()
+      .select(
+        '_id contentRevision status reviewStartedAt lastEditedAt lastEditIsLate',
+      )
+      .lean<SubmissionConflictRow>()
       .exec();
     if (current) {
       this.requireSubmissionRevision(current);
-      requireSubmissionFirstFacts(current);
-      requireSubmissionAttemptNo(current.attemptNo);
     }
     if (current && !this.hasValidSubmissionState(current))
       this.throwSubmissionConflict('SUBMISSION_INVALID_STATE');
@@ -2640,7 +2676,8 @@ export class LearningTasksService {
     receiptBudget?: SubmissionReceiptReadBudget,
     projection:
       | typeof classroomTaskDeadlineProjection
-      | typeof classroomTaskRubricProjection = classroomTaskDeadlineProjection,
+      | typeof classroomTaskRubricProjection
+      | typeof classroomTaskTitleProjection = classroomTaskDeadlineProjection,
   ): Promise<SubmissionAuthContext> {
     const classroomTaskId = this.requireSubmissionClassroomTaskId(submission);
     const taskQuery = (snapshot?.model(this.taskModel) ?? this.taskModel)
@@ -2765,8 +2802,8 @@ export class LearningTasksService {
     );
   }
 
-  private toFeedbackResponse(feedback: FeedbackWithMeta): FeedbackResponseDto {
-    const fields = {
+  private feedbackResponseFields(feedback: FeedbackWithMeta) {
+    return {
       id: feedback._id.toString(),
       submissionId: feedback.submissionId.toString(),
       type: feedback.type,
@@ -2775,6 +2812,34 @@ export class LearningTasksService {
       suggestion: feedback.suggestion,
       tags: feedback.tags,
       scoreHint: feedback.scoreHint,
+    };
+  }
+
+  private toFeedbackResponse(feedback: FeedbackReadRow): FeedbackResponseDto {
+    const fields = {
+      ...this.feedbackResponseFields(feedback),
+      createdAt: feedback.createdAt,
+      updatedAt: feedback.updatedAt,
+    };
+    if (feedback.source === FeedbackSource.Teacher) {
+      return {
+        ...fields,
+        source: feedback.source,
+        createdBy: feedback.createdBy.toHexString(),
+      };
+    }
+    return {
+      ...fields,
+      source: feedback.source,
+      createdBy: feedback.createdBy?.toHexString(),
+    };
+  }
+
+  private toFeedbackWriteResponse(
+    feedback: FeedbackWithMeta,
+  ): FeedbackResponseDto {
+    const fields = {
+      ...this.feedbackResponseFields(feedback),
       createdAt: requirePersistedDate(feedback.createdAt, 'Feedback.createdAt'),
       updatedAt: requirePersistedDate(feedback.updatedAt, 'Feedback.updatedAt'),
     };

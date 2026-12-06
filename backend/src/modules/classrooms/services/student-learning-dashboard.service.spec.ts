@@ -1,4 +1,3 @@
-import { InternalServerErrorException } from '@nestjs/common';
 import { Model, PipelineStage, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
@@ -49,21 +48,20 @@ type ClassroomTaskFixture = {
   status?: string;
   taskStatus?: string;
   title: string;
-  publishedAt?: unknown;
-  dueAt?: unknown;
+  publishedAt?: Date;
+  dueAt?: Date;
 };
 
 type LatestSubmissionFixture = {
   _id: Types.ObjectId;
-  attemptNo?: number | null;
-  createdAt?: Date | null;
+  attemptNo: number;
+  createdAt: Date;
 };
 
 type SubmissionStatsFixture = {
   _id: Types.ObjectId;
   count: number;
   latest: LatestSubmissionFixture;
-  hasInvalidCreatedAt?: boolean;
 };
 
 type FeedbackFixture = {
@@ -288,14 +286,7 @@ const createHarness = (data: HarnessData = {}) => {
     aggregate: jest.fn<
       ReturnType<typeof makeAggregate<SubmissionStatsFixture[]>>,
       [PipelineStage[], object?]
-    >(() =>
-      makeAggregate(
-        (data.submissionStats ?? []).map((row) => ({
-          hasInvalidCreatedAt: false,
-          ...row,
-        })),
-      ),
-    ),
+    >(() => makeAggregate(data.submissionStats ?? [])),
   };
   const userModel = {
     modelName: User.name,
@@ -879,30 +870,21 @@ describe('StudentLearningDashboardService', () => {
     await getFirstTask(service, ids.studentId);
 
     const [, project, group] = submissionModel.aggregate.mock.calls[0][0];
-    expect(project).toMatchObject({
+    expect(project).toEqual({
       $project: {
         _id: 1,
         classroomTaskId: 1,
         attemptNo: 1,
         createdAt: 1,
-        validCreatedAt: {
-          $and: [
-            { $eq: [{ $type: '$createdAt' }, 'date'] },
-            { $gte: ['$createdAt', new Date(-8640000000000000)] },
-            { $lte: ['$createdAt', new Date(8640000000000000)] },
-          ],
-        },
       },
     });
     expect(group).toEqual({
       $group: {
         _id: '$classroomTaskId',
         count: { $sum: 1 },
-        hasInvalidCreatedAt: { $max: { $not: ['$validCreatedAt'] } },
         latest: {
           $top: {
             sortBy: {
-              validAttemptNo: 1,
               attemptNo: -1,
               createdAt: -1,
             },
@@ -923,58 +905,26 @@ describe('StudentLearningDashboardService', () => {
       throw new Error('Expected the latest submission accumulator');
     }
     expect(Object.keys(group.$group.latest.$top.sortBy)).toEqual([
-      'validAttemptNo',
       'attemptNo',
       'createdAt',
     ]);
   });
 
-  it.each([
-    ['missing', {}],
-    ['explicit null', { attemptNo: null }],
-  ])(
-    'rejects %s attemptNo in the dashboard selection',
-    async (_label, fields) => {
-      const { service, ids } = createHarness({
-        submissionStats: [
-          {
-            _id: objectId(),
-            count: 1,
-            latest: { _id: objectId(), createdAt: new Date(0), ...fields },
-          },
-        ],
-      });
+  it('preserves a stored epoch date in the selected attempt', async () => {
+    const { service, ids } = createHarness({
+      submissionStats: [
+        {
+          _id: objectId(),
+          count: 2,
+          latest: { _id: objectId(), attemptNo: 2, createdAt: new Date(0) },
+        },
+      ],
+    });
 
-      await expect(getFirstTask(service, ids.studentId)).rejects.toThrow(
-        InternalServerErrorException,
-      );
-    },
-  );
-
-  it.each([false, true])(
-    'preserves epoch dates and rejects an invalid losing candidate when the witness is %s',
-    async (hasInvalidCreatedAt) => {
-      const { service, ids } = createHarness({
-        submissionStats: [
-          {
-            _id: objectId(),
-            count: 2,
-            hasInvalidCreatedAt,
-            latest: { _id: objectId(), attemptNo: 2, createdAt: new Date(0) },
-          },
-        ],
-      });
-
-      const response = getFirstTask(service, ids.studentId);
-      if (hasInvalidCreatedAt) {
-        await expect(response).rejects.toThrow(InternalServerErrorException);
-      } else {
-        await expect(response).resolves.toMatchObject({
-          myLatestSubmission: { createdAt: '1970-01-01T00:00:00.000Z' },
-        });
-      }
-    },
-  );
+    await expect(getFirstTask(service, ids.studentId)).resolves.toMatchObject({
+      myLatestSubmission: { createdAt: '1970-01-01T00:00:00.000Z' },
+    });
+  });
 
   it.each([
     [FeedbackSeverity.Info, 'QUALIFIED'],
@@ -1525,7 +1475,7 @@ describe('StudentLearningDashboardService', () => {
     );
   });
 
-  it('hides long-expired and stale no-due tasks before reading output-only dates or submissions', async () => {
+  it('hides long-expired and stale no-due tasks before loading submissions', async () => {
     const classroomId = objectId();
     const studentId = objectId();
     const longExpiredClassroomTaskId = objectId();
@@ -1546,7 +1496,7 @@ describe('StudentLearningDashboardService', () => {
           taskId: objectId(),
           status: CLASSROOM_TASK_STATUS_ACTIVE,
           title: 'Expired 31 Days Ago',
-          publishedAt: addDays(-45).toISOString(),
+          publishedAt: addDays(-45),
           dueAt: addDays(-31),
         },
         {
@@ -1676,31 +1626,6 @@ describe('StudentLearningDashboardService', () => {
         isHistorical: false,
       }),
     ]);
-  });
-
-  it.each([
-    ['string publication time', { publishedAt: '2026-01-01T00:00:00.000Z' }],
-    ['missing publication time', { publishedAt: undefined }],
-    ['false deadline', { dueAt: false }],
-    ['null deadline', { dueAt: null }],
-  ])('rejects a classroom task with %s in the dashboard', async (_, dates) => {
-    const { ids, service } = createHarness({
-      classroomTasks: [
-        {
-          _id: objectId(),
-          classroomId: objectId(),
-          taskId: objectId(),
-          status: CLASSROOM_TASK_STATUS_ACTIVE,
-          title: 'Malformed Dates',
-          publishedAt: addDays(-1),
-          ...dates,
-        },
-      ],
-    });
-
-    await expect(
-      service.getMyLearningDashboard({}, ids.studentId.toString()),
-    ).rejects.toThrow(InternalServerErrorException);
   });
 
   it('does not return archived classrooms even when includeHistorical is true', async () => {

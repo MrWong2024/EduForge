@@ -1077,26 +1077,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         ),
       ).toMatchObject({ modifiedCount: 1 });
       expect(await items()).toEqual([java, python]);
-      expect(
-        await courses.updateOne(
-          courseScope,
-          { $set: { courseLabel: ' Java 程序设计 ' } },
-          dbOptions,
-        ),
-      ).toMatchObject({ modifiedCount: 1 });
-      const [type] = await courses
-        .aggregate<{ bsonType: string }>(
-          [
-            { $match: courseScope },
-            { $project: { _id: 0, bsonType: { $type: '$courseLabel' } } },
-          ],
-          dbOptions,
-        )
-        .toArray();
-      expect(type?.bsonType).toBe('string');
-      expectGenericPersistedDataError(
-        await teacherA.get(url).query({ knowledgeModule }).expect(500),
-      );
       expect(await items('Java 程序设计')).toEqual([java]);
     } finally {
       await courses.updateOne(
@@ -1263,7 +1243,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     }
   });
 
-  it('keeps malformed template visibility private and refuses authorized reads and writes without changing the records', async () => {
+  it('keeps malformed template visibility private and refuses writes without changing the records', async () => {
     const knowledgeModule = namespace + '-malformed-visibility';
     const content = { ...oldContent, knowledgeModule };
     const owned = await makeTask(teacherA, content);
@@ -1300,11 +1280,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     expect(beforeOwned).not.toHaveProperty('visibility');
     expect(beforeForeign).toMatchObject({ visibility: ['SHARED'] });
     const responses = [
-      await teacherA.get(ownedUrl),
-      await teacherA.get(collection).query({ scope: 'mine', knowledgeModule }),
-      await teacherA
-        .get(`${classroom}/publishable-task-templates`)
-        .query({ knowledgeModule }),
       await teacherA
         .patch(ownedUrl)
         .send({ title: 'Must remain unchanged', visibility: 'PRIVATE' }),
@@ -1564,10 +1539,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         expect(detail.body).not.toHaveProperty('task.aiContextRefs');
         const list = await agent.get(listUrl).query({ limit: 100 }).expect(200);
         const { items } = list.body as { items: ClassroomTaskResponseDto[] };
-        expect(items.find(({ id }) => id === instanceId)).toHaveProperty(
-          'task.rubric',
-          rubric,
-        );
+        const listed = items.find(({ id }) => id === instanceId);
+        expect(listed).toHaveProperty('task.rubric', rubric);
+        expect(listed).not.toHaveProperty('task.aiContextRefs');
       }
       const studentDetail = await studentA
         .get(`${instanceUrl}/my-task-detail`)
@@ -2556,7 +2530,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     });
   });
 
-  it('rejects reading or changing an instance with an array containing a legal status', async () => {
+  it('rejects writes to an instance with an array containing a legal status', async () => {
     const taskId = await makeTask(teacherA);
     const instance = await publish(teacherA, classA, taskId);
     const scope = {
@@ -2582,11 +2556,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const deadline = { deadline: 7000 };
     try {
       const errors = [
-        await teacherA.get(url).timeout(deadline).expect(500),
-        await studentA
-          .get(url + '/my-task-detail')
-          .timeout(deadline)
-          .expect(500),
         await teacherA
           .patch(url)
           .send({ allowLate: false })
@@ -3326,12 +3295,18 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         sourceScope,
         dbOptions,
       );
+      if (field === 'aiContextRefs') {
+        expectGenericPersistedDataError(
+          await teacherA.get(templateUrl).expect(500),
+        );
+        expectGenericPersistedDataError(
+          await teacherA
+            .get('/api/learning-tasks/tasks')
+            .query({ knowledgeModule, scope: 'mine' })
+            .expect(500),
+        );
+      }
       for (const response of [
-        await teacherA.get(templateUrl).expect(500),
-        await teacherA
-          .get('/api/learning-tasks/tasks')
-          .query({ knowledgeModule, scope: 'mine' })
-          .expect(500),
         await teacherA
           .patch(templateUrl)
           .send({ title: 'Must remain unchanged' })
@@ -3347,11 +3322,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         await teacherA.post(createUrl).send({ taskId: templateId }).expect(500),
       ])
         expectGenericPersistedDataError(response);
-      const candidate = teacherA
-        .get(classroomUrl + '/publishable-task-templates')
-        .query({ knowledgeModule });
       if (field === 'aiContextRefs') {
-        const response = await candidate.expect(200);
+        const response = await teacherA
+          .get(classroomUrl + '/publishable-task-templates')
+          .query({ knowledgeModule })
+          .expect(200);
         const list = response.body as List;
         expect(list.total).toBe(1);
         expect(list.items).toHaveLength(1);
@@ -3360,8 +3335,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           description: oldContent.description,
         });
         expect(list.items[0]).not.toHaveProperty('aiContextRefs');
-      } else {
-        expectGenericPersistedDataError(await candidate.expect(500));
       }
       await teacherB.get(templateUrl).expect(404);
       await teacherB
@@ -3429,16 +3402,20 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         dbOptions,
       );
       try {
-        for (const response of [
-          await teacherA.get(instanceUrl).expect(500),
-          await studentA.get(instanceUrl + '/my-task-detail').expect(500),
+        if (field !== 'aiContextRefs') {
+          expectGenericPersistedDataError(
+            await teacherA.get(instanceUrl).expect(500),
+          );
+          expectGenericPersistedDataError(
+            await studentA.get(instanceUrl + '/my-task-detail').expect(500),
+          );
+        }
+        expectGenericPersistedDataError(
           await teacherA
             .patch(instanceUrl)
             .send({ allowLate: false })
             .expect(500),
-        ]) {
-          expectGenericPersistedDataError(response);
-        }
+        );
         await teacherB.get(instanceUrl).expect(403);
         await teacherB
           .patch(instanceUrl)

@@ -25,17 +25,6 @@ export function requirePersistedDate(
   );
 }
 
-export function requireValidPersistedDateAggregate(
-  field: PersistedDateField,
-  hasInvalidDate: unknown,
-): void {
-  requirePersistedField(
-    field,
-    hasInvalidDate,
-    (value): value is false => value === false,
-  );
-}
-
 // Use on the original scalar field before a sort or accumulator loses it.
 export function persistedDateIsValidExpression(path: string) {
   return {

@@ -353,7 +353,8 @@ it('aborts the existing join coordination write if its response timestamp is mal
       userRoles: ['student'],
     },
   );
-  classroomModel.findOne.mockReturnValueOnce(makeQuery(classroom));
+  const targetRead = makeQuery({ _id: classroom._id });
+  classroomModel.findOne.mockReturnValueOnce(targetRead);
   classroomModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(classroom));
 
   await expect(
@@ -363,6 +364,7 @@ it('aborts the existing join coordination write if its response timestamp is mal
     ),
   ).rejects.toMatchObject({ status: 500 });
 
+  expect(targetRead.select).toHaveBeenCalledWith('_id');
   expect(classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
   expect(enrollmentService.enrollStudent).not.toHaveBeenCalled();
   expect(session.abortTransaction).toHaveBeenCalledTimes(1);

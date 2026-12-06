@@ -1,5 +1,4 @@
 import { type Connection, Model, Types } from 'mongoose';
-import { InternalServerErrorException } from '@nestjs/common';
 import { Classroom } from '../schemas/classroom.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
@@ -42,7 +41,7 @@ type SubmissionFixture = {
   classroomTaskId: Types.ObjectId;
   studentId: Types.ObjectId;
   isLate?: boolean;
-  createdAt?: unknown;
+  createdAt?: Date;
 };
 
 type AiJobFixture = {
@@ -59,7 +58,7 @@ type FeedbackFixture = {
 type HarnessData = {
   classroom?: Partial<{
     status: string;
-    createdAt: unknown;
+    createdAt: Date;
   }>;
   classroomTasks?: ClassroomTaskFixture[];
   submissions?: SubmissionFixture[];
@@ -190,8 +189,6 @@ const createHarness = (data: HarnessData = {}) => {
         _id: Types.ObjectId;
         countedSubmissionIds: Types.ObjectId[];
         studentIds: Set<string>;
-        hasInvalidIsLate: boolean;
-        hasInvalidCreatedAt: boolean;
         lateSubmissionsCount: number;
         lateStudentIds: Map<string, Types.ObjectId>;
         latestSubmissionAt: Date | null;
@@ -206,19 +203,12 @@ const createHarness = (data: HarnessData = {}) => {
         _id: submission.classroomTaskId,
         countedSubmissionIds: [],
         studentIds: new Set<string>(),
-        hasInvalidIsLate: false,
-        hasInvalidCreatedAt: false,
         lateSubmissionsCount: 0,
         lateStudentIds: new Map<string, Types.ObjectId>(),
         latestSubmissionAt: null,
       };
       const createdAt = submission.createdAt;
       if (
-        !(createdAt instanceof Date) ||
-        !Number.isFinite(createdAt.getTime())
-      ) {
-        current.hasInvalidCreatedAt = true;
-      } else if (
         !current.latestSubmissionAt ||
         createdAt > current.latestSubmissionAt
       ) {
@@ -228,7 +218,6 @@ const createHarness = (data: HarnessData = {}) => {
       if (visibleTaskIds.has(taskKey) && studentIds.has(studentId)) {
         current.countedSubmissionIds.push(submission._id);
         current.studentIds.add(studentId);
-        current.hasInvalidIsLate ||= typeof submission.isLate !== 'boolean';
         if (submission.isLate === true) {
           current.lateSubmissionsCount += 1;
           current.lateStudentIds.set(studentId, submission.studentId);
@@ -240,8 +229,6 @@ const createHarness = (data: HarnessData = {}) => {
       _id: stat._id,
       countedSubmissionIds: stat.countedSubmissionIds,
       distinctStudentsSubmitted: stat.studentIds.size,
-      hasInvalidIsLate: stat.hasInvalidIsLate,
-      hasInvalidCreatedAt: stat.hasInvalidCreatedAt,
       lateSubmissionsCount: stat.lateSubmissionsCount,
       lateStudentIds: Array.from(stat.lateStudentIds.values()),
       latestSubmissionAt: stat.latestSubmissionAt,
@@ -700,30 +687,6 @@ describe('TeacherClassroomDashboardService', () => {
       submissionsCount: 1,
       aiFeedback: { failed: 1, notRequested: 0 },
     });
-  });
-
-  it('fails when archive advice consumes an invalid stored task status', async () => {
-    const classroomId = objectId();
-    const harness = createHarness({
-      classroomTasks: [
-        {
-          _id: objectId(),
-          taskId: objectId(),
-          classroomId,
-          status: 'CLOSE',
-          title: 'Task',
-          knowledgeModule: 'module',
-          publishedAt: new Date('2026-01-03T00:00:00.000Z'),
-        },
-      ],
-    });
-
-    await expect(
-      harness.service.getDashboard(
-        classroomId.toString(),
-        harness.ids.teacherId.toString(),
-      ),
-    ).rejects.toMatchObject({ status: 500 });
   });
 
   it('fails when the scoped dashboard counts consume an invalid stored Job status', async () => {
@@ -1211,32 +1174,7 @@ describe('TeacherClassroomDashboardService', () => {
     });
   });
 
-  it('does not infer classroom age from recent task publication', async () => {
-    const classroomId = objectId();
-    const harness = createHarness({
-      classroom: { createdAt: '2026-04-30T00:00:00.000Z' },
-      classroomTasks: [
-        {
-          _id: objectId(),
-          taskId: objectId(),
-          classroomId,
-          status: CLASSROOM_TASK_STATUS_CLOSED,
-          title: 'Recently published',
-          knowledgeModule: 'module',
-          publishedAt: new Date('2026-04-30T00:00:00.000Z'),
-        },
-      ],
-    });
-
-    await expect(
-      harness.service.getDashboard(
-        classroomId.toString(),
-        harness.ids.teacherId.toString(),
-      ),
-    ).rejects.toThrow(InternalServerErrorException);
-  });
-
-  it('rejects an invalid submission date alongside a valid latest date', async () => {
+  it('uses the latest stored submission date even when it is the epoch', async () => {
     const classroomId = objectId();
     const classroomTaskId = objectId();
     const studentId = objectId();
@@ -1265,17 +1203,18 @@ describe('TeacherClassroomDashboardService', () => {
           classroomTaskId,
           studentId,
           isLate: false,
-          createdAt: '1969-12-31T23:59:59.000Z',
+          createdAt: new Date(-1000),
         },
       ],
     });
 
-    await expect(
-      harness.service.getDashboard(
-        classroomId.toString(),
-        harness.ids.teacherId.toString(),
-      ),
-    ).rejects.toThrow(InternalServerErrorException);
+    const dashboard = await harness.service.getDashboard(
+      classroomId.toString(),
+      harness.ids.teacherId.toString(),
+    );
+    expect(dashboard.archiveSuggestion.lastSubmissionAt).toBe(
+      '1970-01-01T00:00:00.000Z',
+    );
   });
 
   it('uses the 90-day no-due publishedAt window for active tasks', async () => {

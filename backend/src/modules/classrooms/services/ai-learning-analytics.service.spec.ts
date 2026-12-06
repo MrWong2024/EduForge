@@ -799,7 +799,7 @@ describe('V1.2 independently specified timelines (no database)', () => {
     expect(matched.baselineReview).not.toHaveProperty('requests');
   });
 
-  it('requires positive safe attempt numbers and original source for compared versions', () => {
+  it('preserves legal attempt numbers and compares the original source', () => {
     const t = timeline();
     const baseline = t.draft(1, 0, '  a\r\n  b  ');
     const latest = t.draft(Number.MAX_SAFE_INTEGER, 2, '  a\n  b  ');
@@ -813,21 +813,6 @@ describe('V1.2 independently specified timelines (no database)', () => {
     );
     expect(sample.latestRevision?.attemptNo).toBe(Number.MAX_SAFE_INTEGER);
     expect(sample.postFeedbackCodeChanged).toBe(false);
-
-    for (const invalid of [
-      { ...latest, attemptNo: Number.NaN },
-      { ...latest, content: undefined },
-      { ...latest, content: { codeText: '' } },
-      { ...latest, content: [{ codeText: 'a' }] },
-    ]) {
-      expect(() =>
-        buildAiLearningAnalyticsStandardSamples(
-          [baseline, invalid],
-          jobs,
-          items,
-        ),
-      ).toThrow(InternalServerErrorException);
-    }
   });
 
   it('rejects a corrupt ledger or matched model when deriving review evidence', () => {
@@ -997,30 +982,6 @@ describe('V1.2 independently specified timelines (no database)', () => {
     expect(sample.hasNewerUncomparedRevision).toBe(true);
     expect(sample.comparisonWarnings).toEqual(['TIME_UNKNOWN']);
   });
-
-  it.each([
-    [undefined],
-    [null],
-    ['0'],
-    [[0]],
-    [-1],
-    [0.5],
-    [Number.MAX_SAFE_INTEGER + 1],
-  ])(
-    'rejects malformed persisted content revision %j before computing a sample',
-    (contentRevision) => {
-      const t = timeline();
-      const baseline = t.draft(1, 0);
-      const later = t.draft(2, 2, 'new text');
-      expect(() =>
-        buildAiLearningAnalyticsStandardSamples(
-          [baseline, { ...later, contentRevision }],
-          [t.reviewed(baseline, 1), t.reviewed(later, 3)],
-          [t.item(baseline), t.item(later)],
-        ),
-      ).toThrow('Internal Server Error');
-    },
-  );
 
   it('does not fall back to creation time for a positive revision missing its edit time or invent a completion time', () => {
     const t = timeline();

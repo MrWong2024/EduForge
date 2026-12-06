@@ -2211,7 +2211,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
       .expect(404);
   });
 
-  it('checks detail membership before a corrupt publication date in the same classroom', async () => {
+  it('shows stored publication time via authorized detail only', async () => {
     const db = independentConnection.db;
     if (!db) throw new Error('Missing independent analytics read connection');
     const tasks = db.collection(classroomTaskModel.collection.name);
@@ -2221,7 +2221,6 @@ describe('Classroom AI learning analytics (e2e)', () => {
     if (!(task?.publishedAt instanceof Date)) {
       throw new Error('Missing owned analytics publication date');
     }
-    const malformedDate = '2001-02-03T04:05:06.789Z';
     const readDetail = (
       agent: ReturnType<typeof request.agent>,
       student: Types.ObjectId | string,
@@ -2232,60 +2231,21 @@ describe('Classroom AI learning analytics (e2e)', () => {
         )
         .query({ window: 'all' })
         .timeout({ response: 9000, deadline: 12000 });
-
-    try {
-      const injection = await tasks.updateOne(
-        scope,
-        { $set: { publishedAt: malformedDate } },
-        { timeoutMS: 5000 },
-      );
-      expect(injection.modifiedCount).toBe(1);
-      expect(await tasks.findOne(scope, primary)).toHaveProperty(
-        'publishedAt',
-        malformedDate,
-      );
-      const active = await readDetail(teacherAgent, activeStudentId);
-      const removed = await readDetail(teacherAgent, removedStudentId);
-      const foreign = await readDetail(teacherAgent, foreignStudentId);
-      const invalid = await readDetail(teacherAgent, 'not-an-object-id');
-      const nonOwner = await readDetail(otherTeacherAgent, activeStudentId);
-      expect({
-        active: active.status,
-        removed: removed.status,
-        foreign: foreign.status,
-        invalid: invalid.status,
-        nonOwner: nonOwner.status,
-      }).toEqual({
-        active: 500,
-        removed: 404,
-        foreign: 404,
-        invalid: 404,
-        nonOwner: 404,
-      });
-      expect(active.body).toMatchObject({
-        statusCode: 500,
-        message: 'Internal server error',
-      });
-      for (const response of [active, removed, foreign, invalid, nonOwner]) {
-        expect(response.text).not.toContain('publishedAt');
-        expect(response.text).not.toContain(malformedDate);
-      }
-    } finally {
-      const restoration = await tasks.updateOne(
-        scope,
-        { $set: { publishedAt: task.publishedAt } },
-        { timeoutMS: 5000 },
-      );
-      expect(restoration.matchedCount).toBe(1);
+    for (const [agent, id] of [
+      [teacherAgent, removedStudentId],
+      [teacherAgent, foreignStudentId],
+      [teacherAgent, 'not-an-object-id'],
+      [otherTeacherAgent, activeStudentId],
+    ] as const) {
+      const denied = await readDetail(agent, id).expect(404);
+      expect(denied.text).not.toContain('publishedAt');
     }
 
-    const restored = await readDetail(teacherAgent, activeStudentId).expect(
-      200,
-    );
-    expect(restored.body).toMatchObject({
+    const active = await readDetail(teacherAgent, activeStudentId).expect(200);
+    expect(active.body).toMatchObject({
       student: { studentId: activeStudentId.toString() },
     });
-    expect((restored.body as AnalyticsStudentDetail).taskPoints).toContainEqual(
+    expect((active.body as AnalyticsStudentDetail).taskPoints).toContainEqual(
       expect.objectContaining({
         classroomTaskId: improvedClassroomTaskId.toString(),
         publishedAt: task.publishedAt.toISOString(),
@@ -2531,44 +2491,6 @@ describe('Classroom AI learning analytics (e2e)', () => {
         simulatedExcludedSampleCount: 0,
       },
     });
-    const db = independentConnection.db;
-    if (!db) throw new Error('Missing independent analytics read connection');
-    const submissions = db.collection(submissionModel.collection.name);
-    const scope = {
-      _id: new Types.ObjectId(baseline.id),
-      classroomTaskId: new Types.ObjectId(instance.id),
-      studentId: activeStudentId,
-    };
-    const options = { timeoutMS: 5000 };
-    const original = await submissions.findOne(scope, options);
-    if (!original) throw new Error('Missing owned baseline submission');
-    try {
-      await submissions.updateOne(
-        scope,
-        { $set: { 'content.codeText': '' } },
-        options,
-      );
-      const query = {
-        excludedTaskIds: createdClassroomTaskIds
-          .filter((id) => id.toString() !== instance.id)
-          .map((id) => id.toString())
-          .join(','),
-      };
-      const response = await teacherAgent
-        .get(
-          `/api/classrooms/${classroomId.toString()}/ai-learning-analytics/students/${activeStudentId.toString()}`,
-        )
-        .query(query)
-        .timeout({ response: 9000, deadline: 12000 })
-        .expect(500);
-      expect(response.body).toMatchObject({
-        statusCode: 500,
-        message: 'Internal server error',
-      });
-      expect(response.body).not.toHaveProperty('code');
-    } finally {
-      await submissions.replaceOne(scope, original, options);
-    }
     console.info(
       JSON.stringify({
         stage: 'analytics-legal-content-revision-times',
@@ -2688,80 +2610,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
     }
   });
 
-  it.each([
-    { field: 'attemptNo', mutation: { $set: { attemptNo: [1] } } },
-    { field: 'contentRevision', mutation: { $unset: { contentRevision: '' } } },
-    { field: 'submittedAt', mutation: { $unset: { submittedAt: '' } } },
-    {
-      field: 'submittedAt',
-      mutation: {
-        $set: { submittedAt: [new Date('2026-01-01T01:00:00.000Z')] },
-      },
-    },
-  ])(
-    'rejects analysis when $field is malformed on an authorized submission',
-    async ({ field, mutation }) => {
-      const instance = await publishOwnedTask(
-        'Invalid analysis field ' + field,
-      );
-      const submission = await createSubmission({
-        classroomTaskId: new Types.ObjectId(instance.id),
-        taskId: new Types.ObjectId(instance.taskId),
-        studentId: activeStudentId,
-        attemptNo: 1,
-        submittedAt: new Date('2026-01-01T01:00:00.000Z'),
-        codeText: 'Invalid revision fixture',
-      });
-      const db = independentConnection.db;
-      if (!db) throw new Error('Missing independent analytics read connection');
-      const collection = db.collection(submissionModel.collection.name);
-      const scope = { _id: submission._id, studentId: activeStudentId };
-      const original = await collection.findOne(scope, { timeoutMS: 5000 });
-      if (!original) throw new Error('Missing owned analytics submission');
-      const corrupted = await collection.updateOne(scope, mutation, {
-        timeoutMS: 5000,
-      });
-      expect(corrupted).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-      const before = await collection.findOne(scope, { timeoutMS: 5000 });
-      expect(before).toMatchObject({ _id: submission._id });
-      const query = {
-        excludedTaskIds: createdClassroomTaskIds
-          .filter((id) => id.toString() !== instance.id)
-          .map((id) => id.toString())
-          .join(','),
-      };
-      const base =
-        '/api/classrooms/' + classroomId.toString() + '/ai-learning-analytics';
-      try {
-        for (const path of [
-          base,
-          base + '/students/' + activeStudentId.toString(),
-        ]) {
-          const response = await teacherAgent
-            .get(path)
-            .query(query)
-            .expect(500);
-          expect(response.body).toMatchObject({
-            statusCode: 500,
-            message: 'Internal server error',
-          });
-          expect(Object.keys(response.body as object).sort()).toEqual([
-            'message',
-            'path',
-            'statusCode',
-            'timestamp',
-          ]);
-        }
-        expect(await collection.findOne(scope, { timeoutMS: 5000 })).toEqual(
-          before,
-        );
-      } finally {
-        await collection.replaceOne(scope, original, { timeoutMS: 5000 });
-      }
-    },
-  );
-
-  it('validates only the source actually compared by analytics', async () => {
+  it('uses post-feedback source when an earlier attempt and the language change', async () => {
     const db = independentConnection.db;
     if (!db) throw new Error('Missing independent analytics read connection');
     const submissions = db.collection<Submission>(
@@ -2775,6 +2624,10 @@ describe('Classroom AI learning analytics (e2e)', () => {
       maxTimeMS: 5000,
       signal: AbortSignal.timeout(10000),
     });
+    const baseline = await submissions.findOne(
+      { ...sample, attemptNo: 1 },
+      options(),
+    );
     const earlier = await submissions.findOne(
       { ...sample, attemptNo: 2 },
       options(),
@@ -2783,27 +2636,11 @@ describe('Classroom AI learning analytics (e2e)', () => {
       { ...sample, attemptNo: 3 },
       options(),
     );
-    if (!earlier || !compared)
+    if (!baseline || !earlier || !compared)
       throw new Error('Missing owned analytics samples');
     const earlyScope = { ...sample, _id: earlier._id };
     const comparedScope = { ...sample, _id: compared._id };
     const raw = db.collection(submissionModel.collection.name);
-    const storedTypes = async (scope: typeof comparedScope) =>
-      raw
-        .aggregate<{ codeText: string; language: string }>(
-          [
-            { $match: scope },
-            {
-              $project: {
-                _id: 0,
-                codeText: { $type: '$content.codeText' },
-                language: { $type: '$content.language' },
-              },
-            },
-          ],
-          options(),
-        )
-        .next();
     const responseForComparison = () =>
       teacherAgent
         .get(
@@ -2816,81 +2653,43 @@ describe('Classroom AI learning analytics (e2e)', () => {
             .join(','),
         })
         .timeout({ response: 9000, deadline: 12000 });
-    const codeText = compared.content.codeText;
+    const expectChanged = async (changed: boolean) => {
+      const response = await responseForComparison().expect(200);
+      expect(response.body).toMatchObject({
+        taskPoints: [{ attemptsCount: 3, postFeedbackCodeChanged: changed }],
+      });
+    };
     const language = compared.content.language;
     try {
-      expect(await storedTypes(comparedScope)).toEqual({
-        codeText: 'string',
-        language: 'string',
-      });
-      const control = await responseForComparison().expect(200);
-      expect(control.body).toMatchObject({
-        taskPoints: [{ attemptsCount: 3, postFeedbackCodeChanged: true }],
-      });
-
+      await expectChanged(true);
       expect(
         await raw.updateOne(
           earlyScope,
-          {
-            $set: {
-              'content.codeText': false,
-            },
-          },
+          { $set: { 'content.codeText': 'const earlierUnreviewed = true;' } },
           options(),
         ),
       ).toMatchObject({ modifiedCount: 1 });
       expect(
         await raw.updateOne(
           comparedScope,
-          { $set: { 'content.language': false } },
+          {
+            $set: {
+              'content.language': language === 'rust' ? 'typescript' : 'rust',
+            },
+          },
           options(),
         ),
       ).toMatchObject({ modifiedCount: 1 });
-      expect(await storedTypes(earlyScope)).toEqual({
-        codeText: 'bool',
-        language: 'string',
-      });
-      expect(await storedTypes(comparedScope)).toEqual({
-        codeText: 'string',
-        language: 'bool',
-      });
-      const unconsumed = await responseForComparison().expect(200);
-      expect(unconsumed.body).toMatchObject({
-        taskPoints: [{ attemptsCount: 3, postFeedbackCodeChanged: true }],
-      });
+      await expectChanged(true);
 
       expect(
         await raw.updateOne(
           comparedScope,
-          {
-            $set: {
-              'content.language': language,
-              'content.codeText': false,
-            },
-          },
+          { $set: { 'content.codeText': baseline.content.codeText } },
           options(),
         ),
       ).toMatchObject({ modifiedCount: 1 });
-      expect(await storedTypes(comparedScope)).toEqual({
-        codeText: 'bool',
-        language: 'string',
-      });
-      const rejected = await responseForComparison();
-      expect(await storedTypes(comparedScope)).toEqual({
-        codeText: 'bool',
-        language: 'string',
-      });
-      expect(rejected.status).toBe(500);
-      expect(rejected.body).toMatchObject({
-        statusCode: 500,
-        message: 'Internal server error',
-      });
-      expect(Object.keys(rejected.body as object).sort()).toEqual([
-        'message',
-        'path',
-        'statusCode',
-        'timestamp',
-      ]);
+      await expectChanged(false);
     } finally {
       await runFixtureSteps(
         {
@@ -2906,7 +2705,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
               comparedScope,
               {
                 $set: {
-                  'content.codeText': codeText,
+                  'content.codeText': compared.content.codeText,
                   'content.language': language,
                 },
               },

@@ -530,7 +530,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
     expect(itemsById.get(submissionBId)?.attemptNo).toBe(1);
   });
 
-  it('uses persisted first-submission facts for the list and validates only projected facts for the trajectory', async () => {
+  it('preserves epoch dates and persisted first-submission facts in the list and trajectory', async () => {
     const db = independentConnection.db;
     if (!db) throw new Error('Missing independent submission database');
     const collection = db.collection(submissionModel.collection.name);
@@ -548,7 +548,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
       expect(
         await collection.updateOne(
           scope,
-          { $set: { submittedAt: epoch } },
+          { $set: { submittedAt: epoch, createdAt: epoch } },
           { timeoutMS: 5000 },
         ),
       ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
@@ -564,54 +564,37 @@ describe('Classroom Task Submissions List (e2e)', () => {
         }),
       );
 
-      await collection.updateOne(
-        scope,
-        { $unset: { submittedAt: '' } },
-        { timeoutMS: 5000 },
-      );
-      const invalidDate = await ownerTeacherAgent.get(listUrl).expect(500);
-      expect(invalidDate.body).toMatchObject({
-        statusCode: 500,
-        message: 'Internal server error',
-      });
-      await ownerTeacherAgent
+      const trajectory = await ownerTeacherAgent
         .get(trajectoryUrl)
         .query({ window: 'all', includeAttempts: true })
         .expect(200);
-
-      await collection.updateOne(
-        scope,
-        { $set: { submittedAt: epoch, isLate: false, lateBySeconds: 1 } },
-        { timeoutMS: 5000 },
-      );
-      const badPair = await collection.findOne(scope, { maxTimeMS: 5000 });
-      for (const response of [
-        await ownerTeacherAgent.get(listUrl).expect(500),
-        await ownerTeacherAgent
-          .get(trajectoryUrl)
-          .query({ window: 'all', includeAttempts: true })
-          .expect(500),
-      ]) {
-        expect(response.body).toMatchObject({
-          statusCode: 500,
-          message: 'Internal server error',
-        });
-        expect(response.body).not.toHaveProperty('code');
-      }
+      const { items } = trajectory.body as {
+        items: { attempts: { submissionId: string }[] }[];
+      };
+      const attempt = items
+        .flatMap((item) => item.attempts)
+        .find((item) => item.submissionId === submissionAId);
+      expect(attempt).toMatchObject({
+        createdAt: epoch.toISOString(),
+        isLate: false,
+        lateBySeconds: 0,
+      });
       await ownerTeacherAgent
         .get(trajectoryUrl)
         .query({ window: 'all', includeAttempts: false })
         .expect(200);
       await otherTeacherAgent.get(listUrl).expect(404);
-      expect(await collection.findOne(scope, { maxTimeMS: 5000 })).toEqual(
-        badPair,
-      );
+      expect(await collection.findOne(scope, { maxTimeMS: 5000 })).toEqual({
+        ...stored,
+        submittedAt: epoch,
+        createdAt: epoch,
+      });
     } finally {
       await collection.replaceOne(scope, stored, { timeoutMS: 5000 });
     }
   });
 
-  it('rejects a missing historical attempt number across authorized projections without demanding source in the compact list', async () => {
+  it('returns both historical attempt numbers without source in the compact list', async () => {
     const db = independentConnection.db;
     if (!db) throw new Error('Missing independent submission database');
     const submissions = db.collection(submissionModel.collection.name);
@@ -634,55 +617,19 @@ describe('Classroom Task Submissions List (e2e)', () => {
     interleavedSubmissionIds.push(latest.id);
     expect(latest.attemptNo).toBe(2);
 
-    try {
-      expect(
-        await submissions.updateOne(
-          scope,
-          { $unset: { 'content.codeText': '' } },
-          options,
-        ),
-      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-      const list = await ownerTeacherAgent.get(listUrl).expect(200);
-      const row = (list.body as ClassroomTaskSubmissionListResponse).items.find(
-        (item) => item.id === submissionAInClassBId,
-      );
-      expect(row?.attemptNo).toBe(1);
-      expect(row).not.toHaveProperty('content');
-
-      expect(
-        await submissions.updateOne(
-          scope,
-          { $unset: { attemptNo: '' } },
-          options,
-        ),
-      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-      const corrupted = await submissions.findOne(scope, options);
-      expect(corrupted).not.toHaveProperty('attemptNo');
-      for (const [agent, path] of [
-        [ownerTeacherAgent, listUrl],
-        [
-          ownerTeacherAgent,
-          instanceUrl + '/learning-trajectory?window=all&includeAttempts=false',
-        ],
-        [ownerTeacherAgent, instanceUrl + '/review-pack?window=all'],
-        [studentAAgent, instanceUrl + '/my-task-detail'],
-        [studentAAgent, '/api/classrooms/mine/dashboard'],
-      ] as const) {
-        const response = await agent
-          .get(path)
-          .timeout({ response: 9000, deadline: 12000 })
-          .expect(500);
-        expect(response.body).toMatchObject({
-          statusCode: 500,
-          message: 'Internal server error',
-        });
-        expect(response.body).not.toHaveProperty('code');
-      }
-      await otherTeacherAgent.get(listUrl).expect(404);
-      expect(await submissions.findOne(scope, options)).toEqual(corrupted);
-    } finally {
-      await submissions.replaceOne(scope, original, options);
-    }
+    const list = await ownerTeacherAgent.get(listUrl).expect(200);
+    const rows = new Map(
+      (list.body as ClassroomTaskSubmissionListResponse).items.map((item) => [
+        item.id,
+        item,
+      ]),
+    );
+    expect(rows.get(submissionAInClassBId)?.attemptNo).toBe(1);
+    expect(rows.get(latest.id)?.attemptNo).toBe(2);
+    expect(rows.get(submissionAInClassBId)).not.toHaveProperty('content');
+    expect(rows.get(latest.id)).not.toHaveProperty('content');
+    await otherTeacherAgent.get(listUrl).expect(404);
+    expect(await submissions.findOne(scope, options)).toEqual(original);
   });
 
   it('returns feedbackCount for submissions with and without feedback', async () => {

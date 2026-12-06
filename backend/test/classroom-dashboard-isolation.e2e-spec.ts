@@ -466,24 +466,6 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     );
     await submissions.insertMany(invalidAssociations);
 
-    const missingFields = await submissions.updateOne(
-      { _id: new Types.ObjectId(submissionABody.id), studentId: student1Id },
-      { $unset: { createdAt: '' } },
-    );
-    const nullFields = await submissions.updateOne(
-      { _id: new Types.ObjectId(submissionBBody.id), studentId: student2Id },
-      { $set: { createdAt: null } },
-    );
-    expect(missingFields.modifiedCount).toBe(1);
-    expect(nullFields.modifiedCount).toBe(1);
-
-    for (const agent of [student1Agent, student2Agent]) {
-      const rejected = await agent
-        .get('/api/classrooms/mine/dashboard')
-        .query({ status: 'ACTIVE', page: 1, limit: 20 })
-        .expect(500);
-      expect(rejected.body).toMatchObject({ message: 'Internal server error' });
-    }
     const epochDates = await submissions.updateMany(
       {
         _id: {

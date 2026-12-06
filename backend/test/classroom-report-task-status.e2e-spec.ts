@@ -1463,7 +1463,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     },
   );
 
-  it('uses stored lateness only for submissions eligible for each report', async () => {
+  it('counts formal on-time and late submissions only in each report scope', async () => {
     const classroom = await post(teacher, '/api/classrooms', {
       courseId,
       name: `${namespace}-lateness`,
@@ -1472,50 +1472,44 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     await post(student, '/api/classrooms/join', {
       joinCode: room.joinCode,
     }).expect(201);
-    const taskId = await publish('stored-lateness', room.id);
-    const courseOverview = `/api/courses/${courseId}/overview`;
+    const onTimeTaskId = await publish('on-time-report', room.id);
+    const lateTaskId = await publish('late-report', room.id, true);
+    await patchSettings(
+      lateTaskId,
+      { dueAt: new Date(0).toISOString() },
+      room.id,
+    ).expect(200);
     const roomPath = `/api/classrooms/${room.id}`;
     const dashboardPath = `${roomPath}/dashboard`;
-    const weeklyPath = `${roomPath}/weekly-report`;
-    const assessmentPath = `${roomPath}/process-assessment`;
-    const snapshotPath = `${roomPath}/export/snapshot`;
-    const reviewPath = `${roomPath}/tasks/${taskId}/review-pack`;
-
-    const posted = await post(
-      student,
-      `${roomPath}/tasks/${taskId}/submissions`,
-      {
+    const submit = (id: string) =>
+      post(student, `${roomPath}/tasks/${id}/submissions`, {
         content: { codeText: 'const report = true;', language: 'javascript' },
-      },
-    ).expect(201);
-    const submissionId = new Types.ObjectId((posted.body as { id: string }).id);
+      }).expect(201);
+    expect((await submit(onTimeTaskId)).body).toMatchObject({
+      isLate: false,
+    });
+    const late = (await submit(lateTaskId)).body as { id: string };
     const filter = {
-      _id: submissionId,
-      classroomTaskId: new Types.ObjectId(taskId),
+      _id: new Types.ObjectId(late.id),
+      classroomTaskId: new Types.ObjectId(lateTaskId),
       studentId,
     };
-    const submissions = database().collection('submissions');
-    const original = await submissions.findOne(filter, {
-      signal: AbortSignal.timeout(5000),
+    const [stored] = await rows('submissions', filter);
+    expect(stored).toMatchObject({
+      isLate: true,
+      lateBySeconds: expect.any(Number) as unknown,
     });
-    if (!original) throw new Error('REPORT_STATUS_SUBMISSION_REQUIRED');
-    const originalSubmittedAt: unknown = original.submittedAt;
-    if (!(originalSubmittedAt instanceof Date))
-      throw new Error('REPORT_STATUS_SUBMITTED_AT_REQUIRED');
-    const change = async (update: mongo.UpdateFilter<mongo.Document>) => {
-      const result = await submissions.updateOne(filter, update, {
-        maxTimeMS: 5000,
-      });
-      expect(result).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-    };
+
     const readWindowedReports = async (expectedLate: number) => {
       const query = { window: '7d' };
       const [overviewResponse, weekly, assessment, snapshot, review] = [
-        await get(courseOverview).query(query).expect(200),
-        await get(weeklyPath).query(query).expect(200),
-        await get(assessmentPath).query(query).expect(200),
-        await get(snapshotPath).query(query).expect(200),
-        await get(reviewPath).query(query).expect(200),
+        await get(`/api/courses/${courseId}/overview`).query(query).expect(200),
+        await get(`${roomPath}/weekly-report`).query(query).expect(200),
+        await get(`${roomPath}/process-assessment`).query(query).expect(200),
+        await get(`${roomPath}/export/snapshot`).query(query).expect(200),
+        await get(`${roomPath}/tasks/${lateTaskId}/review-pack`)
+          .query(query)
+          .expect(200),
       ];
       const overview = overviewResponse.body as {
         items: { classroomId: string; lateSubmissionsCount: number }[];
@@ -1531,86 +1525,52 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       });
       expect(snapshot.body).toMatchObject({
         summary: { late: { lateSubmissionsCount: expectedLate } },
-        statsByClassroomTask: [{ submissions: { lateTotal: expectedLate } }],
+        statsByClassroomTask: expect.arrayContaining([
+          expect.objectContaining({
+            classroomTaskId: onTimeTaskId,
+            submissions: { total: 1, lateTotal: 0, distinctStudents: 1 },
+          }),
+          expect.objectContaining({
+            classroomTaskId: lateTaskId,
+            submissions: {
+              total: expectedLate,
+              lateTotal: expectedLate,
+              distinctStudents: expectedLate,
+            },
+          }),
+        ]) as unknown,
       });
       expect(review.body).toMatchObject({
         overview: { lateSubmissionsCount: expectedLate },
       });
     };
-    const expectGenericFailure = async (path: string) => {
-      const failed = await get(path).query({ window: '7d' }).expect(500);
-      const body = failed.body as { statusCode?: number; message?: string };
-      expect(body).toMatchObject({
-        statusCode: 500,
-        message: 'Internal server error',
-      });
-      expect(body).not.toHaveProperty('code');
-    };
 
-    try {
-      await change({
-        $set: { submittedAt: new Date(0), isLate: true, lateBySeconds: 0 },
-      });
-      await readWindowedReports(1);
-      const dashboard = await get(dashboardPath).expect(200);
-      expect(dashboard.body).toMatchObject({
-        summary: { lateSubmissionsTotal: 1 },
-      });
+    await readWindowedReports(1);
+    expect((await get(dashboardPath).expect(200)).body).toMatchObject({
+      summary: { publishedTasksCount: 2, lateSubmissionsTotal: 1 },
+    });
+    await otherTeacher.get(dashboardPath).timeout(timeout).expect(404);
 
-      // These reports consume only the flag. Full submissions validate both fields.
-      await change({ $set: { lateBySeconds: -1 } });
-      await readWindowedReports(1);
-      await change({ $set: { lateBySeconds: 0 } });
+    await patchStatus(lateTaskId, 'CLOSED', room.id).expect(200);
+    expect((await get(dashboardPath).expect(200)).body).toMatchObject({
+      summary: { publishedTasksCount: 1, lateSubmissionsTotal: 0 },
+    });
+    const includeClosed = await get(dashboardPath)
+      .query({ includeClosedTasks: true })
+      .expect(200);
+    expect(includeClosed.body).toMatchObject({
+      summary: { publishedTasksCount: 2, lateSubmissionsTotal: 1 },
+    });
 
-      for (const corruption of [
-        { $unset: { isLate: '' } },
-        { $set: { isLate: null } },
-        { $set: { isLate: 'true' } },
-        { $set: { isLate: [true] } },
-      ]) {
-        await change(corruption);
-        const corrupted = await submissions.findOne(filter, {
-          signal: AbortSignal.timeout(5000),
-        });
-        const invalidDashboard = await get(dashboardPath).expect(500);
-        expect(invalidDashboard.body).toMatchObject({
-          statusCode: 500,
-          message: 'Internal server error',
-        });
-        for (const path of [
-          courseOverview,
-          weeklyPath,
-          assessmentPath,
-          `${assessmentPath}.csv`,
-          snapshotPath,
-          reviewPath,
-        ]) {
-          await expectGenericFailure(path);
-        }
-        await otherTeacher.get(dashboardPath).timeout(timeout).expect(404);
-        expect(
-          await submissions.findOne(filter, {
-            signal: AbortSignal.timeout(5000),
-          }),
-        ).toEqual(corrupted);
-      }
-
-      await patchStatus(taskId, 'CLOSED', room.id).expect(200);
-      const hidden = await get(dashboardPath).expect(200);
-      expect(hidden.body).toMatchObject({
-        summary: { publishedTasksCount: 0, lateSubmissionsTotal: 0 },
-      });
-      await get(dashboardPath).query({ includeClosedTasks: true }).expect(500);
-
-      await change({
-        $set: { createdAt: new Date(0), submittedAt: originalSubmittedAt },
-      });
-      await readWindowedReports(0);
-    } finally {
-      await submissions.replaceOne(filter, original, {
-        maxTimeMS: 5000,
-      });
-    }
+    const submissions = database().collection('submissions');
+    expect(
+      await submissions.updateOne(
+        filter,
+        { $set: { createdAt: new Date(0) } },
+        { maxTimeMS: 5000 },
+      ),
+    ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+    await readWindowedReports(0);
   });
 
   it.each([
@@ -1718,7 +1678,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     },
   );
 
-  it('checks only the dates used by each classroom dashboard or report', async () => {
+  it('uses optional deadlines and report-specific publication windows', async () => {
     const created = await post(teacher, '/api/classrooms', {
       courseId,
       name: `${namespace}-task-dates`,
@@ -1729,33 +1689,13 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     }).expect(201);
     const id = await publish('report-task-dates', room.id);
     const roomPath = `/api/classrooms/${room.id}`;
-    const paths = {
-      dashboard: `${roomPath}/dashboard`,
-      weekly: `${roomPath}/weekly-report`,
-      assessment: `${roomPath}/process-assessment`,
-      analytics: `${roomPath}/ai-learning-analytics`,
-      snapshot: `${roomPath}/export/snapshot`,
-    };
-    const studentDashboard = () =>
-      student.get('/api/classrooms/mine/dashboard').timeout(timeout);
     const window = { window: '7d' };
     const filter = {
       _id: new Types.ObjectId(id),
       classroomId: new Types.ObjectId(room.id),
       createdBy: teacherId,
     };
-    const original = (await rows('classroomtasks', filter))[0];
-    if (!original?.publishedAt)
-      throw new Error('REPORT_STATUS_PUBLISHED_AT_REQUIRED');
-    const update = async (value: mongo.Document) => {
-      const ack = await runAuthTestWrite(
-        database(),
-        { update: 'classroomtasks', updates: [{ q: filter, u: value }] },
-        { collection: 'classroomtasks', filter },
-      );
-      expect(ack.n).toBe(1);
-    };
-    const bsonTypes = () =>
+    const taskDates = () =>
       database()
         .collection('classroomtasks')
         .aggregate<{ publishedAt: string; dueAt: string }>(
@@ -1772,118 +1712,73 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
           { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
         )
         .toArray();
-    const genericFailure = async (call: request.Test) => {
-      const failure = await call.expect(500);
-      expect(failure.body).toMatchObject({
-        statusCode: 500,
-        message: 'Internal server error',
-      });
-      expect(failure.body).not.toHaveProperty('code');
-    };
     const progress = async (dueClassroomTasks: number) => {
-      const weekly = await get(paths.weekly).query(window).expect(200);
+      const weekly = await get(`${roomPath}/weekly-report`)
+        .query(window)
+        .expect(200);
       expect(weekly.body).toMatchObject({
         progress: { publishedClassroomTasks: 1, dueClassroomTasks },
       });
     };
+    const assessment = async (
+      query: Record<string, string>,
+      expected: number,
+    ) => {
+      const response = await get(`${roomPath}/process-assessment`)
+        .query(query)
+        .expect(200);
+      expect(studentItem(response.body as Assessment).publishedTasksCount).toBe(
+        expected,
+      );
+    };
 
-    expect(await bsonTypes()).toEqual([
+    expect(await taskDates()).toEqual([
       { publishedAt: 'date', dueAt: 'missing' },
     ]);
     await progress(0);
-    const noDue = await get(paths.snapshot).query(window).expect(200);
+    const noDue = await get(`${roomPath}/export/snapshot`)
+      .query(window)
+      .expect(200);
     expect(noDue.body).toMatchObject({
       classroomTasks: [{ classroomTaskId: id, dueAt: null }],
     });
 
-    try {
-      const epoch = new Date(0);
-      await update({ $set: { dueAt: epoch } });
-      expect(await bsonTypes()).toEqual([
-        { publishedAt: 'date', dueAt: 'date' },
-      ]);
-      await progress(1);
-      const dashboard = await get(paths.dashboard).expect(200);
-      expect(dashboard.body).toMatchObject({
-        tasks: [{ classroomTaskId: id, dueAt: epoch.toISOString() }],
-      });
+    const epoch = new Date(0);
+    await patchSettings(id, { dueAt: epoch.toISOString() }, room.id).expect(
+      200,
+    );
+    expect(await taskDates()).toEqual([{ publishedAt: 'date', dueAt: 'date' }]);
+    await progress(1);
+    const dashboard = await get(`${roomPath}/dashboard`).expect(200);
+    expect(dashboard.body).toMatchObject({
+      tasks: [{ classroomTaskId: id, dueAt: epoch.toISOString() }],
+    });
+    await assessment(window, 1);
+    await assessment({ ...window, excludedTaskIds: id }, 0);
 
-      await update({ $set: { dueAt: false } });
-      expect(await bsonTypes()).toEqual([
-        { publishedAt: 'date', dueAt: 'bool' },
-      ]);
-      await genericFailure(get(paths.weekly).query(window));
-      await genericFailure(get(paths.dashboard));
-      await genericFailure(studentDashboard());
-      await genericFailure(get(paths.snapshot).query(window));
-      await get(paths.assessment).query(window).expect(200);
-      await get(paths.analytics).query(window).expect(200);
-
-      await update({
-        $set: { publishedAt: [original.publishedAt] },
-        $unset: { dueAt: '' },
-      });
-      expect(await bsonTypes()).toEqual([
-        { publishedAt: 'array', dueAt: 'missing' },
-      ]);
-      expect(
-        await database()
-          .collection('classroomtasks')
-          .countDocuments(
-            {
-              ...filter,
-              publishedAt: { $gte: new Date(Date.now() - 7 * 86_400_000) },
-            },
-            { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
-          ),
-      ).toBe(1);
-      await progress(0);
-      await genericFailure(get(paths.analytics).query(window));
-      await genericFailure(get(paths.dashboard));
-      await genericFailure(studentDashboard());
-      await genericFailure(get(paths.snapshot).query(window));
-      const all = await get(paths.assessment)
-        .query({ window: 'all' })
-        .expect(200);
-      expect(studentItem(all.body as Assessment).publishedTasksCount).toBe(1);
-      const excluded = { ...window, excludedTaskIds: id };
-      const excludedAssessment = await get(paths.assessment)
-        .query(excluded)
-        .expect(200);
-      expect(
-        studentItem(excludedAssessment.body as Assessment).publishedTasksCount,
-      ).toBe(0);
-      const excludedAnalytics = await get(paths.analytics)
-        .query(excluded)
-        .expect(200);
-      expect(excludedAnalytics.body).toMatchObject({ taskTrends: [] });
-
-      await update({ $set: { publishedAt: [epoch] } });
-      const outOfWindow = await get(paths.assessment).query(window).expect(200);
-      expect(
-        studentItem(outOfWindow.body as Assessment).publishedTasksCount,
-      ).toBe(0);
-      const outOfWindowAnalytics = await get(paths.analytics)
-        .query(window)
-        .expect(200);
-      expect(outOfWindowAnalytics.body).toMatchObject({ taskTrends: [] });
-
-      await update({ $unset: { publishedAt: '' } });
-      expect(await bsonTypes()).toEqual([
-        { publishedAt: 'missing', dueAt: 'missing' },
-      ]);
-      await progress(0);
-      await get(paths.assessment).query(window).expect(200);
-      await genericFailure(get(paths.snapshot).query(window));
-    } finally {
-      await update({
-        $set: { publishedAt: original.publishedAt },
-        $unset: { dueAt: '' },
-      });
-    }
+    await patchSettings(id, { dueAt: null }, room.id).expect(200);
+    expect(await taskDates()).toEqual([
+      { publishedAt: 'date', dueAt: 'missing' },
+    ]);
+    const updated = await runAuthTestWrite(
+      database(),
+      {
+        update: 'classroomtasks',
+        updates: [{ q: filter, u: { $set: { publishedAt: epoch } } }],
+      },
+      { collection: 'classroomtasks', filter },
+    );
+    expect(updated.n).toBe(1);
+    await progress(0);
+    await assessment(window, 0);
+    await assessment({ window: 'all' }, 1);
+    const analytics = await get(`${roomPath}/ai-learning-analytics`)
+      .query(window)
+      .expect(200);
+    expect(analytics.body).toMatchObject({ taskTrends: [] });
   });
 
-  it('checks dates of eligible attempts before dashboard and report ranking', async () => {
+  it('keeps full attempt counts and the distinct submission ranking rules', async () => {
     const created = await post(teacher, '/api/classrooms', {
       courseId,
       name: `${namespace}-aggregate-dates`,
@@ -1895,35 +1790,14 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     }).expect(201);
     const dashboard = `${base}/dashboard`;
     const assessment = `${base}/process-assessment`;
-    const studentDashboard = () =>
-      student.get('/api/classrooms/mine/dashboard').timeout(timeout);
-    const classroomFilter = { _id: new Types.ObjectId(room.id), teacherId };
-    const mutateClassroom = (createdAt: Date | string) =>
-      runAuthTestWrite(
-        database(),
-        {
-          update: 'classrooms',
-          updates: [{ q: classroomFilter, u: { $set: { createdAt } } }],
-        },
-        { collection: 'classrooms', filter: classroomFilter },
-      );
     const empty = await get(dashboard).expect(200);
     expect(empty.body).toMatchObject({
       archiveSuggestion: { lastSubmissionAt: null },
       tasks: [],
     });
-    const roomBefore = (await rows('classrooms', classroomFilter))[0];
-    if (!roomBefore?.createdAt)
-      throw new Error('REPORT_STATUS_CREATED_AT_REQUIRED');
-    await mutateClassroom(roomBefore.createdAt.toISOString());
-    try {
-      await get(dashboard).expect(500);
-      await otherTeacher.get(dashboard).timeout(timeout).expect(404);
-    } finally {
-      await mutateClassroom(roomBefore.createdAt);
-    }
+    await otherTeacher.get(dashboard).timeout(timeout).expect(404);
 
-    const instanceId = await publish('same-time-attempts', room.id);
+    const instanceId = await publish('attempt-date-order', room.id);
     const instance = instancePath(instanceId, room.id);
     const classroomTaskId = new Types.ObjectId(instanceId);
     const firstResponse = await post(student, `${instance}/submissions`, {
@@ -1936,22 +1810,26 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     const first = (await rows('submissions', firstFilter))[0];
     if (!first?.createdAt) throw new Error('REPORT_STATUS_CREATED_AT_REQUIRED');
     const secondId = new Types.ObjectId();
+    const epoch = new Date(0);
     await runAuthTestWrite(
       database(),
       {
         insert: 'submissions',
-        documents: [{ ...first, _id: secondId, attemptNo: 2 }],
+        documents: [
+          { ...first, _id: secondId, attemptNo: 2, createdAt: epoch },
+        ],
       },
       { collection: 'submissions', filter: { _id: secondId } },
     );
-    const studentPath = `${instance}/my-task-detail`;
-    const trajectory = `${instance}/learning-trajectory`;
-    const review = `${instance}/review-pack`;
+
     const teacherBaseline = await get(dashboard).expect(200);
     expect(teacherBaseline.body).toMatchObject({
       archiveSuggestion: { lastSubmissionAt: first.createdAt.toISOString() },
     });
-    const studentBaseline = await studentDashboard().expect(200);
+    const studentBaseline = await student
+      .get('/api/classrooms/mine/dashboard')
+      .timeout(timeout)
+      .expect(200);
     const cards = (
       studentBaseline.body as { items: { tasks: unknown[] }[] }
     ).items.flatMap(({ tasks }) => tasks);
@@ -1959,44 +1837,29 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       expect.arrayContaining([
         expect.objectContaining({
           classroomTaskId: instanceId,
+          mySubmissionsCount: 2,
           myLatestSubmission: expect.objectContaining({
             submissionId: secondId.toHexString(),
             attemptNo: 2,
+            createdAt: epoch.toISOString(),
           }) as unknown,
         }),
       ]),
     );
-    await student.get(studentPath).timeout(timeout).expect(200);
-    await get(trajectory).expect(200);
-    await get(review).expect(200);
+    await student
+      .get(`${instance}/my-task-detail`)
+      .timeout(timeout)
+      .expect(200);
+    await get(`${instance}/learning-trajectory`).expect(200);
+    await get(`${instance}/review-pack`).expect(200);
 
-    const changeFirstDate = (createdAt: unknown) =>
-      runAuthTestWrite(
-        database(),
-        {
-          update: 'submissions',
-          updates: [{ q: firstFilter, u: { $set: { createdAt } } }],
-        },
-        { collection: 'submissions', filter: firstFilter },
-      );
-    try {
-      await changeFirstDate(first.createdAt.toISOString());
-      for (const path of [dashboard, trajectory, review]) {
-        await get(path).expect(500);
-      }
-      await student.get(studentPath).timeout(timeout).expect(500);
-      await studentDashboard().expect(500);
-      expect((await rows('submissions', firstFilter))[0].createdAt).toBe(
-        first.createdAt.toISOString(),
-      );
-
-      await changeFirstDate(new Date(0));
-      const outside = await get(assessment).query({ window: '7d' }).expect(200);
-      expect((outside.body as Assessment).items[0]).toMatchObject({
-        submissionsCount: 1,
-      });
-    } finally {
-      await changeFirstDate(first.createdAt);
-    }
+    const inWindow = await get(assessment).query({ window: '7d' }).expect(200);
+    expect(studentItem(inWindow.body as Assessment)).toMatchObject({
+      submissionsCount: 1,
+    });
+    const all = await get(assessment).query({ window: 'all' }).expect(200);
+    expect(studentItem(all.body as Assessment)).toMatchObject({
+      submissionsCount: 2,
+    });
   });
 });

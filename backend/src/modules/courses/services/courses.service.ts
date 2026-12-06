@@ -38,9 +38,8 @@ import {
 } from '../../users/schemas/user-roles.constants';
 import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 
-type CourseWithMeta = Omit<Course, 'courseLabel'> &
-  WithId &
-  WithTimestamps & { courseLabel?: unknown };
+type CourseWithMeta = Course & WithId & WithTimestamps;
+type CourseRead = CourseWithMeta & Required<WithTimestamps>;
 
 const courseResponseProjection = {
   ...courseSummaryProjection,
@@ -74,7 +73,7 @@ export class CoursesService {
         status: CourseStatus.Active,
         createdBy: new Types.ObjectId(userId),
       });
-      return this.toCourseResponse(course);
+      return this.toCourseWriteResponse(course);
     } catch (error) {
       const mongoError = error as { code?: number };
       if (mongoError.code === 11000) {
@@ -142,7 +141,7 @@ export class CoursesService {
 
     try {
       const course = await readCourse();
-      if (isSatisfied(course)) return this.toCourseResponse(course);
+      if (isSatisfied(course)) return this.toCourseWriteResponse(course);
 
       const updated = await this.courseModel
         .findOneAndUpdate(
@@ -170,10 +169,10 @@ export class CoursesService {
         .select(courseResponseProjection)
         .lean<CourseWithMeta>()
         .exec();
-      if (updated) return this.toCourseResponse(updated);
+      if (updated) return this.toCourseWriteResponse(updated);
 
       const current = await readCourse();
-      if (isSatisfied(current)) return this.toCourseResponse(current);
+      if (isSatisfied(current)) return this.toCourseWriteResponse(current);
       throw new ConflictException();
     } catch (error) {
       const mongoError = error as { code?: number };
@@ -195,7 +194,7 @@ export class CoursesService {
       filter.term = query.term;
     }
     if (query.status) {
-      filter.status = { $eq: query.status, $not: { $type: 'array' } };
+      filter.status = query.status;
     }
 
     const [items, [count]] = await Promise.all([
@@ -205,7 +204,7 @@ export class CoursesService {
         .sort({ createdAt: -1 })
         .skip((page - 1) * limit)
         .limit(limit)
-        .lean<CourseWithMeta[]>()
+        .lean<CourseRead[]>()
         .exec(),
       this.courseModel
         .aggregate<{ total: number }>([{ $match: filter }, { $count: 'total' }])
@@ -213,7 +212,7 @@ export class CoursesService {
     ]);
 
     return {
-      items: items.map((course) => this.toCourseResponse(course)),
+      items: items.map((course) => this.toCourseResponse(course, course)),
       total: count?.total ?? 0,
       page,
       limit,
@@ -225,12 +224,12 @@ export class CoursesService {
     const course = await this.courseModel
       .findOne({ _id: id, createdBy: new Types.ObjectId(userId) })
       .select(courseResponseProjection)
-      .lean<CourseWithMeta>()
+      .lean<CourseRead>()
       .exec();
     if (!course) {
       throw new NotFoundException('Course not found');
     }
-    return this.toCourseResponse(course);
+    return this.toCourseResponse(course, course);
   }
 
   async archiveCourse(id: string, userId: string) {
@@ -284,22 +283,42 @@ export class CoursesService {
     }
   }
 
-  private toCourseResponse(course: CourseWithMeta) {
-    return {
-      id: course._id.toString(),
-      code: course.code,
-      name: course.name,
-      term: course.term,
+  private toCourseWriteResponse(course: CourseWithMeta) {
+    return this.toCourseResponse(course, {
       courseLabel: requireCourseLabel(course.courseLabel),
       status: requirePersistedField(
         'Course.status',
         course.status,
         isCourseStatus,
       ),
-      createdBy: course.createdBy.toString(),
       createdAt: requirePersistedDate(course.createdAt, 'Course.createdAt'),
       updatedAt: requirePersistedDate(course.updatedAt, 'Course.updatedAt'),
-    } as CourseResponseDto;
+    });
+  }
+
+  private toCourseResponse(
+    course: CourseWithMeta,
+    {
+      courseLabel,
+      status,
+      createdAt,
+      updatedAt,
+    }: Pick<
+      CourseResponseDto,
+      'courseLabel' | 'status' | 'createdAt' | 'updatedAt'
+    >,
+  ): CourseResponseDto {
+    return {
+      id: course._id.toString(),
+      code: course.code,
+      name: course.name,
+      term: course.term,
+      courseLabel,
+      status,
+      createdBy: course.createdBy.toString(),
+      createdAt,
+      updatedAt,
+    };
   }
 
   private toSanitizedCourseLabel(value: unknown): string | undefined {

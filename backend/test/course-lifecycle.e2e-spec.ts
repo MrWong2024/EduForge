@@ -1355,7 +1355,6 @@ describe('Course Lifecycle (e2e)', () => {
     expect(legacy).not.toHaveProperty('status');
 
     const errors = [
-      await get(courseId).expect(500),
       await patch(courseId, { name: 'Must not be saved' }).expect(500),
       await patch(courseId, { status: CourseStatus.Active }).expect(500),
       await archive(courseId).expect(500),
@@ -1415,13 +1414,8 @@ describe('Course Lifecycle (e2e)', () => {
   ])(
     'rejects $shape as a persisted course label and rolls back classroom creation',
     async ({ type, value }) => {
-      const term = `${namespace}-label-${type}`;
-      const courseId = await createCourse(`label-${type}`, { term });
-      const existing = await buildClassroom(
-        courseId,
-        `label-existing-${type}`,
-      ).expect(201);
-      const existingId = (existing.body as CreatedClassroomResponse).id;
+      const courseId = await createCourse(`label-${type}`);
+      await buildClassroom(courseId, `label-existing-${type}`).expect(201);
       const scope = { _id: new Types.ObjectId(courseId), createdBy: ownerId };
       const native = database().collection('courses');
       const readType = async () => {
@@ -1450,20 +1444,6 @@ describe('Course Lifecycle (e2e)', () => {
       const before = await storedCourse(courseId);
       const classroomsBefore = await storedClassrooms(courseId);
       const responses = [
-        await get(courseId).expect(500),
-        await teacherAgent
-          .get('/api/courses')
-          .timeout(httpTimeout)
-          .query({ term })
-          .expect(500),
-        await teacherAgent
-          .get(`/api/courses/${courseId}/overview`)
-          .timeout(httpTimeout)
-          .expect(500),
-        await teacherAgent
-          .get(`/api/classrooms/${existingId}`)
-          .timeout(httpTimeout)
-          .expect(500),
         await patch(courseId, { name: 'Must not change' }).expect(500),
         await buildClassroom(courseId, `label-blocked-${type}`).expect(500),
       ];

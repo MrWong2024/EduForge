@@ -23,7 +23,7 @@ export type TaskSnapshot = Pick<
 
 export type PublicTaskContent = Omit<TaskSnapshot, 'aiContextRefs'>;
 
-export function publicTaskContent(task: TaskSnapshot): PublicTaskContent {
+export function publicTaskContent(task: PublicTaskContent): PublicTaskContent {
   return {
     title: task.title,
     description: task.description,
@@ -34,7 +34,7 @@ export function publicTaskContent(task: TaskSnapshot): PublicTaskContent {
   };
 }
 
-function isTaskSnapshot(value: unknown): value is TaskSnapshot {
+function isPublicTaskContent(value: unknown): value is PublicTaskContent {
   return (
     isTaskContentObject(value) &&
     isNonBlankTaskText(value.title) &&
@@ -44,8 +44,15 @@ function isTaskSnapshot(value: unknown): value is TaskSnapshot {
     (value.difficulty === undefined || typeof value.difficulty === 'string') &&
     (value.rubric === undefined ||
       value.rubric === null ||
-      isTaskContentObject(value.rubric)) &&
-    (value.aiContextRefs === undefined ||
+      isTaskContentObject(value.rubric))
+  );
+}
+
+function isTaskSnapshot(value: unknown): value is TaskSnapshot {
+  return (
+    isPublicTaskContent(value) &&
+    (!('aiContextRefs' in value) ||
+      value.aiContextRefs === undefined ||
       isTaskAiContextRefs(value.aiContextRefs))
   );
 }
@@ -70,6 +77,33 @@ export const classroomTaskSnapshotProjection = {
     '$taskSnapshot',
   ],
 };
+
+export const publicClassroomTaskSnapshotProjection = {
+  $cond: [
+    { $eq: [{ $type: '$taskSnapshot' }, 'object'] },
+    {
+      title: '$taskSnapshot.title',
+      description: '$taskSnapshot.description',
+      knowledgeModule: '$taskSnapshot.knowledgeModule',
+      courseLabel: '$taskSnapshot.courseLabel',
+      difficulty: '$taskSnapshot.difficulty',
+      rubric: projectRubric('$taskSnapshot.rubric'),
+    },
+    '$$REMOVE',
+  ],
+};
+
+export function readProjectedPublicClassroomTaskSnapshot(
+  value: unknown,
+): PublicTaskContent {
+  return requirePersistedField(
+    'ClassroomTask.taskSnapshot',
+    isTaskContentObject(value)
+      ? restoreProjectedRubric(value, 'ClassroomTask.taskSnapshot')
+      : value,
+    isPublicTaskContent,
+  );
+}
 
 export function requireProjectedClassroomTaskSnapshot(
   value: unknown,

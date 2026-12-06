@@ -54,27 +54,6 @@ describe('CoursesService persisted response fields', () => {
     });
   });
 
-  it.each([
-    { shape: 'missing', updatedAt: undefined },
-    { shape: 'null', updatedAt: null },
-    { shape: 'parseable string', updatedAt: '1970-01-01T00:00:00.000Z' },
-    { shape: 'array', updatedAt: [new Date(0)] },
-    { shape: 'out-of-range Date', updatedAt: new Date(NaN) },
-  ])('rejects a stored updatedAt with shape $shape', async ({ updatedAt }) => {
-    await expect(setup(new Date(0), updatedAt)).rejects.toMatchObject({
-      status: 500,
-    });
-  });
-
-  it.each([null, ' 通用编程 ', ['通用编程']])(
-    'rejects invalid persisted courseLabel %p',
-    async (courseLabel) => {
-      await expect(
-        setup(new Date(0), new Date(0), courseLabel),
-      ).rejects.toMatchObject({ status: 500 });
-    },
-  );
-
   it('preserves the explicit unclassified enum and permits an omitted label', async () => {
     await expect(
       setup(new Date(0), new Date(0), '未分类'),

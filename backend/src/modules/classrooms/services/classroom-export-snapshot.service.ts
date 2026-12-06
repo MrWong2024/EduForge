@@ -10,25 +10,16 @@ import {
   runClassroomReadSnapshot,
   type ClassroomReadSnapshot,
 } from '../../../lib/classroom-task-transaction';
-import { Classroom, isClassroomStatus } from '../schemas/classroom.schema';
-import { Course, isCourseStatus } from '../../courses/schemas/course.schema';
-import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
+import { Classroom } from '../schemas/classroom.schema';
+import { Course } from '../../courses/schemas/course.schema';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import {
   persistedClassroomTaskSettingsProjection,
   readPersistedClassroomTaskSettings,
 } from '../classroom-tasks/classroom-task-persisted-settings';
-import {
-  persistedClassroomTaskDueAtProjection,
-  readClassroomTaskDueAt,
-  requireClassroomTaskPublishedAt,
-} from '../classroom-tasks/classroom-task-persisted-dates';
+import { persistedClassroomTaskDueAtProjection } from '../classroom-tasks/classroom-task-persisted-dates';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
-import {
-  assertSubmissionLatenessAggregate,
-  hasInvalidSubmissionLateness,
-  isLateSubmission,
-} from '../../learning-tasks/submission-lateness-aggregation';
+import { isLateSubmission } from '../../learning-tasks/submission-lateness-aggregation';
 import {
   CLASSROOM_EXPORT_SNAPSHOT_WINDOWS,
   ClassroomExportSnapshotWindow,
@@ -56,7 +47,6 @@ type ClassroomTaskSnapshotLean = Pick<
 type SubmissionStatsByTaskAgg = {
   _id: Types.ObjectId;
   total: number;
-  hasInvalidIsLate: boolean;
   lateTotal: number;
   studentIds: Types.ObjectId[];
   submissionIds: Types.ObjectId[];
@@ -265,8 +255,6 @@ export class ClassroomExportSnapshotService {
       ? classroomTasks.map((task) => {
           const taskId = task._id.toString();
           const submissions = submissionStatsMap.get(taskId);
-          if (submissions)
-            assertSubmissionLatenessAggregate(submissions.hasInvalidIsLate);
           const ai = aiByTask.get(taskId) ?? {
             jobs: {
               total: 0,
@@ -356,21 +344,13 @@ export class ClassroomExportSnapshotService {
         code: course.code,
         name: course.name,
         term: course.term,
-        status: requirePersistedField(
-          'Course.status',
-          course.status,
-          isCourseStatus,
-        ),
+        status: course.status,
       },
       classroom: {
         id: classroom._id.toString(),
         name: classroom.name,
         courseId: classroom.courseId.toString(),
-        status: requirePersistedField(
-          'Classroom.status',
-          classroom.status,
-          isClassroomStatus,
-        ),
+        status: classroom.status,
       },
       students: {
         total: studentsTotal,
@@ -379,10 +359,8 @@ export class ClassroomExportSnapshotService {
       classroomTasks: classroomTasks.map((task) => ({
         classroomTaskId: task._id.toString(),
         taskId: task.taskId.toString(),
-        publishedAt: requireClassroomTaskPublishedAt(
-          task.publishedAt,
-        ).toISOString(),
-        dueAt: readClassroomTaskDueAt(task.dueAt)?.toISOString() ?? null,
+        publishedAt: task.publishedAt.toISOString(),
+        dueAt: task.dueAt?.toISOString() ?? null,
         allowLate: readPersistedClassroomTaskSettings(task)?.allowLate ?? true,
       })),
       summary: {
@@ -427,7 +405,6 @@ export class ClassroomExportSnapshotService {
           $group: {
             _id: '$classroomTaskId',
             total: { $sum: 1 },
-            hasInvalidIsLate: { $max: hasInvalidSubmissionLateness },
             lateTotal: {
               $sum: {
                 $cond: [isLateSubmission, 1, 0],
