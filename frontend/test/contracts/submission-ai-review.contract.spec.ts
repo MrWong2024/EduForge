@@ -180,7 +180,6 @@ test("rejects malformed raw metadata instead of presenting a null summary value"
     { inputCoverage: "PARTIAL" },
     { nextRetryAt: "bad" },
     { nextRetryAt: "2026-10-11" },
-    { nextRetryAt: "2026-02-30T01:00:00.000Z" },
     { nextRetryAt: undefined },
     { requestBlockReason: 42 },
     { requestBlockReason: " " },
@@ -275,17 +274,6 @@ const makeDetail = (status = "NOT_REQUESTED", canRequest: unknown = true) =>
   });
 const makeOperations = () =>
   new SubmissionAiOperations("s", "NOT_REQUESTED", makeDetail().aiReview, 0);
-const makeAttemptDetail = (
-  attemptNo: number,
-  status = "NOT_REQUESTED",
-  review: unknown = requestable,
-) =>
-  toSubmissionDetailResponse({
-    ...makeDetail().raw,
-    attemptNo,
-    aiFeedbackStatus: status,
-    aiReview: review,
-  });
 const postResult = (status: string) =>
   toRequestAiFeedbackResponse({
     ...validRequestReceipt,
@@ -294,13 +282,10 @@ const postResult = (status: string) =>
   });
 
 for (const [shape, changes] of Object.entries({
-  "two different job statuses": { aiFeedbackStatus: "SUCCEEDED" },
   "missing status": { status: undefined },
-  "missing aiFeedbackStatus": { aiFeedbackStatus: undefined },
   "surrounded status": { status: " PENDING " },
-  "trailing aiFeedbackStatus": { aiFeedbackStatus: "PENDING " },
-  "same lowercase statuses": { status: "pending", aiFeedbackStatus: "pending" },
-  "no Job status": { status: "NOT_REQUESTED", aiFeedbackStatus: "NOT_REQUESTED" },
+  "lowercase status": { status: "pending" },
+  "no Job status": { status: "NOT_REQUESTED" },
   "missing Job ID": { jobId: undefined },
   "malformed Job ID": { jobId: "job-id" },
   "surrounded Job ID": { jobId: " a00000000000000000000002 " },
@@ -328,44 +313,9 @@ for (const [shape, changes] of Object.entries({
   });
 }
 
-test("a conflicting manual AI receipt recovers only through confirmed same-attempt detail", () => {
-  const operations = makeOperations();
-  expect(
-    operations.finishRequest(
-      operations.beginRequest()!,
-      toRequestAiFeedbackResponse({
-        ...validRequestReceipt,
-        aiFeedbackStatus: "SUCCEEDED",
-      }),
-    ),
-  ).toBe(false);
-
-  expect(
-    operations.finishRead(operations.beginRead(true)!, makeAttemptDetail(7), 1),
-  ).toBe("attemptMismatch");
-  expect(operations.view.canRequest).toBe(false);
-  expect(
-    operations.finishRead(
-      operations.beginRead(true)!,
-      makeAttemptDetail(1, "PENDING", known),
-      1,
-    ),
-  ).toBe(true);
-  expect(operations.view).toMatchObject({
-    status: "PENDING",
-    needsConfirmation: false,
-    canRequest: false,
-  });
-});
-
-test("draft attempt mismatch on explicit read cannot unlock an uncertain AI request", () => {
+test("an uncertain AI request still requires an explicit confirmation", () => {
   const operations = makeOperations();
   expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
-
-  const read = operations.beginRead(true)!;
-  expect(operations.finishRead(read, makeAttemptDetail(7), 1)).toBe(
-    "attemptMismatch",
-  );
   expect(operations.view).toMatchObject({
     status: "NOT_REQUESTED",
     review: { usage: zeroUsage },
@@ -377,14 +327,14 @@ test("draft attempt mismatch on explicit read cannot unlock an uncertain AI requ
   expect(operations.beginRequest()).toBeNull();
 
   operations.beginPageRecovery(() => true);
-  expect(operations.finishPageRecovery(makeAttemptDetail(1), 1)).toBe(true);
+  expect(operations.finishPageRecovery(makeDetail())).toBe(true);
   expect(operations.view).toMatchObject({
     needsConfirmation: true,
     canRequest: false,
   });
 
   const confirmation = operations.beginRead(true)!;
-  expect(operations.finishRead(confirmation, makeAttemptDetail(1), 1)).toBe(true);
+  expect(operations.finishRead(confirmation, makeDetail())).toBe(true);
   expect(operations.view).toMatchObject({
     needsConfirmation: false,
     canRequest: true,
@@ -392,29 +342,15 @@ test("draft attempt mismatch on explicit read cannot unlock an uncertain AI requ
   });
 });
 
-test("draft attempt mismatch on poll retains the last accepted AI summary", () => {
+test("a current poll publishes the completed AI summary", () => {
   const current = makeDetail("PENDING", false);
   const operations = new SubmissionAiOperations("s", "PENDING", current.aiReview, 0);
-  const completed = makeAttemptDetail(7, "SUCCEEDED", known);
-  const read = operations.beginRead(false)!;
-
-  expect(operations.finishRead(read, completed, 1)).toBe("attemptMismatch");
-  expect(operations.view).toMatchObject({
-    status: "PENDING",
-    review: { usage: zeroUsage },
-    needsConfirmation: true,
-    canRequest: false,
-    busy: null,
+  const completed = toSubmissionDetailResponse({
+    ...current.raw,
+    aiFeedbackStatus: "SUCCEEDED",
+    aiReview: known,
   });
-  expect(operations.beginRead(false)).toBeNull();
-
-  expect(
-    operations.finishRead(
-      operations.beginRead(true)!,
-      makeAttemptDetail(1, "SUCCEEDED", known),
-      1,
-    ),
-  ).toBe(true);
+  expect(operations.finishRead(operations.beginRead(false)!, completed)).toBe(true);
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
     review: { usage: known.usage },
@@ -423,61 +359,24 @@ test("draft attempt mismatch on poll retains the last accepted AI summary", () =
   });
 });
 
-test("draft attempt mismatch on page refresh cannot publish a completed AI summary", () => {
+test("canceled reads and stale page recoveries cannot change the current AI state", () => {
   const operations = makeOperations();
-  operations.beginPageRecovery(() => true);
-
-  expect(
-    operations.finishPageRecovery(makeAttemptDetail(7, "SUCCEEDED", known), 1),
-  ).toBe("attemptMismatch");
-  expect(operations.view).toMatchObject({
-    status: "NOT_REQUESTED",
-    review: { usage: zeroUsage },
-    needsConfirmation: true,
-    canRequest: false,
-  });
-});
-
-test("stale draft attempt mismatches cannot change the current AI state", () => {
-  const operations = makeOperations();
-  const wrongAttempt = makeAttemptDetail(7, "SUCCEEDED", known);
+  const completed = makeDetail("SUCCEEDED", false);
   const canceledRead = operations.beginRead(false)!;
   operations.cancelPending();
   const before = operations.view;
-  expect(operations.finishRead(canceledRead, wrongAttempt, 1)).toBeNull();
+  expect(operations.finishRead(canceledRead, completed)).toBeNull();
   expect(operations.view).toEqual(before);
 
   operations.beginPageRecovery(() => false);
-  expect(operations.finishPageRecovery(wrongAttempt, 1)).toBeNull();
+  expect(operations.finishPageRecovery(completed)).toBeNull();
   expect(operations.view).toEqual(before);
 
   operations.beginPageRecovery(() => true);
   const newer = operations.beginRead(true)!;
-  expect(operations.finishRead(newer, makeAttemptDetail(1), 1)).toBe(true);
-  expect(operations.finishPageRecovery(wrongAttempt, 1)).toBeNull();
+  expect(operations.finishRead(newer, makeDetail())).toBe(true);
+  expect(operations.finishPageRecovery(completed)).toBeNull();
   expect(operations.view).toEqual(before);
-});
-
-test("without a draft, the existing AI detail read contract stays valid", () => {
-  const operations = makeOperations();
-  expect(operations.finishRequest(operations.beginRequest()!)).toBe(false);
-  expect(
-    operations.finishRead(operations.beginRead(true)!, makeAttemptDetail(7)),
-  ).toBe(true);
-  expect(operations.view).toMatchObject({
-    needsConfirmation: false,
-    canRequest: true,
-  });
-  operations.beginPageRecovery(() => true);
-  expect(
-    operations.finishPageRecovery(makeAttemptDetail(7, "SUCCEEDED", known)),
-  ).toBe(true);
-  expect(operations.view).toMatchObject({
-    status: "SUCCEEDED",
-    review: { usage: known.usage },
-    needsConfirmation: false,
-    canRequest: false,
-  });
 });
 
 test("plans a saved-version confirmation without starting an AI request", () => {

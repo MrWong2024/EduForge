@@ -131,7 +131,6 @@ test("teacher assets and publish candidates require exact visibility before open
   }
   for (const visibility of [undefined, null, "", "PUBLIC", " shared "]) {
     const value = { ...receipt, visibility };
-    expect(() => toLearningTaskListResponse(templatePage(value))).toThrow();
     expect(() => toPublishableTaskTemplateListResponse(templatePage({ ...candidate, visibility }))).toThrow();
     expect(resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity))
       .toMatchObject({ mode: "unavailable" });

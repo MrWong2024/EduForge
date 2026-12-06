@@ -78,12 +78,12 @@ npm run build
 - 模板创建合约分别核对草稿与直接发布的响应身份和状态，浏览器核对错作者 201 的草稿、显式核对及写入次数。模板内容 5xx、班级编辑归档提示和新增教师反馈标签提示分别由模板编辑、班级编辑与教师反馈合约验证。
 - `task-difficulty.contract.spec.ts` 通过生产表单和展示复用的纯 helper 验证四状态输入、安全显示、异常值归为未设置、创建省略、编辑未变保留与显式清空、未知初值不隐式回写及输入不变；同时通过页面/组件实际使用的解析函数与 buildQueryString 验证严格单值筛选、非法 URL/数组回到全部、全部省略和参数编码。`text-task-adapters.contract.spec.ts` 保留模板上游原值、师生正式 task 投影来源及 raw 引用合同，不代表支持自定义难度写入。expected 来自 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)，不证明真实 Browser 控件、导航竞争或视觉表现；HTTP 写入、查询与快照职责由既有 `classroom-text-task-contract.e2e-spec.ts` 承担。
 - `classroom-task-settings.contract.spec.ts` 通过实际表单复用的纯 helper 验证按本地分钟比较截止、逐字段最小 PATCH、false 与明确清除的 null，以及无净变化和非法非空日期的区分；同时验证正式回执设置成为下次展开基准，包含 allowLate:false 和无截止时间，不用请求体补齐省略字段。expected 使用固定业务样例，不由生产转换函数生成；部分更新与普通 409 的权威合同见 [Backend API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。暂缓列表刷新时成功后立即重开、迟到刷新保留新草稿及后续打开采用更新数据，由第 8 节 Agent-assisted Browser smoke 承担，纯合同不证明该页面时序或可见竞争提示。
-- `ai-learning-analytics.contract.spec.ts` 覆盖四种正式 V1.2 响应、指标与版本、身份和筛选回显、正式页码与 limit 边界，以及各失败场景的读取次数。`classroom-report-responses.contract.spec.ts` 覆盖过程性评价的正式字段和共用排除参数解析，包括大小写去重、首次出现顺序、非法非空值和空选择。过程性评价的勾选、分页与 CSV 请求使用第 8 节 Agent-assisted smoke 验证。按第 4 节先定向发现，再执行同范围合约。
+- `ai-learning-analytics.contract.spec.ts` 覆盖四种正式 V1.2 响应、指标与版本、身份、窗口与排除范围、正式页码与 limit 边界，以及各失败场景的读取次数。`classroom-report-responses.contract.spec.ts` 覆盖过程性评价的正式字段和共用排除参数解析，包括大小写去重、首次出现顺序、非法非空值和空选择。过程性评价的勾选、分页与 CSV 请求使用第 8 节 Agent-assisted smoke 验证。按第 4 节先定向发现，再执行同范围合约。
 - 课程、班级、成员、任务模板与候选、课堂任务、师生看板、周报和过程性评价的正式响应验收使用同一组对照：合法响应、正式值与旧值冲突、仅有旧包装或别名，以及端点允许的空、零、null 或精简投影。先用 `test:contracts:list` 核对相关合约，再执行相同范围。有正式分页的入口分别覆盖短页和越界空页，具体回末页逻辑沿用各页面合同。
 - 过程性评价合约同时核对辅助班名正确、错班或读取失败时对已确认成绩的影响。
-- 过程性评价和 AI 分析分页合约覆盖回显与请求匹配、短页、越界空页和越界带行。导出快照按自身的评价投影和上限验证。`course-edit.contract.spec.ts` 和 `classroom-edit.contract.spec.ts` 同时核对删除时的正式根错误码、状态及旧包装反例。
+- 过程性评价和 AI 分析分页合约覆盖短页和越界空页。过程性评价继续核对查询回显。导出快照按自身的评价投影和上限验证。`course-edit.contract.spec.ts` 和 `classroom-edit.contract.spec.ts` 同时核对删除时的正式根错误码、状态及旧包装反例。
 - 学生首次提交与显式历史核对由 `text-task-adapters.contract.spec.ts` 验证正式 ObjectId、乱序等价集合、缺失和重复 ID。按次 AI 预览由 `task-submission-feedback-preview.contract.spec.ts` 验证关闭、合法空数组、损坏局部提示及相邻预览隔离。
-- 资源身份用含十六进制字母的混合大小写路径对照同一资源小写回执与另一合法 ID。迟交和学生状态验收分别覆盖正式缺省、显式值、错误类型和相互矛盾的状态。完整模板时间核对与候选精简投影分别验证。报表使用 0、0.75、1 对照代表百分数单位的 75，同一 75 仍可作为正式评价分数。
+- 资源身份用含十六进制字母的混合大小写路径对照同一资源小写回执与另一合法 ID。迟交和学生状态验收覆盖各自正式的缺省、显式值与字段类型。课堂参与资格继续核对实际状态及开放入口。完整模板时间核对与候选精简投影分别验证。报表使用 0、0.75、1 对照代表百分数单位的 75，同一 75 仍可作为正式评价分数。
 - 文档-only 变化只做文档、链接、diff 与范围门禁，不机械运行 frontend build。
 - 仅 lint 配置、开发依赖与静态 contract 变化时不为形式强制 build；应用源码变化后按影响执行，build 不替代 lint 验收。
 

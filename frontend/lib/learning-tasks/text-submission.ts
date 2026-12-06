@@ -109,27 +109,20 @@ export function buildUpdateSubmissionRequest(
   return { expectedRevision, content: { codeText, language, submissionNote } };
 }
 
-export type SubmissionEditBaseline = UpdateSubmissionRequest & {
-  readonly attemptNo: number;
-};
-
 export function captureSubmissionEditBaseline(
   detail: SubmissionDetailResponse,
   requiresConfirmation = false,
-): SubmissionEditBaseline | null {
+): UpdateSubmissionRequest | null {
   const revision = detail.contentRevision;
   if (requiresConfirmation || !canEditSubmission(detail))
     return null;
 
-  return {
-    ...buildUpdateSubmissionRequest(
-      revision,
-      detail.content.codeText,
-      detail.content.language,
-      detail.content.submissionNote ?? "",
-    ),
-    attemptNo: detail.attemptNo,
-  };
+  return buildUpdateSubmissionRequest(
+    revision,
+    detail.content.codeText,
+    detail.content.language,
+    detail.content.submissionNote ?? "",
+  );
 }
 
 export function planSubmissionEdit(

@@ -104,7 +104,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 用户资料与改密入口。
 - Downstream / Dependencies: `UserModel`、`PasswordResetTokenModel`、`SessionService` 与共享密码 helper。
 - Consistency / State / Idempotency: 改密校验原文当前密码并复用新密码策略；以 Guard 内部上下文的版本为预期，User 单次 CAS 匹配 `_id/active/预期版本`，同次写 hash 并递增版本。仅将 Guard 指定的当前 Session 从精确旧版本晋升，不续期或重建；其余 Session/reset token 仅清理 `< 新版本`。资料更新仍只写白名单及已提交值。
-- 资料读取校验投影中的已存角色。非空资料 PATCH 在同一次原子操作中检查当前 `roles`，合法时写入资料字段和 `updatedAt`，角色损坏时保留原文档，由返回的同一文档判定通用 500。空 PATCH 沿用资料读取。
+- 资料读取校验投影中的已存角色。非空资料 PATCH 原子更新已提交的白名单字段，由 Mongo 更新 `updatedAt`，回执直接使用该操作返回文档中的实际角色和公开字段。空 PATCH 沿用资料读取。
 - Isolation: 所有操作绑定当前会话用户；公开资料读取采用 `lean + select` 最小投影。
 - Side Effects: 写资料、CAS 更新密码及版本、由 [Card 01A](#service-card-01a) 在会话额度事务内晋升当前 Session、清理旧凭据。
 - SoT: `backend/src/modules/users/services/users.service.ts`；`backend/src/modules/users/schemas/user.schema.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。

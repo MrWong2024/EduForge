@@ -274,7 +274,7 @@ const toStudentDashboardTaskItem = (
     !isNullableClassroomTaskTimestamp(publishedAt) ||
     !isNullableClassroomTaskTimestamp(dueAt) ||
     !isStudentTaskVisibilityStatus(studentVisibilityStatus) ||
-    isHistorical !== (studentVisibilityStatus === "HISTORICAL")
+    typeof isHistorical !== "boolean"
   ) {
     throw new Error("Invalid student dashboard response");
   }
@@ -641,8 +641,7 @@ export const toSubmissionDetailResponse = (
   const { codeText, language, submissionNote } = contentRecord;
   if (
     typeof codeText !== "string" || codeText.length === 0 ||
-    typeof language !== "string" || language.length === 0 ||
-    language !== source.language
+    typeof language !== "string" || language.length === 0
   ) {
     throw new Error("Invalid submission content");
   }
@@ -700,7 +699,7 @@ export const toListFeedbackResponse = (
 export const toRequestAiFeedbackResponse = (
   payload: unknown,
 ): RequestAiFeedbackResponse | undefined => {
-  const { submissionId, jobId, status, aiFeedbackStatus } = asRecord(payload);
+  const { submissionId, jobId, status } = asRecord(payload);
   const jobStatus = normalizeAiStatus(status);
   if (
     typeof submissionId !== "string" ||
@@ -708,8 +707,7 @@ export const toRequestAiFeedbackResponse = (
     typeof jobId !== "string" ||
     !/^[\da-f]{24}$/i.test(jobId) ||
     !jobStatus ||
-    jobStatus === "NOT_REQUESTED" ||
-    status !== aiFeedbackStatus
+    jobStatus === "NOT_REQUESTED"
   ) {
     return undefined;
   }

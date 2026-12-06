@@ -1235,16 +1235,26 @@ export const readPublishedClassroomTask = (
 
 const toTaskTemplateFields = (
   record: UnknownRecord,
+  source?: "list",
 ): PublishableTaskTemplate => {
-  const { title, description, knowledgeModule } = requireClassroomTaskContent(record);
+  const { title } = requireClassroomTaskContent(record);
+  const { description, knowledgeModule } = record;
+  if (
+    typeof description !== "string" || !description.trim() ||
+    typeof knowledgeModule !== "string" || !knowledgeModule.trim()
+  ) {
+    throw new Error("Invalid classroom task teaching content");
+  }
   const id = readTaskId(record.id);
   const status = readTemplateStatus(record.status);
-  const visibility = readTaskTemplateVisibility(record.visibility);
+  const visibility = source === "list"
+    ? record.visibility as TaskTemplateVisibility
+    : requireTaskTemplateResponseVisibility(record.visibility);
   const courseLabel = TASK_COURSE_LABELS.find(
     (label) => label === record.courseLabel,
   );
   if (
-    !id || !status || !visibility ||
+    !id || !status ||
     (record.courseLabel !== undefined && courseLabel === undefined)
   ) {
     throw new Error("Invalid task template response");
@@ -1263,6 +1273,14 @@ const toTaskTemplateFields = (
   };
 };
 
+function requireTaskTemplateResponseVisibility(value: unknown): TaskTemplateVisibility {
+  const visibility = readTaskTemplateVisibility(value);
+  if (visibility === undefined) {
+    throw new Error("Invalid task template response");
+  }
+  return visibility;
+}
+
 const requireTaskTemplateTimestamp = (value: unknown): string => {
   if (typeof value === "string") {
     const time = Date.parse(value);
@@ -1273,7 +1291,7 @@ const requireTaskTemplateTimestamp = (value: unknown): string => {
   throw new Error("Invalid task template timestamp");
 };
 
-export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
+export const toLearningTaskOption = (value: unknown, source?: "list"): LearningTaskOption => {
   const record = asRecord(value);
   const createdById = readTaskId(record.createdBy);
   const { rubric } = record;
@@ -1282,7 +1300,7 @@ export const toLearningTaskOption = (value: unknown): LearningTaskOption => {
     throw new Error("Invalid task template response");
   }
   return {
-    ...toTaskTemplateFields(record),
+    ...toTaskTemplateFields(record, source),
     createdById,
     createdAt: requireTaskTemplateTimestamp(record.createdAt),
     updatedAt: requireTaskTemplateTimestamp(record.updatedAt),
@@ -1314,7 +1332,7 @@ function toTaskPage<T>(
 export const toLearningTaskListResponse = (
   payload: unknown,
 ): LearningTaskListResponse => ({
-  ...toTaskPage(payload, toLearningTaskOption),
+  ...toTaskPage(payload, (record) => toLearningTaskOption(record, "list")),
   raw: payload,
 });
 
@@ -1538,7 +1556,6 @@ const toLearningTrajectoryItem = (value: unknown): LearningTrajectoryItem => {
   if (
     !isObjectIdString(studentId) ||
     !isObjectIdString(student.id) ||
-    !isSameObjectId(studentId, student.id) ||
     latestAiFeedbackStatus === undefined ||
     !Array.isArray(attempts)
   ) {
@@ -1779,9 +1796,6 @@ export const toWeeklyReportResponse = (payload: unknown): WeeklyReportResponse =
 const isReportPageNumber = (value: number): boolean => Number.isInteger(value) && value >= 1;
 const isReportPageSize = (value: number): boolean => isReportPageNumber(value) && value <= 100;
 
-const getReportPageCapacity = (page: number, limit: number, total: number): number =>
-  Math.min(limit, Math.max(0, total - (page - 1) * limit));
-
 export const toProcessAssessmentResponse = (
   payload: unknown,
   expected?: Pick<ProcessAssessmentResponse, "classroomId" | "window" | "page" | "limit">,
@@ -1797,8 +1811,7 @@ export const toProcessAssessmentResponse = (
     !isObjectIdString(classroomId) ||
     !window ||
     !isReportTimestamp(generatedAt) ||
-    !Array.isArray(root.items) ||
-    root.items.length > getReportPageCapacity(page, limit, total)
+    !Array.isArray(root.items)
   ) {
     throw error;
   }
@@ -2171,8 +2184,7 @@ export const toAiLearningAnalyticsStudentsResponse = (
   const activeStudentsTotal = requireAiLearningAnalyticsNumber(source.activeStudentsTotal, isAiLearningAnalyticsCount);
   if (
     total > activeStudentsTotal ||
-    !Array.isArray(source.items) ||
-    source.items.length > getReportPageCapacity(page, limit, total)
+    !Array.isArray(source.items)
   ) {
     throw aiLearningAnalyticsResponseError();
   }
@@ -2204,10 +2216,8 @@ export const toAiLearningAnalyticsReportResponse = (
   const students = toAiLearningAnalyticsStudentsResponse(source.students);
   if (
     !isSameObjectId(overview.context.classroomId, students.context.classroomId) ||
-    !isSameObjectId(overview.context.courseId, students.context.courseId) ||
     overview.context.window !== students.context.window ||
     overview.context.generatedAt !== students.context.generatedAt ||
-    overview.context.effectiveTaskCount !== students.context.effectiveTaskCount ||
     overview.summary.activeStudentsCount !== students.activeStudentsTotal
   ) {
     throw new Error("Inconsistent AI learning analytics report response");
@@ -2249,7 +2259,7 @@ export const toExportSnapshotResponse = (
   if (
     !isReportTimestamp(generatedAt) ||
     (window !== "7d" && window !== "30d" && window !== "term") ||
-    effectiveWindow !== (window === "7d" ? "7d" : "30d") ||
+    (effectiveWindow !== "7d" && effectiveWindow !== "30d") ||
     !Array.isArray(notes) ||
     !notes.every((note) => typeof note === "string") ||
     summary !== record.summary ||
@@ -2410,8 +2420,6 @@ export const matchesTeacherFeedbackWriteReceipt = (
   if (!matchesTeacherFeedbackWrite(item, request)) return false;
   if (!("expectedRevision" in request)) return true;
   return (
-    (request.suggestion !== undefined || item.suggestion == null) &&
-    (request.scoreHint !== undefined || item.scoreHint === undefined) &&
     (request.tags !== undefined || matchesTeacherFeedbackTags(item.tags))
   );
 };

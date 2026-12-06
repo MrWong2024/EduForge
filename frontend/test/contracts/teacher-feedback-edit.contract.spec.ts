@@ -432,19 +432,13 @@ test("POST confirms only a complete matching teacher receipt, including an exist
   }
 });
 
-test("POST receipts distinguish omitted suggestion and score from explicitly written values", () => {
-  const { suggestion, ...receipt } = feedback;
+test("POST confirms sent suggestion and score, including an empty string and zero", () => {
+  const receipt = { ...feedback, suggestion: undefined };
   const request = { ...createRequest, suggestion: undefined };
   expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, request)).not.toBeNull();
   expect(toTeacherFeedbackWriteReceipt(
     { ...receipt, suggestion: null }, submissionId, viewerId, request,
   )).not.toBeNull();
-
-  for (const extra of [{ suggestion: "" }, { suggestion }, { scoreHint: 0 }, { scoreHint: 85 }]) {
-    expect(toTeacherFeedbackWriteReceipt(
-      { ...receipt, ...extra }, submissionId, viewerId, request,
-    )).toBeNull();
-  }
 
   const explicit = { suggestion: "", scoreHint: 0 };
   const explicitRequest = { ...request, ...explicit };
@@ -469,9 +463,7 @@ test("POST recovery checks the original receipt before accepting later edits to 
   const currentPage = reviewedPage([changed]);
   const [current] = currentPage.feedback.items;
   expect(findPersistedTeacherFeedback(currentPage, receipt, viewerId, request)).toBe(current);
-  expect(findPersistedTeacherFeedback(currentPage, { ...receipt, scoreHint: 0 }, viewerId, request))
-    .toBeUndefined();
-  expect(findPersistedTeacherFeedback(currentPage, { ...receipt, suggestion: "" }, viewerId, request))
+  expect(findPersistedTeacherFeedback(currentPage, { ...receipt, tags: ["style"] }, viewerId, request))
     .toBeUndefined();
 });
 

@@ -95,9 +95,8 @@ import { SubmissionWithFeedbackResponseDto } from '../dto/submission-with-feedba
 import {
   requireTaskAiContextRefs,
   requireTaskCourseLabel,
-  requireTaskDescription,
   taskCourseLabelFilter,
-  VALID_TASK_TEACHING_TEXT_FILTER,
+  VALID_TASK_COURSE_LABEL_FILTER,
 } from '../task-template-fields';
 import type { AiContextRef } from '../ai-context/ai-context.types';
 import type { TaskCourseLabel } from '../task-course-labels.constants';
@@ -490,7 +489,7 @@ export class LearningTasksService {
           ...filter,
           ...VALID_TASK_VISIBILITY_FILTER,
           $and: [
-            VALID_TASK_TEACHING_TEXT_FILTER,
+            VALID_TASK_COURSE_LABEL_FILTER,
             { $expr: persistedDateIsValidExpression('$createdAt') },
             ...($and ?? []),
           ],
@@ -558,7 +557,6 @@ export class LearningTasksService {
   }
 
   private requireTaskTemplateFields(task: Task): void {
-    requireTaskDescription(task.description);
     requireTaskCourseLabel(task.courseLabel);
     requireTaskAiContextRefs(task.aiContextRefs);
   }
@@ -1655,7 +1653,6 @@ export class LearningTasksService {
   private toTaskWriteResponse(task: TaskWithMeta): TaskResponseDto {
     return this.toTaskResponse({
       ...task,
-      description: requireTaskDescription(task.description),
       courseLabel: requireTaskCourseLabel(task.courseLabel),
       visibility: readTaskVisibility(task.visibility),
       createdAt: requirePersistedDate(task.createdAt, 'Task.createdAt'),

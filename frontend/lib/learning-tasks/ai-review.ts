@@ -77,12 +77,10 @@ function readFailure(value: unknown): AiReview["failure"] | undefined {
 }
 
 function isRetryTimestamp(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  const date = /^(\d{4}-\d{2}-\d{2}|[+-]\d{6}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value)?.[1];
-  if (!date || !Number.isFinite(Date.parse(value))) return false;
-  const midnight = Date.parse(`${date}T00:00:00.000Z`);
   return (
-    Number.isFinite(midnight) && new Date(midnight).toISOString().startsWith(`${date}T`)
+    typeof value === "string" &&
+    /^(?:\d{4}|[+-]\d{6})-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value) &&
+    Number.isFinite(Date.parse(value))
   );
 }
 

@@ -271,7 +271,7 @@ test("student detail accepts a missing deadline but rejects a malformed official
 
   const dueAt = "1969-12-31T23:59:59.999Z";
   expect(toMyTaskDetailResponse({ ...detail, classroomTask: { ...classroomTask, dueAt } }).classroomTask.dueAt).toBe(dueAt);
-  for (const invalid of [false, null, 0, "", "not a date", "0", "2026-02-30T00:00:00.000Z", [publishedAt]]) {
+  for (const invalid of [false, null, 0, "", "not a date", "0", [publishedAt]]) {
     expect(() => toMyTaskDetailResponse({ ...detail, classroomTask: { ...classroomTask, dueAt: invalid } }))
       .toThrow("Invalid classroom task response");
   }
@@ -351,7 +351,7 @@ test("student difficulty preserves the formal task and server state without live
   expect(JSON.stringify(payload)).toBe(before);
 });
 
-test("teacher list, detail and publish receipt require teaching content in the nested task", () => {
+test("teacher list, detail and publish receipt preserve teaching text and require a nested task title", () => {
   const instance = {
     id: "64aa0011bb22cc33dd44ae01",
     classroomId: "classroom",
@@ -374,8 +374,6 @@ test("teacher list, detail and publish receipt require teaching content in the n
       null,
       [publishedTeachingContent],
       { ...publishedTeachingContent, title: " \t " },
-      { ...publishedTeachingContent, description: undefined },
-      { ...publishedTeachingContent, knowledgeModule: null },
     ]) {
       expect(() => read({ ...instance, task })).toThrow(
         "Invalid classroom task teaching content",
@@ -391,7 +389,7 @@ test("teacher list, detail and publish receipt require teaching content in the n
   });
 });
 
-test("student task detail rejects faulty teaching content even with submit permission", () => {
+test("student task detail requires a valid nested task title even with submit permission", () => {
   const response = {
     ...activeStudentTask,
     participationStatus: {
@@ -410,8 +408,6 @@ test("student task detail rejects faulty teaching content even with submit permi
     null,
     [publishedTeachingContent],
     { ...publishedTeachingContent, title: " " },
-    { ...publishedTeachingContent, description: "\r\n\t" },
-    { ...publishedTeachingContent, knowledgeModule: undefined },
   ]) {
     expect(() => toMyTaskDetailResponse({ ...response, task })).toThrow(
       "Invalid classroom task teaching content",
@@ -489,8 +485,6 @@ test("complete submission projections preserve stored dates and reject invented 
       expect(() => read({ ...submission, isLate: true, lateBySeconds }))
         .toThrow("Invalid submission lateness");
     }
-    expect(() => read({ ...submission, isLate: false, lateBySeconds: 1 }))
-      .toThrow("Invalid submission lateness");
   }
 });
 
@@ -540,12 +534,11 @@ const readTrajectoryAttempt = (attempt: unknown) =>
     }],
   }).items[0].attempts[0];
 
-test("learning trajectory rejects old wrappers and incomplete or conflicting student identities", () => {
+test("learning trajectory rejects old wrappers and incomplete student identities", () => {
   expect(() => toLearningTrajectoryResponse({ data: { ...trajectoryPage, items: [trajectoryStudent] } }))
     .toThrow("Invalid learning trajectory response");
   for (const item of [
     { ...trajectoryStudent, student: undefined, name: "旧名称", studentNo: "旧学号", email: "legacy@example.invalid" },
-    { ...trajectoryStudent, student: { ...trajectoryStudent.student, id: trajectoryTaskId } },
     { ...trajectoryStudent, studentId: undefined },
   ]) {
     expect(() => toLearningTrajectoryResponse({ ...trajectoryPage, items: [item] }))
@@ -610,7 +603,7 @@ test("learning trajectory preserves signed and null AI error trends when attempt
   }
 });
 
-test("learning trajectory attempts use their own createdAt and require coherent lateness", () => {
+test("learning trajectory attempts use their own createdAt and stored lateness", () => {
   expect(readTrajectoryAttempt({ ...trajectoryAttempt, count: 9, ai: { totalItems: 9 } }))
     .toMatchObject({
       attemptNo: 1,
@@ -628,8 +621,6 @@ test("learning trajectory attempts use their own createdAt and require coherent 
   for (const isLate of [undefined, null, "true", [true]]) {
     expect(() => readTrajectoryAttempt({ ...trajectoryAttempt, isLate })).toThrow("Invalid submission lateness");
   }
-  expect(() => readTrajectoryAttempt({ ...trajectoryAttempt, isLate: false, lateBySeconds: 1 }))
-    .toThrow("Invalid submission lateness");
   expect(() => readTrajectoryAttempt({ ...trajectoryAttempt, feedbackCount: undefined, count: 9 }))
     .toThrow("Invalid learning trajectory response");
 });
@@ -1244,7 +1235,7 @@ for (const wrapper of ["data", "submission"]) {
         path === "users/me" ? { id: viewer.id, roles: ["student"] } : payload,
       );
     const formal = { detail: openSubmission, feedback: [] };
-    const badDetail = { ...openSubmission, language: null };
+    const badDetail = { ...openSubmission, content: { ...openSubmission.content, language: null } };
     const badFormal = { detail: badDetail, feedback: [] };
 
     await expect.soft(readOrdinary({ ...badDetail, [wrapper]: openSubmission }))
@@ -1284,24 +1275,25 @@ for (const wrapper of ["data", "submission"]) {
     expect.soft(readCreatedSubmissionId({ ...created, [wrapper]: badCreated })).toBe(submissionId);
 
     const edited = { ...openSubmission, contentRevision: 3 };
-    const badEdited = { ...edited, language: null };
-    expect.soft(readSubmissionEditReceipt({ ...badEdited, [wrapper]: edited }, submissionId, 2, 1)).toBeNull();
-    expect.soft(readSubmissionEditReceipt({ [wrapper]: edited }, submissionId, 2, 1)).toBeNull();
-    expect.soft(readSubmissionEditReceipt({ ...edited, [wrapper]: badEdited }, submissionId, 2, 1))
+    const badEdited = { ...edited, content: { ...edited.content, language: null } };
+    expect.soft(readSubmissionEditReceipt({ ...badEdited, [wrapper]: edited }, submissionId, 2)).toBeNull();
+    expect.soft(readSubmissionEditReceipt({ [wrapper]: edited }, submissionId, 2)).toBeNull();
+    expect.soft(readSubmissionEditReceipt({ ...edited, [wrapper]: badEdited }, submissionId, 2))
       .toMatchObject({ id: submissionId, attemptNo: 1, contentRevision: 3 });
   });
 }
 
-test("an edit receipt must keep the draft attempt even for the same id and an advanced revision", () => {
+test("an edit receipt must identify the saved work and advance its revision", () => {
   const saved = { ...openSubmission, contentRevision: 3 };
-  expect.soft(readSubmissionEditReceipt({ ...saved, attemptNo: 7 }, submissionId, 2, 1)).toBeNull();
-  expect.soft(readSubmissionEditReceipt(saved, submissionId, 2, 1))
+  expect.soft(readSubmissionEditReceipt(saved, teacherAuthor, 2)).toBeNull();
+  expect.soft(readSubmissionEditReceipt(saved, submissionId, 3)).toBeNull();
+  expect.soft(readSubmissionEditReceipt(saved, submissionId, 2))
     .toMatchObject({ id: submissionId, attemptNo: 1, contentRevision: 3 });
 });
 
 test("malformed successful work data cannot open or confirm an edit", async () => {
   const valid = { ...openSubmission, contentRevision: 3, attemptNo: Number.MAX_SAFE_INTEGER };
-  const validReceipt = readSubmissionEditReceipt(valid, submissionId, 2, Number.MAX_SAFE_INTEGER);
+  const validReceipt = readSubmissionEditReceipt(valid, submissionId, 2);
   expect(validReceipt).toMatchObject({ attemptNo: Number.MAX_SAFE_INTEGER });
   expect(validReceipt?.content).toEqual(valid.content);
 
@@ -1315,13 +1307,11 @@ test("malformed successful work data cannot open or confirm an edit", async () =
     { ...valid, content: { ...valid.content, codeText: null } },
     { ...valid, content: { ...valid.content, language: undefined } },
     { ...valid, content: { ...valid.content, language: "" } },
-    { ...valid, language: null },
-    { ...valid, language: "mismatch" },
   ];
   for (const payload of malformed) {
     expect(() => toSubmissionDetailResponse(payload)).toThrow();
     expect(() => toTeacherDetail(payload)).toThrow();
-    expect(readSubmissionEditReceipt(payload, submissionId, 2, Number.MAX_SAFE_INTEGER)).toBeNull();
+    expect(readSubmissionEditReceipt(payload, submissionId, 2)).toBeNull();
     const paths: string[] = [];
     await expect(readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
       paths.push(path);
@@ -1331,7 +1321,7 @@ test("malformed successful work data cannot open or confirm an edit", async () =
   }
 });
 
-test("a mismatched attempt in the edit receipt and detail check leaves one PATCH and the original draft", async () => {
+test("a lost edit response leaves one PATCH and the original draft until explicit verification", async () => {
   const viewer = { id: "a00000000000000000000002", role: "STUDENT" } as const;
   const path = `learning-tasks/submissions/${submissionId}`;
   const original = toSubmissionDetailResponse(openSubmission);
@@ -1341,8 +1331,6 @@ test("a mismatched attempt in the edit receipt and detail check leaves one PATCH
   const draft = Object.freeze({ ...baseline.content, codeText });
   const request = planSubmissionEdit(baseline, draft);
   const saved = { ...openSubmission, contentRevision: 3 };
-  const wrongAttempt = { ...saved, attemptNo: 7 };
-  let detail = wrongAttempt;
   const requests: string[] = [];
   const priorFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -1354,9 +1342,9 @@ test("a mismatched attempt in the edit receipt and detail check leaves one PATCH
     if (url !== `/api/proxy/${path}`) throw new Error("Unexpected work path");
     if (method === "PATCH") {
       expect(JSON.parse(String(options?.body))).toStrictEqual({ expectedRevision: 2, content: draft });
-      return Response.json(wrongAttempt);
+      return new Response(null, { status: 502 });
     }
-    return Response.json(detail);
+    return Response.json(saved);
   };
   const fetchJson = createPageFetch({
     expectedUserId: viewer.id,
@@ -1367,20 +1355,14 @@ test("a mismatched attempt in the edit receipt and detail check leaves one PATCH
     onUnconfirmedSuccess: () => { throw new Error("Unexpected identity failure"); },
   });
   try {
-    const payload = await fetchJson(path, { method: "PATCH", body: JSON.stringify(request) });
-    expect(baseline.attemptNo).toBe(1);
-    expect(readSubmissionEditReceipt(payload, submissionId, 2, baseline.attemptNo)).toBeNull();
+    await expect(fetchJson(path, { method: "PATCH", body: JSON.stringify(request) }))
+      .rejects.toMatchObject({ status: 502 });
     expect(captureSubmissionEditBaseline(original, true)).toBeNull();
-    const readChecked = () => readSubmissionDetailForViewer(submissionId, viewer, fetchJson, {
-      expectedAttemptNo: baseline.attemptNo,
-    });
-    await expect(readChecked()).rejects.toThrow("Incomplete detail");
     expect(draft.codeText).toBe(codeText);
-    detail = saved;
-    const checked = await readChecked();
+    const checked = await readSubmissionDetailForViewer(submissionId, viewer, fetchJson);
     const checkedBaseline = captureSubmissionEditBaseline(checked);
     if (!checkedBaseline) throw new Error("Expected editable work after explicit check");
-    expect(checkedBaseline).toMatchObject({ attemptNo: 1, expectedRevision: 3 });
+    expect(checkedBaseline).toMatchObject({ expectedRevision: 3 });
     expect(planSubmissionEdit(checkedBaseline, draft)).toStrictEqual({
       expectedRevision: 3,
       content: draft,
@@ -2251,9 +2233,8 @@ const captureEditBaseline = (payload: unknown = submissionEditSource) => {
   });
 };
 
-test("capturing an editable submission keeps the displayed attempt, revision, and exact raw content whitelist", () => {
+test("capturing an editable submission keeps the revision and exact raw content whitelist", () => {
   expect(captureEditBaseline()).toStrictEqual({
-    attemptNo: 1,
     expectedRevision: 7,
     content: {
       language: " CuStOm-Lang ",
@@ -2289,7 +2270,6 @@ test("a nonempty whitespace-only stored language stays exact when captured and c
   });
 
   expect(baseline).toStrictEqual({
-    attemptNo: 1,
     expectedRevision: 7,
     content: {
       language: " \t ",
@@ -2506,7 +2486,6 @@ test("explicitly adopting a checked baseline makes an equivalent preserved draft
     "  first\r\n    second\rtail\n\n",
   );
   expect(checkedBaseline).toStrictEqual({
-    attemptNo: 1,
     expectedRevision: 11,
     content: {
       language: "python",

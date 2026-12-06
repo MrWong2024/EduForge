@@ -19,6 +19,7 @@ import { Session } from '../src/modules/auth/schemas/session.schema';
 import { PasswordResetToken } from '../src/modules/auth/schemas/password-reset-token.schema';
 import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
+import { createMongooseStore } from '../scripts/import-users';
 
 jest.setTimeout(30000);
 
@@ -250,53 +251,80 @@ describe('Users /me profile update (e2e)', () => {
     expect(patchBody).toEqual(beforeBody);
   });
 
-  it('does not save profile values or their timestamp when roles become invalid after Guard', async () => {
-    const reader = readbackConnection?.db;
-    if (!reader) throw new Error('Users me independent readback required');
+  it('updates only profile fields and returns a role changed by the import store after Guard', async () => {
+    if (!readbackConnection?.db)
+      throw new Error('Users me independent readback required');
     const collection = userModel.collection;
-    const independent = reader.collection(collection.name);
+    const independent = readbackConnection.db.collection<
+      Pick<User, 'email' | 'roles' | 'status' | 'credentialVersion'> & {
+        name?: string;
+        studentNo?: string;
+        employeeNo?: string;
+        createdAt: Date;
+        updatedAt: Date;
+      }
+    >(collection.name);
+    const store = createMongooseStore(readbackConnection);
     const scope = { _id: new Types.ObjectId(createdUserId) };
     const profile = () =>
       independent.findOne(scope, {
-        projection: { name: 1, studentNo: 1, employeeNo: 1, updatedAt: 1 },
+        projection: {
+          email: 1,
+          roles: 1,
+          status: 1,
+          credentialVersion: 1,
+          name: 1,
+          studentNo: 1,
+          employeeNo: 1,
+          createdAt: 1,
+          updatedAt: 1,
+        },
+        maxTimeMS: 5000,
       });
     const before = await profile();
-    expect(before?.updatedAt).toBeInstanceOf(Date);
+    expect(before?.roles).toEqual(['teacher']);
     const actual = collection.findOneAndUpdate.bind(
       collection,
     ) as typeof collection.findOneAndUpdate;
-    const roles = ['teacher', 'unknown-role-for-test'];
     const update = jest
       .spyOn(collection, 'findOneAndUpdate')
       .mockImplementationOnce(async (...args) => {
-        const result = await independent.updateOne(scope, { $set: { roles } });
-        expect(result.modifiedCount).toBe(1);
+        const result = await store.updateUser(
+          scope._id,
+          { roles: ['student'] },
+          { expectedCredentialVersion: 0, rotateCredentials: false },
+        );
+        expect(result).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
         return actual(...args);
       });
 
     try {
       const response = await agent
         .patch('/api/users/me')
-        .send({ name: 'Should not save', employeeNo: 'SHOULD-NOT-SAVE' })
-        .expect(500);
-      const { timestamp, ...details } = response.body as Record<
-        string,
-        unknown
-      >;
-      expect(typeof timestamp).toBe('string');
-      expect(details).toEqual({
-        statusCode: 500,
-        path: '/api/users/me',
-        message: 'Internal server error',
-      });
+        .send({ name: '  $roles  ', employeeNo: 'T0002' })
+        .expect(200);
       expect(update).toHaveBeenCalledTimes(1);
-      expect(await profile()).toEqual(before);
-      expect(
-        await independent.findOne(scope, { projection: { roles: 1 } }),
-      ).toMatchObject({ roles });
+      const saved = {
+        roles: ['student'],
+        name: '$roles',
+        employeeNo: 'T0002',
+      };
+      const body = response.body as MeResponse;
+      expectPublicUser(body);
+      expect(body).toMatchObject({
+        id: createdUserId,
+        email: userEmail,
+        ...saved,
+      });
+      const stored = await profile();
+      expect(stored?.updatedAt).toBeInstanceOf(Date);
+      expect(stored).toEqual({
+        ...before,
+        ...saved,
+        updatedAt: stored?.updatedAt,
+      });
     } finally {
       update.mockRestore();
-      await independent.updateOne(scope, { $set: { roles: ['teacher'] } });
     }
   });
 });

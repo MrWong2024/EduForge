@@ -80,17 +80,13 @@ export async function readSubmissionDetailForViewer(
   submissionId: string,
   viewer: SubmissionViewer,
   readJson: ReadSubmissionJson,
-  { expectedAttemptNo, signal = AbortSignal.timeout(30_000) }: {
-    expectedAttemptNo?: number;
-    signal?: AbortSignal;
-  } = {},
+  signal = AbortSignal.timeout(30_000),
 ): Promise<SubmissionDetailResponse> {
   const path = `learning-tasks/submissions/${encodeURIComponent(submissionId)}`;
   const result = toSubmissionDetailResponse(await readJson(path, { cache: "no-store", signal }));
   if (
     result.id !== submissionId.toLowerCase() ||
-    !hasCompleteAiReview(result) ||
-    (expectedAttemptNo !== undefined && result.attemptNo !== expectedAttemptNo)
+    !hasCompleteAiReview(result)
   ) {
     throw new Error("Incomplete detail");
   }
@@ -102,13 +98,11 @@ export function readSubmissionEditReceipt(
   payload: unknown,
   submissionId: string,
   expectedRevision: number,
-  expectedAttemptNo: number,
 ): SubmissionDetailResponse | null {
   try {
     const detail = toSubmissionDetailResponse(payload);
     if (
       detail.id === submissionId &&
-      detail.attemptNo === expectedAttemptNo &&
       hasCompleteAiReview(detail) &&
       isSavedSubmissionRevision(expectedRevision, detail.contentRevision)
     ) {

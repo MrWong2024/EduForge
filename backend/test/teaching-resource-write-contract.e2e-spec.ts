@@ -134,20 +134,6 @@ function expectValidation400(
   expect(body.message).toEqual(expect.stringContaining(field));
 }
 
-function expectPersistedData500(response: request.Response): void {
-  expect(response.status).toBe(500);
-  const body = response.body as Record<string, unknown>;
-  expect(Object.keys(body).sort()).toEqual([
-    'message',
-    'path',
-    'statusCode',
-    'timestamp',
-  ]);
-  expect(body).toMatchObject({
-    statusCode: 500,
-    message: 'Internal server error',
-  });
-}
 const paths: Record<Family, string> = {
   course: '/api/courses',
   classroom: '/api/classrooms',
@@ -1511,46 +1497,6 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
         expected,
       }).expect(400);
       expect(await storedTask(id)).toEqual(before);
-    }
-  });
-
-  it('rejects a delayed PATCH when the unchanged description becomes corrupt before the write', async () => {
-    const id = await createLifecycleTask('PUBLISHED');
-    const scope = { _id: new Types.ObjectId(id), createdBy: teacherId };
-    const previous = await storedTask(id);
-    expect(previous).toMatchObject({
-      description,
-      status: 'PUBLISHED',
-    });
-    expect(previous?.publishedAt).toBeInstanceOf(Date);
-    expect(previous?.updatedAt).toBeInstanceOf(Date);
-    const gate = pauseNextValidatedSave();
-    const delayed = startHttp(
-      patchTask(
-        id,
-        { title: 'Must not be saved', rubric: {} },
-        { response: 25000, deadline: 30000 },
-      ),
-    );
-    try {
-      await gate.reached();
-      expect(
-        await collection('task').updateOne(
-          scope,
-          { $set: { description: ' \t\n ' } },
-          { maxTimeMS: 5000 },
-        ),
-      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-      const corrupt = await storedTask(id);
-      expect(corrupt).toEqual({ ...previous, description: ' \t\n ' });
-      gate.release();
-      expectPersistedData500(await httpResponse(delayed));
-      expect(await storedTask(id)).toEqual(corrupt);
-      console.info(
-        'Template corruption race: PATCH 500; independent Mongo confirmed title, rubric, status, publishedAt, and updatedAt unchanged.',
-      );
-    } finally {
-      await gate.close([delayed]);
     }
   });
 

@@ -54,10 +54,6 @@ export function isTaskAiContextRefs(value: unknown): value is AiContextRef[] {
   }
 }
 
-export function requireTaskDescription(value: unknown): string {
-  return requirePersistedField('Task.description', value, isNonBlankTaskText);
-}
-
 export function requireTaskCourseLabel(
   value: unknown,
 ): TaskCourseLabel | undefined {
@@ -85,28 +81,11 @@ export function taskCourseLabelFilter(label: string): QueryFilter<Task> {
     : exact;
 }
 
-// $trim defaults differ from JavaScript's whitespace set. Pass the same
-// characters explicitly and select only scalar strings before evaluating it.
-const TASK_TEXT_WHITESPACE =
-  '\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff';
-
-export const VALID_TASK_TEACHING_TEXT_FILTER: QueryFilter<Task> = {
+export const VALID_TASK_COURSE_LABEL_FILTER: QueryFilter<Task> = {
   $or: [
     OMITTED_COURSE_LABEL,
     {
       courseLabel: { $in: [...TASK_COURSE_LABELS], $not: { $type: 'array' } },
     },
   ],
-  $expr: {
-    $cond: [
-      { $eq: [{ $type: '$description' }, 'string'] },
-      {
-        $ne: [
-          { $trim: { input: '$description', chars: TASK_TEXT_WHITESPACE } },
-          '',
-        ],
-      },
-      false,
-    ],
-  },
 };

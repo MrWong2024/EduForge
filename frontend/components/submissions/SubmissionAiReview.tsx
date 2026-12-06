@@ -55,7 +55,6 @@ type Props = {
   review?: AiReview;
   autoRefresh: boolean;
   contentRevision?: number;
-  expectedAttemptNo?: number;
   hasUnsavedChanges?: boolean;
   suspended?: boolean;
   viewer: SubmissionViewer;
@@ -63,7 +62,6 @@ type Props = {
   pageRecoveryPending: boolean;
   beginDetailRead?: () => (() => boolean) | null;
   onReadAccepted: (result: SubmissionWithFeedback) => void;
-  onAttemptMismatch?: () => void;
   onReadUnavailable: (status?: number) => void;
 };
 export function SubmissionAiReview(props: Props) {
@@ -76,7 +74,6 @@ function SubmissionAiReviewPanel({
   review: initialReview,
   autoRefresh,
   contentRevision,
-  expectedAttemptNo,
   hasUnsavedChanges = false,
   suspended = false,
   viewer: { id: viewerId, role },
@@ -84,7 +81,6 @@ function SubmissionAiReviewPanel({
   pageRecoveryPending,
   beginDetailRead,
   onReadAccepted,
-  onAttemptMismatch,
   onReadUnavailable,
 }: Props) {
   const fetchJson = usePageFetch();
@@ -107,7 +103,6 @@ function SubmissionAiReviewPanel({
   >(null);
   const activeAbort = useRef<AbortController | null>(null);
   const suspendedRef = useRef(suspended);
-  const expectedAttemptNoRef = useRef(expectedAttemptNo);
   useImperativeHandle(
     ref,
     () => ({
@@ -133,16 +128,11 @@ function SubmissionAiReviewPanel({
       if (accepted === true) {
         setError(null);
         onReadAccepted(result);
-      } else if (accepted === "attemptMismatch") {
-        onAttemptMismatch?.();
-        setError({
-          message: "详情的尝试编号与草稿不一致。请显式刷新详情核对 AI 结果。",
-        });
       } else {
         setError({ message: incompleteDetailMessage });
       }
     },
-    [onAttemptMismatch, onReadAccepted, operations],
+    [onReadAccepted, operations],
   );
   const lastPageResult = useRef(pageResult);
   useLayoutEffect(() => {
@@ -151,13 +141,9 @@ function SubmissionAiReviewPanel({
     lastPageResult.current = pageResult;
     // A settled refresh consumes its checkpoint even when two failures both
     // render a null page result.
-    const accepted = operations.finishPageRecovery(
-      result?.detail ?? null,
-      expectedAttemptNo,
-    );
+    const accepted = operations.finishPageRecovery(result?.detail ?? null);
     if (result) publishReadResult(result, accepted);
   }, [
-    expectedAttemptNo,
     operations,
     pageResult,
     pageRecoveryPending,
@@ -165,8 +151,7 @@ function SubmissionAiReviewPanel({
   ]);
   useLayoutEffect(() => {
     suspendedRef.current = suspended;
-    expectedAttemptNoRef.current = expectedAttemptNo;
-  }, [expectedAttemptNo, suspended]);
+  }, [suspended]);
   useEffect(
     () => () => {
       operations.cancelPending();
@@ -206,11 +191,7 @@ function SubmissionAiReviewPanel({
         if (!mayApply()) return;
         publishReadResult(
           result,
-          operations.finishRead(
-            operation,
-            result.detail,
-            expectedAttemptNoRef.current,
-          ),
+          operations.finishRead(operation, result.detail),
         );
       } catch (error) {
         if (!mayApply()) return;

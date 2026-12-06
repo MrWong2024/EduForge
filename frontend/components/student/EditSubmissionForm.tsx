@@ -34,7 +34,6 @@ import {
   isSubmissionReviewStartedError,
   planSubmissionEdit,
   selectSubmissionDisplayDetail,
-  type SubmissionEditBaseline,
   type SubmissionEditingReadState,
 } from "@/lib/learning-tasks/text-submission";
 import { SUBMISSION_LANGUAGE_OPTIONS } from "@/lib/learning-tasks/submission-language";
@@ -43,7 +42,7 @@ import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
 
 type Draft = UpdateSubmissionRequest["content"] & {
-  baseline: SubmissionEditBaseline;
+  baseline: UpdateSubmissionRequest;
 };
 
 export type EditSubmissionContext = SubmissionWithFeedback & {
@@ -151,7 +150,6 @@ function SubmissionEditor({
   const [refreshing, startTransition] = useTransition();
   const inFlight = useRef(false);
   const readSequence = useRef(0);
-  const draftAttemptNo = draft?.baseline.attemptNo;
   const acceptRead = useCallback(
     (result: SubmissionDetailResponse, sequence: number) => {
       if (result.id !== submissionId) return;
@@ -179,10 +177,6 @@ function SubmissionEditor({
       acceptSubmissionEditingSnapshot(previous, result),
     );
     setUnavailable(null);
-  }, []);
-  const suspendOnAttemptMismatch = useCallback(() => {
-    setBlocked(true);
-    setChecked(null);
   }, []);
   const suspendRead = useCallback((status?: number) => {
     setUnavailable(status ?? 500);
@@ -217,11 +211,7 @@ function SubmissionEditor({
       draft.baseline.expectedRevision,
       current.contentRevision,
     );
-  const attemptChanged =
-    current !== null &&
-    draftAttemptNo !== undefined &&
-    current.attemptNo !== draftAttemptNo;
-  const recovering = blocked || revisionChanged || attemptChanged;
+  const recovering = blocked || revisionChanged;
   const request = draft && planSubmissionEdit(draft.baseline, draft);
   const checkedBaseline = checked && captureSubmissionEditBaseline(checked);
   const canConfirmCurrent =
@@ -229,8 +219,6 @@ function SubmissionEditor({
     draft !== null &&
     checkedBaseline !== null &&
     canEdit &&
-    !attemptChanged &&
-    checkedBaseline.attemptNo === draft.baseline.attemptNo &&
     checkedBaseline.expectedRevision === current?.contentRevision;
   const customLanguages = draft
     ? [...new Set([draft.baseline.content.language, draft.language])].filter(
@@ -267,7 +255,6 @@ function SubmissionEditor({
         submissionId,
         { id: viewerId, role: "STUDENT" },
         fetchJson,
-        { expectedAttemptNo: draftAttemptNo },
       );
       if (!isCurrent()) return;
       acceptRead(result, sequence);
@@ -323,7 +310,7 @@ function SubmissionEditor({
   const cancelEdit = () => {
     if (busy || refreshing || inFlight.current) return;
     ++readSequence.current;
-    if (revisionChanged || attemptChanged) setBlocked(true);
+    if (revisionChanged) setBlocked(true);
     setDraft(null);
     setMessage(null);
     setChecked(null);
@@ -336,7 +323,6 @@ function SubmissionEditor({
       refreshing ||
       inFlight.current ||
       recovering ||
-      draftAttemptNo === undefined ||
       !canEdit
     )
       return;
@@ -367,7 +353,6 @@ function SubmissionEditor({
         }),
         submissionId,
         request.expectedRevision,
-        draftAttemptNo,
       );
       if (!result) {
         setBlocked(true);
@@ -613,7 +598,6 @@ function SubmissionEditor({
         ref={aiReview}
         submissionId={submissionId}
         contentRevision={current?.contentRevision}
-        expectedAttemptNo={draftAttemptNo}
         status={snapshot?.detail.aiFeedbackStatus}
         review={snapshot?.detail.aiReview}
         hasUnsavedChanges={Boolean(request)}
@@ -624,7 +608,6 @@ function SubmissionEditor({
         pageRecoveryPending={refreshing}
         beginDetailRead={beginDetailRead}
         onReadAccepted={acceptSnapshot}
-        onAttemptMismatch={suspendOnAttemptMismatch}
         onReadUnavailable={suspendRead}
       />
       {current && snapshot ? (

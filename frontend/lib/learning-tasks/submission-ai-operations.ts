@@ -22,7 +22,7 @@ type Snapshot = {
   review: AiReview | undefined;
   contentRevision: number | undefined;
 };
-export type SubmissionAiReadResult = boolean | "attemptMismatch" | null;
+export type SubmissionAiReadResult = boolean | null;
 
 // This guard belongs to one mounted submission. It orders local operations
 // and page refreshes against one another, not backend Job transitions.
@@ -97,12 +97,11 @@ export class SubmissionAiOperations {
   }
   finishPageRecovery(
     detail: SubmissionDetailResponse | null,
-    expectedAttemptNo?: number,
   ): SubmissionAiReadResult {
     const recovery = this.pageRecovery;
     this.pageRecovery = null;
     if (!detail || !recovery || recovery.isCurrent?.() === false) return null;
-    return this.acceptPageRecovery(recovery.sequence, detail, expectedAttemptNo);
+    return this.acceptPageRecovery(recovery.sequence, detail);
   }
   isPageReadCurrent(checkpoint: number | null): boolean {
     return checkpoint === this.sequence && this.active === null;
@@ -110,22 +109,18 @@ export class SubmissionAiOperations {
   acceptPageRecovery(
     checkpoint: number | null,
     detail: SubmissionDetailResponse,
-    expectedAttemptNo?: number,
   ): SubmissionAiReadResult {
     if (!this.isPageReadCurrent(checkpoint)) {
       return null;
     }
     ++this.sequence;
-    const accepted = this.acceptDetail(detail, expectedAttemptNo);
-    if (accepted === true) return true;
+    if (this.acceptDetail(detail)) return true;
 
     // A current but incomplete read cannot leave the previous eligibility in
     // place. A subsequent explicit detail read must check the outcome.
-    if (accepted === false) {
-      this.accepted = { ...this.accepted, review: undefined };
-    }
+    this.accepted = { ...this.accepted, review: undefined };
     this.needsConfirmation = true;
-    return accepted;
+    return false;
   }
   private start(kind: Operation["kind"], explicit: boolean): Operation {
     this.active = {
@@ -167,26 +162,19 @@ export class SubmissionAiOperations {
   finishRead(
     operation: Operation,
     detail?: SubmissionDetailResponse,
-    expectedAttemptNo?: number,
   ): SubmissionAiReadResult {
     if (!this.matches(operation, "read")) return null;
     this.active = null;
-    const accepted = detail
-      ? this.acceptDetail(detail, expectedAttemptNo)
-      : false;
-    if (accepted !== true) {
+    if (!detail || !this.acceptDetail(detail)) {
       this.needsConfirmation = true;
-      return accepted;
+      return false;
     }
     if (operation.explicit) {
       this.needsConfirmation = false;
     }
     return true;
   }
-  private acceptDetail(
-    detail: SubmissionDetailResponse,
-    expectedAttemptNo?: number,
-  ): boolean | "attemptMismatch" {
+  private acceptDetail(detail: SubmissionDetailResponse): boolean {
     if (
       detail.id !== this.submissionId ||
       !hasCompleteAiReview(detail) ||
@@ -194,9 +182,6 @@ export class SubmissionAiOperations {
         detail.contentRevision < this.accepted.contentRevision)
     ) {
       return false;
-    }
-    if (expectedAttemptNo !== undefined && detail.attemptNo !== expectedAttemptNo) {
-      return "attemptMismatch";
     }
     if (
       this.confirmedJob &&

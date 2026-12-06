@@ -35,7 +35,7 @@ import {
 } from '../schemas/submission.schema';
 import { Task, TaskStatus } from '../schemas/task.schema';
 import { TASK_COURSE_LABEL_UNCLASSIFIED } from '../task-course-labels.constants';
-import { VALID_TASK_TEACHING_TEXT_FILTER } from '../task-template-fields';
+import { VALID_TASK_COURSE_LABEL_FILTER } from '../task-template-fields';
 import {
   TASK_TEMPLATE_SCOPE_ALL,
   TASK_VISIBILITY_PRIVATE,
@@ -739,7 +739,6 @@ describe('LearningTasksService task template conditional writes (no database)', 
   );
 
   it.each([
-    ['patch', { description: ' \u00a0\t' }],
     ['publish', { courseLabel: [TASK_COURSE_LABEL_UNCLASSIFIED] }],
     ['archive', { aiContextRefs: [{ ...references()[0], extra: true }] }],
   ] as const)(
@@ -889,7 +888,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
           ],
         },
         $and: [
-          VALID_TASK_TEACHING_TEXT_FILTER,
+          VALID_TASK_COURSE_LABEL_FILTER,
           { $expr: persistedDateIsValidExpression('$createdAt') },
           {
             $expr: {

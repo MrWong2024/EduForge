@@ -10,10 +10,7 @@ import { UpdateProfileDto } from '../dto/update-profile.dto';
 import { ChangePasswordDto } from '../dto/change-password.dto';
 import { User, UserStatus } from '../schemas/user.schema';
 import type { UserRole } from '../schemas/user-roles.constants';
-import {
-  requireUserRoles,
-  VALID_USER_ROLES_EXPRESSION,
-} from '../schemas/user-roles.persistence';
+import { requireUserRoles } from '../schemas/user-roles.persistence';
 import { AuthenticatedUser } from '../../../common/types/authenticated-user.type';
 import {
   comparePassword,
@@ -24,9 +21,8 @@ import {
 import { SessionService } from '../../auth/services/session.service';
 import { PasswordResetToken } from '../../auth/schemas/password-reset-token.schema';
 
-type PublicUserProfileLean = Pick<User, 'email' | 'status'> & {
+type PublicUserProfileLean = Pick<User, 'email' | 'roles' | 'status'> & {
   _id: Types.ObjectId;
-  roles?: unknown;
   name?: string | null;
   studentNo?: string | null;
   employeeNo?: string | null;
@@ -63,12 +59,15 @@ export class UsersService {
     const user = await this.userModel
       .findById(userId)
       .select(this.publicUserProjection)
-      .lean<PublicUserProfileLean>()
+      .lean<Omit<PublicUserProfileLean, 'roles'> & { roles?: unknown }>()
       .exec();
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return this.toPublicUserProfile(user);
+    return this.toPublicUserProfile({
+      ...user,
+      roles: requireUserRoles(user.roles),
+    });
   }
 
   async updateMe(
@@ -83,29 +82,13 @@ export class UsersService {
     const user = await this.userModel
       .findOneAndUpdate(
         { _id: userId },
-        [
-          {
-            $replaceWith: {
-              $cond: [
-                VALID_USER_ROLES_EXPRESSION,
-                {
-                  $mergeObjects: [
-                    '$$ROOT',
-                    { $literal: updatePayload },
-                    { updatedAt: '$$NOW' },
-                  ],
-                },
-                // The projection exposes this same unmodified row to the mapper.
-                '$$ROOT',
-              ],
-            },
-          },
-        ],
         {
-          collation: { locale: 'simple' },
+          $set: updatePayload,
+          $currentDate: { updatedAt: true },
+        },
+        {
           returnDocument: 'after',
           timestamps: false,
-          updatePipeline: true,
         },
       )
       .select(this.publicUserProjection)
@@ -218,7 +201,7 @@ export class UsersService {
     return {
       id: user._id.toString(),
       email: user.email,
-      roles: requireUserRoles(user.roles),
+      roles: user.roles,
       status: user.status,
       name: user.name,
       studentNo: user.studentNo,

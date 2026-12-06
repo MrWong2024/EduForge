@@ -72,16 +72,6 @@ async function loadReport(
   const report = toAiLearningAnalyticsReportResponse(payload);
   assertAiLearningAnalyticsRequestContext(report.overview.context, classroomId, query);
   assertAiLearningAnalyticsRequestContext(report.students.context, classroomId, query);
-  const { students } = report;
-  if (
-    students.page !== query.page ||
-    students.limit !== AI_LEARNING_ANALYTICS_STUDENT_PAGE_SIZE ||
-    students.filters.q !== (filters.q ?? null) ||
-    students.filters.overallOutcome !== (filters.overallOutcome ?? null) ||
-    students.filters.engagementStatus !== (filters.engagementStatus ?? null)
-  ) {
-    throw new Error("AI learning analytics students page does not match the request");
-  }
   return { mode: "ready", ...report };
 }
 

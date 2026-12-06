@@ -23,8 +23,7 @@ export function requireSubmissionFirstLateness({
     typeof isLate !== "boolean" ||
     typeof lateBySeconds !== "number" ||
     !Number.isSafeInteger(lateBySeconds) ||
-    lateBySeconds < 0 ||
-    (!isLate && lateBySeconds !== 0)
+    lateBySeconds < 0
   ) {
     throw new Error("Invalid submission lateness");
   }

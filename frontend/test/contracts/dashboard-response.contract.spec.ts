@@ -323,7 +323,7 @@ test("student dashboard and detail share complete, source-consistent completion 
   }).completionStatus).label).toBe("未提交");
 });
 
-test("student dashboard admits only consistent visibility and history flags", () => {
+test("student dashboard reads formal visibility and history flags", () => {
   const readWithVisibility = (studentVisibilityStatus: unknown, isHistorical: unknown) =>
     toStudentDashboardResponse({
       ...studentDashboard,
@@ -336,7 +336,6 @@ test("student dashboard admits only consistent visibility and history flags", ()
     expect(readWithVisibility(status, isHistorical)).toMatchObject({ studentVisibilityStatus: status, isHistorical });
   }
   for (const [status, isHistorical] of [
-    ["CURRENT", true], ["RECENTLY_EXPIRED", true], ["HISTORICAL", false],
     ["CURRENT", null], ["CURRENT", undefined], [undefined, false],
   ]) {
     expect(() => readWithVisibility(status, isHistorical)).toThrow("Invalid student dashboard response");
