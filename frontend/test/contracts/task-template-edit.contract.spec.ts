@@ -158,21 +158,33 @@ test("an archived snapshot advances the edit session and stale props cannot reop
     .toBe(archivedTask);
 });
 
-test("a late task snapshot cannot downgrade a confirmed publication or replace newer data", () => {
-  const confirmed = toLearningTaskDetailResponse({
+test("a late task snapshot cannot downgrade a confirmed publication or replace newer data", async () => {
+  const publishedAt = "2026-11-29T02:50:05.102Z";
+  const draftBeforePublication = toLearningTaskDetailResponse({
     ...receipt,
-    status: "PUBLISHED",
-    title: "刚确认的标题",
-    updatedAt: "2026-11-29T02:50:05.102Z",
+    updatedAt: publishedAt,
   });
-  for (const change of [
-    { status: "DRAFT", updatedAt: "2026-11-29T02:50:05.103Z" },
-    { updatedAt: "2026-11-29T02:50:05.101Z" },
-    { createdBy: "other", updatedAt: "2026-11-29T02:50:05.104Z" },
-  ]) {
-    const late = toLearningTaskDetailResponse({ ...confirmed.raw, title: "迟到的标题", ...change });
-    expect(advanceTaskTemplateLifecycle(confirmed, late)).toBe(confirmed);
-  }
+  let current = draftBeforePublication;
+  const { promise, resolve } = Promise.withResolvers<typeof draftBeforePublication>();
+  const applyingRead = promise.then((observed) => {
+    current = advanceTaskTemplateLifecycle(current, observed);
+  });
+  const confirmed = toLearningTaskDetailResponse({
+    ...draftBeforePublication.raw,
+    status: "PUBLISHED",
+    publishedAt,
+  });
+  current = confirmed;
+  resolve(draftBeforePublication);
+  await applyingRead;
+  expect(current).toBe(confirmed);
+
+  const older = toLearningTaskDetailResponse({
+    ...confirmed.raw,
+    title: "迟到的标题",
+    updatedAt: "2026-11-29T02:50:05.101Z",
+  });
+  expect(advanceTaskTemplateLifecycle(confirmed, older)).toBe(confirmed);
   const latest = toLearningTaskDetailResponse({
     ...confirmed.raw,
     title: "新查询标题",

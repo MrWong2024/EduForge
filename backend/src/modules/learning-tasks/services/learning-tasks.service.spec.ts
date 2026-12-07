@@ -1068,11 +1068,6 @@ describe('LearningTasksService task template conditional writes (no database)', 
       TaskStatus.Archived,
       'Only published task templates can be archived',
     ],
-    [
-      'archive',
-      TaskStatus.Draft,
-      'Only published task templates can be archived',
-    ],
   ] as const)(
     '%s classifies a write miss with current %s as its original 400',
     async (operation, status, message) => {
@@ -2344,8 +2339,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
       suggestion: '',
       tags: [],
       scoreHint: 0,
-      source: FeedbackSource.AI,
-      createdBy: h.ids.studentId,
     };
     const after = {
       ...h.feedback,

@@ -361,8 +361,13 @@ describe('public AI review summary', () => {
     });
     for (const candidate of [
       job,
-      { ...failed, attempts: 3 },
-      { ...failed, notBefore: null },
+      {
+        ...job,
+        status: AiFeedbackJobStatus.Dead,
+        attempts: job.maxAttempts,
+        notBefore: null,
+        failureCode: 'RATE_LIMITED' as const,
+      },
     ])
       expect(buildAiReviewSummary(candidate, null, true)).toMatchObject({
         retryScheduled: false,

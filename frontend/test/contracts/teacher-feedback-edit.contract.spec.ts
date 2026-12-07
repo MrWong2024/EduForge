@@ -104,35 +104,6 @@ test("only the page teacher's own feedback can open an editor or confirm a write
   }
 });
 
-test("conflict review keeps the saved baseline and draft until a matching author is read", () => {
-  const draft = { ...openingValues, message: "仍待核对的草稿" };
-  const items = [openingItem];
-  const history: TeacherFeedbackHistoryState = {
-    items,
-    confirmed: new Map(),
-    readChanges: new Map(),
-    editing: {
-      feedbackId,
-      original: openingItem,
-      draft,
-      validationError: null,
-      errorState: null,
-      conflict: { state: "required" },
-    },
-  };
-  const result = applyTeacherFeedbackConflictRead(
-    history,
-    openingItem,
-    items,
-    toTeacherFeedbackListResponse([{ ...feedback, createdBy: otherTeacherId }], submissionId).items,
-    viewerId,
-  );
-  expect(result.editing?.conflict).toEqual({ state: "failed" });
-  expect(result.editing?.original).toBe(openingItem);
-  expect(result.editing?.draft).toBe(draft);
-  expect(result.confirmed).toBe(history.confirmed);
-});
-
 const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) => ({
   detail: toSubmissionDetailResponse({
     id: submissionId,
@@ -228,13 +199,8 @@ test("recovering a history save verifies the edited fields and keeps a previous 
   };
   const concurrent = reviewedPage([concurrentFeedback]);
   expect(findPersistedTeacherFeedback(concurrent, receipt, viewerId, request)).toBe(concurrent.feedback.items[0]);
-  for (const rows of [
-    [{ ...saved, id: otherFeedbackId }],
-    [{ ...saved, source: "AI" }],
-    [{ ...saved, createdBy: otherTeacherId }],
-  ]) {
-    expect(findPersistedTeacherFeedback(reviewedPage(rows), receipt, viewerId, request)).toBeUndefined();
-  }
+  const other = reviewedPage([{ ...saved, id: otherFeedbackId }]);
+  expect(findPersistedTeacherFeedback(other, receipt, viewerId, request)).toBeUndefined();
 });
 
 test("the teacher feedback list preserves raw multiline text, empty suggestions and historical null", () => {

@@ -5,6 +5,7 @@ import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema'
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
+  CLASSROOM_TASK_STATUS_RECALLED,
 } from '../classroom-tasks/classroom-task-status.constants';
 import { Submission } from '../../learning-tasks/schemas/submission.schema';
 import {
@@ -1352,12 +1353,11 @@ describe('StudentLearningDashboardService', () => {
     expect(activeStatusMatched).toBe(true);
   });
 
-  it('does not return classroomTasks with missing or unknown status', async () => {
+  it('does not show a classroom whose only task was recalled', async () => {
     const classroomId = objectId();
     const studentId = objectId();
-    const unknownStatusTaskId = objectId();
-    const missingStatusTaskId = objectId();
     const harness = createHarness({
+      studentId,
       classrooms: [
         {
           _id: classroomId,
@@ -1370,17 +1370,9 @@ describe('StudentLearningDashboardService', () => {
         {
           _id: objectId(),
           classroomId,
-          taskId: unknownStatusTaskId,
-          status: 'UNKNOWN',
-          title: 'Unknown Status Task',
-          publishedAt: addDays(-1),
-        },
-        {
-          _id: objectId(),
-          classroomId,
-          taskId: missingStatusTaskId,
-          status: undefined,
-          title: 'Missing Status Task',
+          taskId: objectId(),
+          status: CLASSROOM_TASK_STATUS_RECALLED,
+          title: 'Recalled Task',
           publishedAt: addDays(-1),
         },
       ],

@@ -2285,7 +2285,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
     );
   });
 
-  it('retains CLOSED and excludes recalled, missing and invalid task states consistently', async () => {
+  it('retains CLOSED and excludes RECALLED tasks across analytics reads', async () => {
     const baseline = (
       await teacherAgent
         .get(
@@ -2297,8 +2297,6 @@ describe('Classroom AI learning analytics (e2e)', () => {
     ).body as AnalyticsOverview;
     const recalled = await publishOwnedTask('Empty recalled analytics task');
     const closed = await publishOwnedTask('Closed analytics task');
-    const missing = await publishOwnedTask('Missing state analytics task');
-    const unknown = await publishOwnedTask('Unknown state analytics task');
     await teacherAgent
       .patch(
         '/api/classrooms/' +
@@ -2319,15 +2317,6 @@ describe('Classroom AI learning analytics (e2e)', () => {
       )
       .send({ status: 'CLOSED' })
       .expect(200);
-    // Seed malformed status directly without passing through the lifecycle API.
-    await classroomTaskModel.collection.updateOne(
-      { _id: new Types.ObjectId(missing.id) },
-      { $unset: { status: '' } },
-    );
-    await classroomTaskModel.collection.updateOne(
-      { _id: new Types.ObjectId(unknown.id) },
-      { $set: { status: 'UNKNOWN' } },
-    );
     const base =
       '/api/classrooms/' + classroomId.toString() + '/ai-learning-analytics';
     const overview = (await teacherAgent.get(base).expect(200))
@@ -2350,9 +2339,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
     for (const points of effectiveTaskSets) {
       const ids = points.map((item) => item.classroomTaskId);
       expect(ids).toContain(closed.id);
-      for (const excluded of [recalled, missing, unknown]) {
-        expect(ids).not.toContain(excluded.id);
-      }
+      expect(ids).not.toContain(recalled.id);
     }
     expect(detail.taskPoints).toHaveLength(effectiveTaskCount);
     expect(

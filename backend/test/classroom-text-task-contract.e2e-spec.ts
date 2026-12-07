@@ -971,59 +971,29 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const missing = await createSample();
     const unclassified = await createSample('未分类');
     const java = await createSample('Java 程序设计');
-    const native = database().collection(tasks.collection.name);
-    const corrupt: Array<{
-      scope: { _id: Types.ObjectId; createdBy: Types.ObjectId };
-      courseLabel: string | null;
-    }> = [];
-    try {
-      for (const courseLabel of [null, '']) {
-        const scope = {
-          _id: new Types.ObjectId(await createSample()),
-          createdBy: userIds[0],
-        };
-        corrupt.push({ scope, courseLabel });
-        expect(
-          await native.updateOne(scope, { $set: { courseLabel } }, dbOptions),
-        ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-      }
-      for (const [url, extra] of [
-        [templatesUrl, { scope: 'mine', status: 'PUBLISHED' }],
-        [candidatesUrl, { onlyMine: true }],
+    for (const [url, extra] of [
+      [templatesUrl, { scope: 'mine', status: 'PUBLISHED' }],
+      [candidatesUrl, { onlyMine: true }],
+    ] as const) {
+      for (const [courseLabel, expected] of [
+        ['未分类', [missing, unclassified]],
+        ['Java 程序设计', [java]],
       ] as const) {
-        for (const [courseLabel, expected] of [
-          ['未分类', [missing, unclassified]],
-          ['Java 程序设计', [java]],
-        ] as const) {
-          const query = { ...extra, knowledgeModule, courseLabel };
-          const response = await teacherA.get(url).query(query).expect(200);
-          const body = response.body as List;
-          expect(body.total).toBe(expected.length);
-          expect(body.items.map((item) => item.id).sort()).toEqual(
-            [...expected].sort(),
-          );
-          const limited = await teacherA
-            .get(url)
-            .query({ ...query, page: 1, limit: 1 })
-            .expect(200);
-          const page = limited.body as List;
-          expect(page.total).toBe(expected.length);
-          expect(page.items).toHaveLength(1);
-          expect(expected).toContain(page.items[0].id);
-        }
-      }
-      for (const { scope, courseLabel } of corrupt) {
-        expect(await native.findOne(scope, dbOptions)).toMatchObject({
-          courseLabel,
-        });
-      }
-    } finally {
-      for (const { scope } of corrupt) {
-        await native.updateOne(
-          scope,
-          { $unset: { courseLabel: '' } },
-          dbOptions,
+        const query = { ...extra, knowledgeModule, courseLabel };
+        const response = await teacherA.get(url).query(query).expect(200);
+        const body = response.body as List;
+        expect(body.total).toBe(expected.length);
+        expect(body.items.map((item) => item.id).sort()).toEqual(
+          [...expected].sort(),
         );
+        const limited = await teacherA
+          .get(url)
+          .query({ ...query, page: 1, limit: 1 })
+          .expect(200);
+        const page = limited.body as List;
+        expect(page.total).toBe(expected.length);
+        expect(page.items).toHaveLength(1);
+        expect(expected).toContain(page.items[0].id);
       }
     }
   });

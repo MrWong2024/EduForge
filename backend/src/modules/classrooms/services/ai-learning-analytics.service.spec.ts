@@ -839,16 +839,18 @@ describe('V1.2 independently specified timelines (no database)', () => {
     }
   });
 
-  it('does not read a pending job ledger for a model', () => {
+  it('reports a pending AI request as undelivered with no review model', () => {
     const t = timeline();
     const a = t.draft(1, 0);
     const pending = job({
       submissionId: a._id,
       status: AiFeedbackJobStatus.Pending,
+      attempts: 0,
+      requests: [],
     });
     const [sample] = buildAiLearningAnalyticsStandardSamples(
       [a],
-      [{ ...pending, budgetVersion: undefined, requests: undefined }],
+      [pending],
       [],
     );
 

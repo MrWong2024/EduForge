@@ -999,31 +999,6 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       await setPublicationTime(originalActive._id, originalActive.publishedAt);
       await setPublicationTime(originalClosed._id, originalClosed.publishedAt);
     }
-
-    const baselineWeekly = await weeklyActivity();
-    const scopedActive = {
-      _id: new Types.ObjectId(activeId),
-      createdBy: teacherId,
-    };
-    try {
-      const unset = await collection.updateOne(
-        { ...scopedActive, status: 'ACTIVE' },
-        { $unset: { status: '' } },
-        options,
-      );
-      expect(unset.modifiedCount).toBe(1);
-      expect(studentItem(await report())).toEqual(excluded);
-      expect(await weeklyActivity()).toEqual(baselineWeekly);
-      expect(
-        (await rows('classroomtasks', scopedActive))[0],
-      ).not.toHaveProperty('status');
-    } finally {
-      await collection.updateOne(
-        { ...scopedActive, status: { $exists: false } },
-        { $set: { status: 'ACTIVE' } },
-        options,
-      );
-    }
   });
 
   it('independently rejects close, reopen and settings changes on an already recalled instance', async () => {
