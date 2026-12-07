@@ -695,7 +695,7 @@ export class ClassroomTasksService {
       .exec();
     if (!updatedClassroomTask) {
       const current = await this.readAfterTaskWriteMiss(scope);
-      this.assertSettingsEditable(this.readTaskStatus(current.status));
+      this.assertSettingsEditable(current.status);
       throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
     }
 
@@ -778,10 +778,7 @@ export class ClassroomTasksService {
       .exec();
     if (!updatedClassroomTask) {
       const current = await this.readAfterTaskWriteMiss(scope);
-      this.assertStatusTransition(
-        this.readTaskStatus(current.status),
-        targetStatus,
-      );
+      this.assertStatusTransition(current.status, targetStatus);
       throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
     }
 
@@ -1141,7 +1138,9 @@ export class ClassroomTasksService {
     return this.toClassroomTaskResponse(
       classroomTask,
       task,
-      readProjectedPublicClassroomTaskSnapshot(classroomTask.taskSnapshot),
+      readProjectedPublicClassroomTaskSnapshot(classroomTask.taskSnapshot, {
+        forDetail: true,
+      }),
       readPersistedClassroomTaskSettings(classroomTask)?.allowLate,
       taskPublisher,
     );
@@ -1731,6 +1730,7 @@ export class ClassroomTasksService {
     }
     const teachingContent = readProjectedPublicClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
+      { forDetail: true },
     );
 
     const submissions = await snapshot

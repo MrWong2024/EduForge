@@ -3385,13 +3385,15 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         dbOptions,
       );
       try {
-        if (field !== 'aiContextRefs') {
+        if (field === 'description' && invalidValue === undefined) {
           expectGenericPersistedDataError(
             await teacherA.get(instanceUrl).expect(500),
           );
           expectGenericPersistedDataError(
             await studentA.get(instanceUrl + '/my-task-detail').expect(500),
           );
+        }
+        if (field !== 'aiContextRefs') {
           expectGenericPersistedDataError(
             await teacherA
               .patch(instanceUrl)

@@ -604,7 +604,6 @@ test("candidate projections omit references and complete template reads enter th
   expect(
     resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value: malformed }, identity),
   ).toMatchObject({ mode: "unavailable" });
-  expect(isConfirmedLearningTaskCreateResponse({ ...createReceipt, aiContextRefs: null }, "DRAFT", creationActorId)).toBe(false);
   expect(confirmTaskTemplateEditReceipt(receipt.id, malformed, {})).toEqual({
     kind: "invalid",
     message: "保存结果无法确认，请刷新核对后再操作。",

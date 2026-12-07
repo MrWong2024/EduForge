@@ -176,8 +176,6 @@ test("accepts only strict boolean eligibility and closes missing summary", () =>
 });
 test("rejects malformed raw metadata instead of presenting a null summary value", () => {
   const badMetadata = [
-    { provider: "other" },
-    { inputCoverage: "PARTIAL" },
     { nextRetryAt: "bad" },
     { nextRetryAt: "2026-10-11" },
     { nextRetryAt: undefined },

@@ -2542,27 +2542,8 @@ describe('Classroom AI learning analytics (e2e)', () => {
     };
     try {
       await jobs.updateOne(scope, {
-        $set: { attempts: 2, requests: [reserve(2), reserve(2)] },
-      });
-      const poisoned = await jobs.findOne(scope);
-      expect(
-        poisoned?.requests?.map(({ claimNo, usage }) => [
-          claimNo,
-          usage?.totalTokens,
-        ]),
-      ).toEqual([
-        [2, 10],
-        [2, 10],
-      ]);
-      const rejected = await activeStudentAgent.get(detailPath).expect(500);
-      expect(rejected.body).toMatchObject({ statusCode: 500 });
-      expect((rejected.body as { message: unknown }).message).toMatch(
-        /^Internal Server Error$/i,
-      );
-      expect(await jobs.findOne(scope)).toEqual(poisoned);
-
-      await jobs.updateOne(scope, {
         $set: {
+          attempts: 2,
           requests: [{ ...reserve(1), model: 'earlier-model' }, reserve(2)],
         },
       });

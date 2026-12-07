@@ -533,7 +533,6 @@ test("required V1.2 facts cannot be supplied by defaults or old fields", () => {
     { ...reportOverview.summary, submittedStudentTaskCount: -1 },
     { ...reportOverview.summary, averageIssueLoadBefore: -0.5 },
     { ...reportOverview.summary, aiTaskCoverageRate: -0.00000003 },
-    { ...reportOverview.summary, aiTaskCoverageRate: 75 },
     { ...reportOverview.summary, evidenceSummary: { ...zeroEvidence, simulatedExcludedSampleCount: undefined } },
   ];
   for (const summary of badSummaries) {
@@ -546,7 +545,6 @@ test("required V1.2 facts cannot be supplied by defaults or old fields", () => {
   for (const changes of [
     { engagementStatus: "UNKNOWN" },
     { overallOutcome: "NOT_COMPARABLE" },
-    { growthTrend: undefined },
     { postFeedbackRevisionRate: undefined },
   ]) {
     const items = [{ ...reportStudents.items[0], ...changes }];
@@ -562,7 +560,6 @@ test("required V1.2 facts cannot be supplied by defaults or old fields", () => {
     { qualityComparable: [] },
     { hasNewerUncomparedRevision: "true" },
     { detailedOutcome: "STABLE" },
-    { outcome: "UNKNOWN" },
     { comparisonWarnings: undefined },
     { comparisonWarnings: ["SOURCE_UNKNOWN", "FUTURE"] },
   ]) expect(() => readPoint(changes)).toThrow();

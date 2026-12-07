@@ -1030,14 +1030,6 @@ export class ProcessAssessmentService {
       if (trimmedTaskId.length === 0) {
         continue;
       }
-      if (
-        !/^[0-9a-fA-F]{24}$/.test(trimmedTaskId) ||
-        !Types.ObjectId.isValid(trimmedTaskId)
-      ) {
-        throw new BadRequestException(
-          'excludedTaskIds must contain valid ObjectIds',
-        );
-      }
       excludedTaskIdSet.add(new Types.ObjectId(trimmedTaskId).toString());
     }
     return excludedTaskIdSet;

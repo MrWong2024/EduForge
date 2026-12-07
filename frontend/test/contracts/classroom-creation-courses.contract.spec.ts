@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import {
+  toClassroomCreationCourseListResponse,
   toClassroomCreateResponse,
   toClassroomListResponse,
   toCourseListResponse,
@@ -28,7 +29,7 @@ const supplementalCourseId = "64aa0011bb22cc33dd44ee03";
 const foreignCourseId = "64aa0011bb22cc33dd44ee04";
 const firstClassroomId = "64aa0011bb22cc33dd44ce01";
 
-const firstPage = toCourseListResponse({
+const firstPagePayload = {
   items: [
     { id: firstCourseId, code: "C001", name: "课程一", status: "ACTIVE", createdBy: teacherA },
     { id: secondCourseId, code: "C002", name: "课程二", status: "ARCHIVED", createdBy: teacherA },
@@ -36,7 +37,8 @@ const firstPage = toCourseListResponse({
   page: 1,
   limit: 100,
   total: 101,
-});
+};
+const firstPage = toClassroomCreationCourseListResponse(firstPagePayload);
 
 for (const [listName, failedPath] of [
   ["classroom", "classrooms?page=2&limit=1&status=ARCHIVED"],
@@ -50,7 +52,7 @@ for (const [listName, failedPath] of [
     const read = async (path: string) => {
       requests.push(path);
       if (unavailable && path === failedPath) throw failure;
-      return path.startsWith("classrooms?") ? { items: [], page: 2, limit: 1, total: 0 } : firstPage;
+      return path.startsWith("classrooms?") ? { items: [], page: 2, limit: 1, total: 0 } : firstPagePayload;
     };
 
     await expect(readClassroomCreationLists(classroomQuery, secondCourseId, read))
@@ -78,7 +80,7 @@ test("a required list denial wins when the other list also failed temporarily", 
 });
 
 test("a classroom response without an items array cannot open creation", async () => {
-  const read = async (path: string) => path.startsWith("classrooms?") ? { page: 1 } : firstPage;
+  const read = async (path: string) => path.startsWith("classrooms?") ? { page: 1 } : firstPagePayload;
 
   await expect(readClassroomCreationLists("page=1", undefined, read)).rejects.toThrow();
 });
@@ -110,7 +112,7 @@ test("the matching supplemental course is selected and remains unique after the 
   expect(contextual.nextPage).toBe(2);
   expect(classroomCoursePagePath(2)).toBe("courses?page=2&limit=100");
 
-  const remainingPage = toCourseListResponse({
+  const remainingPage = toClassroomCreationCourseListResponse({
     items: [{ id: supplementalCourseId, code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA }],
     page: 2,
     limit: 100,
@@ -132,7 +134,7 @@ test("a continuation applies options and paging only when every course belongs t
   const foreign = { id: foreignCourseId, code: "B201", name: "乙的课程", status: "ACTIVE", createdBy: teacherB };
   const ownerless = { id: "64aa0011bb22cc33dd44ee05", code: "C301", name: "归属未知", status: "ACTIVE" };
   const readPage = (items: unknown[]) => checkClassroomCreationCoursePage(
-    toCourseListResponse({ items, page: 2, limit: 100, total: 300 }),
+    toClassroomCreationCourseListResponse({ items, page: 2, limit: 100, total: 300 }),
     2,
     teacherA,
   );
@@ -146,7 +148,7 @@ test("a continuation applies options and paging only when every course belongs t
   expect(readPage([own, ownerless, foreign])).toEqual({ status: "mismatch" });
   expect(readPage([own, ownerless])).toEqual({ status: "unverified" });
   expect(readPage([])).toEqual({ status: "empty" });
-  expect(() => toCourseListResponse({ page: 2, limit: 100, total: 300 }))
+  expect(() => toClassroomCreationCourseListResponse({ page: 2, limit: 100, total: 300 }))
     .toThrow("Invalid course list response");
 });
 
@@ -264,7 +266,7 @@ test("classroom creation requires its returned class identity before navigation"
   expect(() => toClassroomCreateResponse({ id: "bad", status: "ACTIVE" })).toThrow("Invalid classroom response");
 });
 
-test("course statuses must be recognized before presenting classroom creation options", () => {
+test("course management continues requiring recognized course statuses", () => {
   const course = { id: firstCourseId, name: "课程一", createdBy: teacherA };
   for (const status of [undefined, null, " active ", "CLOSED"]) {
     expect(() => toCourseListResponse({ items: [{ ...course, status }], page: 1, limit: 100, total: 1 }))

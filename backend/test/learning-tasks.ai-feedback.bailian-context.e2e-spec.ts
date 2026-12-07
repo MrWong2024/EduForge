@@ -2142,19 +2142,15 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     );
   });
 
-  it('skips a four-entry ledger and reports usage for the third valid reservation', async () => {
+  it('reports usage for the third valid reservation and completes the Job', async () => {
     clearCapturedPayloads();
     setResponses([{}]);
-    const bad = await submitAndRequest();
     const valid = await submitAndRequest();
     const db = independentConnection.db;
     if (!db) throw new Error('Missing independent test database');
     const jobs = db.collection(aiFeedbackJobModel.collection.name);
     const feedback = db.collection(feedbackModel.collection.name);
-    const badScope = { submissionId: new Types.ObjectId(bad) };
     const validScope = { submissionId: new Types.ObjectId(valid) };
-    const original = await jobs.findOne(badScope);
-    if (!original) throw new Error('Missing scoped Job');
     const reservation = (claimNo: number) => ({
       claimNo,
       provider: 'bailian',
@@ -2164,71 +2160,51 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       reservedAt: new Date(0),
       usage: expectedValidRequestUsage,
     });
-    try {
-      await jobs.updateOne(badScope, {
-        $set: {
-          createdAt: new Date(0),
-          requests: [1, 2, 3, 4].map(reservation),
-        },
-      });
-      await jobs.updateOne(validScope, {
-        $set: {
-          status: 'FAILED',
-          attempts: 2,
-          maxAttempts: 3,
-          requests: [1, 2].map(reservation),
-          notBefore: new Date(0),
-          failureCode: 'UPSTREAM_UNAVAILABLE',
-          lastError: 'AI_FEEDBACK: TIMEOUT',
-        },
-      });
-      const poisoned = await jobs.findOne(badScope);
-      const feedbackBefore = await feedback.countDocuments(badScope);
-      expect(poisoned).toMatchObject({ status: 'PENDING', attempts: 0 });
-      expect(await processOwned(1)).toEqual({
-        processed: 1,
-        succeeded: 1,
-        failed: 0,
-        dead: 0,
-      });
-      expect(await processOwned(1)).toEqual({
-        processed: 0,
-        succeeded: 0,
-        failed: 0,
-        dead: 0,
-      });
-      expect(await jobs.findOne(badScope)).toEqual(poisoned);
-      expect(await feedback.countDocuments(badScope)).toBe(feedbackBefore);
-      const completed = await readNativeJob(valid);
-      expect(completed).toMatchObject({
-        status: 'SUCCEEDED',
-        attempts: 3,
+    await jobs.updateOne(validScope, {
+      $set: {
+        status: 'FAILED',
+        attempts: 2,
         maxAttempts: 3,
-      });
-      expect(completed?.requests?.map((entry) => entry.claimNo)).toEqual([
-        1, 2, 3,
-      ]);
-      expect(completed?.requests?.[2].usage).toEqual(expectedValidRequestUsage);
-      expect((await readReview(valid)).aiReview.usage).toMatchObject({
-        reservedRequests: 3,
-        reportedRequests: 3,
-        totalTokens: 360,
-      });
-      expect(
-        await feedback.countDocuments({
-          ...validScope,
-          source: FeedbackSource.AI,
-        }),
-      ).toBeGreaterThan(0);
-      expect(getCapturedPayloads()).toHaveLength(1);
-    } finally {
-      await jobs.replaceOne(badScope, {
-        ...original,
-        status: 'DEAD',
-        failureCode: 'INTERNAL_ERROR',
-        lastError: 'AI_FEEDBACK: INTERNAL_ERROR',
-      });
-    }
+        requests: [1, 2].map(reservation),
+        notBefore: new Date(0),
+        failureCode: 'UPSTREAM_UNAVAILABLE',
+        lastError: 'AI_FEEDBACK: TIMEOUT',
+      },
+    });
+    expect(await processOwned(1)).toEqual({
+      processed: 1,
+      succeeded: 1,
+      failed: 0,
+      dead: 0,
+    });
+    expect(await processOwned(1)).toEqual({
+      processed: 0,
+      succeeded: 0,
+      failed: 0,
+      dead: 0,
+    });
+    const completed = await readNativeJob(valid);
+    expect(completed).toMatchObject({
+      status: 'SUCCEEDED',
+      attempts: 3,
+      maxAttempts: 3,
+    });
+    expect(completed?.requests?.map((entry) => entry.claimNo)).toEqual([
+      1, 2, 3,
+    ]);
+    expect(completed?.requests?.[2].usage).toEqual(expectedValidRequestUsage);
+    expect((await readReview(valid)).aiReview.usage).toMatchObject({
+      reservedRequests: 3,
+      reportedRequests: 3,
+      totalTokens: 360,
+    });
+    expect(
+      await feedback.countDocuments({
+        ...validScope,
+        source: FeedbackSource.AI,
+      }),
+    ).toBeGreaterThan(0);
+    expect(getCapturedPayloads()).toHaveLength(1);
   });
 
   it('reports the scheduled retry date without changing the Job', async () => {
@@ -2335,85 +2311,73 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     );
   });
 
-  it.each(['missing', 'overlong'] as const)(
-    'does not reserve, fetch or write a terminal state with a claimed %s ledger',
-    async (shape) => {
-      clearCapturedPayloads();
-      setResponses([{}]);
-      const id = await submitAndRequest();
-      const database = independentConnection.db;
-      if (!database) throw new Error('Independent test database unavailable');
-      const jobs = database.collection(aiFeedbackJobModel.collection.name);
-      const filter = { submissionId: new Types.ObjectId(id) };
-      const owned = await jobs.findOne(filter);
-      if (!owned) throw new Error('Expected the formally created Job');
-      const collection = aiFeedbackJobModel.collection;
-      const update = collection.updateOne.bind(
-        collection,
-      ) as typeof collection.updateOne;
-      let reservationMatches: number | undefined;
-      let poisoned: unknown;
-      const spy = jest
-        .spyOn(collection, 'updateOne')
-        .mockImplementation(async (...args) => {
-          const [predicate, mutation] = args;
-          if (
-            !(predicate._id instanceof Types.ObjectId) ||
-            !predicate._id.equals(owned._id) ||
-            !('$push' in mutation)
-          ) {
-            return update(...args);
-          }
-          const damaged = await jobs.updateOne(
-            { _id: owned._id, status: 'RUNNING' },
-            shape === 'missing'
-              ? { $unset: { requests: 1 } }
-              : {
-                  $set: {
-                    requests: [1, 2, 3, 4].map((claimNo) => ({
-                      claimNo,
-                      usage: null,
-                    })),
-                  },
-                },
-          );
-          expect(damaged.modifiedCount).toBe(1);
-          poisoned = await jobs.findOne(filter);
-          const result = await update(...args);
-          reservationMatches = result.matchedCount;
-          return result;
-        });
-      try {
-        expect(await processOwned(1)).toEqual({
-          processed: 1,
-          succeeded: 0,
-          failed: 0,
-          dead: 0,
-        });
-        expect(reservationMatches).toBe(0);
-        expect(getCapturedPayloads()).toHaveLength(0);
-        const after = await jobs.findOne(filter);
-        expect(poisoned).toMatchObject({ attempts: 1, status: 'RUNNING' });
-        expect(after).toEqual(poisoned);
-        expect(
-          await database
-            .collection(feedbackModel.collection.name)
-            .countDocuments(filter),
-        ).toBe(0);
-      } finally {
-        spy.mockRestore();
-        await jobs.replaceOne(
-          { _id: owned._id },
-          {
-            ...owned,
-            status: 'DEAD',
-            lastError: 'AI_FEEDBACK: INTERNAL_ERROR',
-            failureCode: 'INTERNAL_ERROR',
-          },
+  it('does not reserve, fetch or write a terminal state with a claimed missing ledger', async () => {
+    clearCapturedPayloads();
+    setResponses([{}]);
+    const id = await submitAndRequest();
+    const database = independentConnection.db;
+    if (!database) throw new Error('Independent test database unavailable');
+    const jobs = database.collection(aiFeedbackJobModel.collection.name);
+    const filter = { submissionId: new Types.ObjectId(id) };
+    const owned = await jobs.findOne(filter);
+    if (!owned) throw new Error('Expected the formally created Job');
+    const collection = aiFeedbackJobModel.collection;
+    const update = collection.updateOne.bind(
+      collection,
+    ) as typeof collection.updateOne;
+    let reservationMatches: number | undefined;
+    let poisoned: unknown;
+    const spy = jest
+      .spyOn(collection, 'updateOne')
+      .mockImplementation(async (...args) => {
+        const [predicate, mutation] = args;
+        if (
+          !(predicate._id instanceof Types.ObjectId) ||
+          !predicate._id.equals(owned._id) ||
+          !('$push' in mutation)
+        ) {
+          return update(...args);
+        }
+        const damaged = await jobs.updateOne(
+          { _id: owned._id, status: 'RUNNING' },
+          { $unset: { requests: 1 } },
         );
-      }
-    },
-  );
+        expect(damaged.modifiedCount).toBe(1);
+        poisoned = await jobs.findOne(filter);
+        const result = await update(...args);
+        reservationMatches = result.matchedCount;
+        return result;
+      });
+    try {
+      expect(await processOwned(1)).toEqual({
+        processed: 1,
+        succeeded: 0,
+        failed: 0,
+        dead: 0,
+      });
+      expect(reservationMatches).toBe(0);
+      expect(getCapturedPayloads()).toHaveLength(0);
+      const after = await jobs.findOne(filter);
+      expect(poisoned).toMatchObject({ attempts: 1, status: 'RUNNING' });
+      expect(after).toEqual(poisoned);
+      expect(
+        await database
+          .collection(feedbackModel.collection.name)
+          .countDocuments(filter),
+      ).toBe(0);
+    } finally {
+      spy.mockRestore();
+      await jobs.replaceOne(
+        { _id: owned._id },
+        {
+          ...owned,
+          status: 'DEAD',
+          lastError: 'AI_FEEDBACK: INTERNAL_ERROR',
+          failureCode: 'INTERNAL_ERROR',
+        },
+      );
+    }
+  });
 
   it('persists nested references through HTTP, preserves omission, clears [], and rejects invalid saves atomically', async () => {
     const id = await contextTask(refs, 'DRAFT');

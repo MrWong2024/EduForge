@@ -79,13 +79,7 @@ const isWorkerNumeric = (field: string) => ({
 const currentLedger = [
   isWorkerNumeric('$budgetVersion'),
   { $eq: ['$budgetVersion', 1] },
-  {
-    $cond: [
-      { $isArray: '$requests' },
-      { $lte: [{ $size: '$requests' }, AI_JOB_MAX_ATTEMPTS] },
-      false,
-    ],
-  },
+  { $isArray: '$requests' },
 ];
 const currentAttemptBudget = [
   isWorkerNumeric('$maxAttempts'),

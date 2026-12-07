@@ -20,7 +20,6 @@ import {
 import {
   requireAiJobAttempts,
   requireAiJobBudgetVersion,
-  requireAiJobStatus,
 } from '../../learning-tasks/ai-feedback/lib/ai-job-persistence';
 import {
   Feedback,
@@ -107,18 +106,14 @@ type AnalyticsSubmissionLean = Pick<
 > & {
   content: Pick<Submission['content'], 'codeText'>;
 } & WithId;
-type AnalyticsJobLean = Pick<AiFeedbackJob, 'submissionId'> &
+type AnalyticsJob = Pick<AiFeedbackJob, 'submissionId' | 'status'> &
   WithId & {
     updatedAt?: Date;
-    status?: unknown;
     provider?: unknown;
     budgetVersion?: unknown;
     attempts?: unknown;
     requests?: unknown;
   };
-type AnalyticsJob = Omit<AnalyticsJobLean, 'status'> & {
-  status: AiFeedbackJobStatus;
-};
 type AnalyticsFeedbackLean = Pick<
   Feedback,
   'submissionId' | 'source' | 'severity'
@@ -409,14 +404,14 @@ const reviewProjection = (
 
 export const buildAiLearningAnalyticsStandardSamples = (
   submissions: AnalyticsSubmissionLean[],
-  jobs: AnalyticsJobLean[],
+  jobs: AnalyticsJob[],
   feedbackItems: AnalyticsFeedbackLean[],
 ): AiLearningAnalyticsStandardSample[] => {
   const jobsBySubmissionId = new Map<string, AnalyticsJob[]>();
   for (const job of jobs) {
     const key = job.submissionId.toString();
     const bucket = jobsBySubmissionId.get(key) ?? [];
-    bucket.push({ ...job, status: requireAiJobStatus(job.status) });
+    bucket.push(job);
     jobsBySubmissionId.set(key, bucket);
   }
   for (const bucket of jobsBySubmissionId.values())
@@ -1224,7 +1219,7 @@ export class AiLearningAnalyticsService {
       .sort({ submissionId: 1, _id: 1 })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
-      .lean<AnalyticsJobLean[]>()
+      .lean<AnalyticsJob[]>()
       .exec();
     const feedbackItems = await snapshot
       .model(this.feedbackModel)

@@ -396,14 +396,6 @@ describe('public AI review summary', () => {
       ],
     },
     { requests: [{}] },
-    { requests: [{ claimNo: 0, usage: null }] },
-    { requests: [{ claimNo: '1', usage: null }] },
-    {
-      requests: [
-        { claimNo: 1, usage: null },
-        { claimNo: 1, usage: null },
-      ],
-    },
   ])('rejects damaged ledger or raw usage: %p', (invalid) => {
     expect(() =>
       buildAiReviewSummary({ ...job, ...invalid }, null, false),

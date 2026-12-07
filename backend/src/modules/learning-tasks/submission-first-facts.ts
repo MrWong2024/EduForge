@@ -33,8 +33,7 @@ export function requireSubmissionFirstLateness(submission: {
     lateBySeconds: requirePersistedField(
       'Submission.lateBySeconds',
       submission.lateBySeconds,
-      (seconds): seconds is number =>
-        isSubmissionLateBySeconds(seconds) && (isLate || seconds === 0),
+      isSubmissionLateBySeconds,
     ),
   };
 }

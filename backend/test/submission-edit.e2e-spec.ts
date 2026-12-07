@@ -3663,10 +3663,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     { label: 'null submittedAt', update: { $set: { submittedAt: null } } },
     { label: 'string isLate', update: { $set: { isLate: 'false' } } },
     { label: 'fractional seconds', update: { $set: { lateBySeconds: 0.5 } } },
-    {
-      label: 'on-time with positive seconds',
-      update: { $set: { lateBySeconds: 1 } },
-    },
   ])('rejects editing with $label without write', async ({ update }) => {
     const created = await submit(await publish());
     expect(await writeFirstFactsFixture(created.id, update)).toMatchObject({

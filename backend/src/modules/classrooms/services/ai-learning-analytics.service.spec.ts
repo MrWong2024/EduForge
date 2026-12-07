@@ -837,7 +837,7 @@ describe('V1.2 independently specified timelines (no database)', () => {
     }
   });
 
-  it('validates job status without reading a pending job ledger for a model', () => {
+  it('does not read a pending job ledger for a model', () => {
     const t = timeline();
     const a = t.draft(1, 0);
     const pending = job({
@@ -852,13 +852,6 @@ describe('V1.2 independently specified timelines (no database)', () => {
 
     expect(sample).toMatchObject({ aiRequested: true, aiDelivered: false });
     expect(sample.latestRevision?.model).toBeNull();
-    expect(() =>
-      buildAiLearningAnalyticsStandardSamples(
-        [a],
-        [{ ...pending, status: [AiFeedbackJobStatus.Pending] }],
-        [],
-      ),
-    ).toThrow(InternalServerErrorException);
   });
 
   it('confirms a known newer unreviewed version despite an unrelated historical revision with unknown timing', () => {

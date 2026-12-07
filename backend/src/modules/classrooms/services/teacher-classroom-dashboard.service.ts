@@ -24,7 +24,6 @@ import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
 } from '../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
-import { requireAiJobStatus } from '../../learning-tasks/ai-feedback/lib/ai-job-persistence';
 import {
   Feedback,
   FeedbackSource,
@@ -72,7 +71,7 @@ type SubmissionStats = {
 };
 
 type AiFeedbackStats = {
-  _id: { classroomTaskId: Types.ObjectId; status: unknown };
+  _id: { classroomTaskId: Types.ObjectId; status: AiFeedbackJobStatus };
   count: number;
 };
 
@@ -325,7 +324,7 @@ export class TeacherClassroomDashboardService {
     >();
     for (const stat of aiFeedbackStats) {
       const classroomTaskId = stat._id.classroomTaskId.toString();
-      const status = requireAiJobStatus(stat._id.status);
+      const { status } = stat._id;
       const current = aiFeedbackMap.get(classroomTaskId) ?? {
         pending: 0,
         running: 0,

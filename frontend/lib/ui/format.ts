@@ -135,16 +135,7 @@ export const toDisplayDate = (iso?: string | null): string => {
   }).format(date);
 };
 
-export const toDisplayLateDuration = (value: unknown): string | undefined => {
-  if (
-    typeof value !== "number" ||
-    !Number.isFinite(value) ||
-    !Number.isInteger(value) ||
-    value < 0
-  ) {
-    return undefined;
-  }
-
+export const toDisplayLateDuration = (value: number): string => {
   if (value === 0) {
     return "超时不足 1 秒";
   }

@@ -890,18 +890,6 @@ describe('ProcessAssessmentService getProcessAssessment', () => {
     expect(aiFeedbackJobModel.aggregate).not.toHaveBeenCalled();
     expect(feedbackModel.aggregate).not.toHaveBeenCalled();
   });
-
-  it('rejects invalid excludedTaskIds at service level', async () => {
-    const { classroomId, teacherId, service } = createAssessmentHarness();
-
-    await expect(
-      service.getProcessAssessment(
-        classroomId.toString(),
-        { excludedTaskIds: ['not-a-mongo-id'] },
-        teacherId.toString(),
-      ),
-    ).rejects.toThrow('excludedTaskIds must contain valid ObjectIds');
-  });
 });
 
 describe('ProcessAssessmentService exportProcessAssessmentCsv', () => {

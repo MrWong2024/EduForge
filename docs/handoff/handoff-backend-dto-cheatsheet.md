@@ -194,7 +194,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
   - answerTokens 为逐请求 `outputTextTokens - reasoningTokens`，只在两项明确合法且前者不小于后者时可得；缺少 text_tokens 不以 completionTokens 替代，负差不归零、不取绝对值。它表示模型原始最终回答的非思考文本用量，包含返回 JSON 结构等内容，不是页面反馈文字单独消耗的 Token；反馈解析失败也可能已产生该用量。uncachedInputTokens 为逐请求 `promptTokens - cachedInputTokens`；这两项仅在后端摘要派生，不持久化。
   - 汇总范围是同一 Job 的全部预留请求，包含失败尝试。主三项仍要求全部请求已报告才返回合计，否则三个合计均 null。四项实报细分各自独立判断：全部请求对应字段均有效、已知才求和，任一未知仅使该项合计为 null。answerTokens、uncachedInputTokens 必须先逐请求校验并计算再求和，任一请求缺依据或关系非法，对应合计为 null，不对跨请求汇总值直接相减；新增合计超安全整数范围也为 null。
   - completionTokens 已包含思考，totalTokens 仍为输入加输出，不再叠加 reasoningTokens；outputTextTokens 是包含思考的文本输出分类。文本与缓存属于不同分类，不能将所有展示条目相加。
-  - 无 Job 或 v1 账本零预留时，所有用量字段均为 `0`。历史终态以显式 `budgetVersion:null` 和 `requests:null` 表示未知账本，公开的 12 项用量均为 `null`，`inputCoverage=UNKNOWN`。v1 的每项预留都显式存储 `usage:null` 或含主三项与四项细分的规范对象。显式未知细分只影响依赖它的指标。缺失或形状非法的持久化数据走通用异常。
+  - 无 Job 或 v1 账本零预留时，所有用量字段均为 `0`。历史终态以显式 `budgetVersion:null` 和 `requests:null` 表示未知账本，公开的 12 项用量均为 `null`，`inputCoverage=UNKNOWN`。v1 的每项预留都显式存储 `usage:null` 或含主三项与四项细分的规范对象。显式未知细分只影响依赖它的指标。摘要所读取的账本或用量缺失、形状非法时走通用异常。
   - 只暴露摘要，不含执行记录、prompt、源码副本、原始响应、密钥或请求头；客户端不可写预算版本、用量、覆盖、次数和失败来源。轻量列表不含 aiReview.
 - `QueryClassroomTaskSubmissionsDto` 只有分页校验，默认 `page=1,limit=20`；返回 `{items,total,page,limit}`。item 为 `{id,taskId,classroomTaskId,student,attemptNo,submittedAt,isLate,lateBySeconds,status,aiFeedbackStatus,feedbackCount}`。
 - 列表 `student={id,email,roles,status,name,studentNo,employeeNo}`，后三项文本可为 null。`attemptNo` 是该学生在当前 classroomTaskId 下实际保存的正安全整数，从 1 开始分配，允许存量编号有间隔。

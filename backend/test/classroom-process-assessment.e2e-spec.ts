@@ -925,6 +925,11 @@ describe('Classroom Process Assessment (e2e)', () => {
       .query({ scope: 'all' })
       .timeout(httpTimeout)
       .expect(400);
+    await teacherAgent
+      .get(jsonPath)
+      .query({ excludedTaskIds: 'not-a-mongo-id' })
+      .timeout(httpTimeout)
+      .expect(400);
 
     const empty = await teacherAgent
       .post('/api/classrooms')

@@ -3,10 +3,10 @@ import type { AiTokenUsage } from '../interfaces/ai-feedback-provider.interface'
 import { AiFeedbackJobStatus } from '../interfaces/ai-feedback-status.enum';
 import {
   requireAiJobAttempts,
-  requireAiJobLedger,
   requireAiJobMaxAttempts,
   requireAiJobStatus,
   requireAiJobUsage,
+  requireAiJobUsageLedger,
 } from './ai-job-persistence';
 export const AI_REVIEW_FAILURE_MESSAGES = {
   AI_CONTEXT_UNAVAILABLE:
@@ -60,7 +60,10 @@ export type AiReviewSummary = {
 };
 function readRequestUsage(record: unknown): AiTokenUsage | null {
   const usage =
-    record && typeof record === 'object' && 'usage' in record
+    record &&
+    typeof record === 'object' &&
+    !Array.isArray(record) &&
+    'usage' in record
       ? record.usage
       : undefined;
   return requireAiJobUsage(usage);
@@ -74,7 +77,7 @@ export function buildAiReviewSummary(
   const status = job ? requireAiJobStatus(job.status) : null;
   const records =
     status && job
-      ? requireAiJobLedger(status, job.budgetVersion, job.requests)
+      ? requireAiJobUsageLedger(status, job.budgetVersion, job.requests)
       : [];
   const current = job !== null && records !== null;
   const usages = records?.map(readRequestUsage) ?? [];

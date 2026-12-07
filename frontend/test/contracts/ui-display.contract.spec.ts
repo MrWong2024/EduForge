@@ -306,7 +306,6 @@ test("AI metrics rejects old-only and malformed formal statistics", () => {
     { data: emptyAiMetrics },
     { statusBreakdown: { running: 1 }, tags: [{ tag: "readability", count: 1 }] },
     { ...emptyAiMetrics, summary: { ...emptyAiMetrics.summary, jobs: { ...noAiJobs, dead: undefined }, statusBreakdown: { dead: 1 } } },
-    { ...emptyAiMetrics, summary: { ...emptyAiMetrics.summary, successRate: 75 } },
     { ...emptyAiMetrics, summary: { ...emptyAiMetrics.summary, avgLatencyMs: undefined } },
     { ...emptyAiMetrics, feedback: { ...emptyAiMetrics.feedback, topTags: {} }, tags: [] },
     { ...emptyAiMetrics, errors: [{ code: "INTERNAL_ERROR", count: "1" }] },

@@ -122,17 +122,17 @@ export function isAiJobRequestLedger(
   return true;
 }
 
-export function requireAiJobLedger(
+export function requireAiJobUsageLedger(
   status: AiFeedbackJobStatus,
   budgetVersion: unknown,
   requests: unknown,
-): AiJobRequestIdentity[] | null {
+): unknown[] | null {
   const version = requireAiJobBudgetVersion(status, budgetVersion);
   return requirePersistedField(
     'AiJob.requests',
     requests,
-    (candidate): candidate is AiJobRequestIdentity[] | null =>
-      version === 1 ? isAiJobRequestLedger(candidate) : candidate === null,
+    (candidate): candidate is unknown[] | null =>
+      version === 1 ? Array.isArray(candidate) : candidate === null,
   );
 }
 

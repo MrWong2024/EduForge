@@ -27,13 +27,13 @@ const aiUsageFields = [
 type AiUsage = Record<(typeof aiUsageFields)[number], number | null>;
 
 export type AiReview = {
-  provider: "bailian" | "stub" | null;
+  provider: string | null;
   canRequest: boolean;
   requestBlockReason: string | null;
   failure: { code: string; message: string } | null;
   retryScheduled: boolean;
   nextRetryAt: string | null;
-  inputCoverage: "FULL" | "NOT_SENT" | "UNKNOWN";
+  inputCoverage: string;
   usage: AiUsage;
 };
 const asRecord = (value: unknown): Record<string, unknown> =>
@@ -86,13 +86,13 @@ export function toAiReview(value: unknown): AiReview | undefined {
       "provider", "canRequest", "requestBlockReason", "failure", "retryScheduled",
       "nextRetryAt", "inputCoverage", "usage",
     ].every((key) => Object.hasOwn(record, key)) ||
-    (provider !== null && provider !== "bailian" && provider !== "stub") ||
+    (provider !== null && typeof provider !== "string") ||
     typeof canRequest !== "boolean" ||
     (requestBlockReason !== null && !isNonBlankString(requestBlockReason)) ||
     failure === undefined ||
     typeof retryScheduled !== "boolean" ||
     (nextRetryAt !== null && !isRetryTimestamp(nextRetryAt)) ||
-    (inputCoverage !== "FULL" && inputCoverage !== "NOT_SENT" && inputCoverage !== "UNKNOWN") ||
+    typeof inputCoverage !== "string" ||
     !hasCompleteAiUsage(usage)
   ) {
     return undefined;

@@ -16,8 +16,8 @@ import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import {
   type CreateClassroomRequest,
+  toClassroomCreationCourseListResponse,
   toClassroomCreateResponse,
-  toCourseListResponse,
 } from "@/lib/api/types-teacher";
 import {
   checkClassroomCreationCoursePage,
@@ -248,7 +248,7 @@ export function CreateClassroomForm({ creationCourses }: { creationCourses: Clas
       if (!isCurrent()) return;
 
       const result = checkClassroomCreationCoursePage(
-        toCourseListResponse(payload),
+        toClassroomCreationCourseListResponse(payload),
         nextPageToLoad,
         pageAccount?.expectedUserId ?? null,
       );

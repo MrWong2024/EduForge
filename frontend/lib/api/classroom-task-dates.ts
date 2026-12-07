@@ -10,13 +10,26 @@ export function isNullableClassroomTaskTimestamp(value: unknown): value is strin
   return value === null || isClassroomTaskTimestamp(value);
 }
 
+export function requireClassroomTaskPublishedAt(value: unknown): string {
+  if (!isClassroomTaskTimestamp(value)) {
+    throw new Error("Invalid classroom task response");
+  }
+  return value;
+}
+
+export function readClassroomTaskDueAt(value: unknown): string | undefined {
+  if (value !== undefined && !isClassroomTaskTimestamp(value)) {
+    throw new Error("Invalid classroom task response");
+  }
+  return value;
+}
+
 export function readClassroomTaskDates({ publishedAt, dueAt }: Record<string, unknown>): {
   publishedAt: string;
   dueAt?: string;
 } {
-  if (!isClassroomTaskTimestamp(publishedAt) ||
-      (dueAt !== undefined && !isClassroomTaskTimestamp(dueAt))) {
-    throw new Error("Invalid classroom task response");
-  }
-  return { publishedAt, dueAt };
+  return {
+    publishedAt: requireClassroomTaskPublishedAt(publishedAt),
+    dueAt: readClassroomTaskDueAt(dueAt),
+  };
 }

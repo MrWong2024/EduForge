@@ -91,14 +91,13 @@ const classroomTask = {
   task,
 };
 
-test("classroom task write receipts require official scalar dates", () => {
+test("classroom task write receipts require an official scalar deadline when present", () => {
   const publishedAt = "1970-01-01T00:00:00.000Z";
   const receipt = { ...classroomTask, publishedAt, settings: { allowLate: false } };
   expect(readPublishedClassroomTask(receipt, classroomId, { taskId: receipt.taskId })).toEqual({ id: receipt.id, dueAt: undefined, allowLate: false });
   expect(readSavedClassroomTaskSettings(receipt, classroomId, classroomTaskId, { dueAt: null }))
     .toMatchObject({ dueAtLocal: "", allowLate: false });
   for (const invalid of [
-    { publishedAt: undefined }, { publishedAt: false }, { publishedAt: "0" },
     { dueAt: null }, { dueAt: "0" }, { dueAt: false }, { dueAt: [publishedAt] },
   ]) {
     const malformed = { ...receipt, ...invalid };

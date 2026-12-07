@@ -1,6 +1,6 @@
 import { isSameObjectId } from "./api/object-id";
 import {
-  toClassroomTask,
+  toSubmitTaskResponse,
   type ClassroomTask,
   type UpdateClassroomTaskRequest,
 } from "./api/types-teacher";
@@ -107,7 +107,7 @@ export function readSavedClassroomTaskSettings(
   classroomTaskId: string,
   { dueAt, allowLate }: UpdateClassroomTaskRequest = {},
 ): ClassroomTaskSettingsDraft {
-  const task = toClassroomTask(payload);
+  const task = toSubmitTaskResponse(payload);
   const deadlineMatches = dueAt === undefined || (dueAt === null
     ? task.dueAt === undefined
     : task.dueAt !== undefined && Date.parse(task.dueAt) === Date.parse(dueAt));

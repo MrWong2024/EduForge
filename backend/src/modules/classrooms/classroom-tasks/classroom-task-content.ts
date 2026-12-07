@@ -34,13 +34,21 @@ export function publicTaskContent(task: PublicTaskContent): PublicTaskContent {
   };
 }
 
-function isPublicTaskContent(value: unknown): value is PublicTaskContent {
+function isPublicTaskContent(
+  value: unknown,
+  forDetail = false,
+): value is PublicTaskContent {
   return (
     isTaskContentObject(value) &&
     isNonBlankTaskText(value.title) &&
-    isNonBlankTaskText(value.description) &&
+    (forDetail
+      ? typeof value.description === 'string'
+      : isNonBlankTaskText(value.description)) &&
     isNonBlankTaskText(value.knowledgeModule) &&
-    (value.courseLabel === undefined || isTaskCourseLabel(value.courseLabel)) &&
+    (value.courseLabel === undefined ||
+      (forDetail
+        ? typeof value.courseLabel === 'string'
+        : isTaskCourseLabel(value.courseLabel))) &&
     (value.difficulty === undefined || typeof value.difficulty === 'string') &&
     (value.rubric === undefined ||
       value.rubric === null ||
@@ -95,13 +103,15 @@ export const publicClassroomTaskSnapshotProjection = {
 
 export function readProjectedPublicClassroomTaskSnapshot(
   value: unknown,
+  { forDetail = false } = {},
 ): PublicTaskContent {
   return requirePersistedField(
     'ClassroomTask.taskSnapshot',
     isTaskContentObject(value)
       ? restoreProjectedRubric(value, 'ClassroomTask.taskSnapshot')
       : value,
-    isPublicTaskContent,
+    // The two detail reads trust the course label already validated at publication.
+    (content) => isPublicTaskContent(content, forDetail),
   );
 }
 

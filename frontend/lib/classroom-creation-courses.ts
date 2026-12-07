@@ -1,15 +1,15 @@
 import { readPageAccountId } from "./api/page-account";
 import { isSameObjectId } from "./api/object-id";
 import {
+  toClassroomCreationCourseListResponse,
   toClassroomListResponse,
   toCourseDetailResponse,
-  toCourseListResponse,
   type ClassroomSummary,
-  type CourseListResponse,
   type CourseSummary,
 } from "./api/types-teacher";
 
 type CourseOptionSource = Pick<CourseSummary, "id" | "code" | "name">;
+type ClassroomCreationCoursePage = ReturnType<typeof toClassroomCreationCourseListResponse>;
 export type ClassroomCourseOption = CourseOptionSource & { id: string };
 type UnverifiedCourseRead = { status: "mismatch" | "unverified" };
 
@@ -29,7 +29,7 @@ export function classroomCoursePagePath(page: number): string {
 }
 
 function nextClassroomCoursePage(
-  response: CourseListResponse,
+  response: ClassroomCreationCoursePage,
   page: number,
 ): number | undefined {
   if (response.total > page * response.limit) {
@@ -52,7 +52,7 @@ export function mergeClassroomCourseOptions(
 }
 
 function courseOwnership(
-  courses: CourseSummary[],
+  courses: Pick<CourseSummary, "createdBy">[],
   expectedUserId: string | null,
 ): "confirmed" | "mismatch" | "unverified" {
   if (!expectedUserId) return "unverified";
@@ -66,7 +66,7 @@ function courseOwnership(
 }
 
 export function checkClassroomCreationCoursePage(
-  response: CourseListResponse,
+  response: ClassroomCreationCoursePage,
   page: number,
   expectedUserId: string | null,
 ): ClassroomCoursePageResult {
@@ -116,7 +116,7 @@ export async function readClassroomCreationCourse(
 }
 
 export async function resolveClassroomCreationCourses(
-  firstPage: CourseListResponse,
+  firstPage: ClassroomCreationCoursePage,
   requestedCourseId: string | undefined,
   readCourse: (id: string) => Promise<unknown>,
 ) {
@@ -179,7 +179,7 @@ export async function readClassroomCreationLists(
   return {
     response,
     creationCourses: await resolveClassroomCreationCourses(
-      toCourseListResponse(courses.value),
+      toClassroomCreationCourseListResponse(courses.value),
       requestedCourseId,
       (id) => readJson(`courses/${encodeURIComponent(id)}`),
     ),

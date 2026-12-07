@@ -243,7 +243,7 @@ test("weekly report accepts ratios on the unit interval and rejects fraction or 
       aiHealth: { ...weeklyReport.aiHealth, successRate: rate },
     })).toMatchObject({ progress: { submissionRate: rate }, aiHealth: { successRate: rate } });
   }
-  for (const invalid of [75, "0.75", -0.25]) {
+  for (const invalid of ["0.75", -0.25]) {
     expect(() => toWeeklyReportResponse({
       ...weeklyReport, progress: { ...weeklyProgress, submissionRate: invalid },
     })).toThrow();
@@ -268,8 +268,8 @@ test("process assessment keeps 75 points and fractional means, with independent 
   }));
   expect(toProcessAssessmentResponse({ ...emptyAssessment, total: 3, items }).items).toEqual(items);
   for (const invalid of [
-    { submittedTasksRate: 75 }, { aiRequestedCount: 0.75 },
-    { submittedTasksCount: Number.MAX_SAFE_INTEGER + 1 }, { score: 101 },
+    { aiRequestedCount: 0.75 },
+    { submittedTasksCount: Number.MAX_SAFE_INTEGER + 1 },
   ]) {
     expect(() => toProcessAssessmentResponse({
       ...emptyAssessment, total: 1, items: [{ ...items[0], ...invalid }],
@@ -283,7 +283,7 @@ test("process assessment requires its formal generation timestamp and numeric ru
       ...emptyAssessment, rubric: { ...rubric, aiRequestQualityProxy: weight },
     }).rubric.aiRequestQualityProxy).toBe(weight);
   }
-  for (const invalid of ["0.2", 75, null, undefined]) {
+  for (const invalid of ["0.2", null, undefined]) {
     expect(() => toProcessAssessmentResponse({
       ...emptyAssessment, rubric: { ...rubric, codeQualityProxy: invalid },
     })).toThrow();

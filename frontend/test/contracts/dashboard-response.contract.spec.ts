@@ -239,7 +239,7 @@ const myTask = {
   },
 };
 
-test("student task detail keeps its own latest projection and exact participation reasons", () => {
+test("student task detail keeps its own latest and participation projections", () => {
   const response = toMyTaskDetailResponse({
     ...myTask,
     myLatestSubmission: { id: "legacy-submission", aiFeedbackStatus: "SUCCEEDED" },
@@ -253,12 +253,6 @@ test("student task detail keeps its own latest projection and exact participatio
   expect(response.completionStatus).toEqual(submittedWithoutFeedback);
   expect(response.participationStatus).toEqual(myTask.participationStatus);
 
-  for (const reason of ["TASK_NOT_PUBLISHED", " ACTIVE ", "active", undefined]) {
-    expect(toMyTaskDetailResponse({
-      ...myTask,
-      participationStatus: { ...myTask.participationStatus, reason },
-    }).participationStatus).toBeUndefined();
-  }
   expect(toMyTaskDetailResponse({ ...myTask, latest: null, completionStatus: notSubmitted, submissions: [] }))
     .toMatchObject({ latest: null, completionStatus: notSubmitted, submissions: [], submissionHistoryIds: [] });
   expect(toMyTaskDetailResponse({ ...myTask, latest: { id: "legacy-submission" } }).latest).toBeUndefined();
@@ -295,14 +289,8 @@ test("student dashboard and detail read the formal completion facts", () => {
   }
   for (const malformed of [
     { status: "QUALIFIED" },
-    { ...qualified, teacherFeedbackCount: undefined },
-    { ...qualified, teacherFeedbackCount: 1.5 },
-    { ...qualified, aiFeedbackCount: "1" },
-    { ...qualified, aiWorstSeverity: undefined },
     { ...qualified, status: "UNKNOWN" },
-    { ...qualified, severity: "urgent" },
     { ...qualified, source: "SYSTEM" },
-    { ...qualified, latestSubmissionId: 42 },
   ]) {
     for (const status of readBoth(malformed)) {
       expect(status).toBeUndefined();

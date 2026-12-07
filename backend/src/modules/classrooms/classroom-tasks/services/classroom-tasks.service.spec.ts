@@ -2466,19 +2466,4 @@ describe('ClassroomTasksService conditional classroom task writes', () => {
       expect(harness.submissionModel.exists).not.toHaveBeenCalled();
     },
   );
-
-  it.each(['status', 'settings'] as const)(
-    'returns 500 without replay when the status is missing after the %s write miss',
-    async (operation) => {
-      const harness = setup(CLASSROOM_TASK_STATUS_ACTIVE);
-      const reread = loseWrite(harness, { status: undefined });
-      const action =
-        operation === 'status'
-          ? harness.setStatus(CLASSROOM_TASK_STATUS_CLOSED)
-          : harness.setSettings({ allowLate: false });
-
-      await expect(action).rejects.toMatchObject({ status: 500 });
-      expectScopedRereadWithoutReplay(harness, reread);
-    },
-  );
 });

@@ -3,7 +3,8 @@ import { requireClassroomTaskContent } from "@/lib/api/classroom-task-content";
 import {
   isClassroomTaskTimestamp,
   isNullableClassroomTaskTimestamp,
-  readClassroomTaskDates,
+  readClassroomTaskDueAt,
+  requireClassroomTaskPublishedAt,
 } from "@/lib/api/classroom-task-dates";
 import { readClassroomTaskAllowLate } from "@/lib/classroom-task-allow-late";
 import { isObjectIdString, isSameObjectId } from "./object-id";
@@ -281,7 +282,9 @@ export type ClassroomTask = {
   raw: UnknownRecord;
 };
 
-export type SubmitTaskResponse = ClassroomTask;
+export type SubmitTaskResponse = Omit<ClassroomTask, "publishedAt"> & {
+  publishedAt: unknown;
+};
 
 export type TaskCreateRequest = {
   title: string;
@@ -412,7 +415,7 @@ export type LearningTaskUpdateResponse = LearningTaskDetailResponse;
 
 export type ClassroomTaskSubmissionItem = {
   submissionId: string;
-  studentId: string;
+  studentId?: string;
   studentName: string | null;
   submittedAt: string;
   aiFeedbackStatus: AiStatus;
@@ -483,7 +486,7 @@ export type LearningTrajectoryResponse = {
   classroomId: string;
   classroomTaskId: string;
   window: (typeof LEARNING_TRAJECTORY_WINDOWS)[number];
-  generatedAt: string;
+  generatedAt?: string;
   page: number;
   limit: number;
   total: number;
@@ -855,7 +858,7 @@ export type AiLearningAnalyticsStudentMetrics = {
   overallOutcome: AiLearningAnalyticsOverallOutcome;
   engagementStatus: AiLearningAnalyticsEngagementStatus;
   postFeedbackRevisionRate: number | null;
-  growthTrend: AiLearningAnalyticsGrowthTrend;
+  growthTrend?: AiLearningAnalyticsGrowthTrend;
 };
 
 export type AiLearningAnalyticsStudentItem =
@@ -906,7 +909,7 @@ export type AiLearningAnalyticsTaskPoint = {
   issueLoadAfter: number | null;
   issueLoadDelta: number | null;
   detailedOutcome: AiLearningAnalyticsDetailedOutcome;
-  outcome: AiLearningAnalyticsOutcome;
+  outcome?: AiLearningAnalyticsOutcome;
 };
 
 export type AiLearningAnalyticsStudentDetailResponse = {
@@ -1052,12 +1055,17 @@ const readCourseIdentity = (record: UnknownRecord, expectedId?: string): CourseC
   status: requireCourseStatus(record.status),
 });
 
-const readCourseSummaryFields = (record: UnknownRecord, expectedId?: string) => ({
-  ...readCourseIdentity(record, expectedId),
+const readCourseSelectionFields = (record: UnknownRecord, expectedId?: string) => ({
+  id: requireTeacherEntityId(record.id, "Invalid course response", expectedId),
   code: asString(record.code),
   name: asString(record.name),
-  term: asString(record.term),
   createdBy: asString(record.createdBy),
+});
+
+const readCourseSummaryFields = (record: UnknownRecord, expectedId?: string) => ({
+  ...readCourseSelectionFields(record, expectedId),
+  status: requireCourseStatus(record.status),
+  term: asString(record.term),
   createdAt: asString(record.createdAt),
   updatedAt: asString(record.updatedAt),
 });
@@ -1138,6 +1146,11 @@ export const toCourseListResponse = (payload: unknown): CourseListResponse => {
   };
 };
 
+export const toClassroomCreationCourseListResponse = (payload: unknown) => {
+  const page = readTeacherEntityPage(asRecord(payload), "Invalid course list response");
+  return { ...page, items: page.items.map((item) => readCourseSelectionFields(asRecord(item))) };
+};
+
 export const toCourseOverviewResponse = (
   payload: unknown,
   expectedId?: string,
@@ -1179,10 +1192,10 @@ export const toClassroomTaskSummary = (value: unknown): ClassroomTaskSummary => 
   };
 };
 
-export const toClassroomTask = (
+const readClassroomTaskFields = (
   payload: unknown,
   expected?: { classroomId: string; classroomTaskId: string },
-): ClassroomTask => {
+): Omit<ClassroomTask, "publishedAt"> => {
   const record = asRecord(payload);
   const status = requireClassroomTaskStatus(record.status);
   const taskRecord = requireClassroomTaskContent(record.task);
@@ -1218,7 +1231,7 @@ export const toClassroomTask = (
     title: taskRecord.title,
     description: taskRecord.description,
     knowledgeModule: taskRecord.knowledgeModule,
-    ...readClassroomTaskDates(record),
+    dueAt: readClassroomTaskDueAt(record.dueAt),
     allowLate,
     taskPublisher: toPublisherSummary(record.taskPublisher),
     taskStatus,
@@ -1226,8 +1239,21 @@ export const toClassroomTask = (
   };
 };
 
-export const toSubmitTaskResponse = (payload: unknown): SubmitTaskResponse =>
-  toClassroomTask(payload);
+export const toClassroomTask = (
+  payload: unknown,
+  expected?: { classroomId: string; classroomTaskId: string },
+): ClassroomTask => {
+  const task = readClassroomTaskFields(payload, expected);
+  return {
+    ...task,
+    publishedAt: requireClassroomTaskPublishedAt(task.raw.publishedAt),
+  };
+};
+
+export const toSubmitTaskResponse = (payload: unknown): SubmitTaskResponse => {
+  const task = readClassroomTaskFields(payload);
+  return { ...task, publishedAt: task.raw.publishedAt };
+};
 
 export const readPublishedClassroomTask = (
   payload: unknown,
@@ -1303,16 +1329,14 @@ const toLearningTaskFields = (record: UnknownRecord) => {
     createdAt: requireTaskTemplateTimestamp(record.createdAt),
     updatedAt: requireTaskTemplateTimestamp(record.updatedAt),
     rubric: rubric == null ? rubric : rubricRecord,
-    aiContextRefs:
-      record.aiContextRefs === undefined
-        ? undefined
-        : readAiContextRefs(record.aiContextRefs),
     raw: record,
   };
 };
 
-export const toLearningTaskOption = (value: unknown): LearningTaskDetailResponse => {
-  const record = asRecord(value);
+const readOptionalTaskAiContextRefs = (value: unknown): TaskAiContextRef[] | undefined =>
+  value === undefined ? undefined : readAiContextRefs(value);
+
+const toLearningTaskDetailFields = (record: UnknownRecord) => {
   const courseLabel = TASK_COURSE_LABELS.find((label) => label === record.courseLabel);
   if (record.courseLabel !== undefined && courseLabel === undefined) {
     throw new Error("Invalid task template response");
@@ -1321,6 +1345,14 @@ export const toLearningTaskOption = (value: unknown): LearningTaskDetailResponse
     ...toLearningTaskFields(record),
     courseLabel,
     visibility: requireTaskTemplateResponseVisibility(record.visibility),
+  };
+};
+
+export const toLearningTaskOption = (value: unknown): LearningTaskDetailResponse => {
+  const record = asRecord(value);
+  return {
+    ...toLearningTaskDetailFields(record),
+    aiContextRefs: readOptionalTaskAiContextRefs(record.aiContextRefs),
   };
 };
 
@@ -1345,6 +1377,7 @@ export const toLearningTaskListResponse = (
 ): LearningTaskListResponse => ({
   ...toTaskPage(payload, (record) => ({
     ...toLearningTaskFields(record),
+    aiContextRefs: readOptionalTaskAiContextRefs(record.aiContextRefs),
     courseLabel: asOptionalString(record.courseLabel),
     visibility: asOptionalString(record.visibility),
   })),
@@ -1374,7 +1407,7 @@ export function isConfirmedLearningTaskCreateResponse(
   viewerId: string,
 ): boolean {
   try {
-    const task = toLearningTaskCreateResponse(payload);
+    const task = toLearningTaskDetailFields(asRecord(payload));
     return task.status === status && isObjectIdString(task.id) &&
       isSameObjectId(task.createdById, viewerId);
   } catch {
@@ -1615,7 +1648,7 @@ export const toLearningTrajectoryResponse = (
     classroomId,
     classroomTaskId,
     window,
-    generatedAt: requireSubmissionTimestamp(generatedAt),
+    generatedAt: asOptionalString(generatedAt),
     page,
     limit,
     total: requireTrajectoryCount(record.total),
@@ -1688,13 +1721,13 @@ export const toReviewPackResponse = (payload: unknown): ReviewPackResponse => {
       ...readReportNumbers(overview, [
         "studentsCount", "submittedStudentsCount", "lateSubmissionsCount", "lateStudentsCount",
       ], error, Number.isSafeInteger),
-      ...readReportNumbers(overview, ["submissionRate"], error, isUnitRatio),
+      ...readReportNumbers(overview, ["submissionRate"], error),
       attemptsDistribution: readReportNumbers(
         overview.attemptsDistribution, ["0", "1", "2", "3plus"], error, Number.isSafeInteger,
       ),
       ai: {
         ...readReportNumbers(overview.ai, ["jobsTotal"], error, Number.isSafeInteger),
-        ...readReportNumbers(overview.ai, ["successRate"], error, isUnitRatio),
+        ...readReportNumbers(overview.ai, ["successRate"], error),
       },
     },
     commonIssues: {
@@ -1723,7 +1756,7 @@ export const toAiMetricsResponse = (payload: unknown): AiMetricsResponse => {
   }
   const jobs = readReportNumbers(summary.jobs, AI_METRICS_JOB_KEYS, error, Number.isSafeInteger);
   const { avgAttempts } = readReportNumbers(summary, ["avgAttempts"], error);
-  const { successRate } = readReportNumbers(summary, ["successRate"], error, isUnitRatio);
+  const { successRate } = readReportNumbers(summary, ["successRate"], error);
   const { avgItemsPerSubmission } = readReportNumbers(feedback, ["avgItemsPerSubmission"], error);
   const { totalItems } = readReportNumbers(feedback, ["totalItems"], error, Number.isSafeInteger);
   const topTags = readReportCounts(feedback.topTags, "tag", error)
@@ -1756,7 +1789,6 @@ const readReportNumbers = <Key extends string>(
 };
 
 const isUnitRatio = (value: number): boolean => value <= 1;
-const isAssessmentScore = (value: number): boolean => value <= 100;
 const isReportTimestamp = (value: unknown): value is string =>
   typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));
 
@@ -1794,11 +1826,11 @@ export const toWeeklyReportResponse = (payload: unknown): WeeklyReportResponse =
     generatedAt,
     progress: {
       ...readReportNumbers(root.progress, WEEKLY_PROGRESS_COUNTS, error, Number.isSafeInteger),
-      ...readReportNumbers(root.progress, ["submissionRate"], error, isUnitRatio),
+      ...readReportNumbers(root.progress, ["submissionRate"], error),
     },
     atRisk: readReportNumbers(root.atRisk, ["notSubmittedStudentsCount"], error, Number.isSafeInteger),
     aiHealth: {
-      ...readReportNumbers(aiHealth, WEEKLY_AI_RATIOS, error, isUnitRatio),
+      ...readReportNumbers(aiHealth, WEEKLY_AI_RATIOS, error),
       jobs: readReportNumbers(aiHealth.jobs, WEEKLY_JOB_COUNTS, error, Number.isSafeInteger),
       errors: readReportCounts(aiHealth.errors, "code", error).map(({ label, count }) => ({ code: label, count })),
     },
@@ -1849,14 +1881,13 @@ export const toProcessAssessmentResponse = (
       riskLevel,
       ...readReportNumbers(record, ASSESSMENT_ROW_COUNTS, error, Number.isSafeInteger),
       ...readReportNumbers(record, ASSESSMENT_ROW_MEANS, error),
-      ...readReportNumbers(record, ["submittedTasksRate"], error, isUnitRatio),
-      ...readReportNumbers(record, ["score"], error, isAssessmentScore),
+      ...readReportNumbers(record, ["submittedTasksRate", "score"], error),
       topTags: readReportCounts(record.topTags, "tag", error).map(({ label, count }) => ({ tag: label, count })),
     };
   });
   return {
     classroomId, window, page, limit, total, items, generatedAt,
-    rubric: readReportNumbers(root.rubric, ASSESSMENT_RUBRIC_WEIGHTS, error, isUnitRatio),
+    rubric: readReportNumbers(root.rubric, ASSESSMENT_RUBRIC_WEIGHTS, error),
   };
 };
 
@@ -1995,7 +2026,10 @@ const readAiLearningAnalyticsAverageLoads = (record: UnknownRecord) => ({
 });
 
 const readAiLearningAnalyticsTaskRates = (record: UnknownRecord) => ({
-  aiTaskCoverageRate: requireAiLearningAnalyticsRate(record.aiTaskCoverageRate),
+  aiTaskCoverageRate: requireAiLearningAnalyticsNullableNumber(
+    record.aiTaskCoverageRate,
+    isAiLearningAnalyticsNonNegativeNumber,
+  ),
   postFeedbackResubmissionRate: requireAiLearningAnalyticsRate(record.postFeedbackResubmissionRate),
   postFeedbackRevisionRate: requireAiLearningAnalyticsRate(record.postFeedbackRevisionRate),
   postFeedbackCodeChangeRate: requireAiLearningAnalyticsRate(record.postFeedbackCodeChangeRate),
@@ -2087,7 +2121,7 @@ const toAiLearningAnalyticsStudentMetrics = (
     overallOutcome: requireAiLearningAnalyticsEnum(record.overallOutcome, AI_LEARNING_ANALYTICS_OVERALL_OUTCOMES),
     engagementStatus: requireAiLearningAnalyticsEnum(record.engagementStatus, AI_LEARNING_ANALYTICS_ENGAGEMENT_STATUSES),
     postFeedbackRevisionRate: requireAiLearningAnalyticsRate(record.postFeedbackRevisionRate),
-    growthTrend: requireAiLearningAnalyticsEnum(record.growthTrend, AI_LEARNING_ANALYTICS_GROWTH_TRENDS),
+    growthTrend: AI_LEARNING_ANALYTICS_GROWTH_TRENDS.find((value) => value === record.growthTrend),
   };
 };
 
@@ -2154,10 +2188,7 @@ const toAiLearningAnalyticsTaskPoint = (
       record.detailedOutcome,
       AI_LEARNING_ANALYTICS_DETAILED_OUTCOMES,
     ),
-    outcome: requireAiLearningAnalyticsEnum(
-      record.outcome,
-      AI_LEARNING_ANALYTICS_OUTCOMES,
-    ),
+    outcome: AI_LEARNING_ANALYTICS_OUTCOMES.find((value) => value === record.outcome),
     baselineReview: toAiLearningAnalyticsReviewEndpoint(record.baselineReview),
     comparisonReview: toAiLearningAnalyticsReviewEndpoint(
       record.comparisonReview,
@@ -2334,7 +2365,6 @@ const toClassroomTaskSubmissionItem = (
 
   if (
     !isObjectIdString(submissionId) ||
-    !isObjectIdString(studentId) ||
     (studentName !== null && typeof studentName !== "string") ||
     aiFeedbackStatus === undefined ||
     !isClassroomSubmissionCount(feedbackCount)
@@ -2344,7 +2374,7 @@ const toClassroomTaskSubmissionItem = (
 
   return {
     submissionId,
-    studentId,
+    studentId: isObjectIdString(studentId) ? studentId : undefined,
     studentName,
     submittedAt: requireSubmissionTimestamp(record.submittedAt),
     aiFeedbackStatus,

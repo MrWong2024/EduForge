@@ -84,40 +84,33 @@ export type StudentTaskCompletionStatusValue =
   | "QUALIFIED_WITH_WARNINGS"
   | "UNQUALIFIED";
 
-export type StudentTaskCompletionSeverity = "INFO" | "WARN" | "ERROR";
-
 export type StudentTaskCompletionSource = "TEACHER" | "AI";
 
 export type StudentTaskCompletionStatus = {
   status: StudentTaskCompletionStatusValue;
-  severity: StudentTaskCompletionSeverity | null;
+  severity: unknown;
   source: StudentTaskCompletionSource | null;
-  latestSubmissionId: string | null;
-  teacherFeedbackCount: number;
-  aiFeedbackCount: number;
-  teacherWorstSeverity: StudentTaskCompletionSeverity | null;
-  aiWorstSeverity: StudentTaskCompletionSeverity | null;
+  latestSubmissionId: unknown;
+  teacherFeedbackCount: unknown;
+  aiFeedbackCount: unknown;
+  teacherWorstSeverity: unknown;
+  aiWorstSeverity: unknown;
 };
 
 export type StudentTaskVisibilityStatus =
   "CURRENT" | "RECENTLY_EXPIRED" | "HISTORICAL";
 
-export type StudentTaskParticipationReason =
-  | "ACTIVE"
-  | "CLASSROOM_NOT_ACTIVE"
-  | "CLASSROOM_TASK_NOT_ACTIVE";
-
 export type StudentTaskParticipationStatus = {
   readOnly: boolean;
   canSubmit: boolean;
   canRequestAiFeedback: boolean;
-  reason: StudentTaskParticipationReason;
+  reason: unknown;
   message: string | null;
 };
 
 export type StudentDashboardLatestSubmission = {
   submissionId: string;
-  attemptNo: number;
+  attemptNo: unknown;
   createdAt?: string;
   aiFeedbackStatus?: AiStatus;
 };
@@ -303,18 +296,10 @@ const isCompletionStatusValue = (
   value === "QUALIFIED_WITH_WARNINGS" ||
   value === "UNQUALIFIED";
 
-const isCompletionSeverity = (
-  value: unknown,
-): value is StudentTaskCompletionSeverity =>
-  value === "INFO" || value === "WARN" || value === "ERROR";
-
 const isCompletionSource = (
   value: unknown,
 ): value is StudentTaskCompletionSource =>
   value === "TEACHER" || value === "AI";
-
-const isFeedbackCount = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 
 const isStudentTaskVisibilityStatus = (
   value: unknown,
@@ -335,7 +320,7 @@ const toStudentDashboardLatestSubmission = (
 
   return {
     submissionId,
-    attemptNo: requireSubmissionAttemptNo(record.attemptNo),
+    attemptNo: record.attemptNo,
     createdAt: asString(record.createdAt),
     aiFeedbackStatus: normalizeAiStatus(record.aiFeedbackStatus),
   };
@@ -351,12 +336,7 @@ const toStudentTaskCompletionStatus = (
   } = record;
   if (
     !isCompletionStatusValue(status) ||
-    (severity !== null && !isCompletionSeverity(severity)) ||
-    (source !== null && !isCompletionSource(source)) ||
-    (latestSubmissionId !== null && typeof latestSubmissionId !== "string") ||
-    !isFeedbackCount(teacherFeedbackCount) || !isFeedbackCount(aiFeedbackCount) ||
-    (teacherWorstSeverity !== null && !isCompletionSeverity(teacherWorstSeverity)) ||
-    (aiWorstSeverity !== null && !isCompletionSeverity(aiWorstSeverity))
+    (source !== null && !isCompletionSource(source))
   ) {
     return undefined;
   }
@@ -379,7 +359,6 @@ const toStudentTaskParticipationStatus = (
   const record = asRecord(value);
   const { reason, readOnly, canSubmit, canRequestAiFeedback, message } = record;
   if (
-    (reason !== "ACTIVE" && reason !== "CLASSROOM_NOT_ACTIVE" && reason !== "CLASSROOM_TASK_NOT_ACTIVE") ||
     typeof readOnly !== "boolean" ||
     typeof canSubmit !== "boolean" ||
     typeof canRequestAiFeedback !== "boolean" ||

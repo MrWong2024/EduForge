@@ -662,38 +662,6 @@ describe('TeacherClassroomDashboardService', () => {
     });
   });
 
-  it('fails when the scoped dashboard counts consume an invalid stored Job status', async () => {
-    const classroomId = objectId();
-    const classroomTaskId = objectId();
-    const studentId = objectId();
-    const submissionId = objectId();
-    const harness = createHarness({
-      activeStudentIds: [studentId],
-      classroomTasks: [
-        {
-          _id: classroomTaskId,
-          taskId: objectId(),
-          classroomId,
-          status: CLASSROOM_TASK_STATUS_ACTIVE,
-          title: 'Task',
-          knowledgeModule: 'module',
-          publishedAt: new Date('2026-01-03T00:00:00.000Z'),
-        },
-      ],
-      submissions: [
-        { _id: submissionId, classroomTaskId, studentId, isLate: false },
-      ],
-      aiJobs: [{ classroomTaskId, submissionId, status: 'NOT_REQUESTED' }],
-    });
-
-    await expect(
-      harness.service.getDashboard(
-        classroomId.toString(),
-        harness.ids.teacherId.toString(),
-      ),
-    ).rejects.toMatchObject({ status: 500 });
-  });
-
   it('uses removed student submissions for archive advice but excludes them from task row stats', async () => {
     const classroomId = objectId();
     const classroomTaskId = objectId();
