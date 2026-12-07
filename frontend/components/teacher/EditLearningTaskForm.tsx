@@ -22,6 +22,7 @@ import {
   TASK_DIFFICULTY_HELP,
   TASK_DIFFICULTY_OPTIONS,
   getDifficultyLabel,
+  toDifficultyInputValue,
 } from "@/lib/learning-tasks/difficulty";
 import {
   TASK_TEMPLATE_VISIBILITIES,
@@ -624,7 +625,7 @@ export function EditLearningTaskForm({
               <select
                 value={difficulty}
                 onChange={(event) =>
-                  updateDraft("difficulty", event.target.value)
+                  updateDraft("difficulty", toDifficultyInputValue(event.target.value))
                 }
                 className="w-full rounded-md border border-zinc-300 px-3 py-2"
               >

@@ -1224,17 +1224,17 @@ export class LearningTasksService {
     if (dto.scoreHint !== undefined) {
       fields.scoreHint = dto.scoreHint;
     }
+    const feedbackScope: QueryFilter<Feedback> = {
+      _id: feedback._id,
+      submissionId: feedback.submissionId,
+      source: FeedbackSource.Teacher,
+      createdBy: { $eq: authorId, $not: { $type: 'array' } },
+    };
     let updated: (FeedbackWithMeta & { createdAt: Date }) | null;
     try {
       updated = await this.feedbackModel
         .findOneAndUpdate(
-          {
-            _id: feedback._id,
-            submissionId: feedback.submissionId,
-            source: FeedbackSource.Teacher,
-            createdBy: { $eq: authorId, $not: { $type: 'array' } },
-            ...expectedText,
-          },
+          { ...feedbackScope, ...expectedText },
           { $set: fields },
           { returnDocument: 'after', runValidators: true },
         )
@@ -1251,18 +1251,12 @@ export class LearningTasksService {
 
     if (!updated) {
       const current = await this.feedbackModel
-        .findById(feedbackId)
+        .findOne(feedbackScope)
         .read('primary')
         .lean<FeedbackWithMeta>()
         .exec();
-      if (!current || current.submissionId.toString() !== submissionId) {
+      if (!current) {
         throw new NotFoundException('Feedback not found');
-      }
-      if (current.source !== FeedbackSource.Teacher) {
-        throw new ForbiddenException('Only teacher feedback can be updated');
-      }
-      if (!this.readTeacherFeedbackAuthor(current).equals(userId)) {
-        throw new ForbiddenException('Not allowed to update feedback');
       }
       if (
         expectedText.message !== undefined ||

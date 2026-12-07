@@ -124,12 +124,12 @@ test("classroom task list, detail and publish receipts take the instance and tem
     expect(() => read({ ...instance, id: "bad" })).toThrow("Invalid classroom task response");
     expect(() => read(old)).toThrow();
     expect(() => read({ data: instance })).toThrow();
-    expect(() => read({ ...instance, task: { ...instance.task, status: undefined } })).toThrow();
     expect(read({ ...instance, settings: undefined }).allowLate).toBeUndefined();
     expect(read({ ...instance, settings: {} }).allowLate).toBeUndefined();
     expect(read(instance).dueAt).toBeUndefined();
     expect(() => read({ ...instance, dueAt: [] })).toThrow("Invalid classroom task response");
   }
+  expect(() => toClassroomTask({ ...instance, task: { ...instance.task, status: undefined } })).toThrow();
   expect(() => toClassroomTasksResponse([instance])).toThrow();
   expect(() => toClassroomTasksResponse({ data: page })).toThrow();
   expect(() => toClassroomTasksResponse({ ...page, items: [instance, old] })).toThrow();

@@ -40,11 +40,11 @@ export class AuthController {
 
   @Post('logout')
   async logout(
-    @Req() request: { cookies?: Record<string, unknown> },
+    @Req() request: { cookies: Record<string, unknown> },
     @Res({ passthrough: true })
     response: { clearCookie: (name: string, options?: object) => void },
   ) {
-    const token = request.cookies?.[SESSION_COOKIE_NAME];
+    const token = request.cookies[SESSION_COOKIE_NAME];
     await this.authService.logout(token);
     const cookieSecure =
       this.configService.getOrThrow<boolean>('auth.cookieSecure');

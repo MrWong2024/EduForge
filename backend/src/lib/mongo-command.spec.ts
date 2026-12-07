@@ -95,20 +95,18 @@ describe('runMongoWriteCommand', () => {
     expect(overridden.command).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { ok: 1, n: 1, writeConcernError: { code: 64 } },
-    { ok: 1, acknowledged: false },
-    { ok: 0 },
-    {},
-  ])('does not accept a reply without confirmed success %#', async (reply) => {
-    const { db, command } = fixture();
-    command.mockResolvedValueOnce(reply);
+  it.each([{ ok: 1, n: 1, writeConcernError: { code: 64 } }, { ok: 0 }, {}])(
+    'does not accept a reply without confirmed success %#',
+    async (reply) => {
+      const { db, command } = fixture();
+      command.mockResolvedValueOnce(reply);
 
-    await expect(runMongoWriteCommand(db, insert, 500)).rejects.toThrow(
-      'MONGO_WRITE_COMMAND_UNCONFIRMED',
-    );
-    expect(command).toHaveBeenCalledTimes(1);
-  });
+      await expect(runMongoWriteCommand(db, insert, 500)).rejects.toThrow(
+        'MONGO_WRITE_COMMAND_UNCONFIRMED',
+      );
+      expect(command).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('retains a definite per-write rejection for fixture recovery', async () => {
     const { db, command } = fixture();

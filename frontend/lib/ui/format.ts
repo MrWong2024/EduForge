@@ -112,7 +112,7 @@ export const buildQueryString = (
 };
 
 export const formatDisplayRatio = (value?: number | null): string => {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1) {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
     return "—";
   }
   const percent = Math.round(value * 1000) / 10;

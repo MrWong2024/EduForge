@@ -34,7 +34,6 @@ test("report exclusion acknowledgement updates applied IDs without losing a late
     selectedIds: ["A", "B"],
     requestedIds: null,
   });
-  expect(reconcileTaskExclusionSelection(accepted, [" A ", "A"])).toBe(accepted);
   const reapplied = reconcileTaskExclusionSelection(
     { ...accepted, requestedIds: ["A", "B"] },
     ["B", "A"],

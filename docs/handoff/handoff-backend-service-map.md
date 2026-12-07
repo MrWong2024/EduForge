@@ -76,7 +76,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: `ConfigService`、`Logger`、smtp 分支的 `nodemailer`。
 - Consistency / State / Idempotency: log 分支仅记录 provider、收件人与主题，不记录正文、重置链接、token 或 SMTP 凭据；smtp 分支使用配置发件人。
 - Side Effects: log 分支仅日志；smtp 分支发送外部邮件。
-- Important Performance / Recovery: 仅 smtp 初始化时创建 transporter；缺少发件人或关键配置时 fail-fast。发送失败向调用方抛出，由调用方承担业务补偿。
+- Important Performance / Recovery: 启动配置校验负责 SMTP 模式必需的发件地址、主机、用户名和密码。MailService 消费配置工厂投影的 provider、发件人名称及 secure，保留对投影端口的数值校验，仅在 SMTP 模式创建 transporter。发送失败向调用方抛出，由调用方承担业务补偿。
 - SoT: `backend/src/modules/mail/mail.service.ts`；`backend/src/config/env.validation.ts`；`backend/src/config/configuration.ts`。
 - Boundary / Non-responsibility: 不管理 reset token 或 Session；配置条件、值及环境组合见 [Config Matrix](./handoff-backend-config-matrix.md#4-核心-env-列表与默认值)。
 
@@ -224,7 +224,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 每轮编号冲突重读启动的事务有独立的 10 秒预算，遵循 [Card 07](#service-card-07) 的共同事务规则。POST 和 PATCH 的成功回执在暂存写入后、提交前生成。每条回执查询在派发时取写入事务的剩余量与同一取消信号。需要当前状态时，从主节点在写入快照外读取。到期停止派发并按事务规则回滚及释放会话。
   - 编号分配最多 3 轮。每轮从主节点先读同作用域的最高编号记录，仅无记录时从 1 分配。若最高编号非法或加 1 超出安全整数范围，终止并回滚。开启冷却时再读取最近 submittedAt。命中记录须有实际保存的有效日期，空结果按首次提交处理。分别在首条事务操作前和业务受理前采样应用时间。若迟交或冷却判断跨过边界，回滚并在原事务预算内重取全部受理条件。禁止迟交且已过截止时优先拒绝，再判断冷却。放行判断、submittedAt、isLate 与 lateBySeconds 使用同一时间，窗口等值允许提交，冷却关闭时跳过历史窗口查询。仅本轮 insert 已确认未成功且 E11000 的 keyPattern 精确命中现行 `{classroomTaskId:1,studentId:1,attemptNo:1}` 唯一键时在新事务中重读重判。未知提交结果、其它唯一键冲突及回执生成失败均不重试创建。首次提交回执在插入后、事务提交前按判定时刻计算编辑资格，坏值使本轮插入及父实例协调写一起回滚。三轮耗尽后停止写入，开启冷却时仅读取最新提交，仍优先核对截止，再返回 429 或提示刷新记录的 409。
   - 首提与后续提交保存作品，不创建 AI Job、不写 reviewStartedAt；无 Job 时返回 NOT_REQUESTED。手工申请在同一只读快照核对提交、实例与班级关联和发布快照。学生同时核对本人归属、有效成员和班级/实例运行态，教师沿用班级 ownership。合法受理后继续按作品版本固定评阅，并由 `ensureJobForSubmission` 幂等创建或返回已有 Job。
-  - 教师反馈 PATCH 复用 submission 管理上下文。按反馈 ID、submissionId、TEACHER 来源及 `createdBy` 等于当前教师执行单文档 `findOneAndUpdate`，用 `$set` 更新显式提供的白名单字段。条件未命中时从主节点复读，并在判断冲突前重新核对来源和作者。响应取该写操作直接返回的写后文档。仅命中既有反馈复合唯一键的 E11000 映射为重复反馈冲突，其余错误继续传播。
+  - 教师反馈 PATCH 首读复用 submission 管理上下文，核对教师权限、反馈来源和作者。单文档条件写按反馈 ID、submissionId、TEACHER 来源、标量作者等于当前教师和已提供的文本预期匹配，更新显式提供的白名单字段。写入未命中时从主节点按同一身份范围复读，省略文本预期。查无记录返回 404，记录仍在且请求提供了文本预期时返回原文本冲突 409。响应取该写操作直接返回的写后文档。仅命中既有反馈复合唯一键的 E11000 映射为重复反馈冲突，其余错误继续传播。
   - 本次要改的正文或建议若携带原文预期，则加入同一 `findOneAndUpdate` 谓词。授权核对成立后，原文条件未命中返回专用 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`，整笔无写入。其他字段的并行更新保留，写后回执继续使用本次文档。
   - 同次作品修改用命名连接的只读快照核对本人、课堂关联和发布快照、有效成员、班级与任务运行态、作品版本和评阅状态及历史 Feedback/Job。首读前和受理前跨过所读截止规则的边界时，在原预算内重新读取受理条件。受理时间同时用于判断和写入修改时间及迟交事实。合法受理后按作品 ID、当前学生、持久化标量版本等于 `expectedRevision`、已提交且未进入评阅执行单文档条件更新并递增版本。条件写未命中时从主节点复读评阅和编辑状态，按既有规则返回 409，不重跑写入。PATCH 在短事务内使用写后文档校验回执所需的尝试编号和首次提交事实，校验失败回滚本次写入。编辑保留原尝试编号和首次提交事实，下一次编辑资格使用回执判定时刻及当时的课堂任务设置。历史 Feedback 或任意状态 Job 禁止编辑，创建冷却只用于新尝试。
   - 评阅固定：新增教师反馈与师生手动 AI request 先完成各自的权限、关联及业务输入校验，AI request 还校验其依赖的发布快照，再以同一持久化标量版本条件原子写入 reviewStartedAt，成功即正式受理；已有有效固定时间且 revision 相同允许继续合法评阅。学生先保存则旧评阅 409；评阅先受理则旧编辑 409，绝不读取新版替换 expectedRevision 重放。GET/轮询/资格读取无固定写入。

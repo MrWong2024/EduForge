@@ -199,11 +199,11 @@ export function readSubmissionHistoryIds(
 }
 
 export function canConfirmSubmissionHistory(
-  checkedHistory: readonly string[] | null,
+  checkedHistory: readonly string[],
   displayedHistory: readonly string[] | null,
   refreshing: boolean,
 ): boolean {
-  if (refreshing || !checkedHistory || !displayedHistory) return false;
+  if (refreshing || !displayedHistory) return false;
   const displayedIds = new Set(displayedHistory);
   return checkedHistory.length === displayedHistory.length &&
     checkedHistory.every((id) => displayedIds.has(id));

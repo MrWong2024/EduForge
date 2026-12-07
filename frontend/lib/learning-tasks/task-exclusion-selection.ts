@@ -9,11 +9,11 @@ export function normalizeTaskIds(taskIds: readonly string[]): string[] {
 }
 
 export function haveSameTaskIds(left: string[], right: string[]): boolean {
-  const normalizedLeft = normalizeTaskIds(left);
-  const rightSet = new Set(normalizeTaskIds(right));
+  const uniqueLeft = [...new Set(left)];
+  const rightSet = new Set(right);
   return (
-    normalizedLeft.length === rightSet.size &&
-    normalizedLeft.every((id) => rightSet.has(id))
+    uniqueLeft.length === rightSet.size &&
+    uniqueLeft.every((id) => rightSet.has(id))
   );
 }
 

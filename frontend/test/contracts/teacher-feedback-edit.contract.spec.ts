@@ -711,14 +711,12 @@ test("explicit conflict review takes the matching formal read independently of a
   );
   expect(latest?.message).toBe(latestMessage);
   if (!latest) throw new Error("Missing matching feedback");
-  const [oldListItem, laterListItem, changedSource] = toTeacherFeedbackListResponse([
+  const [oldListItem, laterListItem] = toTeacherFeedbackListResponse([
     savedFeedback,
     { ...latestFeedback, suggestion: "另一标签的更晚建议" },
-    { ...latestFeedback, source: "AI" },
   ]).items;
   expect(resolveTeacherFeedbackItem(oldListItem, latest, openingItem)).toBe(latest);
   expect(resolveTeacherFeedbackItem(laterListItem, latest, latest)).toBe(laterListItem);
-  expect(resolveTeacherFeedbackItem(changedSource, latest, latest)).toBe(changedSource);
 
   const draft = { ...openingValues, message: "  我的正文\n\n\t保留草稿  " };
   const receipt = toTeacherFeedbackWriteReceipt(

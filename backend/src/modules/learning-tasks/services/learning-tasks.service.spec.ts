@@ -2420,9 +2420,8 @@ describe('Teacher feedback atomic edit (no database)', () => {
     const h = setup();
     const initialRead = makeQuery({ ...h.feedback, suggestion: undefined });
     const reread = makeQuery(h.feedback);
-    h.feedbackModel.findById
-      .mockReturnValueOnce(initialRead)
-      .mockReturnValueOnce(reread);
+    h.feedbackModel.findById.mockReturnValueOnce(initialRead);
+    h.feedbackModel.findOne.mockReturnValueOnce(reread);
     h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
 
     await expect(
@@ -2437,74 +2436,37 @@ describe('Teacher feedback atomic edit (no database)', () => {
       { returnDocument: 'after', runValidators: true },
     );
     expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
+    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(1);
+    expect(h.feedbackModel.findOne).toHaveBeenCalledTimes(1);
+    expect(h.feedbackModel.findOne).toHaveBeenCalledWith({
+      _id: h.feedback._id,
+      submissionId: h.ids.submissionId,
+      source: FeedbackSource.Teacher,
+      createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
+    });
     expect(initialRead.read).not.toHaveBeenCalled();
     expect(reread.read).toHaveBeenCalledTimes(1);
     expect(reread.read).toHaveBeenCalledWith('primary');
     expect(reread.exec).toHaveBeenCalledTimes(1);
   });
 
-  it.each([
-    {
-      reason: 'the record is gone',
-      latest: null,
-      status: 404,
-      message: 'Feedback not found',
-    },
-    {
-      reason: 'the record belongs to another submission',
-      latest: { submissionId: objectId() },
-      status: 404,
-      message: 'Feedback not found',
-    },
-    {
-      reason: 'the source is no longer teacher feedback',
-      latest: { source: FeedbackSource.AI },
-      status: 403,
-      message: 'Only teacher feedback can be updated',
-    },
-    {
-      reason: 'another teacher became the author',
-      latest: { createdBy: objectId() },
-      status: 403,
-      message: 'Not allowed to update feedback',
-    },
-  ])(
-    'classifies a missed write when $reason',
-    async ({ latest, status, message }) => {
-      const h = setup();
-      h.feedbackModel.findById.mockReturnValueOnce(makeQuery(h.feedback));
-      h.feedbackModel.findById.mockReturnValueOnce(
-        makeQuery(latest && { ...h.feedback, ...latest }),
-      );
-      h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
-
-      await expect(
-        h.update({
-          message: 'Updated feedback',
-          expected: { message: h.feedback.message },
-        }),
-      ).rejects.toMatchObject({
-        status,
-        message,
-      });
-      expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-      expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
-    },
-  );
-
-  it('reports a persisted data exception when a missed write rereads a malformed author', async () => {
+  it('classifies a missed write when the record is gone', async () => {
     const h = setup();
-    h.feedbackModel.findById
-      .mockReturnValueOnce(makeQuery(h.feedback))
-      .mockReturnValueOnce(makeQuery({ ...h.feedback, createdBy: undefined }));
+    h.feedbackModel.findOne.mockReturnValueOnce(makeQuery(null));
     h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
 
-    await expect(h.update({ message: 'Updated' })).rejects.toMatchObject({
-      status: 500,
+    await expect(
+      h.update({
+        message: 'Updated feedback',
+        expected: { message: h.feedback.message },
+      }),
+    ).rejects.toMatchObject({
+      status: 404,
+      message: 'Feedback not found',
     });
     expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
+    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(1);
+    expect(h.feedbackModel.findOne).toHaveBeenCalledTimes(1);
   });
 
   it.each([

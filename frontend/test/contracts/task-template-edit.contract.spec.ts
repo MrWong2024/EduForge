@@ -623,6 +623,19 @@ test("a title-only edit omits all other fields including the complete existing r
   });
 });
 
+test("legacy difficulty enters the edit form as unset and does not change on a title edit", () => {
+  for (const difficulty of ["综合", "Easy", " easy ", "  综合\n设计  "]) {
+    const loaded = toTaskTemplateEditDraft(toLearningTaskDetailResponse({ ...receipt, difficulty }));
+    expect(loaded.difficulty).toBe("");
+    expect(
+      buildTaskTemplateEditRequest(loaded, { ...loaded, title: "新标题" }),
+    ).toStrictEqual({ kind: "changed", payload: { title: "新标题" } });
+    expect(
+      buildTaskTemplateEditRequest(loaded, { ...loaded, difficulty: "medium" }),
+    ).toStrictEqual({ kind: "changed", payload: { difficulty: "medium" } });
+  }
+});
+
 const changedFields: {
   field: keyof TaskTemplateEditDraft;
   value: string;

@@ -14,12 +14,20 @@ jest.mock('nodemailer', () => ({
 }));
 
 describe('MailService', () => {
+  const logConfig = {
+    provider: 'log',
+    from: '',
+    fromName: 'EduForge',
+    smtp: { host: '', port: 465, secure: true, user: '', pass: '' },
+  };
   const smtpConfig = {
     provider: 'smtp',
     from: 'sender@example.invalid',
+    fromName: 'EduForge',
     smtp: {
       host: 'smtp.example.invalid',
       port: 465,
+      secure: true,
       user: 'synthetic-user',
       pass: 'synthetic-smtp-password',
     },
@@ -33,49 +41,39 @@ describe('MailService', () => {
     jest.restoreAllMocks();
   });
 
-  it.each([undefined, 'log'])(
-    'logs only metadata with provider=%p and no sender or SMTP configuration',
-    async (provider) => {
-      const loggerSpy = jest
-        .spyOn(Logger.prototype, 'log')
-        .mockImplementation(() => undefined);
-      const config = new ConfigService(
-        provider === undefined ? {} : { mail: { provider } },
-      );
-      const getConfigSpy = jest.spyOn(config, 'get');
-      const service = new MailService(config);
-      const options = {
-        to: 'recipient@example.invalid',
-        subject: 'Synthetic mail subject',
-        text: 'SYNTHETIC_TEXT_BODY\nSecond line',
-        html: '<p>SYNTHETIC_HTML_BODY</p>',
-      };
+  it('logs only metadata with the projected log configuration', async () => {
+    const loggerSpy = jest
+      .spyOn(Logger.prototype, 'log')
+      .mockImplementation(() => undefined);
+    const service = new MailService(new ConfigService({ mail: logConfig }));
+    const options = {
+      to: 'recipient@example.invalid',
+      subject: 'Synthetic mail subject',
+      text: 'SYNTHETIC_TEXT_BODY\nSecond line',
+      html: '<p>SYNTHETIC_HTML_BODY</p>',
+    };
 
-      expect(nodemailer.createTransport).not.toHaveBeenCalled();
-      await service.sendMail(options);
+    expect(nodemailer.createTransport).not.toHaveBeenCalled();
+    await service.sendMail(options);
 
-      expect(getConfigSpy.mock.calls).toEqual([['mail.provider']]);
-      expect(nodemailer.createTransport).not.toHaveBeenCalled();
-      expect(mockSendMail).not.toHaveBeenCalled();
-      expect(loggerSpy.mock.calls).toEqual([
-        [
-          'mail provider=log to=recipient@example.invalid subject="Synthetic mail subject"',
-        ],
-      ]);
-      const logs = JSON.stringify(loggerSpy.mock.calls);
-      expect(logs).not.toContain('SYNTHETIC_TEXT_BODY');
-      expect(logs).not.toContain(options.html);
-      expect(logs).not.toContain('body=');
-    },
-  );
+    expect(nodemailer.createTransport).not.toHaveBeenCalled();
+    expect(mockSendMail).not.toHaveBeenCalled();
+    expect(loggerSpy.mock.calls).toEqual([
+      [
+        'mail provider=log to=recipient@example.invalid subject="Synthetic mail subject"',
+      ],
+    ]);
+    const logs = JSON.stringify(loggerSpy.mock.calls);
+    expect(logs).not.toContain('SYNTHETIC_TEXT_BODY');
+    expect(logs).not.toContain(options.html);
+    expect(logs).not.toContain('body=');
+  });
 
   it('keeps password reset URLs, tokens and both bodies out of log output', async () => {
     const loggerSpy = jest
       .spyOn(Logger.prototype, 'log')
       .mockImplementation(() => undefined);
-    const service = new MailService(
-      new ConfigService({ mail: { provider: 'log' } }),
-    );
+    const service = new MailService(new ConfigService({ mail: logConfig }));
     const sendMailSpy = jest.spyOn(service, 'sendMail');
     const resetUrl =
       'https://example.test/reset-password?token=SUPER_SECRET_RESET_TOKEN';
@@ -107,7 +105,7 @@ describe('MailService', () => {
     }
   });
 
-  it('sends password reset mail using SMTP with the existing sender and secure defaults', async () => {
+  it('sends password reset mail with the projected SMTP sender and secure settings', async () => {
     const service = new MailService(new ConfigService({ mail: smtpConfig }));
     const resetUrl =
       'https://example.test/reset-password?token=SYNTHETIC_SMTP_RESET_TOKEN';
@@ -139,7 +137,7 @@ describe('MailService', () => {
     expect(sent.html).toContain('<a href="' + resetUrl + '">');
   });
 
-  it('preserves explicit SMTP transport settings and forwards all mail fields', async () => {
+  it('forwards explicit SMTP settings, all mail fields, and transport failures', async () => {
     const service = new MailService(
       new ConfigService({
         mail: {
@@ -172,22 +170,19 @@ describe('MailService', () => {
       from: '"Custom \\"Sender\\"" <sender@example.invalid>',
       ...options,
     });
+    const failure = new Error('Synthetic transport failure');
+    mockSendMail.mockRejectedValueOnce(failure);
+    await expect(service.sendMail(options)).rejects.toBe(failure);
   });
 
-  it.each([
-    ['from', 'MAIL_FROM'],
-    ['host', 'SMTP_HOST'],
-    ['port', 'SMTP_PORT'],
-    ['user', 'SMTP_USER'],
-    ['pass', 'SMTP_PASS'],
-  ])('fails fast when SMTP configuration %s is missing', (key, envKey) => {
-    const mail =
-      key === 'from'
-        ? { ...smtpConfig, from: undefined }
-        : { ...smtpConfig, smtp: { ...smtpConfig.smtp, [key]: undefined } };
+  it('fails fast when the projected SMTP port is missing', () => {
+    const mail = {
+      ...smtpConfig,
+      smtp: { ...smtpConfig.smtp, port: undefined },
+    };
 
     expect(() => new MailService(new ConfigService({ mail }))).toThrow(
-      envKey + ' is required when MAIL_PROVIDER=smtp',
+      'SMTP_PORT is required when MAIL_PROVIDER=smtp',
     );
     expect(nodemailer.createTransport).not.toHaveBeenCalled();
   });

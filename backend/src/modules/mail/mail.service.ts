@@ -1,8 +1,9 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as nodemailer from 'nodemailer';
+import type configuration from '../../config/configuration';
 
-type MailProvider = 'log' | 'smtp';
+type MailConfiguration = ReturnType<typeof configuration>['mail'];
 
 type SendMailOptions = {
   to: string;
@@ -20,26 +21,23 @@ type PasswordResetEmailOptions = {
 @Injectable()
 export class MailService {
   private readonly logger = new Logger(MailService.name);
-  private readonly provider: MailProvider;
+  private readonly provider: MailConfiguration['provider'];
   private readonly fromAddress?: string;
   private readonly smtpTransport?: nodemailer.Transporter;
 
   constructor(private readonly configService: ConfigService) {
-    this.provider =
-      (this.configService.get<string>('mail.provider') as MailProvider) ??
-      'log';
+    const mail = this.configService.getOrThrow<MailConfiguration>('mail');
+    this.provider = mail.provider;
     if (this.provider === 'smtp') {
-      const from = this.requireConfig('mail.from', 'MAIL_FROM');
-      const fromName =
-        this.configService.get<string>('mail.fromName') ?? 'EduForge';
+      const { from, fromName, smtp } = mail;
       this.fromAddress = `"${fromName.replace(/"/g, '\\"')}" <${from}>`;
       this.smtpTransport = nodemailer.createTransport({
-        host: this.requireConfig('mail.smtp.host', 'SMTP_HOST'),
+        host: smtp.host,
         port: this.requireNumberConfig('mail.smtp.port', 'SMTP_PORT'),
-        secure: this.configService.get<boolean>('mail.smtp.secure') ?? true,
+        secure: smtp.secure,
         auth: {
-          user: this.requireConfig('mail.smtp.user', 'SMTP_USER'),
-          pass: this.requireConfig('mail.smtp.pass', 'SMTP_PASS'),
+          user: smtp.user,
+          pass: smtp.pass,
         },
       });
     }
@@ -89,14 +87,6 @@ export class MailService {
       text: options.text,
       html: options.html,
     });
-  }
-
-  private requireConfig(configKey: string, envKey: string): string {
-    const value = this.configService.get<string>(configKey);
-    if (typeof value === 'string' && value.trim()) {
-      return value;
-    }
-    throw new Error(`${envKey} is required when MAIL_PROVIDER=smtp`);
   }
 
   private requireNumberConfig(configKey: string, envKey: string): number {

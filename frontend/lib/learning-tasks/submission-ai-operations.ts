@@ -63,9 +63,9 @@ export class SubmissionAiOperations {
         this.accepted.review?.canRequest === true,
     };
   }
-  planRequest(contentRevision: unknown, hasUnsavedChanges: boolean) {
+  planRequest(contentRevision: number | undefined, hasUnsavedChanges: boolean) {
     if (
-      !isValidContentRevision(contentRevision) ||
+      contentRevision === undefined ||
       this.displayedRevision !== contentRevision ||
       !this.view.canRequest
     ) {

@@ -78,12 +78,16 @@ describe('AuthController', () => {
       const { controller, authService, configService } =
         createController(cookieSecure);
       const response = { clearCookie: jest.fn<void, [string, object?]>() };
+      const sessionToken = 'ab'.repeat(32);
 
-      await expect(controller.logout({}, response)).resolves.toEqual({
-        ok: true,
-      });
+      await expect(
+        controller.logout(
+          { cookies: { [SESSION_COOKIE_NAME]: sessionToken } },
+          response,
+        ),
+      ).resolves.toEqual({ ok: true });
 
-      expect(authService.logout).toHaveBeenCalledWith(undefined);
+      expect(authService.logout).toHaveBeenCalledWith(sessionToken);
       expect(configService.getOrThrow).toHaveBeenCalledWith(
         'auth.cookieSecure',
       );

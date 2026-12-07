@@ -27,6 +27,8 @@ import {
   TASK_DIFFICULTY_HELP,
   TASK_DIFFICULTY_OPTIONS,
   createDifficultyPayload,
+  toDifficultyInputValue,
+  type TaskDifficultyInputValue,
 } from "@/lib/learning-tasks/difficulty";
 import {
   TASK_TEMPLATE_VISIBILITIES,
@@ -68,7 +70,7 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
   const [description, setDescription] = useState("");
   const [knowledgeModule, setKnowledgeModule] = useState("");
   const [courseLabel, setCourseLabel] = useState("");
-  const [difficulty, setDifficulty] = useState("");
+  const [difficulty, setDifficulty] = useState<TaskDifficultyInputValue>("");
   const [visibility, setVisibility] = useState<TaskTemplateVisibility>(
     TASK_TEMPLATE_VISIBILITY_PRIVATE,
   );
@@ -274,7 +276,7 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
             <span className="mb-1 block text-zinc-700">任务难度（可选）</span>
             <select
               value={difficulty}
-              onChange={(event) => setDifficulty(event.target.value)}
+              onChange={(event) => setDifficulty(toDifficultyInputValue(event.target.value))}
               className="w-full rounded-md border border-zinc-300 px-3 py-2"
             >
               <option value="">未设置</option>

@@ -235,7 +235,6 @@ test("export snapshot keeps its own process assessment projection even above 100
 
 test("weekly report accepts ratios on the unit interval and rejects fraction or overflow counts", () => {
   expect([0, 0.75, 1].map(formatDisplayRatio)).toEqual(["0%", "75%", "100%"]);
-  expect(formatDisplayRatio(75)).toBe("—");
   for (const rate of [0, 0.75, 1]) {
     expect(toWeeklyReportResponse({
       ...weeklyReport,

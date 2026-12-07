@@ -75,7 +75,6 @@ test("snapshot envelope rejects corrupt official fields in the presence of succe
     { meta: { ...snapshot.meta, notes: "旧的截断提示" } },
     { meta: { ...snapshot.meta, notes: ["有效文本", 1] } },
     { meta: { ...snapshot.meta, window: "all" } },
-    { classroomTasks: {} },
     { summary: [] },
     { summary: undefined },
   ]) {

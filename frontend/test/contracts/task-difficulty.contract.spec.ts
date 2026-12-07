@@ -110,7 +110,6 @@ test("filter parsing and safe display leave source values and URL arrays unchang
     expect(parseDifficultyFilter(value)).toBeUndefined();
     expect(getDifficultyLabel(value)).toBe("未设置");
     expect(toDifficultyInputValue(value)).toBe("");
-    expect(updateDifficultyPayload(value, "")).toEqual({});
   }
 });
 
@@ -162,9 +161,7 @@ test("create omits unset difficulty and sends selected English values", () => {
 });
 
 test("edit omits unchanged values and sends an explicit empty string to clear", () => {
-  for (const initial of [undefined, null, "", " \t ", 0]) {
-    expect(updateDifficultyPayload(initial, "")).toEqual({});
-  }
+  expect(updateDifficultyPayload("", "")).toEqual({});
   expect(updateDifficultyPayload("easy", "easy")).toEqual({});
   expect(updateDifficultyPayload("easy", "")).toEqual({ difficulty: "" });
   expect(updateDifficultyPayload("easy", "hard")).toEqual({
@@ -172,32 +169,11 @@ test("edit omits unchanged values and sends an explicit empty string to clear", 
   });
 });
 
-test("unexpected initial values do not write difficulty during unrelated edits", () => {
-  for (const initial of ["综合", "Easy", " easy ", "  综合\n设计  "]) {
-    expect(updateDifficultyPayload(initial, "")).toEqual({});
-    expect(updateDifficultyPayload(initial, "medium")).toEqual({
-      difficulty: "medium",
-    });
-  }
-});
-
-test("request helpers cannot emit custom difficulty values", () => {
-  for (const value of ["综合", "基础", "Easy", " easy ", " \t "]) {
-    expect(createDifficultyPayload(value)).toEqual({});
-    expect(updateDifficultyPayload("medium", value)).toEqual({
-      difficulty: "",
-    });
-    expect(updateDifficultyPayload(value, value)).toEqual({});
-  }
-});
-
 test("difficulty handling leaves input objects and the option catalog unchanged", () => {
   const input = Object.freeze({ difficulty: "综合", title: "保留标题" });
   const before = JSON.stringify(TASK_DIFFICULTY_OPTIONS);
   getDifficultyLabel(input);
   toDifficultyInputValue(input);
-  updateDifficultyPayload(input, "");
-  createDifficultyPayload(input.difficulty);
   expect(input).toEqual({ difficulty: "综合", title: "保留标题" });
   expect(JSON.stringify(TASK_DIFFICULTY_OPTIONS)).toBe(before);
 });

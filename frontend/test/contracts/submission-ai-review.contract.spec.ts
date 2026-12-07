@@ -394,8 +394,11 @@ test("plans a saved-version confirmation without starting an AI request", () => 
 });
 
 test("draft confirmation follows the existing AI eligibility and displayed revision", () => {
+  const withoutRevision = new SubmissionAiOperations("s", "NOT_REQUESTED", makeDetail().aiReview);
+  expect(withoutRevision.view.canRequest).toBe(false);
+  expect(withoutRevision.planRequest(undefined, true)).toBeNull();
+
   const operations = makeOperations();
-  expect(operations.planRequest(null, true)).toBeNull();
   expect(operations.planRequest(1, true)).toBeNull();
 
   const refresh = operations.beginRead(true)!;

@@ -1824,7 +1824,6 @@ test("a late empty page history cannot stand in for the explicit check after an 
   oldPageRead.resolve({ ...payload, submissions: [] });
   const oldHistory = toMyTaskDetailResponse(await oldPageRead.promise).submissionHistoryIds;
   expect(oldHistory).toStrictEqual([]);
-  expect(canConfirmSubmissionHistory(null, oldHistory, false)).toBe(false);
 
   const paths: string[] = [];
   const checked = await readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "includeFeedbackItems=false", async (path) => {
@@ -1871,10 +1870,14 @@ test("local recovery can confirm an authoritative empty history, but not a missi
 test("history confirmation compares two parsed ObjectId histories independent of order and case", () => {
   const a = historySubmissionId;
   const b = otherHistorySubmissionId;
-  const readIds = (...ids: string[]) => toMyTaskDetailResponse({
-    ...activeStudentTask,
-    submissions: ids.map((id, index) => ({ id, attemptNo: index + 1 })),
-  }).submissionHistoryIds;
+  const readIds = (...ids: string[]) => {
+    const history = toMyTaskDetailResponse({
+      ...activeStudentTask,
+      submissions: ids.map((id, index) => ({ id, attemptNo: index + 1 })),
+    }).submissionHistoryIds;
+    if (history === null) throw new Error("Expected a parsed submission history");
+    return history;
+  };
   const checked = readIds(a, b);
   const displayed = readIds(b.toUpperCase(), a.toUpperCase());
   expect(checked).toEqual([a, b]);

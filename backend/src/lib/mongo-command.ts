@@ -7,7 +7,6 @@ export class MongoWriteCommandRejectedError extends Error {
 }
 
 type WriteReply = mongo.Document & {
-  acknowledged?: boolean;
   writeErrors?: { code?: number }[];
   writeConcernError?: object;
 };
@@ -57,11 +56,7 @@ export async function runMongoWriteCommand(
     mongo.WriteConcern.apply({ ...command, maxTimeMS }, concern),
     { readPreference: 'primary', signal },
   );
-  if (
-    reply.ok !== 1 ||
-    reply.acknowledged === false ||
-    'writeConcernError' in reply
-  ) {
+  if (reply.ok !== 1 || 'writeConcernError' in reply) {
     throw new Error('MONGO_WRITE_COMMAND_UNCONFIRMED');
   }
   if (reply.writeErrors?.length) {

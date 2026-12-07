@@ -4,15 +4,18 @@ export const TASK_DIFFICULTY_OPTIONS = [
   { value: "hard", label: "挑战" },
 ] as const;
 
+type TaskDifficulty = (typeof TASK_DIFFICULTY_OPTIONS)[number]["value"];
+export type TaskDifficultyInputValue = TaskDifficulty | "";
+
 export const parseDifficultyFilter = (
   value: unknown,
-): (typeof TASK_DIFFICULTY_OPTIONS)[number]["value"] | undefined =>
+): TaskDifficulty | undefined =>
   TASK_DIFFICULTY_OPTIONS.find((option) => option.value === value)?.value;
 
 export const TASK_DIFFICULTY_HELP =
   "相对于本课程当前教学阶段：基础侧重直接运用，进阶侧重综合运用，挑战侧重开放设计或复杂问题。仅用于教学定位，不影响评阅标准。";
 
-export const toDifficultyInputValue = (value: unknown): string =>
+export const toDifficultyInputValue = (value: unknown): TaskDifficultyInputValue =>
   parseDifficultyFilter(value) ?? "";
 
 export const getDifficultyLabel = (value: unknown): string =>
@@ -20,16 +23,11 @@ export const getDifficultyLabel = (value: unknown): string =>
   "未设置";
 
 export const createDifficultyPayload = (
-  value: string,
-): { difficulty?: string } => {
-  const difficulty = toDifficultyInputValue(value);
-  return difficulty ? { difficulty } : {};
-};
+  difficulty: TaskDifficultyInputValue,
+): { difficulty?: TaskDifficulty } => difficulty ? { difficulty } : {};
 
 export const updateDifficultyPayload = (
-  initial: unknown,
-  value: string,
-): { difficulty?: string } => {
-  const difficulty = toDifficultyInputValue(value);
-  return difficulty === toDifficultyInputValue(initial) ? {} : { difficulty };
-};
+  initial: TaskDifficultyInputValue,
+  difficulty: TaskDifficultyInputValue,
+): { difficulty?: TaskDifficultyInputValue } =>
+  difficulty === initial ? {} : { difficulty };

@@ -23,7 +23,11 @@ import {
   normalizeTaskCourseLabel,
   TASK_COURSE_LABEL_UNCLASSIFIED,
 } from "./course-labels";
-import { toDifficultyInputValue, updateDifficultyPayload } from "./difficulty";
+import {
+  toDifficultyInputValue,
+  updateDifficultyPayload,
+  type TaskDifficultyInputValue,
+} from "./difficulty";
 import { buildUpdateTaskRubric, getRubricNotes } from "./rubric";
 import type { TaskTemplateVisibility } from "./template-visibility-scope";
 
@@ -33,7 +37,7 @@ export type TaskTemplateEditDraft = {
   knowledgeModule: string;
   courseLabel: string;
   visibility: TaskTemplateVisibility;
-  difficulty: string;
+  difficulty: TaskDifficultyInputValue;
   rubricNotes: string;
   aiContextText: string;
 };

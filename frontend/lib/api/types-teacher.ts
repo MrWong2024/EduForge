@@ -282,8 +282,9 @@ export type ClassroomTask = {
   raw: UnknownRecord;
 };
 
-export type SubmitTaskResponse = Omit<ClassroomTask, "publishedAt"> & {
+export type SubmitTaskResponse = Omit<ClassroomTask, "publishedAt" | "taskStatus"> & {
   publishedAt: unknown;
+  taskStatus: LearningTaskStatus | undefined;
 };
 
 export type TaskCreateRequest = {
@@ -1197,7 +1198,7 @@ export const toClassroomTaskSummary = (value: unknown): ClassroomTaskSummary => 
 const readClassroomTaskFields = (
   payload: unknown,
   expected?: { classroomId: string; classroomTaskId: string },
-): Omit<ClassroomTask, "publishedAt"> => {
+): Omit<SubmitTaskResponse, "publishedAt"> => {
   const record = asRecord(payload);
   const status = requireClassroomTaskStatus(record.status);
   const taskRecord = requireClassroomTaskContent(record.task);
@@ -1206,7 +1207,7 @@ const readClassroomTaskFields = (
   const taskStatus = readTemplateStatus(taskRecord.status);
   const allowLate = readClassroomTaskAllowLate(record.settings);
   if (
-    !isObjectIdString(id) || !taskId || !taskStatus ||
+    !isObjectIdString(id) || !taskId ||
     (expected !== undefined && (
       !isSameObjectId(classroomId, expected.classroomId) ||
       !isSameObjectId(id, expected.classroomTaskId)
@@ -1246,8 +1247,13 @@ export const toClassroomTask = (
   expected?: { classroomId: string; classroomTaskId: string },
 ): ClassroomTask => {
   const task = readClassroomTaskFields(payload, expected);
+  const { taskStatus } = task;
+  if (taskStatus === undefined) {
+    throw new Error("Invalid classroom task response");
+  }
   return {
     ...task,
+    taskStatus,
     publishedAt: requireClassroomTaskPublishedAt(task.raw.publishedAt),
   };
 };
@@ -2294,7 +2300,6 @@ export const toExportSnapshotResponse = (
   );
   const { generatedAt, window, effectiveWindow, notes } = asRecord(record.meta);
   const summary = asRecord(record.summary);
-  const { classroomTasks } = record;
 
   if (
     !isReportTimestamp(generatedAt) ||
@@ -2302,8 +2307,7 @@ export const toExportSnapshotResponse = (
     (effectiveWindow !== "7d" && effectiveWindow !== "30d") ||
     !Array.isArray(notes) ||
     !notes.every((note) => typeof note === "string") ||
-    summary !== record.summary ||
-    !Array.isArray(classroomTasks)
+    summary !== record.summary
   ) {
     throw new Error(errorMessage);
   }
@@ -2477,7 +2481,6 @@ export const resolveTeacherFeedbackItem = (
   if (
     !confirmed ||
     confirmed.source !== "TEACHER" ||
-    item.source !== "TEACHER" ||
     confirmed.id !== item.id ||
     confirmed.submissionId !== item.submissionId ||
     confirmed.createdBy !== item.createdBy
