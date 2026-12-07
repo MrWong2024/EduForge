@@ -180,9 +180,9 @@ const createAssessmentHarness = () => {
         {
           _id: submittedStudentId,
           aiRequestedCount,
-          aiSucceededCount: hasIncludedSubmission ? 1 : 0,
+          aiSucceededCount: aiRequestedCount,
           aiRequestedTasksCount: aiRequestedCount,
-          aiSucceededTasksCount: hasIncludedSubmission ? 1 : 0,
+          aiSucceededTasksCount: aiRequestedCount,
         },
       ]);
     }),
@@ -200,15 +200,10 @@ const createAssessmentHarness = () => {
         excludedSubmissionId.toString(),
       );
       const totalFeedbackItems =
-        (hasIncludedSubmission ? 2 : 0) + (hasExcludedSubmission ? 5 : 0);
-      const totalErrorItems = hasExcludedSubmission ? 5 : 0;
+        (hasIncludedSubmission ? 2 : 0) + (hasExcludedSubmission ? 1 : 0);
+      const totalErrorItems = hasExcludedSubmission ? 1 : 0;
       const topTags = [
-        ...(hasExcludedSubmission
-          ? [
-              { tag: 'security', count: 3 },
-              { tag: 'bug', count: 2 },
-            ]
-          : []),
+        ...(hasExcludedSubmission ? [{ tag: 'security', count: 1 }] : []),
         ...(hasIncludedSubmission
           ? [
               { tag: 'readability', count: 1 },
@@ -723,13 +718,13 @@ describe('ProcessAssessmentService getProcessAssessment', () => {
       lateSubmissionsCount: 1,
       lateTasksCount: 1,
       aiRequestedCount: 2,
-      aiSucceededCount: 1,
+      aiSucceededCount: 2,
       aiRequestedTasksCount: 2,
-      aiSucceededTasksCount: 1,
-      avgFeedbackItems: 3.5,
+      aiSucceededTasksCount: 2,
+      avgFeedbackItems: 1.5,
       avgWarnItems: 0,
-      avgErrorItems: 2.5,
-      score: 76,
+      avgErrorItems: 0.5,
+      score: 93,
     });
     expect(submittedItem?.score).toBeGreaterThan(0);
   });
@@ -755,8 +750,8 @@ describe('ProcessAssessmentService getProcessAssessment', () => {
       aiRequestedCount: 2,
       aiRequestedTasksCount: 2,
       avgWarnItems: 0,
-      avgErrorItems: 2.5,
-      score: 76,
+      avgErrorItems: 0.5,
+      score: 93,
     });
   });
 
@@ -836,8 +831,8 @@ describe('ProcessAssessmentService getProcessAssessment', () => {
       aiRequestedCount: 2,
       aiRequestedTasksCount: 2,
       avgWarnItems: 0,
-      avgErrorItems: 2.5,
-      score: 76,
+      avgErrorItems: 0.5,
+      score: 93,
     });
   });
 

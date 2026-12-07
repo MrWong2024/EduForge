@@ -370,20 +370,17 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     const submissionBBody = submissionB.body as CreatedSubmissionResponse;
     createdSubmissionIds.push(submissionBBody.id);
 
-    await student1Agent
+    const aiRequest = await student1Agent
       .post(
         `/api/learning-tasks/submissions/${submissionABody.id}/ai-feedback/request`,
       )
       .send({ expectedRevision: submissionABody.contentRevision })
       .expect(200);
-
-    const jobA = await aiFeedbackJobModel
-      .updateOne(
-        { submissionId: new Types.ObjectId(submissionABody.id) },
-        { $set: { status: AiFeedbackJobStatus.Succeeded, attempts: 1 } },
-      )
-      .exec();
-    expect(jobA.modifiedCount).toBe(1);
+    expect(aiRequest.body).toMatchObject({
+      submissionId: submissionABody.id,
+      status: AiFeedbackJobStatus.Pending,
+      aiFeedbackStatus: 'PENDING',
+    });
 
     const teacherDashboardA = await teacherAgent
       .get(`/api/classrooms/${classroomABody.id}/dashboard`)
@@ -396,9 +393,9 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     expect(taskA?.submissionsCount).toBe(1);
     expect(taskA?.distinctStudentsSubmitted).toBe(1);
     expect(taskA?.aiFeedback).toEqual({
-      pending: 0,
+      pending: 1,
       running: 0,
-      succeeded: 1,
+      succeeded: 0,
       failed: 0,
       dead: 0,
       notRequested: 0,
@@ -479,7 +476,7 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
       submissionId: submissionABody.id,
       attemptNo: 1,
       createdAt: '1970-01-01T00:00:00.000Z',
-      aiFeedbackStatus: 'SUCCEEDED',
+      aiFeedbackStatus: 'PENDING',
     });
     expect(student1ClassB).toBeUndefined();
 

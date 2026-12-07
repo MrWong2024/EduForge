@@ -61,6 +61,7 @@ async function harness() {
     classroomTaskId: new Types.ObjectId(),
     status: 'RUNNING',
     budgetVersion: 1,
+    requests: [],
     attempts: 1,
     maxAttempts: 3,
     lockOwner: 'unit-claim',

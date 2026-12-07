@@ -410,6 +410,7 @@ describe('LearningTasksService task template lifecycle', () => {
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow('Archived tasks cannot be updated');
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(harness.task.save).not.toHaveBeenCalled();
   });
 
@@ -483,6 +484,7 @@ describe('LearningTasksService task template lifecycle', () => {
     ).rejects.toThrow(
       'Task template status must be changed through lifecycle actions',
     );
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(harness.task.save).not.toHaveBeenCalled();
   });
 
@@ -501,6 +503,7 @@ describe('LearningTasksService task template lifecycle', () => {
       'Task template status must be changed through lifecycle actions',
     );
     expect(harness.task.status).toBe(TaskStatus.Published);
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(harness.task.save).not.toHaveBeenCalled();
   });
 
@@ -519,6 +522,7 @@ describe('LearningTasksService task template lifecycle', () => {
       'Task template status must be changed through lifecycle actions',
     );
     expect(harness.task.status).toBe(TaskStatus.Published);
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(harness.task.save).not.toHaveBeenCalled();
   });
 
@@ -581,6 +585,7 @@ describe('LearningTasksService task template lifecycle', () => {
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow('Archived task templates cannot be published');
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(harness.task.save).not.toHaveBeenCalled();
   });
 
@@ -607,7 +612,6 @@ describe('LearningTasksService task template lifecycle', () => {
     const harness = createTaskManagementHarness({
       taskStatus: TaskStatus.Draft,
     });
-    harness.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
 
     await expect(
       harness.service.archiveTask(
@@ -615,6 +619,7 @@ describe('LearningTasksService task template lifecycle', () => {
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow('Only published task templates can be archived');
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(harness.task.save).not.toHaveBeenCalled();
   });
 
@@ -622,7 +627,6 @@ describe('LearningTasksService task template lifecycle', () => {
     const harness = createTaskManagementHarness({
       taskStatus: TaskStatus.Archived,
     });
-    harness.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
 
     await expect(
       harness.service.archiveTask(
@@ -630,6 +634,7 @@ describe('LearningTasksService task template lifecycle', () => {
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow('Only published task templates can be archived');
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(harness.task.save).not.toHaveBeenCalled();
   });
 
@@ -638,7 +643,6 @@ describe('LearningTasksService task template lifecycle', () => {
       taskStatus: TaskStatus.Published,
       createdBy: objectId(),
     });
-    harness.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
 
     await expect(
       harness.service.archiveTask(
@@ -646,12 +650,12 @@ describe('LearningTasksService task template lifecycle', () => {
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow('Not allowed to archive task');
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(harness.task.save).not.toHaveBeenCalled();
   });
 
   it('rejects archiving a missing task template', async () => {
     const harness = createTaskManagementHarness({ findByIdResult: null });
-    harness.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
 
     await expect(
       harness.service.archiveTask(
@@ -659,6 +663,7 @@ describe('LearningTasksService task template lifecycle', () => {
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow('Task not found');
+    expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('allows archiving published task templates even if classrooms already use them', async () => {
@@ -755,7 +760,6 @@ describe('LearningTasksService task template conditional writes (no database)', 
       taskStatus: TaskStatus.Published,
       createdBy: objectId(),
     });
-    h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
     await expect(
       h.service.archiveTask(
         h.ids.taskId.toString(),
@@ -765,6 +769,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       status: 403,
       message: 'Not allowed to archive task',
     });
+    expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(h.task.save).not.toHaveBeenCalled();
     expect(h.taskModel.findOne).toHaveBeenCalledWith({
       _id: h.ids.taskId.toString(),
@@ -775,9 +780,11 @@ describe('LearningTasksService task template conditional writes (no database)', 
     '%s returns the atomic after-document rather than its pre-read object',
     async (operation) => {
       const h = setup(operation);
+      const title =
+        operation === 'patch' ? 'Changed title' : 'Concurrent title';
       const written = {
         ...h.task,
-        title: 'Authoritative after-document',
+        title,
         status:
           operation === 'archive' ? TaskStatus.Archived : TaskStatus.Published,
         publishedAt: new Date('2026-03-01T01:02:03.456Z'),
@@ -785,7 +792,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       };
       h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(written));
       await expect(invoke(h, operation)).resolves.toMatchObject({
-        title: 'Authoritative after-document',
+        title,
         status: written.status,
         publishedAt: new Date('2026-03-01T01:02:03.456Z'),
         updatedAt: new Date('2026-03-02T01:02:03.456Z'),
@@ -1780,8 +1787,15 @@ describe('Submission with feedback (no database)', () => {
     },
     {
       job: AiFeedbackJobStatus.Running,
-      source: FeedbackSource.AI,
+      source: FeedbackSource.Teacher,
       status: AiFeedbackStatus.Running,
+      canRequest: false,
+      canEdit: false,
+    },
+    {
+      job: AiFeedbackJobStatus.Succeeded,
+      source: FeedbackSource.AI,
+      status: AiFeedbackStatus.Succeeded,
       canRequest: false,
       canEdit: false,
     },
@@ -1797,6 +1811,13 @@ describe('Submission with feedback (no database)', () => {
     const session = makeSubmissionTestSession();
     h.transactionConnection.startSession.mockResolvedValueOnce(session);
     const feedbackId = objectId();
+    const reviewStartedAt = new Date('2026-01-01T00:01:00.000Z');
+    const feedbackAt = new Date('2026-01-01T00:02:00.000Z');
+    if (expected.job || expected.source) {
+      h.submissionModel.findById.mockReturnValueOnce(
+        makeQuery({ ...h.submission, reviewStartedAt }),
+      );
+    }
     const feedback = expected.source
       ? [
           {
@@ -1809,17 +1830,35 @@ describe('Submission with feedback (no database)', () => {
             type: FeedbackType.Style,
             severity: FeedbackSeverity.Error,
             message: 'Recorded feedback',
-            createdAt: new Date(0),
-            updatedAt: new Date(0),
+            createdAt: feedbackAt,
+            updatedAt: feedbackAt,
           },
         ]
       : [];
     const feedbackQuery = makeQuery<unknown[]>(feedback);
     h.feedbackModel.find.mockReturnValue(feedbackQuery);
+    const succeeded = expected.job === AiFeedbackJobStatus.Succeeded;
     h.aiFeedbackJobService.getReviewJob.mockResolvedValue(
-      expected.job
-        ? { status: expected.job, budgetVersion: 1, requests: [] }
-        : null,
+      expected.job && {
+        status: expected.job,
+        budgetVersion: 1,
+        attempts: 1,
+        maxAttempts: 3,
+        provider: succeeded ? 'bailian' : null,
+        requests: succeeded
+          ? [
+              {
+                claimNo: 1,
+                provider: 'bailian',
+                model: 'fixture',
+                inputBytes: 1234,
+                maxOutputTokens: 2048,
+                reservedAt: reviewStartedAt,
+                usage: null,
+              },
+            ]
+          : [],
+      },
     );
 
     const result = await h.service.getSubmissionWithFeedback(
@@ -2095,9 +2134,9 @@ describe('Submission classroom association contract (no database)', () => {
     expect(h.aiFeedbackJobService.getReviewJob).not.toHaveBeenCalled();
   });
 
-  it('lets the owner read a valid historical submission without active enrollment or classroom', async () => {
+  it('lets the owner read a historical submission in an archived classroom after enrollment ends', async () => {
     const h = createHarness({ classroomStatus: ClassroomStatus.Archived });
-    jest.spyOn(h.enrollmentModel, 'exists').mockResolvedValue(null);
+    h.snapshotEnrollmentModel.exists.mockReturnValueOnce(makeQuery(null));
     await expect(
       h.service.getSubmissionDetail(h.ids.submissionId.toString(), {
         id: h.ids.studentId.toString(),
@@ -2107,6 +2146,7 @@ describe('Submission classroom association contract (no database)', () => {
       id: h.ids.submissionId.toString(),
       classroomTaskId: h.ids.classroomTaskId.toString(),
     });
+    expect(h.snapshotEnrollmentModel.exists).toHaveBeenCalledTimes(1);
   });
 
   it('allocates attempts and checks cooldown only within the classroom instance', async () => {

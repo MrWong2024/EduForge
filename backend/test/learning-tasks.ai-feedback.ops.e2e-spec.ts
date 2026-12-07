@@ -868,16 +868,11 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
         reason: 'worker-loop-check',
       })
       .expect(200);
-    expect(
-      ['PENDING', 'RUNNING', 'SUCCEEDED'].includes(
-        (requestResult.body as RequestAiFeedbackResponse).status,
-      ),
-    ).toBe(true);
-    expect(
-      ['PENDING', 'RUNNING', 'SUCCEEDED'].includes(
-        (requestResult.body as RequestAiFeedbackResponse).aiFeedbackStatus,
-      ),
-    ).toBe(true);
+    expect(requestResult.body as RequestAiFeedbackResponse).toMatchObject({
+      submissionId,
+      status: 'PENDING',
+      aiFeedbackStatus: 'PENDING',
+    });
 
     const detailAfter = await waitForDetailStatus(submissionId, 'SUCCEEDED');
     expect(detailAfter).toBeTruthy();
@@ -887,11 +882,12 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
     const feedbackList = await studentAgent
       .get(`/api/learning-tasks/submissions/${submissionId}/feedback`)
       .expect(200);
-    const feedbackItems = feedbackList.body as Array<Record<string, unknown>>;
-    expect(Array.isArray(feedbackItems)).toBe(true);
-    expect(feedbackItems.length).toBeGreaterThanOrEqual(1);
-    const hasAiSource = feedbackItems.some((item) => item.source === 'AI');
-    expect(hasAiSource).toBe(true);
+    expect(feedbackList.body).toEqual([
+      expect.objectContaining({
+        source: 'AI',
+        message: 'Found TODO markers; remember to resolve them.',
+      }),
+    ]);
   });
 
   it('keeps NOT_REQUESTED when no job exists', async () => {

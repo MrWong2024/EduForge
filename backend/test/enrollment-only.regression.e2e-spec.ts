@@ -17,6 +17,7 @@ import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
+import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
 
 import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
@@ -55,6 +56,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
   let courseModel: Model<Course>;
   let classroomModel: Model<Classroom>;
   let classroomTaskModel: Model<ClassroomTask>;
+  let taskModel: Model<Task>;
   let enrollmentModel: Model<Enrollment>;
   let teacherAgent: ReturnType<typeof request.agent>;
   let studentAAgent: ReturnType<typeof request.agent>;
@@ -64,6 +66,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
 
   const createdCourseIds: string[] = [];
   const createdClassroomIds: string[] = [];
+  const createdTaskIds: string[] = [];
   const createdUserIds: string[] = [];
 
   let teacherId = '';
@@ -192,6 +195,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
     courseModel = app.get(getModelToken(Course.name));
     classroomModel = app.get(getModelToken(Classroom.name));
     classroomTaskModel = app.get(getModelToken(ClassroomTask.name));
+    taskModel = app.get(getModelToken(Task.name));
     enrollmentModel = app.get(getModelToken(Enrollment.name));
 
     const [
@@ -292,6 +296,13 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
             cleanup.courses = () =>
               courseModel.deleteMany({ _id: ownedCourses }).exec();
           }
+          if (createdTaskIds.length > 0) {
+            const ownedTasks = {
+              $in: createdTaskIds.map((id) => new Types.ObjectId(id)),
+            };
+            cleanup.tasks = () =>
+              taskModel.deleteMany({ _id: ownedTasks }).exec();
+          }
           if (createdUserIds.length > 0) {
             const ownedUsers = {
               $in: createdUserIds.map((id) => new Types.ObjectId(id)),
@@ -332,10 +343,12 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       studentIds: [new Types.ObjectId(studentAId)],
     });
 
-    const classroomAccess = await studentAAgent.get(
-      `/api/classrooms/${classroomId}`,
-    );
-    expect(classroomAccess.status).not.toBe(200);
+    const classroomAccess = await studentAAgent
+      .get(`/api/classrooms/${classroomId}`)
+      .expect(403);
+    expect(classroomAccess.body).toMatchObject({
+      message: 'Not allowed to view classroom',
+    });
   });
 
   it('2) statistics anti-cheat: weekly studentsCount only follows enrollment', async () => {
@@ -469,7 +482,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       .expect(200);
     const body = overview.body as CourseOverviewResponse;
 
-    expect(body.total).toBeGreaterThanOrEqual(2);
+    expect(body.total).toBe(2);
     const itemA = body.items.find(
       (item) => item.classroomId === classroomABody.id,
     );
@@ -538,27 +551,48 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
     const body = response.body as { code?: string; message?: string };
     expect(body.code).toBe('CLASSROOM_NOT_EMPTY');
     expect(body.message).toBe('该班级已有成员或任务记录，不能删除，只能归档');
+    expect(
+      await classroomModel.exists({ _id: enrollmentFilter.classroomId }),
+    ).not.toBeNull();
+    expect(
+      await enrollmentModel.findOne(enrollmentFilter).exec(),
+    ).toMatchObject({
+      role: 'STUDENT',
+      status: 'REMOVED',
+    });
   });
 
   it('7) rejects deleting classroom when classroomTask exists', async () => {
     const { classroomId } = await createCourseAndClassroom('DEL-TASK');
-    await classroomTaskModel.create({
-      classroomId: new Types.ObjectId(classroomId),
-      taskId: new Types.ObjectId(),
-      createdBy: new Types.ObjectId(teacherId),
-      publishedAt: new Date(),
-      taskSnapshot: {
+    const template = await teacherAgent
+      .post('/api/learning-tasks/tasks')
+      .send({
         title: 'Classroom deletion guard fixture',
         description: 'A classroom with a published task cannot be deleted.',
         knowledgeModule: 'Lifecycle',
-      },
-    });
+        status: 'PUBLISHED',
+      })
+      .expect(201);
+    const { id: taskId } = template.body as { id: string };
+    createdTaskIds.push(taskId);
+    const published = await teacherAgent
+      .post(`/api/classrooms/${classroomId}/tasks`)
+      .send({ taskId })
+      .expect(201);
+    const { id: classroomTaskId } = published.body as { id: string };
 
     const response = await teacherAgent
       .delete(`/api/classrooms/${classroomId}`)
       .expect(409);
     const body = response.body as { code?: string };
     expect(body.code).toBe('CLASSROOM_NOT_EMPTY');
+    expect(await classroomModel.exists({ _id: classroomId })).not.toBeNull();
+    expect(
+      await classroomTaskModel.findById(classroomTaskId).exec(),
+    ).toMatchObject({
+      classroomId: new Types.ObjectId(classroomId),
+      taskId: new Types.ObjectId(taskId),
+    });
   });
 
   it('8) archives classroom via PATCH status', async () => {

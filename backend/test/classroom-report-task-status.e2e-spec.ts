@@ -964,8 +964,8 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       expect(studentRow[header.indexOf('studentId')]).toBe(
         studentId.toHexString(),
       );
-      expect(Number(studentRow[header.indexOf('submittedTasksRate')])).toBe(
-        submittedTasksRate,
+      expect(studentRow[header.indexOf('submittedTasksRate')]).toBe(
+        String(submittedTasksRate),
       );
     };
     try {
@@ -1082,7 +1082,12 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       expect(settingsBody.settings.allowLate).toBe(false);
       expect(recallBody.settings.allowLate).toBe(false);
     } else {
-      expectPublicRejection(settingsResponse, 400, instancePath(id));
+      expectPublicRejection(
+        settingsResponse,
+        400,
+        instancePath(id),
+        'Recalled classroom tasks cannot be updated',
+      );
       expect(recallBody.settings.allowLate).toBe(true);
     }
     await expectInstanceState(id, 'RECALLED', !settingsCommitted);

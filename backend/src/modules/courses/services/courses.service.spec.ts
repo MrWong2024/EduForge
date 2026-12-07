@@ -138,7 +138,10 @@ describe('CoursesService updateCourse', () => {
     expect(courseModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
     expect(courseModel.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
+        _id: courseId.toHexString(),
+        createdBy: teacherId,
         status: { $in: [CourseStatus.Active] },
+        $or: [{ name: { $ne: 'B' } }],
         $expr: persistedCourseLabelIsValidExpression,
       }),
       { $set: { name: 'B' } },

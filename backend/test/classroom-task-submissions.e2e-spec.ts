@@ -678,9 +678,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
     const withFeedback = itemsById.get(submissionAId);
     const withoutFeedback = itemsById.get(submissionASecondId);
 
-    expect(withFeedback).toBeDefined();
-    expect(withFeedback?.feedbackCount).toBeGreaterThan(0);
-    expect(withoutFeedback).toBeDefined();
+    expect(withFeedback?.feedbackCount).toBe(2);
     expect(withoutFeedback?.feedbackCount).toBe(0);
   });
 

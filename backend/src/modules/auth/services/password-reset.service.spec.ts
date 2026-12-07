@@ -342,12 +342,14 @@ describe('PasswordResetService (no I/O)', () => {
       harness.service.requestPasswordReset('teacher@example.invalid'),
     ).resolves.toEqual(GENERIC_RESPONSE);
     expect(harness.mocks.occupyUser).toHaveBeenCalledTimes(1);
+    expect(harness.mocks.invalidateToken).toHaveBeenCalledTimes(1);
   });
 
   it('checks token and current user before hashing, then claims and performs the final user CAS', async () => {
     const harness = createService();
+    const token = 'ab'.repeat(32);
     await expect(
-      harness.service.resetPassword(' synthetic-token ', '  NextPass123!  '),
+      harness.service.resetPassword(` ${token} `, '  NextPass123!  '),
     ).resolves.toEqual({
       message: '密码已重置，请使用新密码登录。',
     });
@@ -356,7 +358,7 @@ describe('PasswordResetService (no I/O)', () => {
     expect(tokenFilter?.expiresAt).toEqual({ $gt: NOW });
     expect(
       tokenFilter?.tokenHash ===
-        createHash('sha256').update('synthetic-token').digest('hex'),
+        createHash('sha256').update(token).digest('hex'),
     ).toBe(true);
     expect(harness.mocks.findUser).toHaveBeenCalledWith({
       _id: harness.userId,

@@ -3678,16 +3678,20 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     await noReviewRecords(created.id);
   });
 
-  it('continues independent feedback and AI admission without reading first-submission facts', async () => {
+  it('preserves first-submission facts when admitting teacher feedback and AI feedback', async () => {
     const created = await submit(await publish());
-    expect(
-      await writeFirstFactsFixture(created.id, { $unset: { submittedAt: '' } }),
-    ).toMatchObject({ modifiedCount: 1 });
+    const before = await readStoredSubmission(created.id);
+    if (!before) throw new Error('New submission was not stored');
     await giveFeedback(created.id).expect(201);
     await askAi(created.id).expect(200);
     const stored = await readStoredSubmission(created.id);
-    expect(stored).not.toHaveProperty('submittedAt');
-    expect(stored).toMatchObject({ contentRevision: 0, content: original });
+    expect(stored).toMatchObject({
+      submittedAt: before.submittedAt,
+      isLate: before.isLate,
+      lateBySeconds: before.lateBySeconds,
+      contentRevision: 0,
+      content: original,
+    });
   });
 
   it('rejects a missing revision on editing, feedback, and AI writes without backfill', async () => {

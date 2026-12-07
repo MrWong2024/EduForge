@@ -598,8 +598,11 @@ describe('Classroom Learning Loop (e2e)', () => {
       .query({ limit: 10 })
       .expect(200);
     const reportBody = report.body as CommonIssuesReport;
-    const tags = reportBody.topTags.map((item) => item.tag);
-    expect(tags.length).toBeGreaterThanOrEqual(1);
-    expect(tags).toContain('readability');
+    expect(
+      reportBody.topTags.map(({ tag, count }) => ({ tag, count })),
+    ).toEqual([
+      { tag: 'other', count: 1 },
+      { tag: 'readability', count: 1 },
+    ]);
   });
 });

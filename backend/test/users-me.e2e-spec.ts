@@ -206,17 +206,35 @@ describe('Users /me profile update (e2e)', () => {
   ])(
     'rejects internal field $field in profile updates',
     async ({ field, value }) => {
+      const collection = readbackConnection?.db?.collection(
+        userModel.collection.name,
+      );
+      if (!collection)
+        throw new Error('Users me independent readback required');
+      const readCredentials = () =>
+        collection.findOne(
+          { _id: new Types.ObjectId(createdUserId) },
+          {
+            projection: {
+              _id: 0,
+              credentialVersion: 1,
+              passwordResetRequestedAt: 1,
+              sessionId: 1,
+              tokenHash: 1,
+              passwordHash: 1,
+            },
+            maxTimeMS: 5000,
+          },
+        );
       const before = await agent.get('/api/users/me').expect(200);
       const beforeBody = before.body as MeResponse;
       expectPublicUser(beforeBody);
-      const beforeCredentials = await userModel
-        .findById(createdUserId)
-        .select({ _id: 0, credentialVersion: 1, passwordResetRequestedAt: 1 })
-        .lean<{
-          credentialVersion: number;
-          passwordResetRequestedAt: Date | null;
-        }>()
-        .exec();
+      const beforeCredentials = await readCredentials();
+      expect(beforeCredentials).toMatchObject({
+        credentialVersion: 0,
+        passwordResetRequestedAt: null,
+        passwordHash: expect.any(String) as unknown,
+      });
 
       await agent
         .patch('/api/users/me')
@@ -227,19 +245,22 @@ describe('Users /me profile update (e2e)', () => {
       const afterBody = after.body as MeResponse;
       expectPublicUser(afterBody);
       expect(afterBody).toEqual(beforeBody);
-      const afterCredentials = await userModel
-        .findById(createdUserId)
-        .select({ _id: 0, credentialVersion: 1, passwordResetRequestedAt: 1 })
-        .lean<{
-          credentialVersion: number;
-          passwordResetRequestedAt: Date | null;
-        }>()
-        .exec();
-      expect(afterCredentials).toEqual(beforeCredentials);
+      await expect(readCredentials()).resolves.toEqual(beforeCredentials);
     },
   );
 
   it('handles empty patch payload without corrupting data', async () => {
+    const collection = readbackConnection?.db?.collection(
+      userModel.collection.name,
+    );
+    if (!collection) throw new Error('Users me independent readback required');
+    const readProfile = () =>
+      collection.findOne(
+        { _id: new Types.ObjectId(createdUserId) },
+        { projection: { passwordHash: 0 }, maxTimeMS: 5000 },
+      );
+    const beforeStored = await readProfile();
+    expect(beforeStored).toMatchObject({ email: userEmail });
     const before = await agent.get('/api/users/me').expect(200);
     const beforeBody = before.body as MeResponse;
     expectPublicUser(beforeBody);
@@ -249,6 +270,7 @@ describe('Users /me profile update (e2e)', () => {
     expectPublicUser(patchBody);
 
     expect(patchBody).toEqual(beforeBody);
+    await expect(readProfile()).resolves.toEqual(beforeStored);
   });
 
   it('updates only profile fields and returns a role changed by the import store after Guard', async () => {

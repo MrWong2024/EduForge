@@ -385,9 +385,9 @@ describe('sync-indexes planning, execution, and verification (offline)', () => {
         { verification: { status: 'different' } },
       ],
     });
-    expect(h.events.lastIndexOf('indexes:Task')).toBeGreaterThan(
-      h.events.indexOf('plan-printed'),
-    );
+    const printedPlan = h.events.indexOf('plan-printed');
+    expect(printedPlan).toBeGreaterThanOrEqual(0);
+    expect(h.events.lastIndexOf('indexes:Task')).toBeGreaterThan(printedPlan);
   });
 
   it('rejects a failed initial plan before writes or terminal verification', async () => {
@@ -522,10 +522,11 @@ describe('sync-indexes planning, execution, and verification (offline)', () => {
       const h = harness([fixture, absent]);
       const action =
         kind === 'drop' ? h.models[0].cleanIndexes : h.models[0].createIndexes;
+      const driverCode = kind === 'drop' ? 27 : 85;
       action.mockRejectedValueOnce(
         new mongoose.mongo.MongoServerError({
-          message: 'synthetic private duplicate key ' + adminUri,
-          code: 11000,
+          message: 'synthetic private DDL failure ' + adminUri,
+          code: driverCode,
         }),
       );
 
@@ -540,7 +541,7 @@ describe('sync-indexes planning, execution, and verification (offline)', () => {
       expect(jsonEvent(h, 'result')).toMatchObject({
         status: 'failed',
         partialEffectsPossible: true,
-        error: { driverCode: 11000 },
+        error: { driverCode },
         models: [
           {
             operations:
@@ -568,7 +569,7 @@ describe('sync-indexes planning, execution, and verification (offline)', () => {
         ],
       });
       expect(output(h)).not.toContain(adminUri);
-      expect(output(h)).not.toContain('synthetic private duplicate key');
+      expect(output(h)).not.toContain('synthetic private DDL failure');
     },
   );
 
@@ -929,8 +930,8 @@ describe('sync-indexes output boundaries (offline)', () => {
     const model = h.models[0];
     model.createIndexes.mockRejectedValueOnce(
       new mongoose.mongo.MongoServerError({
-        message: 'private duplicate key',
-        code: 11000,
+        message: 'private index options conflict',
+        code: 85,
       }),
     );
     const read = model.listIndexes.getMockImplementation();
@@ -952,7 +953,7 @@ describe('sync-indexes output boundaries (offline)', () => {
     expect(h.connection.close).toHaveBeenCalledTimes(1);
     expect(jsonEvent(h, 'result')).toMatchObject({
       status: 'failed',
-      error: { code: 'INDEX_APPLY_FAILED', driverCode: 11000 },
+      error: { code: 'INDEX_APPLY_FAILED', driverCode: 85 },
       reportError: {
         code: 'REPORT_SERIALIZATION_FAILED',
         rawMetadataOmitted: true,

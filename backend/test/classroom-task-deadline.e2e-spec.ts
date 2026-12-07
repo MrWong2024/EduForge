@@ -695,6 +695,12 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   });
 
   it('enforces deadline gate and records late markers', async () => {
+    const before = await teacherAgent
+      .get(`/api/classrooms/${classroomId}/weekly-report`)
+      .query({ window: '7d' })
+      .expect(200);
+    const beforeProgress = (before.body as WeeklyReportResponse).progress;
+
     const noDueTask = await createPublishedClassroomTask();
     const noDueSubmission = await studentAgent
       .post(
@@ -737,8 +743,10 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       .query({ window: '7d' })
       .expect(200);
     const weeklyBody = weeklyReport.body as WeeklyReportResponse;
-    expect(weeklyBody.progress.lateSubmissionsCount).toBeGreaterThanOrEqual(1);
-    expect(weeklyBody.progress.lateStudentsCount).toBeGreaterThanOrEqual(1);
+    expect(weeklyBody.progress.lateSubmissionsCount).toBe(
+      beforeProgress.lateSubmissionsCount + 1,
+    );
+    expect(weeklyBody.progress.lateStudentsCount).toBe(1);
 
     const denyLateTask = await createPublishedClassroomTask({
       dueAt: new Date(Date.now() - 60 * 1000).toISOString(),
@@ -759,5 +767,15 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
 
     const deniedBody = denied.body as { code?: string };
     expect(deniedBody.code).toBe('LATE_SUBMISSION_NOT_ALLOWED');
+    const db = independentConnection?.db;
+    if (!db) throw new Error('Independent database is required');
+    expect(
+      await db
+        .collection('submissions')
+        .countDocuments(
+          { classroomTaskId: new Types.ObjectId(denyLateTask.classroomTaskId) },
+          { timeoutMS: 5000 },
+        ),
+    ).toBe(0);
   });
 });

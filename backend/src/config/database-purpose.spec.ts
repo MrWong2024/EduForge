@@ -442,12 +442,15 @@ describe('Browser environment and launcher isolation', () => {
       "readFileSync(resolve(__dirname, '..', '.env.browser-acceptance'))",
     );
     expect(launcher).not.toContain('.env.test');
-    expect(
-      launcher.indexOf('createBrowserAcceptanceEnvironment(file, process.env)'),
-    ).toBeLessThan(launcher.indexOf("loadApplication('../src/app.module')"));
-    expect(
-      launcher.indexOf('assertBrowserAcceptancePreImportEnvironment({'),
-    ).toBeLessThan(launcher.indexOf("loadApplication('../src/app.module')"));
+    const appImport = launcher.indexOf("loadApplication('../src/app.module')");
+    for (const gate of [
+      'createBrowserAcceptanceEnvironment(file, process.env)',
+      'assertBrowserAcceptancePreImportEnvironment({',
+    ]) {
+      const gatePosition = launcher.indexOf(gate);
+      expect(gatePosition).toBeGreaterThanOrEqual(0);
+      expect(gatePosition).toBeLessThan(appImport);
+    }
     expect(appModule).toContain('ignoreEnvFile: browserAcceptance');
     expect(appModule).toContain(
       "process.env.EDUFORGE_DATABASE_PURPOSE === 'browser_acceptance'",
@@ -457,8 +460,14 @@ describe('Browser environment and launcher isolation', () => {
     );
     expect(main).toContain('configureApp(app)');
     expect(launcher).toContain('configureApp(app)');
-    expect(
-      launcher.indexOf('assertConnectedDatabaseMatchesPurpose({'),
-    ).toBeLessThan(launcher.indexOf('await app.listen('));
+    expect(launcher).toContain('assertConnectedDatabaseMatchesPurpose({');
+    const listen = launcher.indexOf('await app.listen(');
+    for (const pool of ['connection', 'transactionConnection']) {
+      const verification = launcher.indexOf(
+        `await verifyAppConnection(${pool})`,
+      );
+      expect(verification).toBeGreaterThanOrEqual(0);
+      expect(verification).toBeLessThan(listen);
+    }
   });
 });

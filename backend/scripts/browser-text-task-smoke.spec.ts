@@ -310,7 +310,7 @@ describe('B1-2 thin smoke support gates (no database)', () => {
       ),
     ).rejects.toThrow();
   });
-  it('cleanup always includes exact ids and association ownership; empty sets stay empty', () => {
+  it('scopes job, submission, course and user cleanup by exact IDs and ownership', () => {
     const filters = cleanupFilters(record, {
       courseIds: [],
       classroomIds: [classroomId.toString()],
@@ -326,14 +326,21 @@ describe('B1-2 thin smoke support gates (no database)', () => {
       studentId,
       submissionId: { $in: [submissionId] },
     });
-    expect(filters.submissions.classroomTaskId).toEqual({
-      $in: [classroomTaskId],
+    expect(filters.submissions).toEqual({
+      _id: { $in: [submissionId] },
+      studentId,
+      classroomTaskId: { $in: [classroomTaskId] },
     });
     expect(filters.courses).toEqual({ _id: { $in: [] }, createdBy: teacherId });
-    expect(filters.users.email.$in).toEqual([
-      'b1-2-unit.teacher@example.invalid',
-      'b1-2-unit.student@example.invalid',
-    ]);
+    expect(filters.users).toEqual({
+      _id: { $in: [teacherId, studentId] },
+      email: {
+        $in: [
+          'b1-2-unit.teacher@example.invalid',
+          'b1-2-unit.student@example.invalid',
+        ],
+      },
+    });
     expect(JSON.stringify(filters)).not.toContain('$regex');
   });
   it('rejects broad or path-like namespaces', () => {

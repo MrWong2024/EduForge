@@ -504,11 +504,15 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     const secondSubmissionObjectId = new Types.ObjectId(
       secondSubmissionBody.id,
     );
-    const succeededJob = await aiFeedbackJobModel.updateOne(
-      { submissionId: secondSubmissionObjectId },
-      { $set: { status: AiFeedbackJobStatus.Succeeded } },
+    const succeededJobs = await aiFeedbackJobModel.updateMany(
+      {
+        submissionId: {
+          $in: [firstSubmissionObjectId, secondSubmissionObjectId],
+        },
+      },
+      { $set: { status: AiFeedbackJobStatus.Succeeded, provider: 'bailian' } },
     );
-    expect(succeededJob.modifiedCount).toBe(1);
+    expect(succeededJobs.modifiedCount).toBe(2);
 
     const jobWithoutFeedback = (await fetch('7d')).items.find(
       (item) => item.studentId === studentAId,
@@ -540,7 +544,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       {
         submissionId: firstSubmissionObjectId,
         source: FeedbackSource.AI,
-        type: FeedbackType.Style,
+        type: FeedbackType.Security,
         severity: FeedbackSeverity.Error,
         message: 'First attempt AI error two',
       },
@@ -566,7 +570,8 @@ describe('Classroom Learning Trajectory (e2e)', () => {
 
     const trajectoryAll = await fetch('all');
     expect(trajectoryAll.window).toBe('all');
-    expect(trajectoryAll.total).toBeGreaterThanOrEqual(2);
+    expect(trajectoryAll.total).toBe(2);
+    expect(trajectoryAll.items).toHaveLength(2);
 
     const studentAItem = trajectoryAll.items.find(
       (item) => item.studentId === studentAId,

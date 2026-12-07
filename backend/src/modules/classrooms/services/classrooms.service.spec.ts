@@ -324,7 +324,10 @@ describe('ClassroomsService updateClassroom', () => {
     expect(classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
     expect(classroomModel.findOneAndUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
+        _id: classroomId.toHexString(),
+        teacherId,
         status: { $in: [ClassroomStatus.Active] },
+        $or: [{ name: { $ne: 'B' } }],
       }),
       { $set: { name: 'B' } },
       { returnDocument: 'after', runValidators: true },
@@ -555,8 +558,8 @@ describe('ClassroomsService classroom responses', () => {
         teacherId,
         joinCode: 'A12345',
         status: ClassroomStatus.Active,
-        createdAt: new Date('2026-01-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+        createdAt: new Date('2026-01-03T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-04T00:00:00.000Z'),
       },
       {
         _id: objectId(),
@@ -565,8 +568,8 @@ describe('ClassroomsService classroom responses', () => {
         teacherId,
         joinCode: 'B12345',
         status: ClassroomStatus.Active,
-        createdAt: new Date('2026-01-03T00:00:00.000Z'),
-        updatedAt: new Date('2026-01-04T00:00:00.000Z'),
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
       },
     ];
     const courses = [
@@ -606,6 +609,9 @@ describe('ClassroomsService classroom responses', () => {
       status: 'ARCHIVED',
     });
     expect(courseModel.find).toHaveBeenCalledTimes(1);
+    expect(courseModel.find).toHaveBeenCalledWith({
+      _id: { $in: [courseIdA, courseIdB] },
+    });
     expect(courseFindQuery.select).toHaveBeenCalledWith(
       courseSummaryProjection,
     );

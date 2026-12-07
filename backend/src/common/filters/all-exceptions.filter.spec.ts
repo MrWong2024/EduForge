@@ -170,49 +170,54 @@ describe('AllExceptionsFilter', () => {
       cooldownSeconds: 300,
       retryAfterMs: 1501,
       retryAfterSeconds: 2,
+      message:
+        '提交过于频繁。当前设置的提交冷却时间为 300 秒，请约 2 秒后再试。',
     },
     {
       cooldownMs: 1001,
       cooldownSeconds: 2,
       retryAfterMs: 1001,
       retryAfterSeconds: 2,
+      message: '提交过于频繁。当前设置的提交冷却时间为 2 秒，请约 2 秒后再试。',
     },
     {
       cooldownMs: 1,
       cooldownSeconds: 1,
       retryAfterMs: 1,
       retryAfterSeconds: 1,
+      message: '提交过于频繁。当前设置的提交冷却时间为 1 秒，请约 1 秒后再试。',
     },
-  ])('projects the complete valid cooldown tuple %#', (details) => {
-    const message =
-      '提交过于频繁。当前设置的提交冷却时间为 300 秒，请约 2 秒后再试。';
-    const { reply, response } = capture(
-      new HttpException(
+  ])(
+    'projects the complete valid cooldown tuple %#',
+    ({ message, ...details }) => {
+      const { reply, response } = capture(
+        new HttpException(
+          {
+            code: 'SUBMISSION_COOLDOWN_ACTIVE',
+            message,
+            ...details,
+            reason: 'private',
+            expectedRevision: 1,
+            reviewStartedAt: 'private',
+            extra: 'private',
+          },
+          429,
+        ),
+      );
+      expect(reply).toHaveBeenCalledWith(
+        response,
         {
-          code: 'SUBMISSION_COOLDOWN_ACTIVE',
+          statusCode: 429,
+          timestamp: expect.any(String) as unknown,
+          path: '/synthetic',
           message,
+          code: 'SUBMISSION_COOLDOWN_ACTIVE',
           ...details,
-          reason: 'private',
-          expectedRevision: 1,
-          reviewStartedAt: 'private',
-          extra: 'private',
         },
         429,
-      ),
-    );
-    expect(reply).toHaveBeenCalledWith(
-      response,
-      {
-        statusCode: 429,
-        timestamp: expect.any(String) as unknown,
-        path: '/synthetic',
-        message,
-        code: 'SUBMISSION_COOLDOWN_ACTIVE',
-        ...details,
-      },
-      429,
-    );
-  });
+      );
+    },
+  );
 
   it.each([
     ['missing cooldownMs', { cooldownMs: undefined }],

@@ -405,13 +405,9 @@ describe('Classroom Student Task Detail (e2e)', () => {
       const detailBody = detail.body as MyTaskDetailResponse;
       firstAttemptStatus = detailBody.latest?.aiFeedbackStatus ?? '';
       if (firstAttemptStatus === 'SUCCEEDED') {
-        expect(detailBody.submissions.length).toBeGreaterThanOrEqual(1);
-        expect(
-          detailBody.latest?.feedbackSummary.totalItems ?? 0,
-        ).toBeGreaterThanOrEqual(1);
-        expect(
-          (detailBody.latest?.feedbackSummary.topTags ?? []).length,
-        ).toBeGreaterThanOrEqual(1);
+        expect(detailBody.submissions).toHaveLength(1);
+        expect(detailBody.latest?.feedbackSummary.totalItems).toBe(1);
+        expect(detailBody.latest?.feedbackSummary.topTags).toHaveLength(1);
         break;
       }
       await processOwned();
@@ -493,15 +489,9 @@ describe('Classroom Student Task Detail (e2e)', () => {
       const secondAttempt = findAttempt(detailBody.submissions, 2);
       secondFinalStatus = secondAttempt?.aiFeedbackStatus ?? '';
       if (secondFinalStatus === 'SUCCEEDED') {
-        expect(
-          secondAttempt?.feedbackSummary.totalItems ?? 0,
-        ).toBeGreaterThanOrEqual(1);
-        expect(
-          (secondAttempt?.feedbackSummary.topTags ?? []).length,
-        ).toBeGreaterThanOrEqual(1);
-        expect(
-          (secondAttempt?.feedbackItems ?? []).length,
-        ).toBeGreaterThanOrEqual(1);
+        expect(secondAttempt?.feedbackSummary.totalItems).toBe(1);
+        expect(secondAttempt?.feedbackSummary.topTags).toHaveLength(1);
+        expect(secondAttempt?.feedbackItems).toHaveLength(1);
         break;
       }
       await processOwned();

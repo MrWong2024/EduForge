@@ -457,10 +457,12 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
       studentIds: [new Types.ObjectId(legacyStudentId)],
     });
 
-    const classroomAccess = await legacyStudentAgent.get(
-      `/api/classrooms/${classroomId}`,
-    );
-    expect(classroomAccess.status).not.toBe(200);
+    const classroomAccess = await legacyStudentAgent
+      .get(`/api/classrooms/${classroomId}`)
+      .expect(403);
+    expect(classroomAccess.body).toMatchObject({
+      message: 'Not allowed to view classroom',
+    });
 
     const mine = await legacyStudentAgent
       .get('/api/classrooms/mine/dashboard')
@@ -512,7 +514,7 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
       .expect(200);
     const body = overview.body as CourseOverviewResponse;
 
-    expect(body.total).toBeGreaterThanOrEqual(2);
+    expect(body.total).toBe(2);
     const itemA = body.items.find(
       (item) => item.classroomId === classroomABody.id,
     );

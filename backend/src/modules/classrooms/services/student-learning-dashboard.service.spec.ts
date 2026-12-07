@@ -933,6 +933,9 @@ describe('StudentLearningDashboardService', () => {
         },
       ],
     });
+    harness.aiFeedbackJobService.getStatusMapBySubmissionIds.mockResolvedValue(
+      new Map([[submission._id.toString(), AiFeedbackStatus.Succeeded]]),
+    );
 
     const task = await getFirstTask(harness.service, harness.ids.studentId);
 
@@ -979,6 +982,9 @@ describe('StudentLearningDashboardService', () => {
         },
       ],
     });
+    harness.aiFeedbackJobService.getStatusMapBySubmissionIds.mockResolvedValue(
+      new Map([[submission._id.toString(), AiFeedbackStatus.Succeeded]]),
+    );
 
     const task = await getFirstTask(harness.service, harness.ids.studentId);
 
@@ -1044,7 +1050,7 @@ describe('StudentLearningDashboardService', () => {
     });
   });
 
-  it('uses earlier AI feedback even when the current job is running', async () => {
+  it('uses existing teacher feedback while the AI job is running', async () => {
     const submission = {
       _id: objectId(),
       classroomTaskId: objectId(),
@@ -1068,12 +1074,12 @@ describe('StudentLearningDashboardService', () => {
       feedbacks: [
         {
           submissionId: submission._id,
-          source: FeedbackSource.AI,
+          source: FeedbackSource.Teacher,
           severity: FeedbackSeverity.Info,
         },
         {
           submissionId: submission._id,
-          source: FeedbackSource.AI,
+          source: FeedbackSource.Teacher,
           severity: FeedbackSeverity.Warn,
         },
       ],
@@ -1090,9 +1096,10 @@ describe('StudentLearningDashboardService', () => {
     expect(task.completionStatus).toMatchObject({
       status: 'QUALIFIED_WITH_WARNINGS',
       severity: FeedbackSeverity.Warn,
-      source: FeedbackSource.AI,
-      aiFeedbackCount: 2,
-      aiWorstSeverity: FeedbackSeverity.Warn,
+      source: FeedbackSource.Teacher,
+      teacherFeedbackCount: 2,
+      teacherWorstSeverity: FeedbackSeverity.Warn,
+      aiFeedbackCount: 0,
     });
   });
 
@@ -1141,14 +1148,11 @@ describe('StudentLearningDashboardService', () => {
         },
         {
           submissionId: latestSubmission._id,
-          source: FeedbackSource.AI,
+          source: FeedbackSource.Teacher,
           severity: FeedbackSeverity.Info,
         },
       ],
     });
-    harness.aiFeedbackJobService.getStatusMapBySubmissionIds.mockResolvedValue(
-      new Map([[oldSubmission._id.toString(), AiFeedbackStatus.Succeeded]]),
-    );
 
     const task = await getFirstTask(harness.service, oldSubmission.studentId);
 
@@ -1165,9 +1169,10 @@ describe('StudentLearningDashboardService', () => {
     expect(task.completionStatus).toMatchObject({
       status: 'QUALIFIED',
       severity: FeedbackSeverity.Info,
-      source: FeedbackSource.AI,
+      source: FeedbackSource.Teacher,
       latestSubmissionId: latestSubmission._id.toString(),
-      aiFeedbackCount: 1,
+      teacherFeedbackCount: 1,
+      aiFeedbackCount: 0,
     });
     const feedbackFilter = harness.feedbackModel.find.mock.calls[0][0] as {
       submissionId: { $in: Types.ObjectId[] };

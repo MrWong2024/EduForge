@@ -48,6 +48,7 @@ function summarize(...usages: Array<AiTokenUsage | null>) {
   return buildAiReviewSummary(
     {
       ...job,
+      attempts: usages.length,
       requests: usages.map((usage, index) => ({
         claimNo: index + 1,
         provider: 'bailian',

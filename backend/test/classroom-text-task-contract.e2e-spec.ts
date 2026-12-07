@@ -2717,12 +2717,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       ...[2, null].map((maxAttempts) => ({
         maxAttempts,
         dueAt: '2099-01-01T00:00:00.000Z',
-        allowLate: false,
       })),
     ]) {
       await teacherA
         .patch('/api/classrooms/' + classA.id + '/tasks/' + instance.id)
-        .send(payload)
+        .send({ ...payload, allowLate: false })
         .expect(400);
       expect(
         await instances.collection.findOne({ _id: instanceObjectId }),

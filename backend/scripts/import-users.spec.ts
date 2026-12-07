@@ -185,16 +185,11 @@ function expectCounts(
   },
   preview = false,
 ) {
-  const summary = h.logs.find((message) =>
-    message.includes(preview ? 'preview' : 'summary'),
-  );
-  expect(summary).toBeDefined();
-  for (const [name, value] of Object.entries(expected)) {
-    expect(summary).toContain(`${name}=${value}`);
-  }
-  expect(
-    expected.created + expected.updated + expected.skipped + expected.failed,
-  ).toBe(expected.total);
+  const prefix = `[import-users] ${preview ? 'preview' : 'summary'} `;
+  const { total, created, updated, skipped, failed } = expected;
+  expect(h.logs.filter((line) => line.startsWith(prefix))).toEqual([
+    `${prefix}total=${total} created=${created} updated=${updated} skipped=${skipped} failed=${failed}`,
+  ]);
 }
 
 function expectNoWrites(h: Harness) {
@@ -977,12 +972,21 @@ describe('import-users explicit password resets (fake credentials only)', () => 
   it('performs the full reset and both revocations on an explicit rerun', async () => {
     const h = harness();
     enableReset(h);
+    h.store.findUser
+      .mockResolvedValueOnce(existingUser())
+      .mockResolvedValueOnce({ ...existingUser(), credentialVersion: 4 });
     expect(await h.run(['--reset-password'])).toBe(0);
     expect(await h.run(['--reset-password'])).toBe(0);
     expect(h.hashPassword).toHaveBeenCalledTimes(2);
     expect(h.store.updateUser).toHaveBeenCalledTimes(2);
-    expect(h.store.deleteSessions).toHaveBeenCalledTimes(2);
-    expect(h.store.invalidateResetTokens).toHaveBeenCalledTimes(2);
+    expect(h.store.deleteSessions.mock.calls).toEqual([
+      [userId, 4],
+      [userId, 5],
+    ]);
+    expect(h.store.invalidateResetTokens.mock.calls).toEqual([
+      [userId, 4, now],
+      [userId, 5, now],
+    ]);
     expect(h.connection.close).toHaveBeenCalledTimes(2);
   });
 });

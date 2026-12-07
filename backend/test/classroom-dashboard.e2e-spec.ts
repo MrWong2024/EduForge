@@ -1155,11 +1155,11 @@ describe('Classroom Dashboards (e2e)', () => {
       .get(`/api/classrooms/${classroomId}/dashboard`)
       .expect(200);
     const teacherBody = teacherDashboard.body as TeacherDashboardResponse;
-    expect(teacherBody.summary.studentsCount).toBeGreaterThanOrEqual(1);
+    expect(teacherBody.summary.studentsCount).toBe(1);
     const teacherTaskIds = teacherBody.tasks.map(
       (task) => task.classroomTaskId,
     );
-    expect(teacherTaskIds).toContain(classroomTaskId);
+    expect(teacherTaskIds).toEqual([classroomTaskId]);
 
     const createdSubmission = await studentAgent
       .post(

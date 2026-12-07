@@ -70,10 +70,13 @@ type ProcessOnceResponse = {
 
 const buildMockItems = (count: number) =>
   Array.from({ length: count }, (_, index) => ({
-    type: 'STYLE',
+    type: index === 0 ? 'BUG' : 'STYLE',
     severity: 'WARN',
-    message: `Mock item ${index + 1}`,
-    tags: ['readability'],
+    message:
+      index === 0
+        ? 'Incorrect total for empty orders.'
+        : `Mock item ${index + 1}`,
+    tags: [index === 0 ? 'correctness' : 'readability'],
   }));
 
 const startMockBailian = (itemsCount = 25, delayMs = 50) =>
@@ -615,11 +618,11 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
     const feedbackCountA = await feedbackModel.countDocuments({
       submissionId: new Types.ObjectId(submissions[0]),
     });
-    expect(feedbackCountA).toBeLessThanOrEqual(2);
+    expect(feedbackCountA).toBe(2);
     const feedbackCountB = await feedbackModel.countDocuments({
       submissionId: new Types.ObjectId(submissions[1]),
     });
-    expect(feedbackCountB).toBeLessThanOrEqual(2);
+    expect(feedbackCountB).toBe(2);
 
     expect(getMaxInflightObserved()).toBeGreaterThan(0);
     expect(getMaxInflightObserved()).toBeLessThanOrEqual(2);

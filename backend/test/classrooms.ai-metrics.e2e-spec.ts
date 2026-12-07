@@ -701,16 +701,14 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const excluded = await insertFeedback(
       first,
       'Outside createdAt window',
-      ['outside-window'],
+      ['validation'],
       outsideWindow,
     );
     expect(await readFeedback(excluded.insertedId)).toMatchObject({
       source: FeedbackSource.AI,
       createdAt: outsideWindow,
     });
-    await insertFeedback(foreign, 'Outside classroom task', [
-      'foreign-classroom',
-    ]);
+    await insertFeedback(foreign, 'Outside classroom task', ['security']);
 
     const getMetrics = async (includeTags = true) => {
       const clock = jest.spyOn(Date, 'now').mockReturnValue(now.getTime());
@@ -821,9 +819,9 @@ describe('Classrooms AI Metrics (e2e)', () => {
       'naming',
       'readability',
       'performance',
-      'lint',
-      'design',
-      'accessibility',
+      'formatting',
+      'api-design',
+      'abstraction',
     ]);
     await insertFeedback(second, 'An item without tags still counts', []);
     const final = await getMetrics();
@@ -832,9 +830,9 @@ describe('Classrooms AI Metrics (e2e)', () => {
       avgItemsPerSubmission: 1.5,
       topTags: [
         { tag: 'naming', count: 2 },
-        { tag: 'accessibility', count: 1 },
-        { tag: 'design', count: 1 },
-        { tag: 'lint', count: 1 },
+        { tag: 'abstraction', count: 1 },
+        { tag: 'api-design', count: 1 },
+        { tag: 'formatting', count: 1 },
         { tag: 'performance', count: 1 },
       ],
     });
@@ -887,7 +885,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .expect(200);
 
     const processBody = await processOwnedJobs(10);
-    expect(processBody.processed).toBeGreaterThanOrEqual(2);
+    expect(processBody).toMatchObject({ processed: 2, succeeded: 2 });
 
     const responseA = await teacherAgent
       .get(
@@ -900,11 +898,11 @@ describe('Classrooms AI Metrics (e2e)', () => {
     expect(bodyA.classroomId).toBe(classroomAId);
     expect(bodyA.classroomTaskId).toBe(classroomTaskAId);
     expect(bodyA.classroomTaskId).not.toBe(classroomTaskBId);
-    expect(bodyA.summary.jobs.total).toBeGreaterThanOrEqual(1);
+    expect(bodyA.summary.jobs.total).toBe(1);
     expect(bodyA.summary.jobs.succeeded).toBe(1);
     expect(bodyA.summary.avgAttempts).toBe(1);
-    expect(bodyA.feedback.totalItems).toBeGreaterThanOrEqual(1);
-    expect(Array.isArray(bodyA.errors)).toBe(true);
+    expect(bodyA.feedback.totalItems).toBe(1);
+    expect(bodyA.errors).toEqual([]);
 
     const responseB = await teacherAgent
       .get(
@@ -915,7 +913,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const bodyB = responseB.body as AiMetricsResponse;
 
     expect(bodyB.classroomTaskId).toBe(classroomTaskBId);
-    expect(bodyA.summary.jobs.total).toBe(1);
     expect(bodyB.summary.jobs.total).toBe(1);
 
     await teacherAgent
@@ -956,8 +953,8 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
     const firstProcess = await processOwnedJobs(1);
     const secondProcess = await processOwnedJobs(1);
-    expect(firstProcess.processed).toBeGreaterThanOrEqual(1);
-    expect(secondProcess.processed).toBeGreaterThanOrEqual(1);
+    expect(firstProcess).toMatchObject({ processed: 1, succeeded: 1 });
+    expect(secondProcess).toMatchObject({ processed: 1, failed: 1 });
 
     const metrics = await teacherAgent
       .get(
@@ -967,11 +964,9 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .expect(200);
     const metricsBody = metrics.body as AiMetricsResponse;
 
-    const rateLimitLocal = metricsBody.errors.find(
-      (item) => item.code === 'RATE_LIMIT_LOCAL',
-    );
-    expect(rateLimitLocal).toBeDefined();
-    expect(rateLimitLocal?.count ?? 0).toBeGreaterThanOrEqual(1);
+    expect(metricsBody.errors).toEqual([
+      { code: 'RATE_LIMIT_LOCAL', count: 1 },
+    ]);
     expect(metricsBody.feedback.topTags).toEqual([]);
   });
 

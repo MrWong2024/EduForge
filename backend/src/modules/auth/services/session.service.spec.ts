@@ -1,8 +1,9 @@
 import { InternalServerErrorException, Logger } from '@nestjs/common';
 import { Model, mongo, Types } from 'mongoose';
+import { createHash } from 'node:crypto';
 import { User, UserStatus } from '../../users/schemas/user.schema';
 import { Session } from '../schemas/session.schema';
-import { hashSessionToken, SessionService } from './session.service';
+import { SessionService } from './session.service';
 
 type Row = Pick<Session, 'userId' | 'credentialVersion' | 'expiresAt'> & {
   _id: Types.ObjectId;
@@ -199,13 +200,14 @@ function fixture() {
 
 describe('SessionService quota admission', () => {
   it.each([0, 1])(
-    'promotes by atomic match count %i even when modifiedCount is zero',
+    'promotes only an atomically matched old-version session (matchedCount %i)',
     async (matchedCount) => {
       const data = fixture();
       const attempt = data.actor(undefined, '_id');
       const source = data.excluded[1];
       attempt.updateOne.mockReturnValueOnce({
-        exec: () => Promise.resolve({ matchedCount, modifiedCount: 0 }),
+        exec: () =>
+          Promise.resolve({ matchedCount, modifiedCount: matchedCount }),
       });
 
       await expect(
@@ -337,7 +339,9 @@ describe('SessionService quota admission', () => {
       ...data.excluded,
       {
         ...second.inserts[0],
-        tokenHash: hashSessionToken(admission.sessionToken),
+        tokenHash: createHash('sha256')
+          .update(admission.sessionToken)
+          .digest('hex'),
       },
     ]);
   });
@@ -366,7 +370,9 @@ describe('SessionService quota admission', () => {
     ).toEqual(
       Array.from({ length: 2 }, () => ({
         _id: attempt.inserts[0]._id,
-        tokenHash: hashSessionToken(admission.sessionToken),
+        tokenHash: createHash('sha256')
+          .update(admission.sessionToken)
+          .digest('hex'),
       })),
     );
     expect(data.committed.map((doc) => doc._id)).toEqual([

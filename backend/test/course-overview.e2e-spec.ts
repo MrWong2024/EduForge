@@ -601,8 +601,8 @@ describe('Course Overview (e2e)', () => {
       .expect(200);
     const overviewBody = overview.body as CourseOverviewResponse;
 
-    expect(overviewBody.total).toBeGreaterThanOrEqual(3);
-    expect(overviewBody.items.length).toBeGreaterThanOrEqual(3);
+    expect(overviewBody.total).toBe(3);
+    expect(overviewBody.items).toHaveLength(3);
 
     const classroomAOverview = overviewBody.items.find(
       (item) => item.classroomId === classroomAId,
@@ -655,8 +655,10 @@ describe('Course Overview (e2e)', () => {
       })
       .expect(200);
     const sortedBody = sortedByStudents.body as CourseOverviewResponse;
-    expect(sortedBody.items.length).toBeGreaterThanOrEqual(3);
-    expect(typeof sortedBody.items[0]?.studentsCount).toBe('number');
+    expect(sortedBody.items.map(({ studentsCount }) => studentsCount)).toEqual([
+      2, 1, 1,
+    ]);
+    expect(sortedBody.items[0]?.classroomId).toBe(classroomAId);
 
     const sortedByOverallSubmissionCoverage = await teacherAgent
       .get(`/api/courses/${courseId}/overview`)

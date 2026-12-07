@@ -375,6 +375,7 @@ describe('narrow Browser auth smoke support (offline, purpose none)', () => {
       { userId: foreignId, email: foreign.email },
     ]);
     await cleanupAuthSmoke(h.store, record);
+    expect(h.store.deleteResetTokens).toHaveBeenCalledWith(record);
     expect(h.users()).toEqual([foreign]);
     expect(h.sessions()).toEqual([foreignId]);
     expect(h.tokens()).toEqual([{ userId: foreignId, email: foreign.email }]);

@@ -43,9 +43,16 @@ describe('AuthController', () => {
     async (cookieSecure) => {
       const { controller, authService, configService } =
         createController(cookieSecure);
-      const publicUser = { id: 'unit-user', email: 'teacher@example.invalid' };
+      const sessionToken = 'ab'.repeat(32);
+      const publicUser = {
+        id: '507f1f77bcf86cd799439011',
+        email: 'teacher@example.invalid',
+        roles: ['teacher'],
+        status: 'active',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+      };
       authService.login.mockResolvedValue({
-        sessionToken: 'synthetic-unit-session',
+        sessionToken,
         user: publicUser,
       });
       const response = { cookie: jest.fn<void, [string, string, object]>() };
@@ -61,14 +68,17 @@ describe('AuthController', () => {
         'auth.cookieSecure',
       );
       expect(response.cookie).toHaveBeenCalledTimes(1);
-      expect(response.cookie.mock.calls[0]?.[0]).toBe(SESSION_COOKIE_NAME);
-      expect(response.cookie.mock.calls[0]?.[2]).toEqual({
-        httpOnly: true,
-        sameSite: 'lax',
-        secure: cookieSecure,
-        maxAge: SESSION_TTL_MS,
-        path: '/',
-      });
+      expect(response.cookie).toHaveBeenCalledWith(
+        SESSION_COOKIE_NAME,
+        sessionToken,
+        {
+          httpOnly: true,
+          sameSite: 'lax',
+          secure: cookieSecure,
+          maxAge: SESSION_TTL_MS,
+          path: '/',
+        },
+      );
     },
   );
 
@@ -115,17 +125,18 @@ describe('AuthController', () => {
 
   it('delegates reset-password to password reset service', async () => {
     const { controller, passwordResetService } = createController();
+    const token = 'ab'.repeat(32);
 
     await expect(
       controller.resetPassword({
-        token: 'plain-token',
+        token,
         newPassword: 'NextPass123!',
       }),
     ).resolves.toEqual({
       message: '密码已重置，请使用新密码登录。',
     });
     expect(passwordResetService.resetPassword).toHaveBeenCalledWith(
-      'plain-token',
+      token,
       'NextPass123!',
     );
   });

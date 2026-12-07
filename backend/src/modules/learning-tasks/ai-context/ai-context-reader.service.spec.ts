@@ -121,13 +121,12 @@ describe('ZIP context reader (no database)', () => {
     await expect(reader().read([ref(archive, entries)])).rejects.toMatchObject({
       code: 'AI_CONTEXT_UNAVAILABLE',
     });
-    try {
-      await reader().validateForSave([ref(archive, entries)]);
-    } catch (error) {
-      expect(error).toBeInstanceOf(BadRequestException);
-      expect(String(error)).not.toContain(fixtures);
-      expect(String(error)).not.toContain(archive);
-    }
+    const error: unknown = await reader()
+      .validateForSave([ref(archive, entries)])
+      .catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(BadRequestException);
+    expect(String(error)).not.toContain(fixtures);
+    expect(String(error)).not.toContain(archive);
   });
 
   it('rejects duplicate configuration and concentrated resource limits', async () => {

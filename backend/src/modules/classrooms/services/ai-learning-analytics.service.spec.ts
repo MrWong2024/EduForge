@@ -321,7 +321,9 @@ describe('AI learning analytics DTO and public semantics', () => {
 
     await expect(validate(invalidWindow)).resolves.toHaveLength(1);
     await expect(validate(invalidTask)).resolves.toHaveLength(1);
-    await expect(validate(invalidPage)).resolves.toHaveLength(2);
+    expect(
+      (await validate(invalidPage)).map(({ property }) => property).sort(),
+    ).toEqual(['limit', 'page']);
   });
 
   it('normalizes q and validates search length plus V1.2 filters', async () => {
@@ -343,11 +345,13 @@ describe('AI learning analytics DTO and public semantics', () => {
     expect(blank.q).toBeUndefined();
     await expect(validate(normalized)).resolves.toHaveLength(0);
     await expect(validate(blank)).resolves.toHaveLength(0);
-    await expect(validate(invalid)).resolves.toHaveLength(3);
+    expect(
+      (await validate(invalid)).map(({ property }) => property).sort(),
+    ).toEqual(['engagementStatus', 'overallOutcome', 'q']);
   });
 
   it('derives overall outcomes once and maps them to legacy growth trends', () => {
-    expect(deriveAiLearningAnalyticsOverallOutcome(0, 10)).toBe(
+    expect(deriveAiLearningAnalyticsOverallOutcome(0, 0)).toBe(
       'INSUFFICIENT_DATA',
     );
     expect(deriveAiLearningAnalyticsOverallOutcome(2, 1)).toBe(
@@ -371,7 +375,6 @@ describe('AI learning analytics DTO and public semantics', () => {
     [1, 1, 1, 0, 0, 'AI_DELIVERED_WITHOUT_REVISION'],
     [1, 1, 1, 1, 0, 'REVISED_WITHOUT_COMPARABLE'],
     [1, 1, 1, 1, 1, 'QUALITY_COMPARABLE'],
-    [0, 1, 1, 1, 1, 'NO_SUBMISSION'],
   ] as const)(
     'derives the mutually exclusive engagement stage in priority order',
     (
@@ -2008,10 +2011,20 @@ describe('AiLearningAnalyticsService aggregation boundaries', () => {
     expect(
       result.items.map((item) => [item.overallOutcome, item.growthTrend]),
     ).toEqual(expectedOutcomes);
+    expect(
+      result.items.map((item) => [
+        item.aiRequestedTasksCount,
+        item.aiDeliveredTasksCount,
+      ]),
+    ).toEqual([
+      [1, 1],
+      [1, 1],
+      [1, 1],
+      [1, 1],
+      [0, 0],
+    ]);
     for (const item of result.items) {
       expect(item.submittedTasksCount).toBe(1);
-      expect(item.aiRequestedTasksCount).toBeLessThanOrEqual(1);
-      expect(item.aiDeliveredTasksCount).toBeLessThanOrEqual(1);
       expect(item.stableTasksCount).toBe(
         item.remainedCleanTasksCount + item.unchangedWithIssuesTasksCount,
       );

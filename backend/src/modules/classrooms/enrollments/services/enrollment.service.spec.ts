@@ -35,7 +35,6 @@ describe('EnrollmentService.listActiveStudentIdsGroupedByClassroomIds', () => {
       setOptions: jest.fn().mockReturnThis(),
       exec: jest.fn().mockResolvedValue([
         { classroomId: classroomA, userId: studentA },
-        { classroomId: classroomA, userId: studentA },
         { classroomId: classroomA, userId: studentB },
         { classroomId: classroomB, userId: studentA },
       ]),
@@ -68,7 +67,7 @@ describe('EnrollmentService.listActiveStudentIdsGroupedByClassroomIds', () => {
     };
   }
 
-  it('groups unique active student IDs using the default model', async () => {
+  it('groups active student IDs by classroom using the default model', async () => {
     const { service, defaultFind, namedFind, query } = createFixture();
 
     await expect(

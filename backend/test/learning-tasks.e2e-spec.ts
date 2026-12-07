@@ -697,20 +697,24 @@ describe('LearningTasks (e2e)', () => {
       [minePrivate],
     );
     await expectList({ scope: 'all', status: 'DRAFT', difficulty: 'hard' }, []);
-    const laterPage = await teacherAgent
-      .get(tasksPath)
-      .timeout(httpBudget)
-      .query({
-        scope: 'shared',
-        knowledgeModule: scopeKnowledgeModule,
-        page: 2,
-        limit: 1,
-      })
-      .expect(200);
-    expect(laterPage.body).toMatchObject({ total: 2, page: 2, limit: 1 });
-    const { items } = laterPage.body as TaskListResponse;
-    expect(items).toHaveLength(1);
-    expect([mineShared.id, othersShared.id]).toContain(items[0]?.id);
+    const pageIds: string[] = [];
+    for (const page of [1, 2]) {
+      const response = await teacherAgent
+        .get(tasksPath)
+        .timeout(httpBudget)
+        .query({
+          scope: 'shared',
+          knowledgeModule: scopeKnowledgeModule,
+          page,
+          limit: 1,
+        })
+        .expect(200);
+      const result = response.body as TaskListResponse;
+      expect(result).toMatchObject({ total: 2, page, limit: 1 });
+      expect(result.items).toHaveLength(1);
+      pageIds.push(result.items[0].id);
+    }
+    expect(pageIds.sort()).toEqual([mineShared.id, othersShared.id].sort());
     console.info('Template author query and scopes', {
       createdBy: legacy.status,
       defaultTotal: 2,
@@ -718,7 +722,7 @@ describe('LearningTasks (e2e)', () => {
       sharedTotal: 2,
       allTotal: 3,
       matchingDrafts: 1,
-      sharedPage2Items: items.length,
+      sharedPageItems: pageIds.length,
     });
   });
 
@@ -953,7 +957,7 @@ describe('LearningTasks (e2e)', () => {
     const feedbackBody = createdFeedback.body as CreatedFeedbackResponse;
 
     expect(typeof feedbackBody.id).toBe('string');
-    expect(typeof feedbackBody.message).toBe('string');
+    expect(feedbackBody.message).toBe(feedbackPayload.message);
     expect(feedbackBody.createdBy).toBe(teacherId);
     expect(typeof feedbackBody.createdAt).toBe('string');
     expect(typeof feedbackBody.updatedAt).toBe('string');
@@ -971,6 +975,7 @@ describe('LearningTasks (e2e)', () => {
       });
     }
     expect(persistedFeedback).toBeTruthy();
+    expect(persistedFeedback?.message).toBe(feedbackPayload.message);
     expect(persistedFeedback?.tags).toEqual(['other']);
     expect(persistedFeedback?.createdBy?.toString()).toBe(teacherId);
 
@@ -1121,8 +1126,8 @@ describe('LearningTasks (e2e)', () => {
       .expect(200);
 
     const statsBody = stats.body as TaskStatsResponse;
-    expect(statsBody.submissionsCount).toBeGreaterThanOrEqual(1);
-    expect(statsBody.distinctStudentsCount).toBeGreaterThanOrEqual(1);
+    expect(statsBody.submissionsCount).toBe(1);
+    expect(statsBody.distinctStudentsCount).toBe(1);
 
     const archivedTask = await teacherAgent
       .post(`${templatePath}/archive`)

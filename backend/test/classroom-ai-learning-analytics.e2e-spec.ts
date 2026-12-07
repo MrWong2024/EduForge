@@ -847,6 +847,16 @@ describe('Classroom AI learning analytics (e2e)', () => {
     });
     courseId = course._id;
     createdCourseIds.push(courseId);
+    const otherCourseId = new Types.ObjectId();
+    createdCourseIds.push(otherCourseId);
+    await courseModel.create({
+      _id: otherCourseId,
+      code: course.code,
+      name: 'Other AI Analytics Course',
+      term: course.term,
+      status: CourseStatus.Active,
+      createdBy: otherTeacherId,
+    });
 
     classroomId = new Types.ObjectId();
     otherClassroomId = new Types.ObjectId();
@@ -863,7 +873,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
           status: ClassroomStatus.Active,
         },
         {
-          courseId,
+          courseId: otherCourseId,
           _id: otherClassroomId,
           name: 'Other AI Analytics Classroom',
           teacherId: otherTeacherId,
@@ -938,12 +948,12 @@ describe('Classroom AI learning analytics (e2e)', () => {
       'Early Only Task',
       'Unchanged With Issues Task',
     ];
-    const taskRows = taskDefinitions.map((title) => ({
+    const taskRows = taskDefinitions.map((title, index) => ({
       _id: new Types.ObjectId(),
       title,
       description: `${title} for controlled analytics`,
       knowledgeModule: 'ai-learning-analytics',
-      visibility: 'PRIVATE' as const,
+      visibility: index === 0 ? ('SHARED' as const) : ('PRIVATE' as const),
       status: TaskStatus.Published,
       createdBy: teacherId,
       publishedAt: new Date(),
@@ -1822,6 +1832,8 @@ describe('Classroom AI learning analytics (e2e)', () => {
       total: 6,
       activeStudentsTotal: 6,
     });
+    expect(first.items).toHaveLength(1);
+    expect(second.items).toHaveLength(1);
     expect(first.items[0]).toMatchObject({
       studentId: activeStudentId.toString(),
       studentNo: 'S-001',
@@ -1895,13 +1907,23 @@ describe('Classroom AI learning analytics (e2e)', () => {
         .expect(200),
     ]);
 
-    expect((byName.body as AnalyticsStudentList).items[0]).toMatchObject({
-      studentId: activeStudentId.toString(),
-      studentName: 'Active Student',
+    expect(byName.body).toMatchObject({
+      total: 1,
+      items: [
+        {
+          studentId: activeStudentId.toString(),
+          studentName: 'Active Student',
+        },
+      ],
     });
-    expect((byStudentNo.body as AnalyticsStudentList).items[0]).toMatchObject({
-      studentId: requestedWithoutDeliveryStudentId.toString(),
-      studentNo: 'S-006',
+    expect(byStudentNo.body).toMatchObject({
+      total: 1,
+      items: [
+        {
+          studentId: requestedWithoutDeliveryStudentId.toString(),
+          studentNo: 'S-006',
+        },
+      ],
     });
     for (const response of [missing, removed, foreign]) {
       expect(response.body).toMatchObject({
@@ -1931,11 +1953,9 @@ describe('Classroom AI learning analytics (e2e)', () => {
         )
         .query({ engagementStatus })
         .expect(200);
-      const body = response.body as AnalyticsStudentList;
-      expect(body.total).toBe(1);
-      expect(body.items[0]).toMatchObject({
-        studentId: expectedStudentId.toString(),
-        engagementStatus,
+      expect(response.body).toMatchObject({
+        total: 1,
+        items: [{ studentId: expectedStudentId.toString(), engagementStatus }],
       });
     }
 
@@ -1959,10 +1979,9 @@ describe('Classroom AI learning analytics (e2e)', () => {
   });
 
   it('applies q plus metric filters with AND semantics and paginates after filtering', async () => {
+    const studentsPath = `/api/classrooms/${classroomId.toString()}/ai-learning-analytics/students`;
     const andResponse = await teacherAgent
-      .get(
-        `/api/classrooms/${classroomId.toString()}/ai-learning-analytics/students`,
-      )
+      .get(studentsPath)
       .query({
         q: '  active student  ',
         overallOutcome: 'NO_NET_CHANGE',
@@ -1980,10 +1999,22 @@ describe('Classroom AI learning analytics (e2e)', () => {
       items: [{ studentId: activeStudentId.toString() }],
     });
 
+    const disjoint = await teacherAgent
+      .get(studentsPath)
+      .query({
+        q: 'student',
+        overallOutcome: 'NO_NET_CHANGE',
+        engagementStatus: 'NO_SUBMISSION',
+      })
+      .expect(200);
+    expect(disjoint.body).toMatchObject({
+      total: 0,
+      activeStudentsTotal: 6,
+      items: [],
+    });
+
     const pageResponse = await teacherAgent
-      .get(
-        `/api/classrooms/${classroomId.toString()}/ai-learning-analytics/students`,
-      )
+      .get(studentsPath)
       .query({
         overallOutcome: 'INSUFFICIENT_DATA',
         page: 2,
@@ -2037,16 +2068,17 @@ describe('Classroom AI learning analytics (e2e)', () => {
         .expect(200),
     ]);
 
-    expect((windowed.body as AnalyticsStudentList).items[0]).toMatchObject({
-      studentId: activeStudentId.toString(),
-      overallOutcome: 'IMPROVED_OVERALL',
-    });
-    expect(
-      (excludedOutcome.body as AnalyticsStudentList).items[0],
-    ).toMatchObject({
-      studentId: activeStudentId.toString(),
-      overallOutcome: 'IMPROVED_OVERALL',
-    });
+    for (const response of [windowed, excludedOutcome]) {
+      expect(response.body).toMatchObject({
+        total: 1,
+        items: [
+          {
+            studentId: activeStudentId.toString(),
+            overallOutcome: 'IMPROVED_OVERALL',
+          },
+        ],
+      });
+    }
     expect(excludedEngagement.body).toMatchObject({
       total: 1,
       items: [

@@ -18,6 +18,7 @@ import { User, UserStatus } from '../../../users/schemas/user.schema';
 import { EnrollmentService } from '../../enrollments/services/enrollment.service';
 import { AiFeedbackJob } from '../../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../../../learning-tasks/ai-feedback/services/ai-feedback-job.service';
+import { AiFeedbackStatus } from '../../../learning-tasks/ai-feedback/interfaces/ai-feedback-status.enum';
 import { LearningTasksService } from '../../../learning-tasks/services/learning-tasks.service';
 import { WithId } from '../../../../common/types/with-id.type';
 import {
@@ -337,7 +338,18 @@ const createHarness = (options: HarnessOptions = {}) => {
       ),
   };
   const aiFeedbackJobService = {
-    getStatusMapBySubmissionIds: jest.fn().mockResolvedValue(new Map()),
+    getStatusMapBySubmissionIds: jest
+      .fn()
+      .mockResolvedValue(
+        new Map(
+          feedbacks
+            .filter(({ source }) => source === FeedbackSource.AI)
+            .map(({ submissionId }) => [
+              submissionId.toString(),
+              AiFeedbackStatus.Succeeded,
+            ]),
+        ),
+      ),
   };
 
   const learningTasksService = {
@@ -1016,10 +1028,10 @@ describe('ClassroomTasksService listClassroomTasks publisher contract', () => {
         classroomId,
         taskId: objectId(),
         status: CLASSROOM_TASK_STATUS_ACTIVE,
-        publishedAt: new Date('2026-01-01T00:00:00.000Z'),
+        publishedAt: new Date('2026-01-03T00:00:00.000Z'),
         createdBy: teacherId,
-        createdAt: new Date('2026-01-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
+        createdAt: new Date('2026-01-03T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-04T00:00:00.000Z'),
         taskSnapshot: {
           title: 'Frozen first template',
           description: 'Description',
@@ -1035,17 +1047,17 @@ describe('ClassroomTasksService listClassroomTasks publisher contract', () => {
         classroomId,
         taskId: objectId(),
         status: CLASSROOM_TASK_STATUS_CLOSED,
-        publishedAt: new Date('2026-01-03T00:00:00.000Z'),
+        publishedAt: new Date('2026-01-01T00:00:00.000Z'),
         createdBy: teacherId,
-        createdAt: new Date('2026-01-03T00:00:00.000Z'),
-        updatedAt: new Date('2026-01-04T00:00:00.000Z'),
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
         taskSnapshot: {
           title: 'Frozen second template',
           description: 'Description',
           knowledgeModule: 'module',
         },
         task: {
-          status: TaskStatus.Draft,
+          status: TaskStatus.Archived,
           createdBy: missingPublisherId,
         },
       },
@@ -1131,7 +1143,7 @@ describe('ClassroomTasksService listClassroomTasks publisher contract', () => {
       },
       task: {
         title: 'Frozen second template',
-        status: TaskStatus.Draft,
+        status: TaskStatus.Archived,
       },
     });
     expect(userModel.find).toHaveBeenCalledTimes(1);
@@ -1192,9 +1204,9 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
         visibility: 'SHARED',
         status: TaskStatus.Published,
         createdBy: publisherIdA,
-        createdAt: new Date('2026-01-01T00:00:00.000Z'),
-        updatedAt: new Date('2026-01-02T00:00:00.000Z'),
-        publishedAt: new Date('2026-01-03T00:00:00.000Z'),
+        createdAt: new Date('2026-01-07T00:00:00.000Z'),
+        publishedAt: new Date('2026-01-08T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-09T00:00:00.000Z'),
       },
       {
         _id: objectId(),
@@ -1205,8 +1217,8 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
         status: TaskStatus.Published,
         createdBy: publisherIdB,
         createdAt: new Date('2026-01-04T00:00:00.000Z'),
-        updatedAt: new Date('2026-01-05T00:00:00.000Z'),
-        publishedAt: new Date('2026-01-06T00:00:00.000Z'),
+        publishedAt: new Date('2026-01-05T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-06T00:00:00.000Z'),
       },
       {
         _id: objectId(),
@@ -1216,9 +1228,9 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
         visibility: 'SHARED',
         status: TaskStatus.Published,
         createdBy: missingPublisherId,
-        createdAt: new Date('2026-01-07T00:00:00.000Z'),
-        updatedAt: new Date('2026-01-08T00:00:00.000Z'),
-        publishedAt: new Date('2026-01-09T00:00:00.000Z'),
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        publishedAt: new Date('2026-01-02T00:00:00.000Z'),
+        updatedAt: new Date('2026-01-03T00:00:00.000Z'),
       },
     ];
     const classroomModel = {
@@ -1417,6 +1429,9 @@ describe('ClassroomTasksService getLearningTrajectory feedback', () => {
       },
     ]);
     harness.feedbackModel.aggregate.mockReturnValueOnce(aggregate);
+    harness.aiFeedbackJobService.getStatusMapBySubmissionIds.mockResolvedValueOnce(
+      new Map([[submission._id.toString(), AiFeedbackStatus.Succeeded]]),
+    );
     const response = await harness.service.getLearningTrajectory(
       harness.ids.classroomId.toString(),
       harness.ids.classroomTaskId.toString(),
@@ -1865,12 +1880,17 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
       studentId: base.ids.studentId,
       attemptNo: 1,
     });
-    const otherSubmissionId = objectId();
+    const otherSubmission = submissionFixture({
+      classroomTaskId: objectId(),
+      taskId: base.ids.taskId,
+      studentId: base.ids.studentId,
+      attemptNo: 1,
+    });
     const harness = createHarness({
-      submissions: [latest],
+      submissions: [latest, otherSubmission],
       feedbacks: [
         {
-          submissionId: otherSubmissionId,
+          submissionId: otherSubmission._id,
           source: FeedbackSource.Teacher,
           severity: FeedbackSeverity.Error,
         },
@@ -1947,7 +1967,7 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
         {
           submissionId: earlier._id,
           source: FeedbackSource.AI,
-          severity: FeedbackSeverity.Info,
+          severity: FeedbackSeverity.Warn,
           tags: ['style'],
         },
         {
@@ -1965,7 +1985,7 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
         {
           submissionId: latest._id,
           source: FeedbackSource.AI,
-          severity: FeedbackSeverity.Info,
+          severity: FeedbackSeverity.Warn,
           tags: ['style'],
         },
         {
@@ -1988,14 +2008,14 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
       submissionId: latest._id.toString(),
       feedbackSummary: {
         totalItems: 2,
-        severityBreakdown: { INFO: 1, WARN: 0, ERROR: 1 },
+        severityBreakdown: { INFO: 0, WARN: 1, ERROR: 1 },
         topTags: [
           { tag: 'style', count: 2 },
           { tag: 'correctness', count: 1 },
         ],
       },
       feedbackItems: [
-        { source: FeedbackSource.AI, severity: FeedbackSeverity.Info },
+        { source: FeedbackSource.AI, severity: FeedbackSeverity.Warn },
       ],
     });
     expect(detail.latest?.feedbackSummary).toEqual(
@@ -2011,11 +2031,11 @@ describe('ClassroomTasksService getMyTaskDetail completionStatus', () => {
     expect(detail.submissions[0]).toMatchObject({
       feedbackSummary: {
         totalItems: 2,
-        severityBreakdown: { INFO: 1, WARN: 0, ERROR: 1 },
+        severityBreakdown: { INFO: 0, WARN: 1, ERROR: 1 },
         topTags: [{ tag: 'style', count: 2 }],
       },
       feedbackItems: [
-        { source: FeedbackSource.AI, severity: FeedbackSeverity.Info },
+        { source: FeedbackSource.AI, severity: FeedbackSeverity.Warn },
       ],
     });
     expect(harness.feedbackModel.find.mock.calls).toEqual([

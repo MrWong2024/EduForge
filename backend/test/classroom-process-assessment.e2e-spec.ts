@@ -604,7 +604,11 @@ describe('Classroom Process Assessment (e2e)', () => {
       .expect(200);
     const body = processAssessment.body as ProcessAssessmentResponse;
     expect(body.window).toBe('all');
-    expect(body.total).toBeGreaterThanOrEqual(2);
+    expect(body.total).toBe(2);
+    expect(body.items.map(({ studentId }) => studentId)).toEqual([
+      studentAId,
+      studentBId,
+    ]);
     expect(body.rubric).toEqual({
       submittedTasksRate: 0.45,
       submissionsCount: 0.15,
@@ -623,11 +627,19 @@ describe('Classroom Process Assessment (e2e)', () => {
     expect(studentAItem?.studentNo).toBe('S-A-001');
     expect(studentBItem?.studentName).toBe('未知学生');
     expect(studentBItem?.studentNo).toBeNull();
-    expect(
-      (studentAItem?.submittedTasksCount ?? 0) >
-        (studentBItem?.submittedTasksCount ?? 0) ||
-        (studentAItem?.score ?? 0) >= (studentBItem?.score ?? 0),
-    ).toBe(true);
+    expect(studentAItem).toMatchObject({
+      submittedTasksCount: 2,
+      submissionsCount: 3,
+      iteratedTasksCount: 1,
+      aiSucceededCount: 3,
+      score: 99,
+      riskLevel: 'LOW',
+    });
+    expect(studentBItem).toMatchObject({
+      submittedTasksCount: 0,
+      score: 0,
+      riskLevel: 'HIGH',
+    });
 
     const explicitAllProcessAssessment = await teacherAgent
       .get(`/api/classrooms/${classroomId}/process-assessment`)

@@ -135,6 +135,7 @@ describe('Classroom Weekly Report (e2e)', () => {
   const stamp = Date.now();
   const teacherEmail = `teacher.weekly.${stamp}@example.com`;
   const studentEmail = `student.weekly.${stamp}@example.com`;
+  const removedStudentEmail = `student.weekly.removed.${stamp}@example.com`;
   const teacherPassword = 'TeacherPass123!';
   const studentPassword = 'StudentPass123!';
 
@@ -240,7 +241,7 @@ describe('Classroom Weekly Report (e2e)', () => {
       },
       {
         _id: removedStudentObjectId,
-        email: `student.weekly.removed.${stamp}@example.com`,
+        email: removedStudentEmail,
         passwordHash: studentHash,
         roles: ['student'],
       },
@@ -407,11 +408,9 @@ describe('Classroom Weekly Report (e2e)', () => {
   it('uses a single active roster for weekly progress and carries it into the snapshot', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(studentAgent, studentEmail, studentPassword);
+    const dueAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
     const { classroomId, classroomTaskId, taskId, joinCode } =
-      await publishFixture(
-        'ROSTER',
-        new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString(),
-      );
+      await publishFixture('ROSTER', dueAt);
 
     const emptyReport = await teacherAgent
       .get(`/api/classrooms/${classroomId}/weekly-report`)
@@ -450,35 +449,37 @@ describe('Classroom Weekly Report (e2e)', () => {
 
     const classroomObjectId = new Types.ObjectId(classroomId);
     const removedStudentObjectId = new Types.ObjectId(removedStudentId);
-    await enrollmentModel.insertMany([
-      {
-        classroomId: classroomObjectId,
-        userId: pendingStudentId,
-        status: EnrollmentStatus.Active,
-      },
-      {
-        classroomId: classroomObjectId,
-        userId: removedStudentObjectId,
-        status: EnrollmentStatus.Active,
-      },
-    ]);
-    const removedSubmissionObjectId = new Types.ObjectId();
-    await submissionModel.create({
-      _id: removedSubmissionObjectId,
-      classroomTaskId: new Types.ObjectId(classroomTaskId),
-      taskId: new Types.ObjectId(taskId),
-      studentId: removedStudentObjectId,
-      attemptNo: 1,
-      submittedAt: new Date(),
-      isLate: true,
-      lateBySeconds: 600,
-      content: {
-        codeText: 'const historicalAttempt = true;',
-        language: 'typescript',
-      },
-      contentRevision: 0,
-      status: SubmissionStatus.Submitted,
+    await enrollmentModel.create({
+      classroomId: classroomObjectId,
+      userId: pendingStudentId,
+      status: EnrollmentStatus.Active,
     });
+    const removedStudentAgent = request
+      .agent(app.getHttpServer())
+      .timeout({ response: 10000, deadline: 15000 });
+    await login(removedStudentAgent, removedStudentEmail, studentPassword);
+    await removedStudentAgent
+      .post('/api/classrooms/join')
+      .send({ joinCode })
+      .expect(201);
+    const classroomTaskPath = `/api/classrooms/${classroomId}/tasks/${classroomTaskId}`;
+    await teacherAgent
+      .patch(classroomTaskPath)
+      .send({ dueAt: new Date(Date.now() - 10 * 60 * 1000).toISOString() })
+      .expect(200);
+    const removedSubmission = await removedStudentAgent
+      .post(`${classroomTaskPath}/submissions`)
+      .send({
+        content: {
+          codeText: 'const historicalAttempt = true;',
+          language: 'typescript',
+        },
+      })
+      .expect(201);
+    const removedSubmissionId = (
+      removedSubmission.body as CreatedSubmissionResponse
+    ).id;
+    await teacherAgent.patch(classroomTaskPath).send({ dueAt }).expect(200);
     await teacherAgent
       .post(
         `/api/classrooms/${classroomId}/students/${removedStudentId}/remove`,
@@ -493,7 +494,8 @@ describe('Classroom Weekly Report (e2e)', () => {
     ).not.toBeNull();
     expect(
       await submissionModel.exists({
-        _id: removedSubmissionObjectId,
+        _id: new Types.ObjectId(removedSubmissionId),
+        studentId: removedStudentObjectId,
         isLate: true,
       }),
     ).not.toBeNull();
@@ -585,7 +587,7 @@ describe('Classroom Weekly Report (e2e)', () => {
     expect(body.aiHealth.jobs.total).toBe(1);
     expect(body.aiHealth.jobs.succeeded).toBe(1);
     expect(body.aiHealth.successRate).toBe(1);
-    expect(Array.isArray(body.topTags)).toBe(true);
+    expect(body.topTags).toEqual([{ tag: 'other', count: 1 }]);
 
     const snapshot = await teacherAgent
       .get(`/api/classrooms/${classroomId}/export/snapshot`)

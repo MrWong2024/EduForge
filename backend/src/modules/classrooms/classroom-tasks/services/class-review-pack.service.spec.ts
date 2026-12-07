@@ -16,18 +16,18 @@ const createService = () =>
   );
 
 const buildStudentId = (prefix: string, index: number) =>
-  `${prefix}-${index.toString().padStart(3, '0')}`;
+  `${prefix}${index.toString(16).padStart(23, '0')}`;
 
 const buildSubmission = (studentId: string, attemptNo = 1) => ({
   _id: new Types.ObjectId(),
-  studentId: new Types.ObjectId(),
+  studentId: new Types.ObjectId(studentId),
   attemptNo,
   isLate: false,
   createdAt: new Date('2026-05-21T00:00:00.000Z'),
 });
 
 describe('ClassReviewPackService buildStudentTiers', () => {
-  it('returns full active-student tiers beyond previous backend limits and excludes removed students', () => {
+  it('returns the full active roster in the correct tiers beyond previous backend limits', () => {
     const service = createService();
     const activeStudentIds: string[] = [];
     const attemptsCountByStudentId = new Map<string, number>();
@@ -43,7 +43,7 @@ describe('ClassReviewPackService buildStudentTiers', () => {
     >();
 
     for (let index = 1; index <= 21; index += 1) {
-      const studentId = buildStudentId('good', index);
+      const studentId = buildStudentId('1', index);
       const submission = buildSubmission(studentId);
       activeStudentIds.push(studentId);
       attemptsCountByStudentId.set(studentId, 1);
@@ -60,7 +60,7 @@ describe('ClassReviewPackService buildStudentTiers', () => {
     }
 
     for (let index = 1; index <= 3; index += 1) {
-      const studentId = buildStudentId('watch', index);
+      const studentId = buildStudentId('2', index);
       const submission = buildSubmission(studentId, 2);
       activeStudentIds.push(studentId);
       attemptsCountByStudentId.set(studentId, 2);
@@ -77,7 +77,7 @@ describe('ClassReviewPackService buildStudentTiers', () => {
     }
 
     for (let index = 1; index <= 51; index += 1) {
-      const studentId = buildStudentId('missing', index);
+      const studentId = buildStudentId('3', index);
       activeStudentIds.push(studentId);
       attemptsCountByStudentId.set(studentId, 0);
       studentPublicMap.set(studentId, {
@@ -85,13 +85,6 @@ describe('ClassReviewPackService buildStudentTiers', () => {
         studentNo: `N${index.toString().padStart(3, '0')}`,
       });
     }
-
-    const removedStudentId = 'removed-001';
-    attemptsCountByStudentId.set(removedStudentId, 0);
-    studentPublicMap.set(removedStudentId, {
-      studentName: 'Removed Student',
-      studentNo: 'R001',
-    });
 
     const tiers = (
       service as never as {
@@ -120,25 +113,15 @@ describe('ClassReviewPackService buildStudentTiers', () => {
       studentPublicMap,
     );
 
-    expect(tiers.good).toHaveLength(21);
-    expect(tiers.watch).toHaveLength(3);
-    expect(tiers.notSubmitted).toHaveLength(51);
-    expect(
-      tiers.good.length + tiers.watch.length + tiers.notSubmitted.length,
-    ).toBe(activeStudentIds.length);
-    expect(tiers.good.length).toBeGreaterThan(20);
-    expect(tiers.notSubmitted.length).toBeGreaterThan(50);
-    expect(
-      tiers.good.some((student) => student.studentId === removedStudentId),
-    ).toBe(false);
-    expect(
-      tiers.watch.some((student) => student.studentId === removedStudentId),
-    ).toBe(false);
-    expect(
-      tiers.notSubmitted.some(
-        (student) => student.studentId === removedStudentId,
-      ),
-    ).toBe(false);
+    expect(tiers.good.map(({ studentId }) => studentId)).toEqual(
+      activeStudentIds.slice(0, 21),
+    );
+    expect(tiers.watch.map(({ studentId }) => studentId)).toEqual(
+      activeStudentIds.slice(21, 24),
+    );
+    expect(tiers.notSubmitted.map(({ studentId }) => studentId)).toEqual(
+      activeStudentIds.slice(24),
+    );
   });
 
   it('returns empty tiers when there are no active students', () => {

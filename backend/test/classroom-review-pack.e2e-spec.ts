@@ -989,8 +989,7 @@ describe('Classroom Review Pack (e2e)', () => {
 
     expect(body.overview.studentsCount).toBe(5);
     expect(body.overview.submittedStudentsCount).toBe(5);
-    expect(body.overview.submissionRate).toBeGreaterThanOrEqual(0);
-    expect(body.overview.submissionRate).toBeLessThanOrEqual(1);
+    expect(body.overview.submissionRate).toBe(1);
     expect(Array.isArray(body.commonIssues.topTags)).toBe(true);
     expect(Array.isArray(body.examples)).toBe(true);
     for (const sample of body.examples) {
@@ -1036,6 +1035,8 @@ describe('Classroom Review Pack (e2e)', () => {
       ).toBe(true);
     }
     expect(body.studentTiers.notSubmitted).toHaveLength(0);
+    expect(body.studentTiers.good).toHaveLength(3);
+    expect(body.studentTiers.watch).toHaveLength(2);
 
     const goodByStudentId = new Map(
       body.studentTiers.good.map((item) => [item.studentId, item]),
