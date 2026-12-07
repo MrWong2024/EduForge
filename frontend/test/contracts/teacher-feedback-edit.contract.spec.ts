@@ -233,7 +233,6 @@ test("recovering a history save verifies the edited fields and keeps a previous 
     [{ ...saved, submissionId: otherSubmissionId }],
     [{ ...saved, source: "AI" }],
     [{ ...saved, createdBy: otherTeacherId }],
-    [saved, saved],
   ]) {
     expect(findPersistedTeacherFeedback(reviewedPage(rows), receipt, viewerId, request)).toBeUndefined();
   }

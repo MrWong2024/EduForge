@@ -1114,13 +1114,10 @@ describe('Classrooms AI Metrics (e2e)', () => {
           expect(body).toMatchObject({ message: 'Internal Server Error' });
         });
     try {
-      for (const value of [
-        'AI_FEEDBACK_BAILIAN: TIMEOUT',
-        { code: 'TIMEOUT' },
-      ]) {
-        await jobs.updateOne(filter, { $set: { lastError: value } });
-        await readInvalid();
-      }
+      await jobs.updateOne(filter, {
+        $set: { lastError: 'AI_FEEDBACK_BAILIAN: TIMEOUT' },
+      });
+      await readInvalid();
       await jobs.updateOne(filter, {
         $set: { lastError: 'AI_FEEDBACK: TIMEOUT', updatedAt: new Date(0) },
       });

@@ -273,41 +273,6 @@ describe('SessionService quota admission', () => {
     }
   });
 
-  it.each([
-    ['missing createdAt', 'createdAt', undefined],
-    ['missing updatedAt', 'updatedAt', undefined],
-    ['null', 'createdAt', null],
-    ['date-like string', 'updatedAt', '2026-01-01T00:00:00.000Z'],
-    ['array', 'updatedAt', [new Date(2)]],
-    ['invalid Date', 'createdAt', new Date(NaN)],
-    ['reversed dates', 'updatedAt', new Date(-1)],
-  ] as const)(
-    'aborts admission for %s even below the session limit',
-    async (_label, field, value) => {
-      const data = fixture();
-      const existing = data.original[0];
-      if (value === undefined) delete existing[field];
-      else existing[field] = value;
-      data.committed.splice(1, data.original.length - 1);
-      const before = [...data.committed];
-      const attempt = data.actor();
-      const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
-      try {
-        await expect(
-          attempt.service.createUserSession(data.userId, data.version),
-        ).rejects.toThrow(InternalServerErrorException);
-        expect(log.mock.calls).toEqual([[`Session.${field}`]]);
-        expect(attempt.aggregate).toHaveBeenCalledTimes(1);
-        expect(attempt.session.abortTransaction).toHaveBeenCalledTimes(1);
-        expect(attempt.session.commitTransaction).not.toHaveBeenCalled();
-        expect(attempt.deleteMany).not.toHaveBeenCalled();
-        expect(data.committed).toEqual(before);
-      } finally {
-        log.mockRestore();
-      }
-    },
-  );
-
   it('accepts equal creation and update timestamps below the session limit', async () => {
     const data = fixture();
     data.committed.splice(1, data.original.length - 1);

@@ -29,11 +29,9 @@ import {
 import { Classroom } from '../../schemas/classroom.schema';
 import { Course } from '../../../courses/schemas/course.schema';
 import {
-  classroomTaskSnapshotProjection,
   publicClassroomTaskSnapshotProjection,
   publicTaskContent,
   readProjectedPublicClassroomTaskSnapshot,
-  requireProjectedClassroomTaskSnapshot,
   snapshotTask,
   type PublicTaskContent,
 } from '../classroom-task-content';
@@ -120,6 +118,9 @@ type ClassroomTaskWithMeta = Omit<
   WithId &
   WithTimestamps;
 type ClassroomTaskReceiptSource = Omit<ClassroomTaskWithMeta, 'taskSnapshot'>;
+type ClassroomTaskInsertReceipt = ClassroomTaskReceiptSource & {
+  updatedAt: Date;
+};
 type ClassroomTaskPublicSource = Omit<
   ClassroomTaskReceiptSource,
   keyof ClassroomTaskDates | keyof WithTimestamps
@@ -183,9 +184,9 @@ type ClassroomTaskSubmissionLean = Pick<
   WithId;
 type SubmissionStudentLean = Pick<
   User,
-  'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'
+  'email' | 'roles' | 'status' | 'name' | 'studentNo' | 'employeeNo'
 > &
-  WithId & { roles?: unknown };
+  WithId;
 type ClassroomTaskSubmissionListItem = {
   id: string;
   taskId: string;
@@ -262,10 +263,6 @@ const classroomTaskReceiptProjection = {
 const classroomTaskResponseProjection = {
   ...classroomTaskReceiptProjection,
   taskSnapshot: publicClassroomTaskSnapshotProjection,
-};
-const classroomTaskWriteSourceProjection = {
-  ...classroomTaskReceiptProjection,
-  taskSnapshot: classroomTaskSnapshotProjection,
 };
 type HistoricalSubmissionFeedback = {
   summaryMap: Map<string, SubmissionFeedbackSummary>;
@@ -501,7 +498,7 @@ export class ClassroomTasksService {
             { session },
           );
           return this.toCheckedClassroomTaskReceipt(
-            instance.toObject<ClassroomTaskReceiptSource>(),
+            instance.toObject<ClassroomTaskInsertReceipt>(),
             task,
             candidateSnapshot,
           );
@@ -632,7 +629,7 @@ export class ClassroomTasksService {
     };
     const classroomTask = await this.classroomTaskModel
       .findOne(scope)
-      .select(classroomTaskWriteSourceProjection)
+      .select(classroomTaskResponseProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
@@ -646,7 +643,7 @@ export class ClassroomTasksService {
     if (!hasDueAt && !hasAllowLate) {
       throw new BadRequestException('At least one updatable field is required');
     }
-    const taskSnapshot = requireProjectedClassroomTaskSnapshot(
+    const taskSnapshot = readProjectedPublicClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
     this.requireTaskPatchFields(classroomTask, {
@@ -752,7 +749,7 @@ export class ClassroomTasksService {
     };
     const classroomTask = await this.classroomTaskModel
       .findOne(scope)
-      .select(classroomTaskWriteSourceProjection)
+      .select(classroomTaskResponseProjection)
       .lean<ClassroomTaskWithMeta>()
       .exec();
     if (!classroomTask) {
@@ -762,7 +759,7 @@ export class ClassroomTasksService {
     const currentStatus = this.readTaskStatus(classroomTask.status);
     const targetStatus = dto.status;
     this.assertStatusTransition(currentStatus, targetStatus);
-    const taskSnapshot = requireProjectedClassroomTaskSnapshot(
+    const taskSnapshot = readProjectedPublicClassroomTaskSnapshot(
       classroomTask.taskSnapshot,
     );
     this.requireTaskPatchFields(classroomTask);
@@ -2272,7 +2269,7 @@ export class ClassroomTasksService {
       student: {
         id: submission.studentId.toString(),
         email: student?.email ?? '',
-        roles: student ? requireUserRoles(student.roles) : [],
+        roles: student ? student.roles : [],
         status: student?.status ?? '',
         name: student?.name ?? null,
         studentNo: student?.studentNo ?? null,
@@ -2415,7 +2412,7 @@ export class ClassroomTasksService {
   }
 
   private toCheckedClassroomTaskReceipt(
-    classroomTask: ClassroomTaskReceiptSource,
+    classroomTask: ClassroomTaskInsertReceipt,
     task: ClassroomTaskTemplateMetadata,
     teachingContent: PublicTaskContent,
   ): ClassroomTaskResponseDto {
@@ -2428,10 +2425,6 @@ export class ClassroomTasksService {
         createdAt: requirePersistedDate(
           classroomTask.createdAt,
           'ClassroomTask.createdAt',
-        ),
-        updatedAt: requirePersistedDate(
-          classroomTask.updatedAt,
-          'ClassroomTask.updatedAt',
         ),
       },
       task,

@@ -28,16 +28,27 @@ export function isTaskCourseLabel(value: unknown): value is TaskCourseLabel {
   return TASK_COURSE_LABELS.some((label) => label === value);
 }
 
-export function isTaskAiContextRefs(value: unknown): value is AiContextRef[] {
-  if (
-    !Array.isArray(value) ||
-    !value.every(
-      (reference): reference is AiContextRef =>
+function isTaskAiContextRefsShape(value: unknown): value is AiContextRef[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (reference: unknown) =>
         isTaskContentObject(reference) &&
         Object.hasOwn(reference, 'archivePath') &&
         Object.hasOwn(reference, 'entryPaths') &&
-        isNonBlankTaskText(reference.archivePath) &&
+        typeof reference.archivePath === 'string' &&
         Array.isArray(reference.entryPaths) &&
+        reference.entryPaths.every((path: unknown) => typeof path === 'string'),
+    )
+  );
+}
+
+export function isTaskAiContextRefs(value: unknown): value is AiContextRef[] {
+  if (
+    !isTaskAiContextRefsShape(value) ||
+    !value.every(
+      (reference) =>
+        isNonBlankTaskText(reference.archivePath) &&
         reference.entryPaths.length > 0 &&
         reference.entryPaths.every(isNonBlankTaskText),
     )
@@ -51,6 +62,18 @@ export function isTaskAiContextRefs(value: unknown): value is AiContextRef[] {
     if (error instanceof AiContextError) return false;
     throw error;
   }
+}
+
+export function readTaskAiContextRefs(
+  value: unknown,
+): AiContextRef[] | undefined {
+  return value === undefined
+    ? undefined
+    : requirePersistedField(
+        'Task.aiContextRefs',
+        value,
+        isTaskAiContextRefsShape,
+      );
 }
 
 export function requireTaskCourseLabel(

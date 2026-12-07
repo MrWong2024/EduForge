@@ -629,7 +629,7 @@ export class ClassroomsService {
           .findOneAndUpdate(
             {
               ...scope,
-              status: { $eq: ClassroomStatus.Active, $not: { $type: 'array' } },
+              $expr: { $eq: ['$status', ClassroomStatus.Active] },
             },
             { $inc: { __v: 1 } },
             {

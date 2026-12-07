@@ -63,7 +63,7 @@ export function isAiJobMaxAttempts(
 
 export function requireAiJobAttempts(
   value: unknown,
-  version: 1 | null,
+  version: 1 | null = null,
 ): number {
   return requirePersistedField(
     'AiJob.attempts',
@@ -72,14 +72,11 @@ export function requireAiJobAttempts(
   );
 }
 
-export function requireAiJobMaxAttempts(
-  value: unknown,
-  version: 1 | null,
-): number {
+export function requireAiJobMaxAttempts(value: unknown): number {
   return requirePersistedField(
     'AiJob.maxAttempts',
     value,
-    (candidate): candidate is number => isAiJobMaxAttempts(candidate, version),
+    (candidate): candidate is number => isAiJobMaxAttempts(candidate, null),
   );
 }
 
@@ -139,18 +136,11 @@ export function requireAiJobLedger(
   );
 }
 
-function isUsageDetail(
-  value: unknown,
-  maximum: number,
-): value is number | null {
-  return (
-    value === null || (isNonnegativeSafeInteger(value) && value <= maximum)
-  );
+function isUsageDetail(value: unknown): value is number | null {
+  return value === null || isNonnegativeSafeInteger(value);
 }
 
-export function isStoredAiJobUsage(
-  value: unknown,
-): value is AiTokenUsage | null {
+function hasAiJobUsageShape(value: unknown): value is AiTokenUsage | null {
   if (value === null) return true;
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const usage = value as Record<string, unknown>;
@@ -159,11 +149,28 @@ export function isStoredAiJobUsage(
     isNonnegativeSafeInteger(promptTokens) &&
     isNonnegativeSafeInteger(completionTokens) &&
     isNonnegativeSafeInteger(totalTokens) &&
+    isUsageDetail(usage.inputTextTokens) &&
+    isUsageDetail(usage.cachedInputTokens) &&
+    isUsageDetail(usage.outputTextTokens) &&
+    isUsageDetail(usage.reasoningTokens)
+  );
+}
+
+export function isStoredAiJobUsage(
+  value: unknown,
+): value is AiTokenUsage | null {
+  if (!hasAiJobUsageShape(value)) return false;
+  if (value === null) return true;
+  const { promptTokens, completionTokens, totalTokens } = value;
+  return (
     promptTokens + completionTokens === totalTokens &&
-    isUsageDetail(usage.inputTextTokens, promptTokens) &&
-    isUsageDetail(usage.cachedInputTokens, promptTokens) &&
-    isUsageDetail(usage.outputTextTokens, completionTokens) &&
-    isUsageDetail(usage.reasoningTokens, completionTokens)
+    (value.inputTextTokens === null || value.inputTextTokens <= promptTokens) &&
+    (value.cachedInputTokens === null ||
+      value.cachedInputTokens <= promptTokens) &&
+    (value.outputTextTokens === null ||
+      value.outputTextTokens <= completionTokens) &&
+    (value.reasoningTokens === null ||
+      value.reasoningTokens <= completionTokens)
   );
 }
 
@@ -171,7 +178,7 @@ export function requireAiJobUsage(value: unknown): AiTokenUsage | null {
   return requirePersistedField(
     'AiJob.requests.usage',
     value,
-    isStoredAiJobUsage,
+    hasAiJobUsageShape,
   );
 }
 

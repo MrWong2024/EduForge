@@ -272,28 +272,6 @@ describe('public AI review summary', () => {
       answerTokens: null,
     });
   });
-  it('rejects a per-request cache contradiction before another request can offset it', () => {
-    expect(() =>
-      summarize(
-        {
-          ...unknownDetails,
-          promptTokens: 10,
-          completionTokens: 0,
-          totalTokens: 10,
-          inputTextTokens: 10,
-          cachedInputTokens: 11,
-        },
-        {
-          ...unknownDetails,
-          promptTokens: 10,
-          completionTokens: 0,
-          totalTokens: 10,
-          inputTextTokens: 10,
-          cachedInputTokens: 0,
-        },
-      ),
-    ).toThrow('Internal Server Error');
-  });
   it.each([
     { inputTextTokens: -1 },
     { cachedInputTokens: 0.5 },
@@ -394,17 +372,11 @@ describe('public AI review summary', () => {
       nextRetryAt: null,
     });
   });
-  it.each([
-    { attempts: 3, maxAttempts: 4 },
-    { attempts: 4, maxAttempts: 3 },
-    { attempts: -1, maxAttempts: 3 },
-  ])('rejects invalid FAILED counters: %j', (counters) => {
-    const failed = { ...job, ...counters, status: AiFeedbackJobStatus.Failed };
-    for (const workerEnabled of [false, true]) {
-      expect(() => buildAiReviewSummary(failed, null, workerEnabled)).toThrow(
-        'Internal Server Error',
-      );
-    }
+  it('rejects a negative attempt count when deciding whether to schedule a retry', () => {
+    const failed = { ...job, attempts: -1, status: AiFeedbackJobStatus.Failed };
+    expect(() => buildAiReviewSummary(failed, null, true)).toThrow(
+      'Internal Server Error',
+    );
   });
   it.each([
     { budgetVersion: undefined, requests: undefined },

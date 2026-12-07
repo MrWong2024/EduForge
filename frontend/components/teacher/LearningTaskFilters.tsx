@@ -22,6 +22,7 @@ import {
   TASK_TEMPLATE_SCOPE_LABELS,
   TASK_TEMPLATE_SCOPES,
   normalizeTaskTemplateScope,
+  readTaskTemplateVisibility,
   TASK_TEMPLATE_VISIBILITY_LABELS,
   type TaskTemplateScope,
 } from "@/lib/learning-tasks/template-visibility-scope";
@@ -494,7 +495,7 @@ export function LearningTaskFilters({
                 const rubricBadgeClass = rubricSummary === "已填写"
                   ? "border-sky-200 bg-sky-100 text-sky-700"
                   : "border-zinc-200 bg-zinc-100 text-zinc-700";
-                const visibility = task.visibility;
+                const visibility = readTaskTemplateVisibility(task.visibility);
                 const visibilityBadgeClass =
                   visibility === "SHARED"
                     ? "border-emerald-200 bg-emerald-100 text-emerald-700"
@@ -596,7 +597,7 @@ export function LearningTaskFilters({
                           <span
                             className={`inline-flex max-w-full rounded border px-2 py-0.5 text-xs font-semibold ${visibilityBadgeClass}`}
                           >
-                            {TASK_TEMPLATE_VISIBILITY_LABELS[visibility]}
+                            {visibility && TASK_TEMPLATE_VISIBILITY_LABELS[visibility]}
                           </span>
                         </div>
                       </div>

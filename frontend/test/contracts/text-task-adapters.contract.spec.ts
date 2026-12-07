@@ -197,15 +197,15 @@ test("publishable template pages advance through repeat rows and stop on an empt
     limit: 2,
     total: 5,
   });
-  const cursor = resolvePublishableTemplatePage(first, 1);
+  const cursor = resolvePublishableTemplatePage(first);
   expect(cursor).toEqual({ page: 1, limit: 2, total: 5, hasMore: true });
-  const next = resolvePublishableTemplatePage(second, 2);
+  const next = resolvePublishableTemplatePage(second);
   expect(next).toEqual({ page: 2, limit: 2, total: 5, hasMore: true });
   expect(
     mergePublishableTemplates(first.items, second.items).map(({ id }) => id),
   ).toEqual(["A", "B"]);
   expect(
-    resolvePublishableTemplatePage({ items: [], total: 20, page: 3, limit: 2 }, 3),
+    resolvePublishableTemplatePage({ items: [], total: 20, page: 3, limit: 2 }),
   ).toEqual({ page: 3, limit: 2, total: 20, hasMore: false });
 });
 
@@ -216,14 +216,11 @@ test("publishable template pagination stops on a short or full last page", () =>
     items: ["C", "D"].map((id) => ({ ...templateFields, id, visibility: "SHARED", description: `任务 ${id}` })),
   });
   expect(
-    resolvePublishableTemplatePage({ ...expected, items: items.slice(0, 1) }, 2),
+    resolvePublishableTemplatePage({ ...expected, items: items.slice(0, 1) }),
   ).toEqual({ ...expected, hasMore: false });
   expect(
-    resolvePublishableTemplatePage({ ...expected, items, total: 4 }, 2),
+    resolvePublishableTemplatePage({ ...expected, items, total: 4 }),
   ).toEqual({ ...expected, total: 4, hasMore: false });
-  expect(
-    resolvePublishableTemplatePage({ ...expected, items, page: 1 }, 2).hasMore,
-  ).toBe(false);
 });
 
 test("template difficulty comes from the top level without changing raw values", () => {
@@ -718,8 +715,6 @@ test("full feedback requires the official bare array; an invalid row invalidates
     { suggestion: 1 },
     { tags: ["correctness", 2] },
     { tags: null },
-    { scoreHint: -1 },
-    { scoreHint: 100.01 },
     { createdAt: undefined },
     { updatedAt: undefined },
     { updatedAt: "1000" },
@@ -795,6 +790,7 @@ test("student task history uses actual createdAt instants and keeps equal-time i
       attemptNo: 200,
       createdAt: "2026-10-31T22:00:00-04:00",
     },
+    { id: "epoch", attemptNo: 2, createdAt: "1970-01-01T00:00:00Z" },
   ];
   const detail = toMyTaskDetailResponse({ ...activeStudentTask, submissions });
   expect(detail.submissions.map((submission) => submission.id)).toEqual([
@@ -803,35 +799,7 @@ test("student task history uses actual createdAt instants and keeps equal-time i
     "same-instant-second",
     "same-instant-third",
     "oldest",
-  ]);
-});
-
-test("student task history puts unusable createdAt values last in their original order", () => {
-  const submissions = [
-    { id: "missing", attemptNo: 1, updatedAt: "2099-01-01T00:00:00Z" },
-    { id: "epoch", attemptNo: 2, createdAt: "1970-01-01T00:00:00Z" },
-    { id: "null", attemptNo: 3, createdAt: null },
-    { id: "empty", attemptNo: 4, createdAt: "" },
-    { id: "recent", attemptNo: 5, createdAt: "2026-11-01T00:00:00Z" },
-    {
-      id: "invalid",
-      attemptNo: 6,
-      createdAt: "not-a-date",
-      lastEditedAt: "2099-01-01T00:00:00Z",
-    },
-    { id: "number", attemptNo: 7, createdAt: 0 },
-    { id: "whitespace", attemptNo: 8, createdAt: " \t " },
-  ];
-  const detail = toMyTaskDetailResponse({ ...activeStudentTask, submissions });
-  expect(detail.submissions.map((submission) => submission.id)).toEqual([
-    "recent",
     "epoch",
-    "missing",
-    "null",
-    "empty",
-    "invalid",
-    "number",
-    "whitespace",
   ]);
 });
 
@@ -936,7 +904,7 @@ test("history ordering preserves frozen records, feedback, raw facts and server 
   ]);
 });
 
-test("only an explicit valid revision and complete server editing permission allow editing", () => {
+test("only a valid revision and an explicit server editing permission allow editing", () => {
   const valid = {
     contentRevision: 0,
     ...firstSubmissionFacts,
@@ -961,9 +929,7 @@ test("only an explicit valid revision and complete server editing permission all
     undefined,
     null,
     {},
-    { canEdit: true },
     { canEdit: "true", reason: null, message: null },
-    { canEdit: true, reason: "UNKNOWN", message: null },
     { canEdit: false, reason: "REVIEW_STARTED", message: "已进入评阅" },
   ]) {
     expect(
@@ -1559,7 +1525,6 @@ test("failed, incomplete and contradictory combination reads do not display empt
       feedback: [],
     },
     { detail: { ...reviewedSubmission, editing: {} }, feedback: [] },
-    { detail: openSubmission, feedback: [teacherFeedback] },
     { detail: reviewedSubmission, feedback: [{ ...teacherFeedback, createdBy: null }] },
     {
       detail: reviewedSubmission,
@@ -2255,7 +2220,6 @@ test("capturing an edit baseline requires explicit permission after parsing the 
         message: "已进入评阅",
       },
     },
-    { ...submissionEditSource, editing: { canEdit: true } },
   ]) {
     expect(
       captureSubmissionEditBaseline(toSubmissionDetailResponse(payload)),

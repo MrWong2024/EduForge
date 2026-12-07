@@ -2064,6 +2064,62 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     },
   );
 
+  it('cannot write usage or completion once the current claim loses its lock', async () => {
+    clearCapturedPayloads();
+    setResponses([{}]);
+    const id = await submitAndRequest();
+    const database = independentConnection.db;
+    if (!database) throw new Error('Missing independent test database');
+    const jobs = database.collection(aiFeedbackJobModel.collection.name);
+    const filter = { submissionId: new Types.ObjectId(id) };
+    const provider = app.get<AiFeedbackProvider>(AI_FEEDBACK_PROVIDER_TOKEN);
+    let transferred: Awaited<ReturnType<typeof readNativeJob>> = null;
+    const spy = jest
+      .spyOn(provider, 'analyzeSubmission')
+      .mockImplementationOnce(
+        (
+          ...[context, execution]: Parameters<
+            AiFeedbackProvider['analyzeSubmission']
+          >
+        ) =>
+          provider.analyzeSubmission(context, {
+            ...execution,
+            reportUsage: async (usage) => {
+              const update = await jobs.updateOne(
+                { ...filter, status: 'RUNNING', attempts: 1 },
+                { $set: { lockOwner: 'other-test-worker' } },
+              );
+              expect(update.modifiedCount).toBe(1);
+              transferred = await readNativeJob(id);
+              return execution.reportUsage(usage);
+            },
+          }),
+      );
+    try {
+      expect(await processOwned(1)).toEqual({
+        processed: 1,
+        succeeded: 0,
+        failed: 0,
+        dead: 0,
+      });
+      expect(getCapturedPayloads()).toHaveLength(1);
+      expect(transferred).toMatchObject({
+        status: 'RUNNING',
+        attempts: 1,
+        lockOwner: 'other-test-worker',
+        requests: [{ claimNo: 1, usage: null }],
+      });
+      expect(await readNativeJob(id)).toEqual(transferred);
+      expect(
+        await database
+          .collection(feedbackModel.collection.name)
+          .countDocuments(filter),
+      ).toBe(0);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('keeps historical terminal jobs untouched while processing a due v1 job', async () => {
     clearCapturedPayloads();
     setResponses([{}]);
@@ -2231,7 +2287,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     }
   });
 
-  it('rejects out-of-contract failed v1 counters without changing the Job', async () => {
+  it('reports the scheduled retry date without changing the Job', async () => {
     const id = await submitAndRequest();
     const db = independentConnection.db;
     if (!db) throw new Error('Missing independent test database');
@@ -2243,38 +2299,25 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     const workerBefore = config.get<boolean>('AI_FEEDBACK_WORKER_ENABLED');
     config.set('AI_FEEDBACK_WORKER_ENABLED', true);
     try {
+      const notBefore = new Date(Date.now() + 60_000);
       await jobs.updateOne(scope, {
         $set: {
           status: 'FAILED',
           attempts: 2,
           maxAttempts: 3,
-          notBefore: new Date(Date.now() + 60_000),
+          notBefore,
           failureCode: 'UPSTREAM_UNAVAILABLE',
           lastError: 'AI_FEEDBACK: TIMEOUT',
         },
       });
+      const scheduled = await jobs.findOne(scope);
       const valid = await readReview(id);
       expect(valid.aiReview).toMatchObject({
         retryScheduled: true,
+        nextRetryAt: notBefore.toISOString(),
         failure: { code: 'UPSTREAM_UNAVAILABLE' },
       });
-      expect(valid.aiReview.nextRetryAt).not.toBeNull();
-      for (const counters of [
-        { attempts: 3, maxAttempts: 4 },
-        { attempts: 4, maxAttempts: 3 },
-      ]) {
-        await jobs.updateOne(scope, { $set: counters });
-        const poisoned = await jobs.findOne(scope);
-        expect(poisoned).toMatchObject(counters);
-        const response = await studentAgent
-          .get('/api/learning-tasks/submissions/' + id)
-          .expect(500);
-        expect(response.body).toMatchObject({
-          statusCode: 500,
-          message: 'Internal Server Error',
-        });
-        expect(await jobs.findOne(scope)).toEqual(poisoned);
-      }
+      expect(await jobs.findOne(scope)).toEqual(scheduled);
     } finally {
       config.set('AI_FEEDBACK_WORKER_ENABLED', workerBefore);
       await jobs.replaceOne(scope, {
@@ -2313,24 +2356,6 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     await rejectDetail();
     await jobs.updateOne(filter, {
       $set: { budgetVersion: [1], requests: [] },
-    });
-    await rejectDetail();
-    await jobs.updateOne(filter, {
-      $set: {
-        budgetVersion: 1,
-        attempts: 1,
-        requests: [
-          {
-            claimNo: 1,
-            provider: 'bailian',
-            model: 'synthetic-invalid-usage',
-            inputBytes: 1,
-            maxOutputTokens: 1,
-            reservedAt: new Date(),
-            usage: { ...expectedValidRequestUsage, totalTokens: 1 },
-          },
-        ],
-      },
     });
     await rejectDetail();
     await jobs.replaceOne({ _id: owned._id }, owned);

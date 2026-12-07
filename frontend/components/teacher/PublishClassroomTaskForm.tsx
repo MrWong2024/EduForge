@@ -136,7 +136,7 @@ export function PublishClassroomTaskForm({
   const [publishReceipt, setPublishReceipt] = useClassroomTaskPublishReceipt();
   const getInitialCandidates = () => ({
     items: mergePublishableTemplates([], initialCandidatePage.items),
-    cursor: resolvePublishableTemplatePage(initialCandidatePage, 1),
+    cursor: resolvePublishableTemplatePage(initialCandidatePage),
   });
   const [candidates, setCandidates] = useState(getInitialCandidates);
   const loadedTasks = candidates.items;
@@ -423,7 +423,7 @@ export function PublishClassroomTaskForm({
         requestEpoch === loadMoreEpochRef.current
           ? {
               items: mergePublishableTemplates(previous.items, response.items),
-              cursor: resolvePublishableTemplatePage(response, nextPage),
+              cursor: resolvePublishableTemplatePage(response),
             }
           : previous,
       );

@@ -75,7 +75,7 @@ test("course summary and list keep their existing trimmed display values", () =>
   expect(list.items[0]?.term).toBe("2026 秋");
 });
 
-test("course projections accept only the exact optional course label, while identity-only receipts stay valid", () => {
+test("course projections preserve the formal optional label and identity-only receipts", () => {
   const page = { page: 1, limit: 10, total: 1 };
   const classroom = { id: "64aa0011bb22cc33dd44ee02", status: "ACTIVE" };
   const readListLabel = (course: unknown) => toCourseListResponse({ ...page, items: [course] }).items[0]?.courseLabel;
@@ -88,6 +88,8 @@ test("course projections accept only the exact optional course label, while iden
     for (const courseLabel of [undefined, "未分类", "程序设计基础"]) {
       expect(read({ ...courseResponse, courseLabel })).toBe(courseLabel);
     }
+  }
+  for (const read of [toCourseDetailResponse, readOverviewLabel]) {
     for (const courseLabel of [null, " 程序设计基础 ", "", "无效", ["程序设计基础"]]) {
       expect(() => read({ ...courseResponse, courseLabel })).toThrow("Invalid course response");
     }

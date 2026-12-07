@@ -459,8 +459,7 @@ export function confirmTaskTemplateEditReceipt(
     if (
       source.id !== taskId ||
       (current && advanceTaskTemplateLifecycle(taskId, current, task) !== task) ||
-      (source.difficulty !== undefined &&
-        typeof source.difficulty !== "string")
+      (submittedPayload.difficulty !== undefined && task.difficulty !== submittedPayload.difficulty)
     ) {
       return invalid;
     }

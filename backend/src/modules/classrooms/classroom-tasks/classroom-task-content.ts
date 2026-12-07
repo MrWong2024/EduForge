@@ -123,13 +123,21 @@ export function requireClassroomTaskSnapshotTitle(value: unknown): string {
   );
 }
 
+export function readClassroomTaskSnapshotTitle(value: unknown): string {
+  return requirePersistedField(
+    'ClassroomTask.taskSnapshot',
+    isTaskContentObject(value) ? value.title : undefined,
+    (title) => typeof title === 'string',
+  );
+}
+
 export function requireClassroomTaskSnapshotKnowledgeModule(
   value: unknown,
 ): string {
   return requirePersistedField(
     'ClassroomTask.taskSnapshot',
     isTaskContentObject(value) ? value.knowledgeModule : undefined,
-    isNonBlankTaskText,
+    (knowledgeModule) => typeof knowledgeModule === 'string',
   );
 }
 

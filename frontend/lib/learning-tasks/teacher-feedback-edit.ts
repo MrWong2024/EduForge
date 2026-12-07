@@ -119,9 +119,8 @@ export function findPersistedTeacherFeedback(
   const submissionId = work.detail.id;
   if (!submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId) ||
     !matchesTeacherFeedbackWrite(receipt, request)) return;
-  const matching = work.feedback.items.filter((item) => isSameObjectId(item.id, receipt.id));
-  const [saved] = matching;
-  return matching.length === 1 &&
+  const saved = work.feedback.items.find((item) => isSameObjectId(item.id, receipt.id));
+  return saved &&
     isTeacherFeedbackByViewer(saved, submissionId, viewerId) &&
     matchesTeacherFeedbackWrite(saved, request)
     ? saved

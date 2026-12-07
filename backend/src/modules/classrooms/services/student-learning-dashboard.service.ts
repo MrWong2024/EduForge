@@ -9,7 +9,7 @@ import {
 } from '../../../lib/classroom-task-transaction';
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import { QueryClassroomDto } from '../dto/query-classroom.dto';
-import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
+import { readClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
 import { persistedClassroomTaskDueAtProjection } from '../classroom-tasks/classroom-task-persisted-dates';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
 import { CLASSROOM_TASK_STATUS_ACTIVE } from '../classroom-tasks/classroom-task-status.constants';
@@ -151,7 +151,7 @@ export class StudentLearningDashboardService {
       .model(this.classroomModel)
       .find({
         _id: { $in: enrollmentClassroomIds },
-        status: { $eq: ClassroomStatus.Active, $not: { $type: 'array' } },
+        status: { $eq: ClassroomStatus.Active },
       })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
@@ -176,10 +176,7 @@ export class StudentLearningDashboardService {
       {
         $match: {
           classroomId: { $in: activeClassroomIds },
-          status: {
-            $eq: CLASSROOM_TASK_STATUS_ACTIVE,
-            $not: { $type: 'array' },
-          },
+          status: { $eq: CLASSROOM_TASK_STATUS_ACTIVE },
         },
       },
       {
@@ -313,7 +310,6 @@ export class StudentLearningDashboardService {
                 {
                   $match: {
                     classroomTaskId: { $in: classroomTaskIds },
-                    $expr: { $eq: [{ $type: '$classroomTaskId' }, 'objectId'] },
                     studentId: new Types.ObjectId(userId),
                   },
                 },
@@ -407,7 +403,7 @@ export class StudentLearningDashboardService {
             return {
               classroomTaskId: task._id.toString(),
               taskId: taskKey,
-              title: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
+              title: readClassroomTaskSnapshotTitle(task.taskSnapshot),
               publishedAt: task.publishedAt.toISOString(),
               dueAt: task.dueAt?.toISOString() ?? null,
               studentVisibilityStatus: task.studentVisibilityStatus,

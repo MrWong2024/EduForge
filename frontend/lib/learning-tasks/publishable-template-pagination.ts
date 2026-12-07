@@ -2,11 +2,9 @@ import type { PublishableTaskTemplate, PublishableTaskTemplateListResponse } fro
 
 export function resolvePublishableTemplatePage(
   { items, page, limit, total }: PublishableTaskTemplateListResponse,
-  expectedPage: number,
 ) {
   // The adapter preserves one row per item, before de-duplicating the candidates.
-  const hasMore =
-    items.length >= limit && page >= expectedPage && page * limit < total;
+  const hasMore = items.length >= limit && page * limit < total;
   return { page, limit, total, hasMore };
 }
 

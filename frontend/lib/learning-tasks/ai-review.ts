@@ -26,25 +26,11 @@ const aiUsageFields = [
 ] as const;
 type AiUsage = Record<(typeof aiUsageFields)[number], number | null>;
 
-const aiFailureCodes = [
-  "AI_CONTEXT_UNAVAILABLE",
-  "AI_CONTEXT_LIMIT_EXCEEDED",
-  "INPUT_BUDGET_EXCEEDED",
-  "OUTPUT_LIMIT_REACHED",
-  "PROVIDER_CONFIGURATION",
-  "RATE_LIMITED",
-  "UPSTREAM_UNAVAILABLE",
-  "INVALID_RESPONSE",
-  "TASK_INELIGIBLE",
-  "LEGACY_JOB_UNSUPPORTED",
-  "INTERNAL_ERROR",
-] as const;
-
 export type AiReview = {
   provider: "bailian" | "stub" | null;
   canRequest: boolean;
   requestBlockReason: string | null;
-  failure: { code: (typeof aiFailureCodes)[number]; message: string } | null;
+  failure: { code: string; message: string } | null;
   retryScheduled: boolean;
   nextRetryAt: string | null;
   inputCoverage: "FULL" | "NOT_SENT" | "UNKNOWN";
@@ -69,10 +55,9 @@ function hasCompleteAiUsage(value: unknown): value is AiUsage {
 
 function readFailure(value: unknown): AiReview["failure"] | undefined {
   if (value === null) return null;
-  const failure = asRecord(value);
-  const code = aiFailureCodes.find((candidate) => candidate === failure.code);
-  return code && isNonBlankString(failure.message)
-    ? { code, message: failure.message }
+  const { code, message } = asRecord(value);
+  return isNonBlankString(code) && isNonBlankString(message)
+    ? { code, message }
     : undefined;
 }
 

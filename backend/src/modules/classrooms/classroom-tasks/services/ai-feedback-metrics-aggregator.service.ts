@@ -1,7 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, PipelineStage, Types } from 'mongoose';
-import { requirePersistedField } from '../../../../common/persistence/require-persisted-field';
 import type { ClassroomReadSnapshot } from '../../../../lib/classroom-task-transaction';
 import {
   AiFeedbackJob,
@@ -20,7 +19,6 @@ type AiJobMetricsBucket = {
   _id: {
     classroomTaskId: Types.ObjectId;
     status: unknown;
-    lastErrorType: unknown;
     lastError?: unknown;
   };
   count: number;
@@ -150,7 +148,6 @@ export class AiFeedbackMetricsAggregator {
             classroomTaskId: '$classroomTaskId',
             status: '$status',
             lastError: '$lastError',
-            lastErrorType: { $type: '$lastError' },
           },
           count: { $sum: 1 },
           ...(includeAvgAttempts && { attemptTotal: { $sum: '$attempts' } }),
@@ -174,16 +171,7 @@ export class AiFeedbackMetricsAggregator {
       const taskId = _id.classroomTaskId.toString();
       const current = result.get(taskId) ?? this.createEmptyMetrics();
       const status = requireAiJobStatus(_id.status);
-      const lastErrorType = requirePersistedField(
-        'AiJob.lastError',
-        _id.lastErrorType,
-        (value): value is 'missing' | 'null' | 'string' =>
-          value === 'missing' || value === 'null' || value === 'string',
-      );
-      const code = readAiJobErrorCode(
-        lastErrorType === 'missing' ? undefined : _id.lastError,
-        status,
-      );
+      const code = readAiJobErrorCode(_id.lastError, status);
       current.jobs.total += count;
       current.jobs[STATUS_BUCKET[status]] += count;
       result.set(taskId, current);

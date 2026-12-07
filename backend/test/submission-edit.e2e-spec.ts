@@ -3746,7 +3746,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     await noReviewRecords(created.id);
   });
 
-  it('rejects illegal persisted revisions and review states at every write entry without repairing them', async () => {
+  it('rejects invalid revisions, review states, and edit facts where used without repairing them', async () => {
     // Raw collection writes are restricted to these intentional corruption-only fixtures.
     const invalidFields: Record<string, unknown>[] = [
       ...[null, '0', [0], mongo.Decimal128.fromString('0'), -1, 0.5].map(
@@ -3783,11 +3783,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           );
         }
       }
-      for (const response of [
-        await edit(created.id),
-        await giveFeedback(created.id),
-        await askAi(created.id),
-      ]) {
+      const responses = [await edit(created.id)];
+      if (!('lastEditIsLate' in fields)) {
+        responses.push(await giveFeedback(created.id), await askAi(created.id));
+      }
+      for (const response of responses) {
         if (invalidRevision) expectPersistedDataError(response);
         else expectInvalidSubmissionState(response);
       }

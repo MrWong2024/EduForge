@@ -59,8 +59,11 @@ type HarnessOptions = {
   userRoles?: string[];
   activeStudentIds?: Types.ObjectId[];
   users?: Array<
-    Pick<User, 'email' | 'status' | 'name' | 'studentNo' | 'employeeNo'> &
-      WithId & { roles?: unknown }
+    Pick<
+      User,
+      'email' | 'roles' | 'status' | 'name' | 'studentNo' | 'employeeNo'
+    > &
+      WithId
   >;
 };
 
@@ -676,29 +679,6 @@ describe('ClassroomTasksService createClassroomTask transaction', () => {
     expect(harness.classroomTaskModel.create).not.toHaveBeenCalled();
   });
 
-  it('aborts the publication write when the generated receipt timestamp is invalid', async () => {
-    const harness = setup();
-    harness.classroomTaskModel.create.mockResolvedValueOnce([
-      {
-        toObject: () => ({
-          ...harness.classroomTask,
-          status: CLASSROOM_TASK_STATUS_ACTIVE,
-          updatedAt: new Date(NaN),
-        }),
-      },
-    ]);
-
-    await expect(harness.publish()).rejects.toMatchObject({ status: 500 });
-    expect(harness.classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-    expect(harness.classroomTaskModel.create).toHaveBeenCalledTimes(1);
-    expect(harness.transactionSession.abortTransaction).toHaveBeenCalledTimes(
-      1,
-    );
-    expect(harness.transactionSession.commitTransaction).toHaveBeenCalledTimes(
-      1,
-    );
-  });
-
   it.each([
     ['ARCHIVED', 400],
     [undefined, 500],
@@ -942,6 +922,7 @@ describe('ClassroomTasksService listClassroomTaskSubmissions ACTIVE enrollment f
       classroomTaskId: classroomTaskId.toString(),
       student: {
         id: activeStudentId.toString(),
+        roles: ['student'],
         name: 'Active Student',
         studentNo: 'S001',
       },
@@ -962,42 +943,29 @@ describe('ClassroomTasksService listClassroomTaskSubmissions ACTIVE enrollment f
     );
   });
 
-  it('distinguishes an absent submission participant from a present participant with invalid roles', async () => {
+  it('retains a submission when its participant profile is absent', async () => {
     const classroomTaskId = objectId();
     const taskId = objectId();
     const studentId = objectId();
-    const input = {
+    const harness = createHarness({
       userRoles: ['teacher'],
       activeStudentIds: [studentId],
       submissions: [
         submissionFixture({ classroomTaskId, taskId, studentId, attemptNo: 1 }),
       ],
-    };
-    const read = (users: HarnessOptions['users']) => {
-      const harness = createHarness({ ...input, users });
-      return harness.service.listClassroomTaskSubmissions(
-        harness.ids.classroomId.toString(),
-        classroomTaskId.toString(),
-        { page: 1, limit: 20 },
-        harness.ids.studentId.toString(),
-      );
-    };
+      users: [],
+    });
 
-    const result = await read([]);
+    const result = await harness.service.listClassroomTaskSubmissions(
+      harness.ids.classroomId.toString(),
+      classroomTaskId.toString(),
+      { page: 1, limit: 20 },
+      harness.ids.studentId.toString(),
+    );
     expect(result.items[0].student).toMatchObject({
       id: studentId.toString(),
       roles: [],
     });
-    await expect(
-      read([
-        {
-          _id: studentId,
-          email: 'fixture@example.invalid',
-          status: UserStatus.Active,
-          roles: ['student', 'unknown-role-for-test'],
-        },
-      ]),
-    ).rejects.toMatchObject({ status: 500 });
   });
 
   it('returns empty items and zero total when there are no ACTIVE students', async () => {

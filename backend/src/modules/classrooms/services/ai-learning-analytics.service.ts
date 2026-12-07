@@ -19,7 +19,7 @@ import {
 } from '../../learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import {
   requireAiJobAttempts,
-  requireAiJobLedger,
+  requireAiJobBudgetVersion,
   requireAiJobStatus,
 } from '../../learning-tasks/ai-feedback/lib/ai-job-persistence';
 import {
@@ -36,7 +36,7 @@ import {
 } from '../../users/schemas/user-roles.constants';
 import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
-import { requireClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
+import { readClassroomTaskSnapshotTitle } from '../classroom-tasks/classroom-task-content';
 import {
   CLASSROOM_TASK_STATUS_ACTIVE,
   CLASSROOM_TASK_STATUS_CLOSED,
@@ -350,16 +350,24 @@ const successfulRequestModel = (
   provider: ReturnType<typeof analyticsJobProvider>,
 ): string | null => {
   if (job?.status !== AiFeedbackJobStatus.Succeeded) return null;
-  const requests = requireAiJobLedger(
-    job.status,
-    job.budgetVersion,
+  const version = requireAiJobBudgetVersion(job.status, job.budgetVersion);
+  const requests = requirePersistedField(
+    'AiJob.requests',
     job.requests,
+    (value): value is unknown[] | null =>
+      version === 1 ? Array.isArray(value) : value === null,
   );
   if (requests === null || requests.length === 0 || provider !== 'bailian') {
     return null;
   }
   const attempts = requireAiJobAttempts(job.attempts, 1);
-  const matching = requests.find((record) => record.claimNo === attempts);
+  const matching = requests.find(
+    (record) =>
+      record !== null &&
+      typeof record === 'object' &&
+      'claimNo' in record &&
+      record.claimNo === attempts,
+  );
   if (matching === undefined) return null;
   const record = requirePersistedField(
     'AiJob.requests',
@@ -1020,7 +1028,6 @@ export class AiLearningAnalyticsService {
       classroomId: classroomObjectId,
       status: {
         $in: [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
-        $not: { $type: 'array' },
       },
     };
     if (lowerBound) {
@@ -1187,7 +1194,7 @@ export class AiLearningAnalyticsService {
         provider: 1,
         attempts: 1,
         budgetVersion: 1,
-        // Keep ledger shape while selecting only the metadata needed for model evidence.
+        // Project only the metadata needed to match the successful request.
         requests: {
           $switch: {
             branches: [
@@ -1335,7 +1342,7 @@ export class AiLearningAnalyticsService {
     return {
       classroomTaskId: task.classroomTaskId,
       taskId: task.taskId,
-      taskTitle: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
+      taskTitle: readClassroomTaskSnapshotTitle(task.taskSnapshot),
       publishedAt: task.publishedAt,
       submittedStudentCount: aggregate.submittedCount,
       aiRequestedStudentCount: aggregate.aiRequestedCount,
@@ -1438,7 +1445,7 @@ export class AiLearningAnalyticsService {
     return {
       classroomTaskId: task.classroomTaskId,
       taskId: task.taskId,
-      taskTitle: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
+      taskTitle: readClassroomTaskSnapshotTitle(task.taskSnapshot),
       publishedAt: task.publishedAt,
       attemptsCount: sample?.attemptsCount ?? 0,
       aiRequested: sample?.aiRequested ?? false,

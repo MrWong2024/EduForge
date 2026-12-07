@@ -11,7 +11,6 @@ import { AiReviewJob } from '../lib/ai-review-summary';
 import {
   AI_JOB_MAX_ATTEMPTS,
   requireAiJobAttempts,
-  requireAiJobBudgetVersion,
   requireAiJobLastError,
   requireAiJobMaxAttempts,
   requireAiJobStatus,
@@ -122,13 +121,12 @@ export class AiFeedbackJobService {
 
     return jobs.map((job): AiFeedbackJobListItem => {
       const status = requireAiJobStatus(job.status);
-      const version = requireAiJobBudgetVersion(status, job.budgetVersion);
       return {
         id: job._id.toString(),
         submissionId: job.submissionId.toString(),
         status,
-        attempts: requireAiJobAttempts(job.attempts, version),
-        maxAttempts: requireAiJobMaxAttempts(job.maxAttempts, version),
+        attempts: requireAiJobAttempts(job.attempts),
+        maxAttempts: requireAiJobMaxAttempts(job.maxAttempts),
         notBefore: job.notBefore ?? null,
         lockedAt: job.lockedAt ?? null,
         lockOwner: job.lockOwner ?? null,

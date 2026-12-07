@@ -451,7 +451,7 @@ export const toFeedbackItem = (
     (suggestion !== undefined && suggestion !== null && typeof suggestion !== "string") ||
     (tags !== undefined && (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string"))) ||
     (scoreHint !== undefined && (
-      typeof scoreHint !== "number" || !Number.isFinite(scoreHint) || scoreHint < 0 || scoreHint > 100
+      typeof scoreHint !== "number" || !Number.isFinite(scoreHint)
     ))
   ) {
     throw new Error("Invalid feedback response");
@@ -535,15 +535,7 @@ export const toMyTaskDetailResponse = (
           ? Date.parse(submission.createdAt)
           : Number.NaN,
     }))
-    .sort((left, right) => {
-      if (!Number.isFinite(left.createdAtMs)) {
-        return Number.isFinite(right.createdAtMs) ? 1 : 0;
-      }
-      if (!Number.isFinite(right.createdAtMs)) {
-        return -1;
-      }
-      return right.createdAtMs - left.createdAtMs;
-    })
+    .sort((left, right) => right.createdAtMs - left.createdAtMs)
     .map(({ submission }) => {
       requireSubmissionAttemptNo(submission.attemptNo);
       return submission as UnknownRecord & { attemptNo: number };
@@ -610,10 +602,7 @@ export const toSubmissionDetailResponse = (
     lastEditIsLate: asNullableBoolean(source.lastEditIsLate),
     reviewStartedAt: nullableDate(source.reviewStartedAt),
     editing: {
-      canEdit:
-        editing.canEdit === true &&
-        editing.reason === null &&
-        editing.message === null,
+      canEdit: editing.canEdit === true,
       reason: asString(editing.reason) ?? null,
       message: asString(editing.message) ?? null,
     },

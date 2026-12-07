@@ -1448,7 +1448,6 @@ describe('Classroom Lifecycle (e2e)', () => {
           expect(filter).toMatchObject({
             _id: original._id,
             joinCode: original.joinCode,
-            status: { $eq: ClassroomStatus.Active },
           });
           if (change === 'archived') {
             await archive(original).expect(201);

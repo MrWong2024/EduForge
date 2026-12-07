@@ -815,7 +815,7 @@ describe('V1.2 independently specified timelines (no database)', () => {
     expect(sample.postFeedbackCodeChanged).toBe(false);
   });
 
-  it('rejects a corrupt ledger or matched model when deriving review evidence', () => {
+  it('validates the ledger envelope, attempt number and matched model', () => {
     const t = timeline();
     const a = t.draft(1, 0);
     const reviewed = t.reviewed(a, 1);
@@ -826,22 +826,6 @@ describe('V1.2 independently specified timelines (no database)', () => {
       { ...reviewed, requests: null },
       { ...reviewed, budgetVersion: undefined, requests: undefined },
       { ...reviewed, attempts: 4 },
-      {
-        ...reviewed,
-        requests: [
-          { claimNo: 1, provider: 'bailian', model: 'a' },
-          { claimNo: 1, provider: 'bailian', model: 'b' },
-        ],
-      },
-      {
-        ...reviewed,
-        attempts: 2,
-        requests: [
-          { claimNo: 1, provider: 'bailian', model: 'stale' },
-          { claimNo: 1, provider: 'bailian', model: 'also stale' },
-          { claimNo: 2, provider: 'bailian', model: 'selected' },
-        ],
-      },
       {
         ...reviewed,
         requests: [{ claimNo: 1, provider: 'bailian', model: ' ' }],

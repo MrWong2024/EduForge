@@ -3282,17 +3282,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         sourceScope,
         dbOptions,
       );
-      if (field === 'aiContextRefs') {
-        expectGenericPersistedDataError(
-          await teacherA.get(templateUrl).expect(500),
-        );
-        expectGenericPersistedDataError(
-          await teacherA
-            .get('/api/learning-tasks/tasks')
-            .query({ knowledgeModule, scope: 'mine' })
-            .expect(500),
-        );
-      }
       if (field !== 'description') {
         for (const response of [
           await teacherA
@@ -3367,6 +3356,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         description: oldContent.description,
         aiContextRefs: [],
       });
+      expect(instance.task).not.toHaveProperty('aiContextRefs');
       if (legalCourseLabel === undefined) {
         expect(instanceBefore.taskSnapshot).not.toHaveProperty('courseLabel');
         expect(instance.task).not.toHaveProperty('courseLabel');
@@ -3379,16 +3369,18 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       }
 
       const instanceUrl = createUrl + '/' + instance.id;
-      expect(
-        await nativeInstances.updateOne(
-          fullInstanceScope,
-          invalidValue === undefined
-            ? { $unset: { [`taskSnapshot.${field}`]: '' } }
-            : { $set: { [`taskSnapshot.${field}`]: invalidValue } },
-          dbOptions,
-        ),
-      ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
-      const corruptInstance = await nativeInstances.findOne(
+      if (field !== 'aiContextRefs') {
+        expect(
+          await nativeInstances.updateOne(
+            fullInstanceScope,
+            invalidValue === undefined
+              ? { $unset: { [`taskSnapshot.${field}`]: '' } }
+              : { $set: { [`taskSnapshot.${field}`]: invalidValue } },
+            dbOptions,
+          ),
+        ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+      }
+      const instanceBeforeRequests = await nativeInstances.findOne(
         fullInstanceScope,
         dbOptions,
       );
@@ -3400,13 +3392,13 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           expectGenericPersistedDataError(
             await studentA.get(instanceUrl + '/my-task-detail').expect(500),
           );
+          expectGenericPersistedDataError(
+            await teacherA
+              .patch(instanceUrl)
+              .send({ allowLate: false })
+              .expect(500),
+          );
         }
-        expectGenericPersistedDataError(
-          await teacherA
-            .patch(instanceUrl)
-            .send({ allowLate: false })
-            .expect(500),
-        );
         await teacherB.get(instanceUrl).expect(403);
         await teacherB
           .patch(instanceUrl)
@@ -3420,13 +3412,15 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         expect(dashboardRows.map((task) => task.title)).toContain(title);
         expect(
           await nativeInstances.findOne(fullInstanceScope, dbOptions),
-        ).toEqual(corruptInstance);
+        ).toEqual(instanceBeforeRequests);
       } finally {
-        await nativeInstances.replaceOne(
-          fullInstanceScope,
-          instanceBefore,
-          dbOptions,
-        );
+        if (field !== 'aiContextRefs') {
+          await nativeInstances.replaceOne(
+            fullInstanceScope,
+            instanceBefore,
+            dbOptions,
+          );
+        }
       }
     },
   );

@@ -9,7 +9,7 @@ import {
 import { Classroom, ClassroomStatus } from '../schemas/classroom.schema';
 import {
   requireClassroomTaskSnapshotKnowledgeModule,
-  requireClassroomTaskSnapshotTitle,
+  readClassroomTaskSnapshotTitle,
 } from '../classroom-tasks/classroom-task-content';
 import { persistedClassroomTaskDueAtProjection } from '../classroom-tasks/classroom-task-persisted-dates';
 import { ClassroomTask } from '../classroom-tasks/schemas/classroom-task.schema';
@@ -409,7 +409,7 @@ export class TeacherClassroomDashboardService {
             publisherMap,
           ),
           taskTemplateStatus: task.taskTemplateStatus ?? null,
-          title: requireClassroomTaskSnapshotTitle(task.taskSnapshot),
+          title: readClassroomTaskSnapshotTitle(task.taskSnapshot),
           knowledgeModule: requireClassroomTaskSnapshotKnowledgeModule(
             task.taskSnapshot,
           ),

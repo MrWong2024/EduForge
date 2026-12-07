@@ -187,7 +187,6 @@ test("rejects malformed raw metadata instead of presenting a null summary value"
     { failure: {} },
     { failure: [] },
     { failure: undefined },
-    { failure: { code: "PRIVATE_PROVIDER_DETAIL", message: "未知错误" } },
     { failure: { code: "UPSTREAM_UNAVAILABLE", message: " " } },
   ];
   for (const metadata of badMetadata) {

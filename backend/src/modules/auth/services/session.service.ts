@@ -134,7 +134,8 @@ export class SessionService {
       .session(transaction.session)
       .option(transaction.readOptions())
       .exec();
-    // Validate the whole scope, including candidates that would be kept.
+    if (sessions.length <= this.maxSessionsPerUser) return;
+
     const candidates = sessions.map((session) => ({
       _id: session._id,
       ...requireSessionTimes(session),
@@ -150,20 +151,18 @@ export class SessionService {
     const staleIds = candidates
       .slice(this.maxSessionsPerUser)
       .map((candidate) => candidate._id);
-    if (staleIds.length > 0) {
-      await this.sessionModel
-        .deleteMany(
-          {
-            ...scope,
-            _id: { $in: staleIds },
-          },
-          {
-            session: transaction.session,
-            timeoutMS: transaction.remainingMs(),
-          },
-        )
-        .exec();
-    }
+    await this.sessionModel
+      .deleteMany(
+        {
+          ...scope,
+          _id: { $in: staleIds },
+        },
+        {
+          session: transaction.session,
+          timeoutMS: transaction.remainingMs(),
+        },
+      )
+      .exec();
   }
 
   async deleteSession(token: unknown): Promise<void> {

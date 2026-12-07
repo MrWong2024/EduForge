@@ -427,11 +427,11 @@ summary、taskTrend 和学生 metrics 均有 `evidenceSummary={sourceUncertainCo
 - 难度查询合同：`QueryTaskDto` 与 `QueryPublishableTaskTemplateDto` 的可选 `difficulty` 仅接受准确单值 `easy/medium/hard`；省略表示不限制。显式空串、空白、未知值、大小写变体或数组均返回 400，不 trim、不转大小写、不推断别名。写入允许空串不代表查询也允许空串。
 - `visibility: PRIVATE | SHARED` 是模板和发布候选的必有字段。请求值 trim + uppercase，空白视为未传。创建省略时写入 `PRIVATE`，PATCH 省略时保留原值。
 - 模板列表和发布候选按 `courseLabel` 筛选时，`未分类` 匹配字段缺省或值为 `未分类` 的模板；具名分类按指定值筛选。items 与 total 共用同一筛选条件。scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。模板列表和详情直接使用已对齐的描述与课程分类，仍校验并返回正式可见的资料引用。写回执使用实际保存的描述，保留分类和资料引用校验。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。`publisher={id,name?}|null`，不返回完整 User。
+- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。模板列表和详情直接使用已对齐的描述与课程分类，并按下节投影资料引用。写回执使用实际保存的描述，保留分类和资料引用校验。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。`publisher={id,name?}|null`，不返回完整 User。
 
 ### ZIP 资料引用配置
 
-CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiContextRefs?: Array<{archivePath:string;entryPaths:string[]}>`；Task Schema 持久化引用，教师模板列表/详情按既有可见性返回。创建省略为无依赖；PATCH 省略保留最终引用，`[]` 清空，`null` 不合法。非空引用必须选择条目；拒绝重复 archivePath、同包重复 entryPath、非法嵌套字段；保留配置顺序。模板读取和 expected 比较只校验静态结构。正式创建、保存和发布仍按 API 约定检查实际 ZIP。大小上限由 [Config Matrix §7](./handoff-backend-config-matrix.md#7-zip-资料资源) 维护。
+CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiContextRefs?: Array<{archivePath:string;entryPaths:string[]}>`；Task Schema 持久化引用，教师模板列表/详情按既有可见性返回。创建省略为无依赖；PATCH 省略保留最终引用，`[]` 清空，`null` 不合法。非空引用必须选择条目；拒绝重复 archivePath、同包重复 entryPath、非法嵌套字段；保留配置顺序。模板普通列表与详情按保存顺序复制引用字段，保留缺省与空数组。正式创建、保存和发布仍按 API 约定检查实际 ZIP。大小上限由 [Config Matrix §7](./handoff-backend-config-matrix.md#7-zip-资料资源) 维护。
 
 路径以 `/` 分隔且精确匹配，不 trim、改大小写或补前缀；archivePath 相对于 `.local` 且包含教材目录，entryPaths 为 ZIP 内完整文件路径。拒绝绝对路径、盘符/UNC、反斜杠、NUL、`.`/`..` 与空路径段。读取的文本扩展名为 `.md/.markdown/.txt/.json/.diff/.patch/.c/.h/.cc/.hh/.cpp/.hpp/.cxx/.hxx/.java/.py/.js/.jsx/.mjs/.cjs/.ts/.tsx/.mts/.cts`，必须为严格 UTF-8，可带 BOM；不接受 NUL、无效 UTF-8 或二进制。未选中的 DOCX 不影响其它合法文本读取。
 

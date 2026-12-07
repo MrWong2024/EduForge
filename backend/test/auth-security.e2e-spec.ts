@@ -677,20 +677,12 @@ describe('Authentication security (real HTTP and Mongo)', () => {
 
   it.each([
     {
-      position: 'within the limit after login insertion',
-      existingCount: 4,
-      badIndex: 1,
-      badTimes: (createdAt: Date) => ({ createdAt }),
-    },
-    {
       position: 'among the five previously retained after login insertion',
-      existingCount: 5,
       badIndex: 3,
       badTimes: (createdAt: Date) => ({ createdAt, updatedAt: null }),
     },
     {
       position: 'at the previous eviction boundary after login insertion',
-      existingCount: 5,
       badIndex: 0,
       badTimes: (createdAt: Date) => ({
         createdAt,
@@ -703,21 +695,18 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     const now = Date.now();
     const expiresAt = new Date(now + 3600000);
     // Older to newer, with every original row older than the new login.
-    const originals = Array.from(
-      { length: fixture.existingCount },
-      (_, index) => {
-        const createdAt = new Date(now - 60000 + index * 1000);
-        const times =
-          index === fixture.badIndex
-            ? fixture.badTimes(createdAt)
-            : { createdAt, updatedAt: createdAt };
-        return quotaFixture(user.id, expiresAt, times);
-      },
-    );
+    const originals = Array.from({ length: 5 }, (_, index) => {
+      const createdAt = new Date(now - 60000 + index * 1000);
+      const times =
+        index === fixture.badIndex
+          ? fixture.badTimes(createdAt)
+          : { createdAt, updatedAt: createdAt };
+      return quotaFixture(user.id, expiresAt, times);
+    });
     await nativeSessions().insertMany(originals, { maxTimeMS: 5000 });
     const originalRows = await readQuotaSessions(scope);
     const quota = await readQuotaAccount(user);
-    expect(originalRows).toHaveLength(fixture.existingCount);
+    expect(originalRows).toHaveLength(originals.length);
     expect(quota).toMatchObject({ __v: 0, credentialVersion: 0 });
 
     const unauthorized = await login(user, 'wrong-synthetic-password').expect(

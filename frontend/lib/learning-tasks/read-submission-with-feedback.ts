@@ -56,8 +56,7 @@ export async function readSubmissionWithFeedback(
     typeof editing !== "object" ||
     !("canEdit" in editing) ||
     typeof editing.canEdit !== "boolean" ||
-    !hasCompleteAiReview(detail) ||
-    (feedback.items.length > 0 && editing.canEdit)
+    !hasCompleteAiReview(detail)
   ) {
     throw new Error("Submission and feedback are inconsistent");
   }

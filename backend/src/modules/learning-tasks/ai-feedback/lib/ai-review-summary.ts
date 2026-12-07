@@ -91,10 +91,15 @@ export function buildAiReviewSummary(
   };
 
   let retryDate: Date | null = null;
-  if (job && current && status === AiFeedbackJobStatus.Failed) {
-    const attempts = requireAiJobAttempts(job.attempts, 1);
-    const maxAttempts = requireAiJobMaxAttempts(job.maxAttempts, 1);
-    if (workerEnabled && attempts < maxAttempts) {
+  if (
+    workerEnabled &&
+    job &&
+    current &&
+    status === AiFeedbackJobStatus.Failed
+  ) {
+    const attempts = requireAiJobAttempts(job.attempts);
+    const maxAttempts = requireAiJobMaxAttempts(job.maxAttempts);
+    if (attempts < maxAttempts) {
       retryDate = requirePersistedField(
         'AiJob.notBefore',
         job.notBefore ?? null,

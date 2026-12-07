@@ -118,7 +118,7 @@ test("template content errors use status even when the body contains the retired
   }
 });
 
-test("teacher assets and publish candidates require exact visibility before opening a draft", () => {
+test("template lists project visibility and edit entry points require the exact value", () => {
   const identity = { status: "fulfilled", value: { id: "000000000000000000000001", roles: ["teacher"] } } as const;
   for (const visibility of ["PRIVATE", "SHARED"]) {
     const value = { ...receipt, visibility };
@@ -131,7 +131,6 @@ test("teacher assets and publish candidates require exact visibility before open
   }
   for (const visibility of [undefined, null, "", "PUBLIC", " shared "]) {
     const value = { ...receipt, visibility };
-    expect(() => toPublishableTaskTemplateListResponse(templatePage({ ...candidate, visibility }))).toThrow();
     expect(resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity))
       .toMatchObject({ mode: "unavailable" });
     expect(isConfirmedLearningTaskCreateResponse({ ...createReceipt, visibility }, "DRAFT", creationActorId)).toBe(false);
@@ -180,14 +179,15 @@ test("a late task snapshot cannot downgrade a confirmed publication or replace n
   expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, latest)).toBe(latest);
 });
 
-test("template list requires its formal update time and uses creation time only for a tie", () => {
-  const newest = { ...receipt, id: "newest", updatedAt: "2026-11-29T02:50:05.103Z" };
+test("template list preserves its formal update time and uses creation time only for a tie", () => {
+  const newest = { ...receipt, id: "newest", updatedAt: "2026-11-29T10:50:05.103+08:00" };
   const tied = { ...receipt, id: "tied", createdAt: "2026-11-28T02:50:05.101Z" };
   const payload = { ...templatePage(receipt), items: [receipt, tied, newest], total: 3 };
   const list = toLearningTaskListResponse(payload);
   expect(sortTaskTemplatesByScope(list.items, { scope: "mine" }).map(({ id }) => id))
     .toEqual(["newest", "tied", receipt.id]);
-  for (const updatedAt of [undefined, null, "bad", "2026-02-30T02:50:05.100Z", 0]) {
+  expect(list.items[2].updatedAt).toBe(newest.updatedAt);
+  for (const updatedAt of [undefined, null, "bad", "2026-11-29", 0]) {
     expect(() => toLearningTaskListResponse(templatePage({ ...receipt, updatedAt }))).toThrow();
   }
 });
@@ -203,7 +203,7 @@ test("missing, invalid and older template times cannot replace a confirmed edit 
   const scope = { taskId: receipt.id, viewerId: identity.value.id, generation };
   const draft = { title: "仍保留的草稿" };
 
-  for (const updatedAt of [undefined, null, "bad", "2026-02-30T02:50:05.100Z"]) {
+  for (const updatedAt of [undefined, null, "bad", "2026-11-29"]) {
     const value = { ...receipt, ...draft, updatedAt };
     expect(resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity).mode)
       .toBe("unavailable");
@@ -509,14 +509,10 @@ test("template and candidate pages require their root pagination and author proj
   expect(toLearningTaskListResponse({ ...templatePage(templateRow), data: [candidateRow] }).items[0])
     .toMatchObject({ createdById: receipt.createdBy, publisher, rubric: receipt.rubric });
   const projected = toPublishableTaskTemplateListResponse({ ...templatePage(candidateRow), data: templatePage(templateRow) });
-  expect(projected.items[0]).toMatchObject({ id: candidate.id, publisher });
+  expect(projected.items[0]).toMatchObject({ id: candidate.id, status: "PUBLISHED", publisher });
   expect(projected.items[0]).not.toHaveProperty("createdById");
   expect(projected.items[0]).not.toHaveProperty("updatedAt");
   expect(projected.items[0]).not.toHaveProperty("rubric");
-  for (const status of ["DRAFT", "ARCHIVED"]) {
-    expect(() => toPublishableTaskTemplateListResponse(templatePage({ ...candidateRow, status })))
-      .toThrow("Invalid publishable task template response");
-  }
 
   for (const [read, row] of [
     [toLearningTaskListResponse, templateRow],
@@ -544,7 +540,7 @@ test("an old-only template update receipt cannot confirm a save", () => {
   expect(confirmTaskTemplateEditReceipt(receipt.id, { ...receipt, data: {} }, {}).kind).toBe("valid");
 });
 
-test("complete and candidate templates reject invalid descriptions and classifications without normalizing", () => {
+test("template projections preserve descriptions and classifications and reject unusable teaching content", () => {
   const reads = [
     toLearningTaskDetailResponse,
     toLearningTaskCreateResponse,
@@ -559,11 +555,6 @@ test("complete and candidate templates reject invalid descriptions and classific
       { description: null },
       { description: ["任务说明"] },
       { description: " \n\t" },
-      { courseLabel: null },
-      { courseLabel: "" },
-      { courseLabel: " 数据结构 " },
-      { courseLabel: "非枚举分类" },
-      { courseLabel: ["数据结构"] },
     ]) {
       expect(() => read({ ...candidate, ...invalid })).toThrow();
     }
@@ -572,6 +563,11 @@ test("complete and candidate templates reject invalid descriptions and classific
         description: newlineReceipt.description,
         courseLabel,
       });
+    }
+  }
+  for (const read of [toLearningTaskDetailResponse, toLearningTaskCreateResponse, toLearningTaskUpdateResponse]) {
+    for (const courseLabel of [null, "", " 数据结构 ", "非枚举分类", ["数据结构"]]) {
+      expect(() => read({ ...candidate, courseLabel })).toThrow();
     }
   }
 });
@@ -912,6 +908,17 @@ test("wrong targets and incomplete receipts cannot confirm a save", () => {
   }
 });
 
+test("an explicit difficulty change or clear must match the saved value", () => {
+  for (const difficulty of ["hard", ""]) {
+    expect(confirmTaskTemplateEditReceipt(
+      receipt.id, { ...receipt, difficulty }, { difficulty },
+    )).toMatchObject({ kind: "valid", task: { difficulty } });
+    expect(confirmTaskTemplateEditReceipt(
+      receipt.id, { ...receipt, difficulty: "easy" }, { difficulty },
+    )).toMatchObject({ kind: "invalid" });
+  }
+});
+
 test("unsubmitted numeric rubric notes do not invalidate content or lifecycle receipts", () => {
   for (const { status, submitted } of [
     { status: "DRAFT", submitted: { title: "新标题" } },
@@ -1188,7 +1195,6 @@ test("invalid source fields cannot become a successful receipt through adapter f
     { status: "UNKNOWN" },
     { visibility: false },
     { courseLabel: {} },
-    { difficulty: 0 },
     { rubric: [] },
     { aiContextRefs: {} },
     { aiContextRefs: [{ ...refs[0], entryPaths: [] }] },

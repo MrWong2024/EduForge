@@ -31,11 +31,7 @@ import type {
 } from '../interfaces/ai-feedback-provider.interface';
 import { AiFeedbackProviderError } from '../interfaces/ai-feedback-provider.error';
 import { AI_FEEDBACK_ERROR_CODES } from '../interfaces/ai-feedback-provider.error-codes';
-import {
-  AI_JOB_CLAIM_NUMBERS,
-  AI_JOB_MAX_ATTEMPTS,
-  requireAiJobUsage,
-} from '../lib/ai-job-persistence';
+import { AI_JOB_MAX_ATTEMPTS } from '../lib/ai-job-persistence';
 import { AiFeedbackGuardsService } from './ai-feedback-guards.service';
 import { WithId } from '../../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
@@ -86,40 +82,7 @@ const currentLedger = [
   {
     $cond: [
       { $isArray: '$requests' },
-      {
-        $let: {
-          vars: {
-            claimNumbers: {
-              $map: {
-                input: '$requests',
-                in: {
-                  $cond: [
-                    {
-                      $and: [
-                        { $eq: [{ $type: '$$this' }, 'object'] },
-                        isWorkerNumeric('$$this.claimNo'),
-                      ],
-                    },
-                    '$$this.claimNo',
-                    null,
-                  ],
-                },
-              },
-            },
-          },
-          in: {
-            $and: [
-              { $setIsSubset: ['$$claimNumbers', AI_JOB_CLAIM_NUMBERS] },
-              {
-                $eq: [
-                  { $size: '$requests' },
-                  { $size: { $setUnion: ['$$claimNumbers', []] } },
-                ],
-              },
-            ],
-          },
-        },
-      },
+      { $lte: [{ $size: '$requests' }, AI_JOB_MAX_ATTEMPTS] },
       false,
     ],
   },
@@ -640,7 +603,7 @@ export class AiFeedbackProcessor {
               ...this.claimFilter(job),
               'requests.claimNo': job.attempts,
             },
-            { $set: { 'requests.$.usage': requireAiJobUsage(usage) } },
+            { $set: { 'requests.$.usage': usage } },
           )
           .exec();
         if (result.matchedCount !== 1)

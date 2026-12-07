@@ -108,12 +108,12 @@
   - 内容 PATCH 为本次净修改的受保护字段附带正式详情或已确认回执的原始比较值。展示层转换不参与条件值构造。字段冲突走专用 `409` 分流，使用详情 GET 供教师核对后再主动保存。条件字段和公开错误由 [Backend API Learning Tasks](./handoff-backend-api-map.md#learning-tasks) 维护。
   - 内容 PATCH 收到 HTTP 5xx 时保留草稿并进入保存结果核对。发布和归档继续使用各自的独立动作与错误处理。
   - 内容 PATCH 逐字段提交净变化。仅在比较时，标题和知识模块移除 CR/LF 后 trim；描述将 CRLF 和单独 CR 视为 LF，除此之外逐字比较；可编辑的 notes 同样统一换行后按既有 trim 语义比较。比较转换不改写详情或提交值：描述真实改动仍发送输入原文，评阅文字仍按既有 trim 口径序列化，以 `{notes: …}` 或清空用的 `{}` 替换。未改 notes 时省略整个 `rubric`；未改的课程分类或可见性省略，从具体分类改为未分类发空串，对应后端移除持久化字段。保存与发布成功后的草稿合并共用净变化判断：等价格式变化采用回执值，真实未保存改动保留输入原文。生命周期走独立入口，普通 `409` 提示刷新后再操作。权限与状态合同见 [Backend API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-  - 教师模板类型及 create/detail/update/list 适配保留 `aiContextRefs`。创建页面省略引用，编辑仅在引用语义改变时发送完整数组，显式 `[]` 清空。编辑会话区分原引用缺省与原数组为空。完整模板适配校验描述、引用和分类，课堂发布候选只校验其正式教学投影。读取失败进入页面错误流程，回执不合规保留草稿并要求核对。确认保存时验证目标 ID、正式表单字段及引用。省略 `rubric` 的保存或无 body 的生命周期操作不因其 `notes` 类型否定成功；显式提交文字或清空则按原始回执的键和值精确核对，不靠展示 mapper 确认空对象。显式提交引用须与回包相符，省略引用时采用回包中的最新合法引用。完整字段、验证与快照合同见 [Backend DTO ZIP 资料引用配置](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。课堂公开接口及学生消费不补取教师模板资料。
+  - 教师模板类型及 create/detail/update/list 适配保留 `aiContextRefs`。创建页面省略引用，编辑仅在引用语义改变时发送完整数组，显式 `[]` 清空。编辑会话区分原引用缺省与原数组为空。模板详情和写回执校验描述、引用和分类，普通列表直接读取可选分类。读取失败进入页面错误流程，回执不合规保留草稿并要求核对。确认保存时验证目标 ID、正式表单字段及引用。省略 `rubric` 的保存或无 body 的生命周期操作不因其 `notes` 类型否定成功；显式提交文字或清空则按原始回执的键和值精确核对，不靠展示 mapper 确认空对象。显式提交引用须与回包相符，省略引用时采用回包中的最新合法引用。完整字段、验证与快照合同见 [Backend DTO ZIP 资料引用配置](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。课堂公开接口及学生消费不补取教师模板资料。
   - `difficulty` 的写入 UI 仅有四状态，由 `lib/learning-tasks/difficulty.ts` 维护：未设置 `""`、基础 `easy`、进阶 `medium`、挑战 `hard`；后端写入约束见 [Task template DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。创建未选时省略字段，选定时发送英文值；编辑未变省略，明确清空发送 `difficulty:""`，不发送 null 或自定义值。编辑下拉框不提供动态旧值选项，意外未知初值映射为未设置，未改难度时仍省略，不随标题修改隐式清理数据库。成功创建重置难度，编辑成功按正式响应同步，失败保留草稿。
   - 模板顶层 `difficulty` 原值进入模板 view model，mapper 不转换或改写上游数据，raw 引用保持；表单只读、模板列表、发布选择及师生课堂详情复用同一安全显示函数：只有准确三档显示基础/进阶/挑战，缺失、null、空白、未知字符串或非法类型统一显示未设置。不做别名、大小写或自动判级，也不将安全显示回写数据库。难度只用于教学定位，不影响评阅标准或统计校正。
 - 班级发布候选：`PublishClassroomTaskForm` -> `/api/proxy/classrooms/:id/publishable-task-templates`。
   - 对应后端：`GET /api/classrooms/:id/publishable-task-templates`。
-  - 候选使用顶层分页与自身的教学投影，读取 `id` 和可空 `publisher`。候选状态须为正式 `PUBLISHED`，保留后端返回顺序。
+  - 候选使用顶层分页与自身的教学投影，读取 `id`、正式状态和可空 `publisher`，保留后端返回顺序。
   - 注意：模板可见性、发布资格及本班已发布排除由后端候选接口决定，前端不自行伪造候选全集。当前候选 DTO 不提供 rubric，缺少该字段只能提示到模板详情核对，不能判断模板未填写评阅标准。
   - 进行中班级的任务页首次 SSR 查询和加载更多使用同一规范化条件，归档班级跳过候选读取。候选难度沿用上述口径，URL/权威 props 恢复控件与已应用条件。共用入口的筛选实际变化或清空即清除已选 taskId、使旧加载更多请求失效，保留截止/迟交草稿；更新期间禁止选择、加载更多及发布，submit handler 同时校验等待状态和当前候选成员。权威新结果替换候选池并同步页码/总数/limit，旧请求的成功、错误及 finally 均不得覆盖新状态，不自动选首条或重放发布；失败沿用原错误呈现并允许显式重试。
 - 班级任务实例：`/teacher/classrooms/:id/tasks/page.tsx` + 发布/生命周期/编辑组件 -> `/api/proxy/classrooms/:id/tasks*`。
@@ -151,7 +151,7 @@
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/my-task-detail`。
   - 详情使用正式 `latest`、`completionStatus`、`participationStatus`。参与原因限定 `ACTIVE/CLASSROOM_NOT_ACTIVE/CLASSROOM_TASK_NOT_ACTIVE`，按正式 `readOnly/canSubmit/canRequestAiFeedback` 展示和控制入口。课程精简摘要和按请求选项省略的反馈预览沿用各自合同。
   - 注意：完整响应要求正式 `task` 对象和非空白 `title`，描述和知识模块按冻结快照原文展示。缺少必需的任务对象或标题时进入详情加载错误流程。合法响应消费 `participationStatus`；模板当前状态不作为前端阻断依据。前端历史展示按 `createdAt` 倒序，使用各作品的正式编号，排序不改变后端 latest、完成状态及参与资格。
-  - AI 反馈预览沿用该 GET 的 `includeFeedbackItems`（默认 `true`）和 `feedbackLimit`（默认 `5`，页面档位为 `3`、`5`、`10`、`20`）。每次提交只展示自己的精简 `submissions[i].feedbackItems`，保留服务端顺序与正文原文，教师评语不进入 AI 预览。开启时空数组表示零条，缺失、非数组或损坏的 AI 行仅令本次预览暂不可用，历史与完整反馈链接继续展示。关闭时允许省略数组。历史行的 AI 状态按正式枚举展示。
+  - AI 反馈预览沿用该 GET 的 `includeFeedbackItems`（默认 `true`）和 `feedbackLimit`（默认 `5`，页面档位为 `3`、`5`、`10`、`20`）。每次提交只展示自己的精简 `submissions[i].feedbackItems` 中来源为 `AI` 的条目，保留服务端顺序与正文原文。开启时空数组表示零条，关闭时允许省略数组。历史行的 AI 状态按正式枚举展示。
   - 基础信息难度直接读取正式响应的 `viewModel.data.task.difficulty`，复用上述共享显示规则；沿用后端 task 投影，不查询实时模板补值。
 - 学生提交：`SubmissionForm` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`POST /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
@@ -193,7 +193,7 @@
 - 过程性评价 CSV：`process-assessment/page.tsx` -> `buildProxyPath("classrooms/:id/process-assessment.csv")`。
   - 对应后端：`GET /api/classrooms/:classroomId/process-assessment.csv`。
   - “下载全班 CSV”继续走 `/api/proxy/**`，固定传 `scope=all`，使用页面解析后的 `window` 和 `excludedTaskIds`，不携带页面 `page` 或 `limit`。
-- AI 反馈介入成效分析主页使用 `/api/proxy/classrooms/:id/ai-learning-analytics/report`。根对象提供完整的 `overview`、`students`，两区分别复用独立概览和学生列表适配器。两区由服务端的同一上下文生成，用概览核对本次请求的班级、窗口和排除任务范围。班级 ID 按 ObjectId 比较。继续核对两区的班级、窗口、生成时刻和学生总人数。学生区使用请求中的页码、页大小和筛选构造查询。正式学生分页接受有限正整数页码和 1～100 的整数 `limit`。保留筛选前的 `activeStudentsTotal`、筛选后的 `total`、短页和越界空页。
+- AI 反馈介入成效分析主页使用 `/api/proxy/classrooms/:id/ai-learning-analytics/report`。根对象提供完整的 `overview`、`students`，两区分别复用独立概览和学生列表适配器。两区由服务端的同一上下文生成，用概览核对本次请求的班级、窗口和排除任务范围。班级 ID 按 ObjectId 比较。学生区使用请求中的页码、页大小和筛选构造查询。正式学生分页接受有限正整数页码和 1～100 的整数 `limit`。保留筛选前的 `activeStudentsTotal`、筛选后的 `total`、短页和越界空页。
   - 正常只发一次分析 GET，课堂任务候选独立读取。分析 URL 支持逗号分隔和重复的 `excludedTaskIds`；有效 ObjectId 转为小写并按首次出现去重，候选框、请求和返回链接使用同一身份。非法非空 ID 保留原有请求错误。参数作用范围及人数口径见 [Backend API Classrooms](./handoff-backend-api-map.md#classrooms) 与 [DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
   - 仅在传输故障或 HTTP 5xx 时另发一次独立授权的 overview GET，只传 `window` 和 `excludedTaskIds`。概览通过正式形状和目标核对后显示，学生区保留读取错误。4xx、畸形或错目标的 200 进入页面错误。其他公开错误行为见 [Route Map](./handoff-frontend-route-map.md#2-teacher-路由)。
 - AI 反馈介入成效分析学生详情：`ai-learning-analytics/students/[studentId]/page.tsx` -> `/api/proxy/classrooms/:id/ai-learning-analytics/students/:studentId` -> `GET /api/classrooms/:classroomId/ai-learning-analytics/students/:studentId`。

@@ -450,26 +450,6 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
         .get('/api/learning-tasks/ai-feedback/jobs')
         .query({ status, limit: 20 });
     try {
-      for (const counters of [
-        { attempts: 3, maxAttempts: 4 },
-        { attempts: 4, maxAttempts: 3 },
-      ]) {
-        await nativeJobs.updateOne(filter, {
-          $set: {
-            ...counters,
-            status: 'FAILED',
-            failureCode: 'UPSTREAM_UNAVAILABLE',
-            lastError: 'AI_FEEDBACK: TIMEOUT',
-          },
-        });
-        const poisoned = await nativeJobs.findOne(filter);
-        const rejected = await readDiagnostics('FAILED').expect(500);
-        expect(rejected.body).toMatchObject({
-          statusCode: 500,
-          message: 'Internal Server Error',
-        });
-        expect(await nativeJobs.findOne(filter)).toEqual(poisoned);
-      }
       await nativeJobs.updateOne(filter, {
         $set: {
           status: 'SUCCEEDED',

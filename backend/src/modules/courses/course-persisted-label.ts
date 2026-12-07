@@ -7,7 +7,6 @@ import { isTaskCourseLabel } from '../learning-tasks/task-template-fields';
 
 const courseLabelType = { $type: '$courseLabel' };
 const isMissingCourseLabel = { $eq: [courseLabelType, 'missing'] };
-const isBsonStringCourseLabel = { $eq: [courseLabelType, 'string'] };
 
 export const courseSummaryProjection = {
   _id: 1,
@@ -21,12 +20,7 @@ export const courseSummaryProjection = {
 export const persistedCourseLabelIsValidExpression = {
   $or: [
     isMissingCourseLabel,
-    {
-      $and: [
-        isBsonStringCourseLabel,
-        { $in: ['$courseLabel', [...TASK_COURSE_LABELS]] },
-      ],
-    },
+    { $in: ['$courseLabel', [...TASK_COURSE_LABELS]] },
   ],
 };
 

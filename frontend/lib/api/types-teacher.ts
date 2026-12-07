@@ -1,6 +1,7 @@
 import { safeGet } from "@/lib/ui/format";
 import { requireClassroomTaskContent } from "@/lib/api/classroom-task-content";
 import {
+  isClassroomTaskTimestamp,
   isNullableClassroomTaskTimestamp,
   readClassroomTaskDates,
 } from "@/lib/api/classroom-task-dates";
@@ -50,6 +51,9 @@ const asRecord = (value: unknown): UnknownRecord =>
 const asString = (value: unknown): string | undefined =>
   typeof value === "string" && value.trim() ? value.trim() : undefined;
 
+const asOptionalString = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
 const asNullableString = (value: unknown): string | null | undefined => {
   if (value === null) {
     return null;
@@ -95,7 +99,7 @@ export type ClassroomCourseSummary = {
   code?: string;
   name?: string;
   term?: string;
-  courseLabel?: TaskCourseLabel;
+  courseLabel?: string;
   status?: CourseStatus;
 };
 
@@ -111,7 +115,7 @@ export type CourseSummary = {
   code?: string;
   name?: string;
   term?: string;
-  courseLabel?: TaskCourseLabel;
+  courseLabel?: string;
   status: CourseStatus;
   createdBy?: string;
   createdAt?: string;
@@ -145,7 +149,7 @@ export type CourseStatus = (typeof COURSE_STATUSES)[number];
 
 export type CourseCreateResponse = Pick<CourseSummary, "id" | "status">;
 
-export type CourseDetailResponse = CourseSummary;
+export type CourseDetailResponse = CourseSummary & { courseLabel?: TaskCourseLabel };
 export type CourseUpdateResponse = CourseCreateResponse;
 
 export type CourseOverviewErrorItem = {
@@ -366,8 +370,8 @@ export type PublishableTaskTemplate = {
   description: string;
   status: LearningTaskStatus;
   knowledgeModule: string;
-  courseLabel?: TaskCourseLabel;
-  visibility: TaskTemplateVisibility;
+  courseLabel?: string;
+  visibility?: string;
   publisher?: PublisherSummary | null;
 };
 
@@ -399,9 +403,12 @@ export type LearningTaskListResponse = TaskPage<LearningTaskOption> & {
 export type PublishableTaskTemplateListResponse =
   TaskPage<PublishableTaskTemplate>;
 
-export type LearningTaskDetailResponse = LearningTaskOption;
-export type LearningTaskCreateResponse = LearningTaskOption;
-export type LearningTaskUpdateResponse = LearningTaskOption;
+export type LearningTaskDetailResponse = LearningTaskOption & {
+  courseLabel?: TaskCourseLabel;
+  visibility: TaskTemplateVisibility;
+};
+export type LearningTaskCreateResponse = LearningTaskDetailResponse;
+export type LearningTaskUpdateResponse = LearningTaskDetailResponse;
 
 export type ClassroomTaskSubmissionItem = {
   submissionId: string;
@@ -994,7 +1001,7 @@ const toClassroomCourseSummary = (
     code: asString(record.code),
     name: asString(record.name),
     term: asString(record.term),
-    courseLabel: readCourseLabel(record.courseLabel),
+    courseLabel: asOptionalString(record.courseLabel),
     status: record.status === undefined ? undefined : requireCourseStatus(record.status),
   };
   const hasReadableCourse =
@@ -1045,17 +1052,21 @@ const readCourseIdentity = (record: UnknownRecord, expectedId?: string): CourseC
   status: requireCourseStatus(record.status),
 });
 
-export const toCourseSummary = (value: unknown, expectedId?: string): CourseSummary => {
+const readCourseSummaryFields = (record: UnknownRecord, expectedId?: string) => ({
+  ...readCourseIdentity(record, expectedId),
+  code: asString(record.code),
+  name: asString(record.name),
+  term: asString(record.term),
+  createdBy: asString(record.createdBy),
+  createdAt: asString(record.createdAt),
+  updatedAt: asString(record.updatedAt),
+});
+
+export const toCourseSummary = (value: unknown, expectedId?: string): CourseDetailResponse => {
   const record = asRecord(value);
   return {
-    ...readCourseIdentity(record, expectedId),
-    code: asString(record.code),
-    name: asString(record.name),
-    term: asString(record.term),
+    ...readCourseSummaryFields(record, expectedId),
     courseLabel: readCourseLabel(record.courseLabel),
-    createdBy: asString(record.createdBy),
-    createdAt: asString(record.createdAt),
-    updatedAt: asString(record.updatedAt),
   };
 };
 
@@ -1115,7 +1126,16 @@ const toCourseOverviewItem = (value: unknown): CourseOverviewItem => {
 
 export const toCourseListResponse = (payload: unknown): CourseListResponse => {
   const page = readTeacherEntityPage(asRecord(payload), "Invalid course list response");
-  return { ...page, items: page.items.map((item) => toCourseSummary(item)) };
+  return {
+    ...page,
+    items: page.items.map((item) => {
+      const record = asRecord(item);
+      return {
+        ...readCourseSummaryFields(record),
+        courseLabel: asOptionalString(record.courseLabel),
+      };
+    }),
+  };
 };
 
 export const toCourseOverviewResponse = (
@@ -1232,10 +1252,7 @@ export const readPublishedClassroomTask = (
   return { id: task.id, dueAt: task.dueAt, allowLate: task.allowLate };
 };
 
-const toTaskTemplateFields = (
-  record: UnknownRecord,
-  source?: "list",
-): PublishableTaskTemplate => {
+const toTaskTemplateFields = (record: UnknownRecord) => {
   const { title } = requireClassroomTaskContent(record);
   const { description, knowledgeModule } = record;
   if (
@@ -1246,28 +1263,16 @@ const toTaskTemplateFields = (
   }
   const id = readTaskId(record.id);
   const status = readTemplateStatus(record.status);
-  const visibility = source === "list"
-    ? record.visibility as TaskTemplateVisibility
-    : requireTaskTemplateResponseVisibility(record.visibility);
-  const courseLabel = TASK_COURSE_LABELS.find(
-    (label) => label === record.courseLabel,
-  );
-  if (
-    !id || !status ||
-    (record.courseLabel !== undefined && courseLabel === undefined)
-  ) {
+  if (!id || !status) {
     throw new Error("Invalid task template response");
   }
   return {
-    difficulty:
-      typeof record.difficulty === "string" ? record.difficulty : undefined,
+    difficulty: asOptionalString(record.difficulty),
     id,
     title,
     description,
     status,
     knowledgeModule,
-    courseLabel,
-    visibility,
     publisher: toPublisherSummary(record.publisher),
   };
 };
@@ -1281,17 +1286,11 @@ function requireTaskTemplateResponseVisibility(value: unknown): TaskTemplateVisi
 }
 
 const requireTaskTemplateTimestamp = (value: unknown): string => {
-  if (typeof value === "string") {
-    const time = Date.parse(value);
-    if (Number.isFinite(time) && new Date(time).toISOString() === value) {
-      return value;
-    }
-  }
+  if (isClassroomTaskTimestamp(value)) return value;
   throw new Error("Invalid task template timestamp");
 };
 
-export const toLearningTaskOption = (value: unknown, source?: "list"): LearningTaskOption => {
-  const record = asRecord(value);
+const toLearningTaskFields = (record: UnknownRecord) => {
   const createdById = readTaskId(record.createdBy);
   const { rubric } = record;
   const rubricRecord = asRecord(rubric);
@@ -1299,7 +1298,7 @@ export const toLearningTaskOption = (value: unknown, source?: "list"): LearningT
     throw new Error("Invalid task template response");
   }
   return {
-    ...toTaskTemplateFields(record, source),
+    ...toTaskTemplateFields(record),
     createdById,
     createdAt: requireTaskTemplateTimestamp(record.createdAt),
     updatedAt: requireTaskTemplateTimestamp(record.updatedAt),
@@ -1309,6 +1308,19 @@ export const toLearningTaskOption = (value: unknown, source?: "list"): LearningT
         ? undefined
         : readAiContextRefs(record.aiContextRefs),
     raw: record,
+  };
+};
+
+export const toLearningTaskOption = (value: unknown): LearningTaskDetailResponse => {
+  const record = asRecord(value);
+  const courseLabel = TASK_COURSE_LABELS.find((label) => label === record.courseLabel);
+  if (record.courseLabel !== undefined && courseLabel === undefined) {
+    throw new Error("Invalid task template response");
+  }
+  return {
+    ...toLearningTaskFields(record),
+    courseLabel,
+    visibility: requireTaskTemplateResponseVisibility(record.visibility),
   };
 };
 
@@ -1331,20 +1343,22 @@ function toTaskPage<T>(
 export const toLearningTaskListResponse = (
   payload: unknown,
 ): LearningTaskListResponse => ({
-  ...toTaskPage(payload, (record) => toLearningTaskOption(record, "list")),
+  ...toTaskPage(payload, (record) => ({
+    ...toLearningTaskFields(record),
+    courseLabel: asOptionalString(record.courseLabel),
+    visibility: asOptionalString(record.visibility),
+  })),
   raw: payload,
 });
 
 export const toPublishableTaskTemplateListResponse = (
   payload: unknown,
 ): PublishableTaskTemplateListResponse =>
-  toTaskPage(payload, (record) => {
-    const template = toTaskTemplateFields(record);
-    if (template.status !== "PUBLISHED") {
-      throw new Error("Invalid publishable task template response");
-    }
-    return template;
-  });
+  toTaskPage(payload, (record) => ({
+    ...toTaskTemplateFields(record),
+    courseLabel: asOptionalString(record.courseLabel),
+    visibility: asOptionalString(record.visibility),
+  }));
 
 export const toLearningTaskDetailResponse = (
   payload: unknown,
@@ -2211,17 +2225,10 @@ export const toAiLearningAnalyticsReportResponse = (
   payload: unknown,
 ): AiLearningAnalyticsReportResponse => {
   const source = asRecord(payload);
-  const overview = toAiLearningAnalyticsOverviewResponse(source.overview);
-  const students = toAiLearningAnalyticsStudentsResponse(source.students);
-  if (
-    !isSameObjectId(overview.context.classroomId, students.context.classroomId) ||
-    overview.context.window !== students.context.window ||
-    overview.context.generatedAt !== students.context.generatedAt ||
-    overview.summary.activeStudentsCount !== students.activeStudentsTotal
-  ) {
-    throw new Error("Inconsistent AI learning analytics report response");
-  }
-  return { overview, students };
+  return {
+    overview: toAiLearningAnalyticsOverviewResponse(source.overview),
+    students: toAiLearningAnalyticsStudentsResponse(source.students),
+  };
 };
 
 export const toAiLearningAnalyticsStudentDetailResponse = (

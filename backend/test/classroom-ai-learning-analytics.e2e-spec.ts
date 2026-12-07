@@ -2502,7 +2502,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
     );
   });
 
-  it('rejects duplicate claim evidence instead of double-counting usage or hiding the bad model ledger', async () => {
+  it('matches the final claim model and keeps independent submission usage checks', async () => {
     const fixture = await createReadRaceFixture('Unique model reservation');
     const submission = await fixture.joinAndSubmit();
     const completed = await completeFirstReview(fixture, submission);
@@ -2554,20 +2554,17 @@ describe('Classroom AI learning analytics (e2e)', () => {
         [2, 10],
         [2, 10],
       ]);
-      for (const [agent, path] of [
-        [activeStudentAgent, detailPath],
-        [teacherAgent, analysisPath],
-      ] as const) {
-        const rejected = await agent.get(path).expect(500);
-        expect(rejected.body).toMatchObject({ statusCode: 500 });
-        expect((rejected.body as { message: unknown }).message).toMatch(
-          /^Internal Server Error$/i,
-        );
-      }
+      const rejected = await activeStudentAgent.get(detailPath).expect(500);
+      expect(rejected.body).toMatchObject({ statusCode: 500 });
+      expect((rejected.body as { message: unknown }).message).toMatch(
+        /^Internal Server Error$/i,
+      );
       expect(await jobs.findOne(scope)).toEqual(poisoned);
 
       await jobs.updateOne(scope, {
-        $set: { requests: [reserve(1), reserve(2)] },
+        $set: {
+          requests: [{ ...reserve(1), model: 'earlier-model' }, reserve(2)],
+        },
       });
       const valid = await activeStudentAgent.get(detailPath).expect(200);
       expect(valid.body).toMatchObject({

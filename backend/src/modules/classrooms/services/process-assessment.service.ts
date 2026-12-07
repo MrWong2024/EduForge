@@ -5,7 +5,6 @@ import {
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Connection, Model, PipelineStage, Types } from 'mongoose';
-import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
   runClassroomReadSnapshot,
@@ -53,7 +52,6 @@ type SubmissionByStudentAgg = {
 };
 type JobsByStudentAgg = {
   _id: Types.ObjectId;
-  hasInvalidAiJobStatus: boolean;
   aiRequestedCount: number;
   aiSucceededCount: number;
   aiRequestedTasksCount: number;
@@ -329,7 +327,6 @@ export class ProcessAssessmentService {
       classroomId: classroomObjectId,
       status: {
         $in: [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
-        $not: { $type: 'array' },
       },
     };
     if (lowerBound) {
@@ -517,15 +514,6 @@ export class ProcessAssessmentService {
                     classroomTaskId: '$submission.classroomTaskId',
                   },
                   aiRequestedCount: { $sum: 1 },
-                  hasInvalidAiJobStatus: {
-                    $max: {
-                      $not: [
-                        {
-                          $in: ['$status', Object.values(AiFeedbackJobStatus)],
-                        },
-                      ],
-                    },
-                  },
                   aiSucceededCount: {
                     $sum: {
                       $cond: [
@@ -541,7 +529,6 @@ export class ProcessAssessmentService {
                 $group: {
                   _id: '$_id.studentId',
                   aiRequestedCount: { $sum: '$aiRequestedCount' },
-                  hasInvalidAiJobStatus: { $max: '$hasInvalidAiJobStatus' },
                   aiSucceededCount: { $sum: '$aiSucceededCount' },
                   aiRequestedTasksCount: { $sum: 1 },
                   aiSucceededTasksCount: {
@@ -731,11 +718,6 @@ export class ProcessAssessmentService {
       }
     >();
     for (const row of jobsAgg) {
-      requirePersistedField(
-        'AiJob.status',
-        row.hasInvalidAiJobStatus,
-        (value): value is false => value === false,
-      );
       jobMap.set(row._id.toString(), {
         aiRequestedCount: row.aiRequestedCount,
         aiSucceededCount: row.aiSucceededCount,
