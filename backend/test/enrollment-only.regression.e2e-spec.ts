@@ -66,8 +66,8 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
 
   const createdCourseIds: string[] = [];
   const createdClassroomIds: string[] = [];
-  const createdTaskIds: string[] = [];
   const createdUserIds: string[] = [];
+  let ownedTemplate: { createdBy: Types.ObjectId; title: string } | undefined;
 
   let teacherId = '';
   let studentAId = '';
@@ -296,13 +296,6 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
             cleanup.courses = () =>
               courseModel.deleteMany({ _id: ownedCourses }).exec();
           }
-          if (createdTaskIds.length > 0) {
-            const ownedTasks = {
-              $in: createdTaskIds.map((id) => new Types.ObjectId(id)),
-            };
-            cleanup.tasks = () =>
-              taskModel.deleteMany({ _id: ownedTasks }).exec();
-          }
           if (createdUserIds.length > 0) {
             const ownedUsers = {
               $in: createdUserIds.map((id) => new Types.ObjectId(id)),
@@ -313,6 +306,20 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
               userModel.deleteMany({ _id: ownedUsers }).exec();
           }
           await runFixtureSteps(cleanup, 'parallel');
+        },
+        'delete owned template': async () => {
+          if (!fixtureWritesAllowed || !ownedTemplate) return;
+          await taskModel.deleteMany(ownedTemplate).maxTimeMS(5000).exec();
+        },
+        'read back owned template cleanup': async () => {
+          if (!fixtureWritesAllowed || !ownedTemplate) return;
+          expect(
+            await taskModel
+              .countDocuments(ownedTemplate)
+              .read('primary')
+              .maxTimeMS(5000)
+              .exec(),
+          ).toBe(0);
         },
         'close app': () => app?.close(),
         'restore test environment': () => authTestEnvironment.restore(),
@@ -564,17 +571,25 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
 
   it('7) rejects deleting classroom when classroomTask exists', async () => {
     const { classroomId } = await createCourseAndClassroom('DEL-TASK');
+    const title = `Classroom deletion guard fixture ${teacherId}`;
+    ownedTemplate = { createdBy: new Types.ObjectId(teacherId), title };
+    console.info(
+      'Enrollment template cleanup scope',
+      JSON.stringify({ createdBy: teacherId, title }),
+    );
     const template = await teacherAgent
       .post('/api/learning-tasks/tasks')
       .send({
-        title: 'Classroom deletion guard fixture',
+        title,
         description: 'A classroom with a published task cannot be deleted.',
         knowledgeModule: 'Lifecycle',
         status: 'PUBLISHED',
       })
       .expect(201);
     const { id: taskId } = template.body as { id: string };
-    createdTaskIds.push(taskId);
+    expect(await taskModel.exists(ownedTemplate)).toEqual({
+      _id: new Types.ObjectId(taskId),
+    });
     const published = await teacherAgent
       .post(`/api/classrooms/${classroomId}/tasks`)
       .send({ taskId })

@@ -48,7 +48,6 @@ describe('ClassReviewPackService buildStudentTiers', () => {
       activeStudentIds.push(studentId);
       attemptsCountByStudentId.set(studentId, 1);
       latestSubmissionByStudentId.set(studentId, submission);
-      latestErrorCountBySubmissionId.set(submission._id.toString(), 0);
       latestAiStatusMap.set(
         submission._id.toString(),
         AiFeedbackStatus.Succeeded,
@@ -79,7 +78,6 @@ describe('ClassReviewPackService buildStudentTiers', () => {
     for (let index = 1; index <= 51; index += 1) {
       const studentId = buildStudentId('3', index);
       activeStudentIds.push(studentId);
-      attemptsCountByStudentId.set(studentId, 0);
       studentPublicMap.set(studentId, {
         studentName: `Missing ${index}`,
         studentNo: `N${index.toString().padStart(3, '0')}`,

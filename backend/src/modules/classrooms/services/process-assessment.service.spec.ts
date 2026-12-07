@@ -203,13 +203,13 @@ const createAssessmentHarness = () => {
         (hasIncludedSubmission ? 2 : 0) + (hasExcludedSubmission ? 1 : 0);
       const totalErrorItems = hasExcludedSubmission ? 1 : 0;
       const topTags = [
-        ...(hasExcludedSubmission ? [{ tag: 'security', count: 1 }] : []),
         ...(hasIncludedSubmission
           ? [
+              { tag: 'naming', count: 1 },
               { tag: 'readability', count: 1 },
-              { tag: 'logic', count: 1 },
             ]
           : []),
+        ...(hasExcludedSubmission ? [{ tag: 'security', count: 1 }] : []),
       ];
       if (totalFeedbackItems === 0) {
         return makeAggregate([{ totals: [], tags: [] }]);
@@ -726,6 +726,11 @@ describe('ProcessAssessmentService getProcessAssessment', () => {
       avgErrorItems: 0.5,
       score: 93,
     });
+    expect(submittedItem?.topTags).toEqual([
+      { tag: 'naming', count: 1 },
+      { tag: 'readability', count: 1 },
+      { tag: 'security', count: 1 },
+    ]);
     expect(submittedItem?.score).toBeGreaterThan(0);
   });
 
@@ -794,8 +799,8 @@ describe('ProcessAssessmentService getProcessAssessment', () => {
       score: 98,
     });
     expect(submittedItem?.topTags).toEqual([
+      { tag: 'naming', count: 1 },
       { tag: 'readability', count: 1 },
-      { tag: 'logic', count: 1 },
     ]);
     const submissionPipeline = submissionModel.aggregate.mock.calls[0][0];
     const taskIds = objectIdStringsFromMatch(

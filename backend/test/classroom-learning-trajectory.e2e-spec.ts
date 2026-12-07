@@ -16,6 +16,7 @@ import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { runClassroomTaskTransaction } from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Submission } from '../src/modules/learning-tasks/schemas/submission.schema';
 import {
@@ -29,6 +30,7 @@ import {
   AiFeedbackJobStatus,
 } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 import { AiFeedbackJobService } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service';
+import type { AiFeedbackItem } from '../src/modules/learning-tasks/ai-feedback/interfaces/ai-feedback-provider.interface';
 
 jest.setTimeout(30000);
 
@@ -190,6 +192,122 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     if (!db) throw new Error('Missing independent trajectory database');
     return db;
   };
+
+  async function settleReview(
+    agent: ReturnType<typeof request.agent>,
+    submission: CreatedSubmissionResponse,
+    items: AiFeedbackItem[],
+  ) {
+    const response = await agent
+      .post(
+        `/api/learning-tasks/submissions/${submission.id}/ai-feedback/request`,
+      )
+      .timeout(httpDeadline)
+      .send({ expectedRevision: submission.contentRevision })
+      .expect(200);
+    const receipt = response.body as { jobId: string };
+    expect(receipt).toMatchObject({
+      submissionId: submission.id,
+      status: AiFeedbackJobStatus.Pending,
+      aiFeedbackStatus: 'PENDING',
+    });
+    const job = {
+      _id: new Types.ObjectId(receipt.jobId),
+      submissionId: new Types.ObjectId(submission.id),
+    };
+    const connection = independentConnection;
+    const db = connection?.db;
+    if (!connection || !db)
+      throw new Error('Missing trajectory fixture connection');
+    const jobs = db.collection(aiFeedbackJobModel.collection.name);
+    const claimedAt = new Date();
+    const lockOwner = namespace;
+    const claim = await jobs.updateOne(
+      {
+        ...job,
+        status: AiFeedbackJobStatus.Pending,
+        budgetVersion: 1,
+        attempts: 0,
+        requests: [],
+        notBefore: { $lte: claimedAt },
+      },
+      {
+        $set: {
+          status: AiFeedbackJobStatus.Running,
+          provider: 'bailian',
+          attempts: 1,
+          lockOwner,
+          lockedAt: claimedAt,
+          updatedAt: claimedAt,
+          requests: [
+            {
+              claimNo: 1,
+              provider: 'bailian',
+              model: 'trajectory-fixture',
+              inputBytes: 1024,
+              maxOutputTokens: 512,
+              reservedAt: claimedAt,
+              usage: null,
+            },
+          ],
+        },
+      },
+      dbOptions,
+    );
+    expect(claim.modifiedCount).toBe(1);
+
+    const completedAt = new Date();
+    await runClassroomTaskTransaction(connection, async (transaction) => {
+      const options = {
+        session: transaction.session,
+        timeoutMS: transaction.remainingMs(),
+      };
+      const result = await jobs.updateOne(
+        { ...job, status: AiFeedbackJobStatus.Running, attempts: 1, lockOwner },
+        {
+          $set: {
+            status: AiFeedbackJobStatus.Succeeded,
+            lockedAt: null,
+            lockOwner: null,
+            notBefore: null,
+            lastError: null,
+            failureCode: null,
+            updatedAt: completedAt,
+          },
+        },
+        options,
+      );
+      expect(result.modifiedCount).toBe(1);
+      if (items.length > 0) {
+        const inserted = await transaction.model(feedbackModel).insertMany(
+          items.map((item) => ({
+            ...item,
+            submissionId: job.submissionId,
+            source: FeedbackSource.AI,
+          })),
+          { session: transaction.session },
+        );
+        expect(inserted).toHaveLength(items.length);
+      }
+    });
+  }
+
+  async function giveTeacherFeedback(
+    submission: CreatedSubmissionResponse,
+    message: string,
+  ) {
+    await teacherAgent
+      .post(`/api/learning-tasks/submissions/${submission.id}/feedback`)
+      .timeout(httpDeadline)
+      .send({
+        expectedRevision: submission.contentRevision,
+        source: FeedbackSource.Teacher,
+        type: FeedbackType.Style,
+        severity: FeedbackSeverity.Error,
+        message,
+      })
+      .expect(201);
+  }
 
   beforeAll(async () => {
     businessConnection = await openAuthTestConnection();
@@ -421,14 +539,6 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     const firstSubmissionBody =
       firstSubmission.body as CreatedSubmissionResponse;
     expect(firstSubmissionBody.attemptNo).toBe(1);
-    await studentAAgent
-      .post(
-        '/api/learning-tasks/submissions/' +
-          firstSubmissionBody.id +
-          '/ai-feedback/request',
-      )
-      .send({ expectedRevision: firstSubmissionBody.contentRevision })
-      .expect(200);
 
     const secondSubmission = await studentAAgent
       .post(
@@ -491,79 +601,29 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       sevenDaysLowerBound,
     );
 
-    await studentAAgent
-      .post(
-        `/api/learning-tasks/submissions/${secondSubmissionBody.id}/ai-feedback/request`,
-      )
-      .send({
-        expectedRevision: 0,
-        reason: 'Need second attempt feedback for trajectory',
-      })
-      .expect(200);
-
-    const secondSubmissionObjectId = new Types.ObjectId(
-      secondSubmissionBody.id,
-    );
-    const succeededJobs = await aiFeedbackJobModel.updateMany(
+    await settleReview(studentAAgent, firstSubmissionBody, [
       {
-        submissionId: {
-          $in: [firstSubmissionObjectId, secondSubmissionObjectId],
-        },
-      },
-      { $set: { status: AiFeedbackJobStatus.Succeeded, provider: 'bailian' } },
-    );
-    expect(succeededJobs.modifiedCount).toBe(2);
-
-    const jobWithoutFeedback = (await fetch('7d')).items.find(
-      (item) => item.studentId === studentAId,
-    );
-    expect(errorTrend(jobWithoutFeedback)).toEqual([null, null, null]);
-    expect(jobWithoutFeedback?.attempts).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          submissionId: secondSubmissionBody.id,
-          aiFeedbackStatus: 'SUCCEEDED',
-          feedbackCount: 0,
-          feedbackSummary: {
-            totalItems: 0,
-            severityBreakdown: { INFO: 0, WARN: 0, ERROR: 0 },
-            topTags: [],
-          },
-        }),
-      ]),
-    );
-
-    await feedbackModel.insertMany([
-      {
-        submissionId: firstSubmissionObjectId,
-        source: FeedbackSource.AI,
         type: FeedbackType.Style,
         severity: FeedbackSeverity.Error,
         message: 'First attempt AI error one',
       },
       {
-        submissionId: firstSubmissionObjectId,
-        source: FeedbackSource.AI,
         type: FeedbackType.Security,
         severity: FeedbackSeverity.Error,
         message: 'First attempt AI error two',
       },
+    ]);
+    await settleReview(studentAAgent, secondSubmissionBody, [
       {
-        submissionId: secondSubmissionObjectId,
-        source: FeedbackSource.AI,
         type: FeedbackType.Style,
         severity: FeedbackSeverity.Warn,
         message: 'Second attempt AI warning',
       },
-      {
-        submissionId: secondSubmissionObjectId,
-        source: FeedbackSource.Teacher,
-        createdBy: teacherObjectId,
-        type: FeedbackType.Style,
-        severity: FeedbackSeverity.Error,
-        message: 'Second attempt teacher error',
-      },
     ]);
+    await giveTeacherFeedback(
+      secondSubmissionBody,
+      'Second attempt teacher error',
+    );
 
     const defaultWindowTrajectory = await fetch(undefined);
     expect(defaultWindowTrajectory.window).toBe('all');
@@ -599,6 +659,16 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     expect(studentAItem?.attempts[0]?.createdAt).toBe(
       oldSubmissionDate.toISOString(),
     );
+    expect(studentAItem?.attempts[0]).toMatchObject({
+      submissionId: firstSubmissionBody.id,
+      attemptNo: 1,
+      aiFeedbackStatus: 'SUCCEEDED',
+      feedbackCount: 2,
+      feedbackSummary: {
+        totalItems: 2,
+        severityBreakdown: { INFO: 0, WARN: 0, ERROR: 2 },
+      },
+    });
     expect(studentBItem?.attemptsCount).toBe(0);
     expect(errorTrend(studentAItem)).toEqual([2, null, null]);
     expect(errorTrend(studentBItem)).toEqual([null, null, null]);
@@ -672,29 +742,28 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       .expect(201);
     const studentBSubmissionBody =
       studentBSubmission.body as CreatedSubmissionResponse;
-    const studentBSubmissionId = new Types.ObjectId(studentBSubmissionBody.id);
-    await feedbackModel.create({
-      submissionId: studentBSubmissionId,
-      source: FeedbackSource.Teacher,
-      createdBy: teacherObjectId,
-      type: FeedbackType.Style,
-      severity: FeedbackSeverity.Error,
-      message: 'Only teacher feedback for this attempt',
-    });
+    await giveTeacherFeedback(
+      studentBSubmissionBody,
+      'Only teacher feedback for this attempt',
+    );
     const teacherOnly = (await fetch()).items.find(
       (item) => item.studentId === studentBId,
     );
     expect(errorTrend(teacherOnly)).toEqual([null, null, null]);
-    expect(teacherOnly?.attempts[0]?.feedbackCount).toBe(1);
-    expect(teacherOnly?.attempts[0]?.feedbackSummary.totalItems).toBe(0);
-
-    await feedbackModel.create({
-      submissionId: studentBSubmissionId,
-      source: FeedbackSource.AI,
-      type: FeedbackType.Style,
-      severity: FeedbackSeverity.Info,
-      message: 'Student B has AI feedback without errors',
+    expect(teacherOnly?.attempts[0]).toMatchObject({
+      submissionId: studentBSubmissionBody.id,
+      aiFeedbackStatus: 'NOT_REQUESTED',
+      feedbackCount: 1,
+      feedbackSummary: { totalItems: 0 },
     });
+
+    await settleReview(studentBAgent, studentBSubmissionBody, [
+      {
+        type: FeedbackType.Style,
+        severity: FeedbackSeverity.Info,
+        message: 'Student B has AI feedback without errors',
+      },
+    ]);
     for (const order of ['asc', 'desc'] as const) {
       const sorted = await fetch('all', { sort: 'errorRate', order });
       expect(sorted.items.map((item) => item.studentId)).toEqual([
@@ -704,6 +773,8 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       expect(sorted.items[0]?.attemptsCount).toBe(1);
       expect(errorTrend(sorted.items[0])).toEqual([0, 0, null]);
       expect(sorted.items[0]?.attempts[0]).toMatchObject({
+        submissionId: studentBSubmissionBody.id,
+        aiFeedbackStatus: 'SUCCEEDED',
         feedbackCount: 2,
         feedbackSummary: {
           totalItems: 1,
@@ -713,22 +784,30 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       expect(errorTrend(sorted.items[1])).toEqual([2, null, null]);
     }
 
-    await feedbackModel.create({
-      submissionId: new Types.ObjectId(thirdSubmissionBody.id),
-      source: FeedbackSource.AI,
-      type: FeedbackType.Style,
-      severity: FeedbackSeverity.Info,
-      message: 'Third attempt AI info',
-    });
+    await settleReview(studentAAgent, thirdSubmissionBody, [
+      {
+        type: FeedbackType.Style,
+        severity: FeedbackSeverity.Info,
+        message: 'Third attempt AI info',
+      },
+    ]);
     const withDetails = await fetch('all');
     const withoutDetails = await fetch('all', {
       includeAttempts: false,
     });
-    expect(
-      errorTrend(
-        withDetails.items.find((item) => item.studentId === studentAId),
-      ),
-    ).toEqual([2, 0, -2]);
+    const finalStudentA = withDetails.items.find(
+      (item) => item.studentId === studentAId,
+    );
+    expect(errorTrend(finalStudentA)).toEqual([2, 0, -2]);
+    expect(finalStudentA?.attempts[2]).toMatchObject({
+      submissionId: thirdSubmissionBody.id,
+      aiFeedbackStatus: 'SUCCEEDED',
+      feedbackCount: 1,
+      feedbackSummary: {
+        totalItems: 1,
+        severityBreakdown: { INFO: 1, WARN: 0, ERROR: 0 },
+      },
+    });
     expect(
       withoutDetails.items.map(({ studentId, trend }) => ({
         studentId,
@@ -743,6 +822,38 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       (item) => item.studentId === studentAId,
     );
     expect(errorTrend(bothRecent)).toEqual([0, 0, 0]);
+
+    const emptySubmission = await studentBAgent
+      .post(
+        `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
+      )
+      .timeout(httpDeadline)
+      .send({
+        content: {
+          codeText: 'const trajectoryEmptyReview = true;',
+          language: 'typescript',
+        },
+      })
+      .expect(201);
+    const emptySubmissionBody =
+      emptySubmission.body as CreatedSubmissionResponse;
+    await settleReview(studentBAgent, emptySubmissionBody, []);
+    const jobWithoutFeedback = (await fetch('7d')).items.find(
+      (item) => item.studentId === studentBId,
+    );
+    expect(errorTrend(jobWithoutFeedback)).toEqual([0, null, null]);
+    expect(jobWithoutFeedback?.attempts).toHaveLength(2);
+    expect(jobWithoutFeedback?.attempts[1]).toMatchObject({
+      submissionId: emptySubmissionBody.id,
+      attemptNo: 2,
+      aiFeedbackStatus: 'SUCCEEDED',
+      feedbackCount: 0,
+      feedbackSummary: {
+        totalItems: 0,
+        severityBreakdown: { INFO: 0, WARN: 0, ERROR: 0 },
+        topTags: [],
+      },
+    });
   });
 
   it('74 does not treat feedback for a superseded attempt as latest progress', async () => {

@@ -332,17 +332,19 @@ describe('PasswordResetService (no I/O)', () => {
 
   it('preserves the generic mail-failure response even if token invalidation fails', async () => {
     const harness = createService();
+    const exec = jest
+      .fn()
+      .mockRejectedValue(new Error('Synthetic cleanup failure'));
     harness.mocks.sendPasswordResetEmail.mockRejectedValue(
       new Error('Synthetic mail failure'),
     );
-    harness.mocks.invalidateToken.mockImplementation(() => ({
-      exec: jest.fn().mockRejectedValue(new Error('Synthetic cleanup failure')),
-    }));
+    harness.mocks.invalidateToken.mockReturnValueOnce({ exec });
     await expect(
       harness.service.requestPasswordReset('teacher@example.invalid'),
     ).resolves.toEqual(GENERIC_RESPONSE);
     expect(harness.mocks.occupyUser).toHaveBeenCalledTimes(1);
     expect(harness.mocks.invalidateToken).toHaveBeenCalledTimes(1);
+    expect(exec).toHaveBeenCalledTimes(1);
   });
 
   it('checks token and current user before hashing, then claims and performs the final user CAS', async () => {

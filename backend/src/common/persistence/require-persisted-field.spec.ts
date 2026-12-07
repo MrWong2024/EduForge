@@ -15,15 +15,23 @@ describe('requirePersistedField', () => {
     expect(log).not.toHaveBeenCalled();
   });
 
-  it('logs only the static field and throws a generic 500', async () => {
+  it('logs only the static field and throws a generic 500', () => {
     const log = jest.spyOn(Logger.prototype, 'error').mockImplementation();
-    await expect(
-      Promise.resolve().then(() =>
-        requirePersistedField('Course.status', ['ACTIVE'], isActive),
-      ),
-    ).rejects.toMatchObject({
-      status: 500,
-      response: { statusCode: 500, message: 'Internal Server Error' },
+    let thrown: unknown;
+    try {
+      requirePersistedField('Course.status', ['ACTIVE'], isActive);
+    } catch (error) {
+      thrown = error;
+    }
+    if (!(thrown instanceof HttpException)) {
+      throw new Error('Expected a persisted-data HttpException', {
+        cause: thrown,
+      });
+    }
+    expect(thrown.getStatus()).toBe(500);
+    expect(thrown.getResponse()).toStrictEqual({
+      statusCode: 500,
+      message: 'Internal Server Error',
     });
     expect(log.mock.calls).toEqual([['Course.status']]);
   });

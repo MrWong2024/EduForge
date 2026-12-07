@@ -29,6 +29,23 @@ function stubJobRead(submissionId: Types.ObjectId, status: unknown) {
   };
 }
 
+function stubSnapshotJobRead(submissionId: Types.ObjectId, status: unknown) {
+  const defaultRead = stubJobRead(submissionId, AiFeedbackJobStatus.Running);
+  const snapshotRead = stubJobRead(submissionId, status);
+  const model = jest.fn(() => snapshotRead.model);
+  const session = {};
+  const readOptions = {
+    maxTimeMS: 112,
+    signal: new AbortController().signal,
+  };
+  const snapshot = {
+    model,
+    session,
+    readOptions: () => readOptions,
+  } as unknown as ClassroomReadSnapshot;
+  return { defaultRead, snapshotRead, model, session, readOptions, snapshot };
+}
+
 describe('AiFeedbackJobService.getReviewJob', () => {
   it('makes a fresh primary read with the transaction deadline and no session', async () => {
     const submissionId = new Types.ObjectId();
@@ -88,25 +105,14 @@ describe('AiFeedbackJobService.getStatusMapBySubmissionIds', () => {
     'uses the snapshot model, session and read options together (%s)',
     async (readPreference) => {
       const submissionId = new Types.ObjectId();
-      const defaultRead = stubJobRead(
-        submissionId,
-        AiFeedbackJobStatus.Running,
-      );
-      const snapshotRead = stubJobRead(
-        submissionId,
-        AiFeedbackJobStatus.Succeeded,
-      );
-      const model = jest.fn(() => snapshotRead.model);
-      const session = {};
-      const readOptions = {
-        maxTimeMS: 112,
-        signal: new AbortController().signal,
-      };
-      const snapshot = {
+      const {
+        defaultRead,
+        snapshotRead,
         model,
         session,
-        readOptions: () => readOptions,
-      } as unknown as ClassroomReadSnapshot;
+        readOptions,
+        snapshot,
+      } = stubSnapshotJobRead(submissionId, AiFeedbackJobStatus.Succeeded);
       const service = new AiFeedbackJobService(defaultRead.model);
 
       const result = await service.getStatusMapBySubmissionIds(
@@ -138,12 +144,19 @@ describe('AiFeedbackJobService.getStatusMapBySubmissionIds', () => {
     'rejects a selected Job with an invalid status (%p)',
     async (status) => {
       const submissionId = new Types.ObjectId();
-      const { model } = stubJobRead(submissionId, status);
+      const { defaultRead, snapshotRead, snapshot } = stubSnapshotJobRead(
+        submissionId,
+        status,
+      );
       await expect(
-        new AiFeedbackJobService(model).getStatusMapBySubmissionIds([
-          submissionId,
-        ]),
+        new AiFeedbackJobService(defaultRead.model).getStatusMapBySubmissionIds(
+          [submissionId],
+          'primary',
+          snapshot,
+        ),
       ).rejects.toThrow('Internal Server Error');
+      expect(defaultRead.find).not.toHaveBeenCalled();
+      expect(snapshotRead.query.exec).toHaveBeenCalledTimes(1);
     },
   );
 });
