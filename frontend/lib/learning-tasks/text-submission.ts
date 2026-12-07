@@ -104,8 +104,6 @@ export function buildUpdateSubmissionRequest(
   language: string,
   submissionNote: string,
 ): UpdateSubmissionRequest {
-  if (!isValidContentRevision(expectedRevision))
-    throw new Error("A valid displayed content revision is required");
   return { expectedRevision, content: { codeText, language, submissionNote } };
 }
 
@@ -155,12 +153,9 @@ export const isDraftRevisionCurrent = (
   isValidContentRevision(baseRevision) && baseRevision === currentRevision;
 
 export const isSavedSubmissionRevision = (
-  baseRevision: unknown,
-  returnedRevision: unknown,
-): boolean =>
-  isValidContentRevision(baseRevision) &&
-  isValidContentRevision(returnedRevision) &&
-  returnedRevision > baseRevision;
+  baseRevision: number,
+  returnedRevision: number,
+): boolean => returnedRevision > baseRevision;
 
 const submissionReviewStartedMessage =
   "本次提交已进入评阅，不能再修改作品；草稿仍保留，请核对提交详情。";

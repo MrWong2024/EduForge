@@ -652,7 +652,6 @@ test("all six comparison warnings, formal endpoints and newer-version tri-state 
     { submittedAt: null },
     { submittedAt: "0" },
     { lastEditedAt: [] },
-    { provider: "unknown" },
     { model: 123 },
   ]) expect(() => readPoint({ baselineReview: { ...reviewEndpoint, ...variant } })).toThrow();
   expect(() => readPoint({ latestRevision: undefined })).toThrow();

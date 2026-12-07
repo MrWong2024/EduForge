@@ -62,42 +62,42 @@ for (const { ratio, display } of singleClassroomCases) {
   });
 }
 
-test("course overview excludes missing ratios and includes zero in each current-page average", () => {
+test("course overview averages all current-page coverage and only recorded AI success rates", () => {
   const data = toCourseOverviewResponse({
     ...overview,
     total: 9,
     items: [
       { classroomId: firstClassroomId, overallSubmissionCoverage: 0.02, ai: { aiSuccessRate: 0.01 } },
       { classroomId: secondClassroomId, overallSubmissionCoverage: 0, ai: { aiSuccessRate: 0 } },
-      { classroomId: thirdClassroomId, ai: { aiSuccessRate: null } },
+      { classroomId: thirdClassroomId, overallSubmissionCoverage: 0, ai: { aiSuccessRate: null } },
     ],
   });
   const summary = buildCourseOverviewSummary(data);
 
   expect(summary.classroomsTotal).toBe(9);
   expect(summary.classroomsInPage).toBe(3);
-  expect(summary.averageOverallSubmissionCoverageInPage).toBe(0.01);
+  expect(summary.averageOverallSubmissionCoverageInPage).toBe(0.02 / 3);
   expect(summary.averageAiSuccessRateInPage).toBe(0.005);
-  expect(formatCourseOverviewRatio(summary.averageOverallSubmissionCoverageInPage)).toBe("1%");
+  expect(formatCourseOverviewRatio(summary.averageOverallSubmissionCoverageInPage)).toBe("0.7%");
   expect(formatCourseOverviewRatio(summary.averageAiSuccessRateInPage)).toBe("0.5%");
 });
 
-test("course overview uses a dash for absent samples in the detail rows and summary", () => {
+test("course overview shows zero coverage and a dash for classrooms without AI jobs", () => {
   const data = toCourseOverviewResponse({
     ...overview,
     total: 2,
     items: [
-      { classroomId: firstClassroomId, ai: { aiSuccessRate: null } },
-      { classroomId: secondClassroomId, ai: { aiSuccessRate: null } },
+      { classroomId: firstClassroomId, overallSubmissionCoverage: 0, ai: { aiSuccessRate: null } },
+      { classroomId: secondClassroomId, overallSubmissionCoverage: 0, ai: { aiSuccessRate: null } },
     ],
   });
   const summary = buildCourseOverviewSummary(data);
 
   for (const row of data.items) {
-    expect(formatCourseOverviewRatio(row.overallSubmissionCoverage)).toBe("—");
+    expect(formatCourseOverviewRatio(row.overallSubmissionCoverage)).toBe("0%");
     expect(formatCourseOverviewRatio(row.aiSuccessRate)).toBe("—");
   }
-  expect(formatCourseOverviewRatio(summary.averageOverallSubmissionCoverageInPage)).toBe("—");
+  expect(formatCourseOverviewRatio(summary.averageOverallSubmissionCoverageInPage)).toBe("0%");
   expect(formatCourseOverviewRatio(summary.averageAiSuccessRateInPage)).toBe("—");
 });
 
@@ -112,12 +112,12 @@ test("course overview keeps the formal compact course, pagination and classroom 
   const data = {
     ...overview,
     course: { ...overview.course, courseId: "old-course" },
-    items: [{ classroomId: firstClassroomId, id: "other-class", studentsCount: 0, ai: { aiSuccessRate: null } }],
+    items: [{ classroomId: firstClassroomId, id: "other-class", studentsCount: 0, overallSubmissionCoverage: 0, ai: { aiSuccessRate: null } }],
     total: 8,
   };
   expect(toCourseOverviewResponse({ ...data, data: { ...overview, total: 999 } })).toMatchObject({
     course: { id: courseId },
-    items: [{ classroomId: firstClassroomId, studentsCount: 0, aiSuccessRate: null }],
+    items: [{ classroomId: firstClassroomId, studentsCount: 0, overallSubmissionCoverage: 0, aiSuccessRate: null }],
     page: 1, limit: 100, total: 8,
   });
   expect(() => toCourseOverviewResponse({ data })).toThrow("Invalid course overview response");

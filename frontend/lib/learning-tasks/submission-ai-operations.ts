@@ -10,7 +10,6 @@ import {
 import { isValidContentRevision } from "./text-submission";
 
 type Operation = {
-  submissionId: string;
   sequence: number;
   kind: "request" | "read";
   explicit: boolean;
@@ -115,7 +114,7 @@ export class SubmissionAiOperations {
     ++this.sequence;
     if (this.acceptDetail(detail)) return true;
 
-    // A current but incomplete read cannot leave the previous eligibility in
+    // A current but rejected read cannot leave the previous eligibility in
     // place. A subsequent explicit detail read must check the outcome.
     this.accepted = { ...this.accepted, review: undefined };
     this.needsConfirmation = true;
@@ -123,7 +122,6 @@ export class SubmissionAiOperations {
   }
   private start(kind: Operation["kind"], explicit: boolean): Operation {
     this.active = {
-      submissionId: this.submissionId,
       sequence: ++this.sequence,
       kind,
       explicit,
@@ -133,7 +131,6 @@ export class SubmissionAiOperations {
   }
   private matches(operation: Operation, kind: Operation["kind"]): boolean {
     return (
-      operation.submissionId === this.submissionId &&
       operation.sequence === this.active?.sequence &&
       operation.kind === kind &&
       this.active.kind === kind
@@ -176,7 +173,6 @@ export class SubmissionAiOperations {
   private acceptDetail(detail: SubmissionDetailResponse): boolean {
     if (
       detail.id !== this.submissionId ||
-      !hasCompleteAiReview(detail) ||
       (this.accepted.contentRevision !== undefined &&
         detail.contentRevision < this.accepted.contentRevision)
     ) {

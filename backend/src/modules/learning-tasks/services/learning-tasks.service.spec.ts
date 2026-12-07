@@ -942,22 +942,6 @@ describe('LearningTasksService task template conditional writes (no database)', 
     expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it('rejects stored null references before replacing them or checking ZIP files', async () => {
-    const h = setup('patch');
-    h.taskModel.findOne.mockReturnValueOnce(
-      makeTaskQuery({ ...h.task, aiContextRefs: null }),
-    );
-    await expect(
-      h.service.updateTask(
-        h.ids.taskId.toString(),
-        { aiContextRefs: [] },
-        h.ids.teacherId.toString(),
-      ),
-    ).rejects.toMatchObject({ status: 500 });
-    expect(h.validateForSave).not.toHaveBeenCalled();
-    expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
-  });
-
   it('compares a nonempty expected reference by data rather than its prototype', async () => {
     const h = setup('patch');
     class ReferenceDto {

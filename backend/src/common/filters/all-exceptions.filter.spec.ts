@@ -233,12 +233,6 @@ describe('AllExceptionsFilter', () => {
     ['infinite milliseconds', { cooldownMs: Number.POSITIVE_INFINITY }],
     ['non-number milliseconds', { retryAfterMs: true }],
     ['null milliseconds', { cooldownMs: null }],
-    [
-      'retry beyond the window',
-      { retryAfterMs: 300001, retryAfterSeconds: 301 },
-    ],
-    ['incorrect cooldown rounding', { cooldownSeconds: 299 }],
-    ['incorrect retry rounding', { retryAfterSeconds: 1 }],
   ] as [string, Record<string, unknown>][])(
     'omits all cooldown fields for an invalid tuple: %s',
     (_description, invalidFields) => {

@@ -1,15 +1,9 @@
 export function findLastPageForOutOfRangeRequest(
   page: number,
   limit: number,
-  total: unknown,
+  total: number | undefined,
 ): number | undefined {
-  if (
-    typeof total !== "number" ||
-    !Number.isSafeInteger(total) ||
-    total < 0 ||
-    !Number.isSafeInteger(limit) ||
-    limit < 1
-  ) {
+  if (total === undefined) {
     return undefined;
   }
 

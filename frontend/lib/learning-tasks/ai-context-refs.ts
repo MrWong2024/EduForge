@@ -32,7 +32,10 @@ function pathExtension(path: string): string {
   return dot > 0 ? name.slice(dot).toLowerCase() : "";
 }
 
-export function readAiContextRefs(value: unknown): TaskAiContextRef[] {
+export function readAiContextRefs(
+  value: unknown,
+  source: "input" | "response" = "input",
+): TaskAiContextRef[] {
   if (!Array.isArray(value)) {
     throw new Error("AI 评阅参考资料必须是 JSON 数组；无引用请填写 []。");
   }
@@ -48,6 +51,7 @@ export function readAiContextRefs(value: unknown): TaskAiContextRef[] {
     }
     const record = item as Record<string, unknown>;
     if (
+      source === "input" &&
       Object.keys(record).some(
         (key) => key !== "archivePath" && key !== "entryPaths",
       )

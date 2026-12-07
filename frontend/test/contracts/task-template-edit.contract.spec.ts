@@ -541,10 +541,13 @@ test("an old-only template update receipt cannot confirm a save", () => {
 });
 
 test("template projections preserve descriptions and classifications and reject unusable teaching content", () => {
-  const reads = [
+  const detailReads = [
     toLearningTaskDetailResponse,
     toLearningTaskCreateResponse,
     toLearningTaskUpdateResponse,
+  ];
+  const reads = [
+    ...detailReads,
     (value: unknown) => toLearningTaskListResponse(templatePage(value)).items[0],
     (value: unknown) =>
       toPublishableTaskTemplateListResponse(templatePage(value)).items[0],
@@ -554,7 +557,6 @@ test("template projections preserve descriptions and classifications and reject 
       { description: undefined },
       { description: null },
       { description: ["任务说明"] },
-      { description: " \n\t" },
     ]) {
       expect(() => read({ ...candidate, ...invalid })).toThrow();
     }
@@ -565,7 +567,8 @@ test("template projections preserve descriptions and classifications and reject 
       });
     }
   }
-  for (const read of [toLearningTaskDetailResponse, toLearningTaskCreateResponse, toLearningTaskUpdateResponse]) {
+  for (const read of detailReads) {
+    expect(() => read({ ...candidate, description: " \n\t" })).toThrow();
     for (const courseLabel of [null, "", " 数据结构 ", "非枚举分类", ["数据结构"]]) {
       expect(() => read({ ...candidate, courseLabel })).toThrow();
     }

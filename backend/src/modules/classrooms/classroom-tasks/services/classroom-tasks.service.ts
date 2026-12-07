@@ -467,13 +467,7 @@ export class ClassroomTasksService {
         if (!currentClassroom) {
           throw new NotFoundException('Classroom not found');
         }
-        if (
-          requirePersistedField(
-            'Classroom.status',
-            currentClassroom.status,
-            isClassroomStatus,
-          ) !== ClassroomStatus.Active
-        ) {
+        if (currentClassroom.status !== ClassroomStatus.Active) {
           throw new BadRequestException(
             'Archived classrooms cannot publish tasks',
           );

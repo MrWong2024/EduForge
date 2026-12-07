@@ -164,7 +164,7 @@ export type CourseOverviewItem = {
   studentsCount?: number;
   publishedClassroomTasks?: number;
   distinctStudentsSubmitted?: number;
-  overallSubmissionCoverage?: number;
+  overallSubmissionCoverage: number;
   submissionRate?: number;
   lateSubmissionsCount?: number;
   lateStudentsCount?: number;
@@ -685,7 +685,7 @@ export type AiLearningAnalyticsReviewEndpoint = {
   lastEditedAt: string | null;
   contentVersionAt: string | null;
   feedbackCompletedAt: string | null;
-  provider: "bailian" | "stub" | null;
+  provider: string | null;
   model: string | null;
 };
 
@@ -1111,6 +1111,8 @@ const toCourseOverviewErrorItem = (value: unknown): CourseOverviewErrorItem => {
 const toCourseOverviewItem = (value: unknown): CourseOverviewItem => {
   const record = asRecord(value);
   const aiRecord = asRecord(safeGet(record, "ai", undefined));
+  const overallSubmissionCoverage = asNumber(record.overallSubmissionCoverage);
+  if (overallSubmissionCoverage === undefined) throw new Error("Invalid course overview row");
 
   return {
     classroomId: requireTeacherEntityId(record.classroomId, "Invalid course overview row"),
@@ -1118,7 +1120,7 @@ const toCourseOverviewItem = (value: unknown): CourseOverviewItem => {
     studentsCount: asNumber(record.studentsCount),
     publishedClassroomTasks: asNumber(record.publishedClassroomTasks),
     distinctStudentsSubmitted: asNumber(record.distinctStudentsSubmitted),
-    overallSubmissionCoverage: asNumber(record.overallSubmissionCoverage),
+    overallSubmissionCoverage,
     submissionRate: asNumber(record.submissionRate),
     lateSubmissionsCount: asNumber(record.lateSubmissionsCount),
     lateStudentsCount: asNumber(record.lateStudentsCount),
@@ -1282,7 +1284,7 @@ const toTaskTemplateFields = (record: UnknownRecord) => {
   const { title } = requireClassroomTaskContent(record);
   const { description, knowledgeModule } = record;
   if (
-    typeof description !== "string" || !description.trim() ||
+    typeof description !== "string" ||
     typeof knowledgeModule !== "string" || !knowledgeModule.trim()
   ) {
     throw new Error("Invalid classroom task teaching content");
@@ -1334,15 +1336,19 @@ const toLearningTaskFields = (record: UnknownRecord) => {
 };
 
 const readOptionalTaskAiContextRefs = (value: unknown): TaskAiContextRef[] | undefined =>
-  value === undefined ? undefined : readAiContextRefs(value);
+  value === undefined ? undefined : readAiContextRefs(value, "response");
 
 const toLearningTaskDetailFields = (record: UnknownRecord) => {
   const courseLabel = TASK_COURSE_LABELS.find((label) => label === record.courseLabel);
   if (record.courseLabel !== undefined && courseLabel === undefined) {
     throw new Error("Invalid task template response");
   }
+  const task = toLearningTaskFields(record);
+  if (!task.description.trim()) {
+    throw new Error("Invalid classroom task teaching content");
+  }
   return {
-    ...toLearningTaskFields(record),
+    ...task,
     courseLabel,
     visibility: requireTaskTemplateResponseVisibility(record.visibility),
   };
@@ -1969,10 +1975,7 @@ const toAiLearningAnalyticsReviewEndpoint = (
     lastEditedAt: nullableTimestamp(record.lastEditedAt),
     contentVersionAt: nullableTimestamp(record.contentVersionAt),
     feedbackCompletedAt: nullableTimestamp(record.feedbackCompletedAt),
-    provider:
-      record.provider === null
-        ? null
-        : requireAiLearningAnalyticsEnum(record.provider, ["bailian", "stub"] as const),
+    provider: requireAiLearningAnalyticsNullableString(record.provider),
     model:
       record.model === null ? null : requireAiLearningAnalyticsString(record.model),
   };

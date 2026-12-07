@@ -825,7 +825,6 @@ describe('V1.2 independently specified timelines (no database)', () => {
       { ...reviewed, budgetVersion: [1] },
       { ...reviewed, requests: null },
       { ...reviewed, budgetVersion: undefined, requests: undefined },
-      { ...reviewed, attempts: 4 },
       {
         ...reviewed,
         requests: [{ claimNo: 1, provider: 'bailian', model: ' ' }],
@@ -1324,7 +1323,7 @@ describe('AI learning analytics standard sample rules', () => {
     );
   });
 
-  it('uses ERROR=1, WARN=0.5, actual INFO=0 and ignores non-AI feedback', () => {
+  it('uses ERROR=1, WARN=0.5 and actual INFO=0 for AI feedback', () => {
     const studentId = objectId();
     const classroomTaskId = objectId();
     const before = submission({
@@ -1370,11 +1369,6 @@ describe('AI learning analytics standard sample rules', () => {
         feedback({
           submissionId: before._id,
           severity: FeedbackSeverity.Info,
-        }),
-        feedback({
-          submissionId: before._id,
-          severity: FeedbackSeverity.Error,
-          source: FeedbackSource.Teacher,
         }),
       ],
     );

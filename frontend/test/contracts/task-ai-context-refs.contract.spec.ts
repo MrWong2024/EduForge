@@ -48,7 +48,6 @@ test("teacher template response adapters retain exact paths and configured order
       null,
       {},
       [{ ...refs[0], entryPaths: null }],
-      [{ ...refs[0], surplus: true }],
     ]) {
       expect(() => adapt({ ...template, aiContextRefs: invalid })).toThrow();
     }

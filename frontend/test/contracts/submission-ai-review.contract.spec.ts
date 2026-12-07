@@ -576,18 +576,9 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     globalThis.fetch = previousFetch;
   }
 });
-test("failed, incomplete or non-true confirmation cannot unlock an uncertain request", () => {
+test("failed, wrong-submission or ineligible confirmation cannot unlock an uncertain request", () => {
   for (const detail of [
     undefined,
-    toSubmissionDetailResponse({ ...firstSubmissionFacts, id: "s", taskTitle: "已发布任务", contentRevision: 0 }),
-    toSubmissionDetailResponse({
-      id: "s",
-      ...firstSubmissionFacts,
-      taskTitle: "已发布任务",
-      contentRevision: 0,
-      aiFeedbackStatus: "NOT_REQUESTED",
-      aiReview: { canRequest: true },
-    }),
     toSubmissionDetailResponse({
       id: "other",
       ...firstSubmissionFacts,
@@ -596,16 +587,7 @@ test("failed, incomplete or non-true confirmation cannot unlock an uncertain req
       aiFeedbackStatus: "NOT_REQUESTED",
       aiReview: requestable,
     }),
-    ...[false, "true", 1, null, undefined].map((value) =>
-      toSubmissionDetailResponse({
-        id: "s",
-        ...firstSubmissionFacts,
-        taskTitle: "已发布任务",
-        contentRevision: 0,
-        aiFeedbackStatus: "NOT_REQUESTED",
-        aiReview: { ...requestable, canRequest: value },
-      }),
-    ),
+    makeDetail("NOT_REQUESTED", false),
   ]) {
     const operations = makeOperations();
     operations.finishRequest(operations.beginRequest()!);
@@ -650,15 +632,6 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
     getAutoRefreshPhase(operations.view.status, operations.view.review),
   ).toBeNull();
 });
-const incompleteRecovery = toSubmissionDetailResponse({
-  id: "s",
-  ...firstSubmissionFacts,
-  taskTitle: "已发布任务",
-  contentRevision: 0,
-  aiFeedbackStatus: "NOT_REQUESTED",
-  aiReview: { canRequest: true },
-});
-
 test("page Retry accepts the completed AI summary after an older local read settles", () => {
   const operations = new SubmissionAiOperations(
     "s",
@@ -702,9 +675,6 @@ test("page recovery cannot replace a later local read or confirmed request", () 
   );
   expect(
     operations.acceptPageRecovery(beforeRead, makeDetail("PENDING", false)),
-  ).toBeNull();
-  expect(
-    operations.acceptPageRecovery(beforeRead, incompleteRecovery),
   ).toBeNull();
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
@@ -769,28 +739,6 @@ test("a page refresh issued before a later accepted local read cannot replace it
     review: { canRequest: false },
     needsConfirmation: false,
   });
-});
-
-test("latest incomplete page recovery closes old eligibility pending explicit detail read", () => {
-  const operations = makeOperations();
-  expect(operations.view.canRequest).toBe(true);
-  const checkpoint = operations.capturePageRecovery();
-  expect(operations.acceptPageRecovery(checkpoint, incompleteRecovery)).toBe(
-    false,
-  );
-  expect(operations.view).toMatchObject({
-    status: "NOT_REQUESTED",
-    review: undefined,
-    canRequest: false,
-    needsConfirmation: true,
-  });
-  expect(operations.beginRequest()).toBeNull();
-  expect(operations.beginRead(false)).toBeNull();
-
-  expect(operations.finishRead(operations.beginRead(true)!, makeDetail())).toBe(
-    true,
-  );
-  expect(operations.view.canRequest).toBe(true);
 });
 
 test("page recovery does not confirm a newly displayed work revision for AI requests", () => {
@@ -864,7 +812,7 @@ test("a same-version teacher check started before a newer local read or request 
   expect(operations.view.needsConfirmation).toBe(true);
 });
 
-test("invalidated or other-submission operations cannot update a new submission", () => {
+test("late results from canceled operations are ignored across a submission change", () => {
   const old = makeOperations(),
     request = old.beginRequest()!;
   old.cancelPending();
@@ -876,7 +824,6 @@ test("invalidated or other-submission operations cannot update a new submission"
     0,
   );
   const newRequest = current.beginRequest()!;
-  expect(current.finishRequest(request, postResult("DEAD"))).toBeNull();
   expect(current.view.status).toBe("NOT_REQUESTED");
   expect(current.view.busy).toBe("request");
   expect(

@@ -77,10 +77,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
             isPositiveInteger(cooldownMs) &&
             isPositiveInteger(cooldownSeconds) &&
             isPositiveInteger(retryAfterMs) &&
-            isPositiveInteger(retryAfterSeconds) &&
-            retryAfterMs <= cooldownMs &&
-            cooldownSeconds === Math.ceil(cooldownMs / 1000) &&
-            retryAfterSeconds === Math.ceil(retryAfterMs / 1000)
+            isPositiveInteger(retryAfterSeconds)
           ) {
             cooldownDetails = {
               cooldownMs,

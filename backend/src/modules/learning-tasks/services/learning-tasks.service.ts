@@ -328,7 +328,7 @@ export class LearningTasksService {
     const task = restoreProjectedRubric(
       await this.readTaskTemplateForWrite(scope),
     );
-    this.assertTaskTemplateEditable(task, dto.status);
+    this.assertTaskTemplateEditable(task, dto);
     requirePersistedDate(task.createdAt, 'Task.createdAt');
     const protectedFields = TASK_CONTENT_FIELDS.filter(
       (field) =>
@@ -386,7 +386,7 @@ export class LearningTasksService {
     const current = restoreProjectedRubric(
       await this.readTaskTemplateForWrite(scope),
     );
-    this.assertTaskTemplateEditable(current, dto.status);
+    this.assertTaskTemplateEditable(current, dto);
     requirePersistedDate(current.createdAt, 'Task.createdAt');
     this.assertTaskTemplateExpectedContent(current, dto, protectedFields);
     if (!hasWrite && isDeepStrictEqual(current.aiContextRefs, references)) {
@@ -559,23 +559,30 @@ export class LearningTasksService {
     );
   }
 
-  private requireTaskTemplateFields(task: Task): void {
+  private requireTaskTemplateFields(
+    task: Task,
+    validateStoredReferences = true,
+  ): void {
     requireTaskCourseLabel(task.courseLabel);
-    requireTaskAiContextRefs(task.aiContextRefs);
+    if (validateStoredReferences) requireTaskAiContextRefs(task.aiContextRefs);
   }
 
-  private assertTaskTemplateEditable(task: Task, requested?: TaskStatus): void {
+  private assertTaskTemplateEditable(task: Task, dto: UpdateTaskDto): void {
     const { status, visibility } = task;
     readTaskVisibility(visibility);
     if (status === TaskStatus.Archived) {
       throw new BadRequestException('Archived tasks cannot be updated');
     }
-    if (requested !== undefined && requested !== status) {
+    if (dto.status !== undefined && dto.status !== status) {
       throw new BadRequestException(
         LearningTasksService.TASK_TEMPLATE_STATUS_ACTION_REQUIRED_MESSAGE,
       );
     }
-    this.requireTaskTemplateFields(task);
+    this.requireTaskTemplateFields(
+      task,
+      dto.aiContextRefs === undefined ||
+        dto.expected?.aiContextRefs !== undefined,
+    );
   }
 
   private assertTaskTemplatePublishable(task: Task): void {

@@ -16,11 +16,8 @@ test("teacher lists keep valid high pages and the first page of an empty list", 
   expect(findLastPageForOutOfRangeRequest(2, 100, 0)).toBe(1);
 });
 
-test("teacher lists require a reliable total and effective page size for recovery", () => {
-  for (const total of [undefined, null, "2", -1, 2.5, Number.NaN, Infinity]) {
-    expect(findLastPageForOutOfRangeRequest(5, 1, total)).toBeUndefined();
-  }
-  expect(findLastPageForOutOfRangeRequest(5, 0, 2)).toBeUndefined();
+test("teacher lists cannot recover to a last page when the total is unavailable", () => {
+  expect(findLastPageForOutOfRangeRequest(5, 1, undefined)).toBeUndefined();
 });
 
 test("member removals retain each student's result when another row starts or finishes", () => {

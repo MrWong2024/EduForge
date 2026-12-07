@@ -224,9 +224,6 @@ const compareAnalyticsSubmissions = (
 const toIssueLoadHalfUnits = (feedbackItems: AnalyticsFeedbackLean[]) => {
   let halfUnits = 0;
   for (const feedback of feedbackItems) {
-    if (feedback.source !== FeedbackSource.AI) {
-      continue;
-    }
     if (feedback.severity === FeedbackSeverity.Error) {
       halfUnits += 2;
     } else if (feedback.severity === FeedbackSeverity.Warn) {
@@ -355,7 +352,7 @@ const successfulRequestModel = (
   if (requests === null || requests.length === 0 || provider !== 'bailian') {
     return null;
   }
-  const attempts = requireAiJobAttempts(job.attempts, 1);
+  const attempts = requireAiJobAttempts(job.attempts);
   const matching = requests.find(
     (record) =>
       record !== null &&
@@ -423,7 +420,6 @@ export const buildAiLearningAnalyticsStandardSamples = (
     );
   const feedbackBySubmissionId = new Map<string, AnalyticsFeedbackLean[]>();
   for (const feedback of feedbackItems) {
-    if (feedback.source !== FeedbackSource.AI) continue;
     const key = feedback.submissionId.toString();
     const bucket = feedbackBySubmissionId.get(key) ?? [];
     bucket.push(feedback);

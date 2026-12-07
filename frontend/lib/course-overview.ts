@@ -38,15 +38,11 @@ export const buildCourseOverviewSummary = (
   { items, total }: CourseOverviewResponse,
 ): CourseOverviewSummary => {
   let overallSubmissionCoverageSum = 0;
-  let overallSubmissionCoverageCount = 0;
   let aiSuccessRateSum = 0;
   let aiSuccessRateCount = 0;
 
   for (const { overallSubmissionCoverage, aiSuccessRate } of items) {
-    if (isRatio(overallSubmissionCoverage)) {
-      overallSubmissionCoverageSum += overallSubmissionCoverage;
-      overallSubmissionCoverageCount += 1;
-    }
+    overallSubmissionCoverageSum += overallSubmissionCoverage;
 
     if (isRatio(aiSuccessRate)) {
       aiSuccessRateSum += aiSuccessRate;
@@ -58,8 +54,8 @@ export const buildCourseOverviewSummary = (
     classroomsTotal: total,
     classroomsInPage: items.length,
     averageOverallSubmissionCoverageInPage:
-      overallSubmissionCoverageCount > 0
-        ? overallSubmissionCoverageSum / overallSubmissionCoverageCount
+      items.length > 0
+        ? overallSubmissionCoverageSum / items.length
         : undefined,
     averageAiSuccessRateInPage:
       aiSuccessRateCount > 0 ? aiSuccessRateSum / aiSuccessRateCount : undefined,

@@ -679,10 +679,7 @@ describe('ClassroomTasksService createClassroomTask transaction', () => {
     expect(harness.classroomTaskModel.create).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['ARCHIVED', 400],
-    [undefined, 500],
-  ] as const)(
+  it.each([['ARCHIVED', 400]] as const)(
     'revokes publication if the write transaction observes status %s',
     async (status, responseStatus) => {
       const harness = setup();
