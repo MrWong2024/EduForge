@@ -241,27 +241,8 @@ test("review examples preserve an optional suggestion and the exact formal attem
     severity: "WARN", type: "BUG", message: "测试样例", source: "AI",
     primaryTag: "readability", matchedTags: ["readability"], tags: ["readability"],
   };
-  // The window contains one submission. Its stored attempt number can include older history.
   const readExamples = (examples: unknown) => toReviewPackResponse({
     ...emptyReviewPack,
-    window: "24h",
-    overview: {
-      ...emptyReviewPack.overview,
-      studentsCount: 1,
-      submittedStudentsCount: 1,
-      submissionRate: 1,
-      attemptsDistribution: { "0": 0, "1": 1, "2": 0, "3plus": 0 },
-      ai: { jobsTotal: 1, successRate: 1, errorsTop: [] },
-    },
-    commonIssues: {
-      topTags: [{ tag: "readability", count: 1 }],
-      topTypes: [{ type: "BUG", count: 1 }],
-      topSeverities: [{ severity: "WARN", count: 1 }],
-    },
-    studentTiers: {
-      ...emptyTiers,
-      good: [{ ...student(3, "学生甲"), attemptsCount: 1, latestErrorCount: 0 }],
-    },
     examples,
   }).examples;
   expect(readExamples([{ ...example, attemptNo: Number.MAX_SAFE_INTEGER }]))
@@ -289,23 +270,11 @@ test("review examples preserve valid teacher feedback bodies verbatim", () => {
   const securityOnlyMessage = "核对权限";
   const result = toReviewPackResponse({
     ...emptyReviewPack,
-    overview: {
-      ...emptyReviewPack.overview,
-      studentsCount: 1,
-      submittedStudentsCount: 1,
-      submissionRate: 1,
-      attemptsDistribution: { "0": 0, "1": 1, "2": 0, "3plus": 0 },
-    },
     commonIssues: {
+      ...emptyReviewPack.commonIssues,
       topTags: [{ tag: "security", count: 3 }, { tag: "performance", count: 2 }],
-      topTypes: [{ type: "BUG", count: 3 }],
-      topSeverities: [{ severity: "WARN", count: 3 }],
     },
-    studentTiers: {
-      ...emptyTiers,
-      watch: [{ ...student(3, "学生甲"), attemptsCount: 1, latestErrorCount: 0 }],
-    },
-    // The two newer warnings are the security examples. Both dual-tagged warnings are performance examples.
+    // The two newer warnings fill the security slots. Both dual-tagged warnings fill the performance slots.
     examples: [
       { ...feedbackExample, message: "   " },
       {

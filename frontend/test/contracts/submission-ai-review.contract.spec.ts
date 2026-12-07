@@ -531,17 +531,11 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     editing: { canEdit: false, reason: "REVIEW_STARTED", message: "本次提交已有评阅记录，不能修改作品。" },
     aiFeedbackStatus: "SUCCEEDED",
   };
-  const complete = {
-    ...known,
-    provider: null,
-    inputCoverage: "UNKNOWN",
-    usage: unknownUsage,
-  };
   const badSummaries = [
-    { ...complete, usage: legacyUsage },
-    { ...complete, failure: {} },
-    { ...complete, nextRetryAt: "invalid timestamp" },
-    { ...complete, requestBlockReason: { text: "已有任务" } },
+    { ...known, usage: legacyUsage },
+    { ...known, failure: {} },
+    { ...known, nextRetryAt: "invalid timestamp" },
+    { ...known, requestBlockReason: { text: "已有任务" } },
   ];
   let summary: unknown;
   const sent: Array<{ path: string; method: string }> = [];
@@ -590,7 +584,7 @@ test("one uncertain POST stays locked through malformed detail reads until a for
       expect(operations.beginRequest()).toBeNull();
     }
 
-    summary = complete;
+    summary = known;
     const beforeRefresh = sent.length;
     const refresh = operations.beginRead(true)!;
     const refreshed = await readSubmissionForViewer(submissionId, viewer, readJson);
@@ -604,7 +598,7 @@ test("one uncertain POST stays locked through malformed detail reads until a for
       needsConfirmation: false,
       canRequest: false,
       busy: null,
-      review: { usage: unknownUsage, failure: null, nextRetryAt: null },
+      review: { usage: known.usage, failure: null, nextRetryAt: null },
     });
     expect(sent.filter(({ method }) => method === "POST")).toEqual([
       { path: `/api/proxy/${path}/ai-feedback/request`, method: "POST" },

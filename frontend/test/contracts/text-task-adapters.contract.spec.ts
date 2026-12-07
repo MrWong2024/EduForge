@@ -1492,7 +1492,28 @@ test("preserves legitimate status and history combinations without guessing from
     aiReview: openSubmission.aiReview,
   };
   for (const [detail, feedback] of [
-    [reviewedSubmission, []],
+    [{
+      ...reviewedSubmission,
+      aiReview: {
+        ...reviewedSubmission.aiReview,
+        provider: "bailian",
+        inputCoverage: "FULL",
+        usage: {
+          reservedRequests: 1,
+          reportedRequests: 0,
+          unreportedRequests: 1,
+          promptTokens: null,
+          inputTextTokens: null,
+          cachedInputTokens: null,
+          uncachedInputTokens: null,
+          completionTokens: null,
+          outputTextTokens: null,
+          reasoningTokens: null,
+          answerTokens: null,
+          totalTokens: null,
+        },
+      },
+    }, []],
     [{ ...reviewedSubmission, aiFeedbackStatus: "RUNNING" }, [teacherFeedback]],
     [teacherReviewed, [teacherFeedback]],
   ] as const) {

@@ -259,13 +259,6 @@ test("student dashboard rejects legacy-only and malformed pages and preserves ge
     .toEqual({ items: [], total: 0, page: 2, limit: 10 });
 });
 
-const emptyFeedbackSummary = { totalItems: 0, topTags: [], severityBreakdown: { INFO: 0, WARN: 0, ERROR: 0 } };
-const taskDetailSubmission = {
-  submissionId,
-  attemptNo: 1,
-  aiFeedbackStatus: "NOT_REQUESTED",
-  feedbackSummary: emptyFeedbackSummary,
-};
 const myTask = {
   classroom,
   classroomTask: {
@@ -282,9 +275,8 @@ const myTask = {
     attemptNo: 1,
     createdAt: submittedAt,
     aiFeedbackStatus: "NOT_REQUESTED",
-    feedbackSummary: emptyFeedbackSummary,
   }],
-  latest: taskDetailSubmission,
+  latest: { submissionId, attemptNo: 1, aiFeedbackStatus: "NOT_REQUESTED" },
   completionStatus: submittedWithoutFeedback,
   participationStatus: {
     reason: "ACTIVE",
@@ -319,12 +311,12 @@ test("student task detail keeps its own latest and participation projections", (
 
 const readCompletionFromDashboardAndDetail = (
   completionStatus: unknown,
-  submissionFeedback: Pick<typeof taskDetailSubmission, "aiFeedbackStatus" | "feedbackSummary"> | null,
+  aiFeedbackStatus: "NOT_REQUESTED" | "SUCCEEDED" | null,
 ) => [
   toMyTaskDetailResponse({
     ...myTask,
-    latest: submissionFeedback && { ...myTask.latest, ...submissionFeedback },
-    submissions: submissionFeedback ? [{ ...myTask.submissions[0], ...submissionFeedback }] : [],
+    latest: aiFeedbackStatus && { ...myTask.latest, aiFeedbackStatus },
+    submissions: aiFeedbackStatus ? [{ ...myTask.submissions[0], aiFeedbackStatus }] : [],
     completionStatus,
   }).completionStatus,
   toStudentDashboardResponse({
@@ -333,11 +325,8 @@ const readCompletionFromDashboardAndDetail = (
       ...studentRow,
       tasks: [{
         ...studentTask,
-        myLatestSubmission: submissionFeedback && {
-          ...studentTask.myLatestSubmission,
-          aiFeedbackStatus: submissionFeedback.aiFeedbackStatus,
-        },
-        mySubmissionsCount: submissionFeedback ? 1 : 0,
+        myLatestSubmission: aiFeedbackStatus && { ...studentTask.myLatestSubmission, aiFeedbackStatus },
+        mySubmissionsCount: aiFeedbackStatus ? 1 : 0,
         completionStatus,
       }],
     }],
@@ -345,10 +334,6 @@ const readCompletionFromDashboardAndDetail = (
 ];
 
 test("student dashboard and detail read the formal completion facts", () => {
-  const successfulAiReview = {
-    aiFeedbackStatus: "SUCCEEDED",
-    feedbackSummary: { totalItems: 1, topTags: [], severityBreakdown: { INFO: 0, WARN: 0, ERROR: 1 } },
-  };
   const aiOnly = {
     ...submittedWithoutFeedback,
     status: "UNQUALIFIED",
@@ -365,13 +350,13 @@ test("student dashboard and detail read the formal completion facts", () => {
     teacherFeedbackCount: 1,
     teacherWorstSeverity: "INFO",
   };
-  for (const [status, submissionFeedback, badge] of [
+  for (const [status, aiFeedbackStatus, badge] of [
     [notSubmitted, null, { label: "未提交" }],
-    [submittedWithoutFeedback, taskDetailSubmission, { label: "暂无反馈" }],
-    [aiOnly, successfulAiReview, { label: "不合格", title: "AI 反馈判定为不合格" }],
-    [qualifiedByTeacher, successfulAiReview, { label: "已合格", title: "教师反馈判定为合格" }],
+    [submittedWithoutFeedback, "NOT_REQUESTED", { label: "暂无反馈" }],
+    [aiOnly, "SUCCEEDED", { label: "不合格", title: "AI 反馈判定为不合格" }],
+    [qualifiedByTeacher, "SUCCEEDED", { label: "已合格", title: "教师反馈判定为合格" }],
   ] as const) {
-    const received = readCompletionFromDashboardAndDetail(status, submissionFeedback);
+    const received = readCompletionFromDashboardAndDetail(status, aiFeedbackStatus);
     expect(received).toEqual([status, status]);
     expect(received.map(getStudentTaskCompletionBadge)).toMatchObject([badge, badge]);
   }
@@ -380,7 +365,7 @@ test("student dashboard and detail read the formal completion facts", () => {
     { ...qualifiedByTeacher, status: "UNKNOWN" },
     { ...qualifiedByTeacher, source: "SYSTEM" },
   ]) {
-    for (const status of readCompletionFromDashboardAndDetail(malformed, successfulAiReview)) {
+    for (const status of readCompletionFromDashboardAndDetail(malformed, "SUCCEEDED")) {
       expect(status).toBeUndefined();
       expect(getStudentTaskCompletionBadge(status).label).toBe("暂无结论");
     }
@@ -390,10 +375,7 @@ test("student dashboard and detail read the formal completion facts", () => {
 test("student dashboard and detail preserve feedback counts when no severity is usable", () => {
   // handoff-frontend-api-map.md documents NO_FEEDBACK when existing records yield no usable conclusion.
   const noUsableFeedback = { ...submittedWithoutFeedback, teacherFeedbackCount: 3, aiFeedbackCount: 1 };
-  const received = readCompletionFromDashboardAndDetail(noUsableFeedback, {
-    aiFeedbackStatus: "SUCCEEDED",
-    feedbackSummary: { ...emptyFeedbackSummary, totalItems: 1 },
-  });
+  const received = readCompletionFromDashboardAndDetail(noUsableFeedback, "SUCCEEDED");
   expect(received).toEqual([noUsableFeedback, noUsableFeedback]);
   expect(received.map(getStudentTaskCompletionBadge)).toMatchObject([{ label: "暂无反馈" }, { label: "暂无反馈" }]);
 });

@@ -191,6 +191,13 @@ const studentMetrics: AiLearningAnalyticsStudentMetrics = {
   growthTrend: "INSUFFICIENT_DATA",
   postFeedbackRevisionRate: 0,
 };
+const resubmittedStudentMetrics: AiLearningAnalyticsStudentMetrics = {
+  ...studentMetrics,
+  postFeedbackResubmittedTasksCount: 1,
+  postFeedbackRevisedTasksCount: 1,
+  postFeedbackRevisionRate: 1,
+  engagementStatus: "REVISED_WITHOUT_COMPARABLE",
+};
 const reportStudents = {
   context: reportContext,
   methodology,
@@ -248,6 +255,7 @@ const comparisonReview = {
   contentVersionAt: "2026-11-25T03:00:00.000Z",
   feedbackCompletedAt: "2026-11-25T04:00:00.000Z",
 };
+const comparisonReviewWithChangedModel = { ...comparisonReview, model: "model-b" };
 const unreviewedRevision = {
   ...baselineReview,
   submissionId: "65aa0011bb22cc33dd44ee5a",
@@ -267,11 +275,14 @@ const reviewedTaskPoint = {
   latestRevision: baselineReview,
   hasNewerUncomparedRevision: false,
 };
-const comparedTaskPoint = {
+const resubmittedTaskPoint = {
   ...reviewedTaskPoint,
   attemptsCount: 2,
   postFeedbackResubmitted: true,
   postFeedbackRevised: true,
+};
+const comparedTaskPoint = {
+  ...resubmittedTaskPoint,
   qualityComparable: true,
   comparisonReview,
   latestRevision: comparisonReview,
@@ -282,9 +293,7 @@ const comparedTaskPoint = {
   outcome: "STABLE",
 };
 const cleanStudentMetrics: AiLearningAnalyticsStudentMetrics = {
-  ...studentMetrics,
-  postFeedbackResubmittedTasksCount: 1,
-  postFeedbackRevisedTasksCount: 1,
+  ...resubmittedStudentMetrics,
   qualityComparableTasksCount: 1,
   remainedCleanTasksCount: 1,
   stableTasksCount: 1,
@@ -294,7 +303,6 @@ const cleanStudentMetrics: AiLearningAnalyticsStudentMetrics = {
   overallOutcome: "NO_NET_CHANGE",
   growthTrend: "STABLE",
   engagementStatus: "QUALITY_COMPARABLE",
-  postFeedbackRevisionRate: 1,
 };
 const cleanRates = {
   aiTaskCoverageRate: 1,
@@ -705,11 +713,10 @@ test("V1.2 keeps overlapping evidence and the official STABLE projections", () =
     taskTitle: "Formatting task",
   };
   // Both reviews of the first task contain only INFO, with a known model change.
-  const modelChangedReview = { ...comparisonReview, model: "model-b" };
   const cleanPoint = {
     ...comparedTaskPoint,
-    comparisonReview: modelChangedReview,
-    latestRevision: modelChangedReview,
+    comparisonReview: comparisonReviewWithChangedModel,
+    latestRevision: comparisonReviewWithChangedModel,
     comparisonWarnings: ["MODEL_CHANGED"],
   };
   // Both selected reviews of the second task contain one WARN. The baseline is
@@ -970,16 +977,15 @@ test("numeric projections preserve null without a comparison and signed half-uni
 });
 
 test("comparison warnings distinguish unknown models from a known model change and omit private endpoint fields", () => {
-  const changedModel = { ...comparisonReview, model: "model-b" };
   const point = readPoint({
     ...comparedTaskPoint,
     baselineReview: { ...baselineReview, requests: [{ secret: "synthetic-private" }] },
-    comparisonReview: { ...changedModel, codeText: "private-source" },
-    latestRevision: changedModel,
+    comparisonReview: { ...comparisonReviewWithChangedModel, codeText: "private-source" },
+    latestRevision: comparisonReviewWithChangedModel,
     comparisonWarnings: ["MODEL_CHANGED"],
   }, { ...cleanStudentMetrics, evidenceSummary: { ...zeroEvidence, modelChangedComparableCount: 1 } });
   expect(point.baselineReview).toEqual(baselineReview);
-  expect(point.comparisonReview).toEqual(changedModel);
+  expect(point.comparisonReview).toEqual(comparisonReviewWithChangedModel);
   expect(point).toMatchObject({
     attemptsCount: 2,
     latestRevision: { submissionId: comparisonReview.submissionId, attemptNo: 2, model: "model-b" },
@@ -1033,18 +1039,10 @@ test("comparison warnings distinguish unknown models from a known model change a
   expect(() => readPoint({ latestRevision: undefined })).toThrow();
   // The service's historical-chain contract preserves the largest safe attempt number.
   expect(readPoint({
-    attemptsCount: 2,
-    postFeedbackResubmitted: true,
-    postFeedbackRevised: true,
+    ...resubmittedTaskPoint,
     latestRevision: { ...unreviewedRevision, attemptNo: Number.MAX_SAFE_INTEGER },
     hasNewerUncomparedRevision: true,
-  }, {
-    ...studentMetrics,
-    postFeedbackResubmittedTasksCount: 1,
-    postFeedbackRevisedTasksCount: 1,
-    postFeedbackRevisionRate: 1,
-    engagementStatus: "REVISED_WITHOUT_COMPARABLE",
-  }).latestRevision).toMatchObject({
+  }, resubmittedStudentMetrics).latestRevision).toMatchObject({
     attemptNo: Number.MAX_SAFE_INTEGER,
     submittedAt: "2026-11-25T05:00:00.000Z",
     contentRevision: 0,
@@ -1072,19 +1070,11 @@ test("uncompared revision messaging distinguishes absence of a reference from un
   });
   // Attempt 2 was submitted after the baseline review, but its historical edit time is missing.
   const unknownTiming = readPoint({
-    attemptsCount: 2,
-    postFeedbackResubmitted: true,
-    postFeedbackRevised: true,
+    ...resubmittedTaskPoint,
     latestRevision: null,
     hasNewerUncomparedRevision: null,
     comparisonWarnings: ["TIME_UNKNOWN"],
-  }, {
-    ...studentMetrics,
-    postFeedbackResubmittedTasksCount: 1,
-    postFeedbackRevisedTasksCount: 1,
-    postFeedbackRevisionRate: 1,
-    engagementStatus: "REVISED_WITHOUT_COMPARABLE",
-  });
+  }, resubmittedStudentMetrics);
   expect(newestReviewed).toMatchObject({
     attemptsCount: 2,
     baselineReview: { attemptNo: 1 },

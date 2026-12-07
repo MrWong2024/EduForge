@@ -37,25 +37,21 @@ test("course overview accepts page 101 while keeping the limit capped at 100", (
 });
 
 const singleClassroomCases = [
-  { studentsCount: 200, distinctStudentsSubmitted: 1, jobsTotal: 200, ratio: 0.005, display: "0.5%" },
-  { studentsCount: 100, distinctStudentsSubmitted: 1, jobsTotal: 100, ratio: 0.01, display: "1%" },
-  { studentsCount: 1, distinctStudentsSubmitted: 1, jobsTotal: 1, ratio: 1, display: "100%" },
-  { studentsCount: 1, distinctStudentsSubmitted: 0, jobsTotal: 1, ratio: 0, display: "0%" },
+  { ratio: 0.005, display: "0.5%" },
+  { ratio: 0.01, display: "1%" },
+  { ratio: 1, display: "100%" },
+  { ratio: 0, display: "0%" },
 ];
 
-for (const { studentsCount, distinctStudentsSubmitted, jobsTotal, ratio, display } of singleClassroomCases) {
+for (const { ratio, display } of singleClassroomCases) {
   test(`course overview shows ${display} in both the detail row and single-classroom summary`, () => {
-    // One published task. Jobs may come from repeat attempts or from students who later withdrew.
     const data = toCourseOverviewResponse({
       ...overview,
       total: 1,
       items: [{
         classroomId: firstClassroomId,
-        studentsCount,
-        publishedClassroomTasks: 1,
-        distinctStudentsSubmitted,
         overallSubmissionCoverage: ratio,
-        ai: { jobsTotal, aiSuccessRate: ratio },
+        ai: { aiSuccessRate: ratio },
       }],
     });
     const [row] = data.items;
@@ -78,19 +74,15 @@ test("course overview averages all current-page coverage and only recorded AI su
     items: [
       {
         classroomId: firstClassroomId,
-        studentsCount: 50,
-        publishedClassroomTasks: 1,
-        distinctStudentsSubmitted: 1,
         overallSubmissionCoverage: 0.02,
-        ai: { jobsTotal: 100, aiSuccessRate: 0.01 },
+        ai: { aiSuccessRate: 0.01 },
       },
       {
         classroomId: secondClassroomId,
         overallSubmissionCoverage: 0,
-        // The only job failed and belongs to a student who withdrew.
-        ai: { jobsTotal: 1, aiSuccessRate: 0 },
+        ai: { aiSuccessRate: 0 },
       },
-      { classroomId: thirdClassroomId, overallSubmissionCoverage: 0, ai: { jobsTotal: 0, aiSuccessRate: null } },
+      { classroomId: thirdClassroomId, overallSubmissionCoverage: 0, ai: { aiSuccessRate: null } },
     ],
   });
   const summary = buildCourseOverviewSummary(data);

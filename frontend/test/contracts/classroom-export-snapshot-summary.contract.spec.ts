@@ -121,7 +121,9 @@ test("snapshot preserves classroom task rows with a nullable deadline in the raw
     classroomTasks,
     summary: { ...zeroSummary, progress: { ...zeroSummary.progress, publishedClassroomTasks: 2, dueClassroomTasks: 1 } },
   };
-  expect(toExportSnapshotResponse(payload).raw.classroomTasks).toBe(classroomTasks);
+  const result = toExportSnapshotResponse(payload);
+  expect(result.raw.classroomTasks).toBe(classroomTasks);
+  expect(result.summary).toEqual(payload.summary);
 });
 
 test("snapshot preview displays the nested progress, AI, issues and late summaries", () => {
