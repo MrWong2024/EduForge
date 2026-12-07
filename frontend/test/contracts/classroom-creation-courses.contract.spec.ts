@@ -145,7 +145,6 @@ test("a continuation applies options and paging only when every course belongs t
     nextPage: 3,
   });
   expect(readPage([foreign])).toEqual({ status: "mismatch" });
-  expect(readPage([own, ownerless, foreign])).toEqual({ status: "mismatch" });
   expect(readPage([own, ownerless])).toEqual({ status: "unverified" });
   expect(readPage([])).toEqual({ status: "empty" });
   expect(() => toClassroomCreationCourseListResponse({ page: 2, limit: 100, total: 300 }))

@@ -365,19 +365,25 @@ test("type and severity edits send each changed enum independently", () => {
   ).toStrictEqual({ severity: "ERROR" });
 });
 
-test("tag order and duplicate tags do not affect the PATCH", () => {
+test("tag ordering omits the PATCH while selection changes include the selected tags", () => {
   expect(
     buildTeacherFeedbackEditPatch(openingItem, {
       ...openingValues,
-      tags: ["style", "naming", "style"],
+      tags: ["style", "naming"],
     }),
   ).toStrictEqual({});
   expect(
     buildTeacherFeedbackEditPatch(
-      { ...openingItem, tags: ["naming", "style", "naming"] },
-      { ...openingValues, tags: ["style", "naming"] },
+      { ...openingItem, tags: ["style", "naming"] },
+      openingValues,
     ),
   ).toStrictEqual({});
+  expect(
+    buildTeacherFeedbackEditPatch(openingItem, {
+      ...openingValues,
+      tags: ["style", "correctness"],
+    }),
+  ).toStrictEqual({ tags: ["style", "correctness"] });
 });
 
 test("clearing naming sends an empty array while empty and other alone are equivalent", () => {

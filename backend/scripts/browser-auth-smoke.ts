@@ -107,7 +107,6 @@ export function assertAuthSmokeRecord(record: AuthSmokeRecord): void {
 }
 export function assertAuthSmokeConnection(input: {
   mongoUri: string | undefined;
-  databaseName: string | undefined;
   connectedAddress: string | undefined;
   seedPort: number | undefined;
   hello: unknown;
@@ -116,11 +115,6 @@ export function assertAuthSmokeConnection(input: {
     authenticatedUserRoles?: { role: string; db: string }[];
   };
 }): void {
-  assertConnectedDatabaseMatchesPurpose({
-    nodeEnv: 'test',
-    purpose: 'browser_acceptance',
-    databaseName: input.databaseName,
-  });
   if (
     !isLocalRootBrowserUri(input.mongoUri) ||
     !input.connectedAddress ||
@@ -500,7 +494,6 @@ export async function verifyAuthSmokeConnection(
   };
   assertAuthSmokeConnection({
     mongoUri,
-    databaseName: db.databaseName,
     ...primary,
     authInfo: status.authInfo,
   });

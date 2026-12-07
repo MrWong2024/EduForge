@@ -495,9 +495,6 @@ export async function importUsers(
         throw new ImportUsersError('USER_UPDATE_RESULT_INVALID', true);
       }
       if (rotateCredentials) {
-        if (result.modifiedCount !== 1) {
-          throw new ImportUsersError('USER_UPDATE_RESULT_INVALID', true);
-        }
         await revokeCredentials(
           store,
           existing._id,

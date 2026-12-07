@@ -56,13 +56,12 @@ function courseOwnership(
   expectedUserId: string | null,
 ): "confirmed" | "mismatch" | "unverified" {
   if (!expectedUserId) return "unverified";
-  let status: "confirmed" | "unverified" = "confirmed";
   for (const course of courses) {
     const owner = readPageAccountId(course.createdBy);
-    if (owner && owner !== expectedUserId) return "mismatch";
-    if (!owner) status = "unverified";
+    if (!owner) return "unverified";
+    if (owner !== expectedUserId) return "mismatch";
   }
-  return status;
+  return "confirmed";
 }
 
 export function checkClassroomCreationCoursePage(

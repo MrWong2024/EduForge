@@ -1,4 +1,4 @@
-import { Types } from 'mongoose';
+import { mongo, Mongoose, Types } from 'mongoose';
 import { createBrowserAcceptanceEnvironment } from '../src/config/browser-acceptance-environment';
 import { DatabaseGateError } from '../src/config/database-purpose';
 import {
@@ -14,11 +14,13 @@ import {
   cleanupAuthSmoke,
   planAuthSmokeSessionIndexes,
   prepareAuthSmoke,
+  verifyAuthSmokeConnection,
   type AuthSmokeRecord,
   type AuthSmokeStore,
   type AuthSmokeUser,
   type SessionIndex,
 } from './browser-auth-smoke';
+import { createSmokeDeadline } from './browser-smoke-deadline';
 
 const record: AuthSmokeRecord = {
   namespace: 'auth-batch2-offline',
@@ -30,7 +32,6 @@ const mongoUri =
 const member = 'localhost:27017';
 const connection = {
   mongoUri,
-  databaseName: 'eduforge_browser_test',
   connectedAddress: '127.0.0.1:27017',
   seedPort: 27017,
   hello: {
@@ -181,14 +182,26 @@ describe('narrow Browser auth smoke support (offline, purpose none)', () => {
   it('accepts a local rs0 primary whose member address uses a loopback alias', () => {
     expect(() => assertAuthSmokeConnection(connection)).not.toThrow();
   });
-  it('checks the actual database before the topology or authentication', () => {
-    expect(() =>
-      assertAuthSmokeConnection({
-        ...connection,
-        databaseName: 'eduforge_test',
-        hello: {},
-      }),
-    ).toThrow('DATABASE_CONNECTED_NAME_MISMATCH');
+  it('checks the actual database before the topology or authentication', async () => {
+    const client = new mongo.MongoClient(mongoUri);
+    const selected = Object.assign(new Mongoose().createConnection(), {
+      db: client.db('eduforge_test'),
+    });
+    const admin = client.db('admin');
+    const command = jest
+      .spyOn(admin, 'command')
+      .mockRejectedValue(new Error('UNEXPECTED_DATABASE_COMMAND'));
+    const selectAdmin = jest.spyOn(client, 'db').mockReturnValue(admin);
+
+    try {
+      await expect(
+        verifyAuthSmokeConnection(selected, mongoUri, createSmokeDeadline()),
+      ).rejects.toThrow('DATABASE_CONNECTED_NAME_MISMATCH');
+      expect(selectAdmin).not.toHaveBeenCalled();
+      expect(command).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([selected.close(), client.close()]);
+    }
   });
   it.each([
     ['a remote selected address', { connectedAddress: 'remote.invalid:27017' }],

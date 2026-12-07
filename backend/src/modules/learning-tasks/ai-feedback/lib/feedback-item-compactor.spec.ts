@@ -297,34 +297,23 @@ describe('compactAiFeedbackItems', () => {
     expect(compacted[0].suggestion).toBe(first.suggestion);
   });
 
-  it('deduplicates merged suggestions by comparison key and preserves their display form', () => {
+  it('keeps the first display form of merged suggestions with the same comparison key', () => {
+    const firstSuggestion = '补齐分号。\n  保留其他语句。';
+    const compacted = compactAiFeedbackItems([
+      syntaxError('第 12 行缺少分号', firstSuggestion),
+      syntaxError('第 26 行缺少分号', '补齐分号。 保留其他语句。'),
+    ]);
+
+    expect(compacted).toHaveLength(1);
+    expect(compacted[0].suggestion).toBe(firstSuggestion);
+  });
+
+  it('joins distinct merged suggestions in order with their line breaks and indentation', () => {
     const firstSuggestion = '补齐分号。\n  保留其他语句。';
     const nextSuggestion = '修复后编译。\n\n  核对原有输出。';
     const compacted = compactAiFeedbackItems([
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '第 12 行缺少分号',
-        suggestion: firstSuggestion,
-      }),
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '第 26 行缺少分号',
-        suggestion: '补齐分号。 保留其他语句。',
-      }),
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '第 40 行缺少分号',
-        suggestion: nextSuggestion,
-      }),
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '第 54 行缺少分号',
-        suggestion: '仅保留前两段建议，不展示这一段。',
-      }),
+      syntaxError('第 12 行缺少分号', firstSuggestion),
+      syntaxError('第 26 行缺少分号', nextSuggestion),
     ]);
 
     expect(compacted).toHaveLength(1);

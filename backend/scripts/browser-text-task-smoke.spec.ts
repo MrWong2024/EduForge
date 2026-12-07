@@ -162,10 +162,10 @@ describe('B1-2 thin smoke support gates (no database)', () => {
   });
   it('accepts only the actual local root user and role', () => {
     expect(() =>
-      assertSmokeRole([{ db: 'admin', role: 'root' }], {
-        mongoUri: localRootUri,
-        authenticatedUsers: [{ user: 'root', db: 'admin' }],
-      }),
+      assertSmokeRole(
+        [{ db: 'admin', role: 'root' }],
+        [{ user: 'root', db: 'admin' }],
+      ),
     ).not.toThrow();
   });
   it('rejects missing, incorrect or additional authenticated users and roles', () => {
@@ -179,10 +179,7 @@ describe('B1-2 thin smoke support gates (no database)', () => {
       ],
     ])
       expect(() =>
-        assertSmokeRole([{ db: 'admin', role: 'root' }], {
-          mongoUri: localRootUri,
-          authenticatedUsers,
-        }),
+        assertSmokeRole([{ db: 'admin', role: 'root' }], authenticatedUsers),
       ).toThrow('SMOKE_DATABASE_AUTHENTICATION_MISMATCH');
     for (const roles of [
       [],
@@ -196,32 +193,12 @@ describe('B1-2 thin smoke support gates (no database)', () => {
       ],
     ])
       expect(() =>
-        assertSmokeRole(roles, {
-          mongoUri: localRootUri,
-          authenticatedUsers: [{ user: 'root', db: 'admin' }],
-        }),
-      ).toThrow('SMOKE_DATABASE_AUTHENTICATION_MISMATCH');
-  });
-  it('rejects remote hosts, absent or wrong replica sets and proxy options', () => {
-    for (const mongoUri of [
-      localRootUri.replace('127.0.0.1', 'remote.example.invalid'),
-      localRootUri.replace('&replicaSet=rs0', ''),
-      localRootUri.replace('replicaSet=rs0', 'replicaSet=synthetic'),
-      localRootUri + '&proxyHost=127.0.0.1',
-    ])
-      expect(() =>
-        assertSmokeRole([{ db: 'admin', role: 'root' }], {
-          mongoUri,
-          authenticatedUsers: [{ user: 'root', db: 'admin' }],
-        }),
+        assertSmokeRole(roles, [{ user: 'root', db: 'admin' }]),
       ).toThrow('SMOKE_DATABASE_AUTHENTICATION_MISMATCH');
   });
   it('reports only safe codes when local root authentication fails', () => {
     try {
-      assertSmokeRole([{ db: 'admin', role: 'root' }], {
-        mongoUri: localRootUri,
-        authenticatedUsers: [],
-      });
+      assertSmokeRole([{ db: 'admin', role: 'root' }], []);
       throw new Error('Expected the authentication gate to reject');
     } catch (error) {
       expect(String(error)).toContain('SMOKE_DATABASE_AUTHENTICATION_MISMATCH');

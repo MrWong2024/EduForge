@@ -324,7 +324,7 @@ export function toTeacherFeedbackEditValues(
     severity: feedback.severity,
     message: toMultilineInputValue(feedback.message),
     suggestion: toMultilineInputValue(feedback.suggestion ?? ""),
-    tags: [...new Set(feedback.tags)].filter((tag): tag is FeedbackTagValue =>
+    tags: feedback.tags.filter((tag): tag is FeedbackTagValue =>
       FEEDBACK_TAG_OPTIONS.some((option) => option.value === tag),
     ),
   };
@@ -355,7 +355,7 @@ function getTeacherFeedbackEdits(
     editedTags.size !== originalTags.size ||
     [...editedTags].some((tag) => !originalTags.has(tag))
   ) {
-    patch.tags = [...new Set(draft.tags)];
+    patch.tags = [...draft.tags];
   }
   return patch;
 }

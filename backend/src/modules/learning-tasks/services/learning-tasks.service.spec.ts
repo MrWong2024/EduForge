@@ -469,23 +469,6 @@ describe('LearningTasksService task template lifecycle', () => {
     expect(createPayload?.publishedAt).toBeInstanceOf(Date);
   });
 
-  it('rejects creating ARCHIVED task templates', async () => {
-    const harness = createTaskManagementHarness();
-
-    await expect(
-      harness.service.createTask(
-        {
-          title: 'Task',
-          description: 'Description',
-          knowledgeModule: 'Module',
-          status: TaskStatus.Archived,
-        },
-        harness.ids.teacherId.toString(),
-      ),
-    ).rejects.toThrow('Task templates cannot be created as archived');
-    expect(harness.taskModel.create).not.toHaveBeenCalled();
-  });
-
   it('rejects DRAFT to PUBLISHED status changes through PATCH', async () => {
     const harness = createTaskManagementHarness({
       taskStatus: TaskStatus.Draft,

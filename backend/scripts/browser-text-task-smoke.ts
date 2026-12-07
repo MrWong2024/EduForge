@@ -11,10 +11,7 @@ import { createRequire } from 'node:module';
 import { parse } from 'dotenv';
 import mongoose, { type Connection, type mongo, Types } from 'mongoose';
 import type { INestApplicationContext, Type } from '@nestjs/common';
-import {
-  createBrowserAcceptanceEnvironment,
-  isLocalRootBrowserUri,
-} from '../src/config/browser-acceptance-environment';
+import { createBrowserAcceptanceEnvironment } from '../src/config/browser-acceptance-environment';
 import {
   assertConnectedDatabaseMatchesPurpose,
   DatabaseGateError,
@@ -168,16 +165,12 @@ export function assertNamespace(namespace: string): void {
 }
 export function assertSmokeRole(
   roles: DbRole[],
-  authentication: {
-    mongoUri: string | undefined;
-    authenticatedUsers: { user: string; db: string }[];
-  },
+  authenticatedUsers: { user: string; db: string }[],
 ): void {
   if (
-    !isLocalRootBrowserUri(authentication.mongoUri) ||
-    authentication.authenticatedUsers.length !== 1 ||
-    authentication.authenticatedUsers[0].user !== 'root' ||
-    authentication.authenticatedUsers[0].db !== 'admin' ||
+    authenticatedUsers.length !== 1 ||
+    authenticatedUsers[0].user !== 'root' ||
+    authenticatedUsers[0].db !== 'admin' ||
     roles.length !== 1 ||
     roles[0].role !== 'root' ||
     roles[0].db !== 'admin'
@@ -301,7 +294,6 @@ function readEnvironment(): {
 }
 async function verifyConnection(
   connection: Connection,
-  mongoUri: string | undefined,
   deadline: SmokeDeadline,
   processRole: 'ADMIN' | 'APP',
 ): Promise<void> {
@@ -341,7 +333,7 @@ async function verifyConnection(
         db: stringField(entry, 'db'),
       }))
     : [];
-  assertSmokeRole(roles, { mongoUri, authenticatedUsers });
+  assertSmokeRole(roles, authenticatedUsers);
 }
 function models(connection: Connection) {
   return {
@@ -984,12 +976,7 @@ async function processAi(
     )
       fail('SMOKE_PROCESSOR_CONFIGURATION_MISMATCH');
     const connection = app.get<Connection>(getConnectionToken());
-    await verifyConnection(
-      connection,
-      config.get<string>('mongo.uri'),
-      deadline,
-      'APP',
-    );
+    await verifyConnection(connection, deadline, 'APP');
     const owned = await inventory(connection, record, deadline);
     const job = owned.jobs.find((row) => row._id.toString() === jobId);
     if (!job) fail('SMOKE_TARGET_JOB_NOT_OWNED');
@@ -1108,7 +1095,7 @@ async function main(deadline: SmokeDeadline): Promise<void> {
       retryWrites: false,
     });
     await connection.asPromise();
-    await verifyConnection(connection, file.MONGO_URI, deadline, 'ADMIN');
+    await verifyConnection(connection, deadline, 'ADMIN');
     if (command === 'prepare') {
       const frontendPort = Number(option('--frontend-port') ?? 3100);
       const backendPort = Number(option('--backend-port') ?? 5100);

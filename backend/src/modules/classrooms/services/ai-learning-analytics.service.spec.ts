@@ -1125,14 +1125,14 @@ describe('V1.2 independently specified timelines (no database)', () => {
 });
 
 describe('AI learning analytics standard sample rules', () => {
-  it('forms only one sample per student-classroomTask and picks the earliest succeeded anchor using stable submission order', () => {
+  it('forms only one sample per student-classroomTask and picks the earliest succeeded anchor by attempt number when jobs finish together', () => {
     const studentId = objectId();
     const classroomTaskId = objectId();
-    const earlierId = new Types.ObjectId('000000000000000000000001');
-    const laterId = new Types.ObjectId('000000000000000000000002');
+    const anchorId = new Types.ObjectId('000000000000000000000001');
+    const secondId = new Types.ObjectId('000000000000000000000002');
     const postId = new Types.ObjectId('000000000000000000000003');
     const anchor = submission({
-      id: earlierId,
+      id: anchorId,
       studentId,
       classroomTaskId,
       attemptNo: 1,
@@ -1140,35 +1140,35 @@ describe('AI learning analytics standard sample rules', () => {
       submittedAt: '2026-01-01T00:00:00.000Z',
       codeText: 'anchor',
     });
-    const sameAttemptLaterId = submission({
-      id: laterId,
+    const secondAttempt = submission({
+      id: secondId,
       studentId,
       classroomTaskId,
-      attemptNo: 1,
+      attemptNo: 2,
       contentRevision: 0,
-      submittedAt: '2026-01-01T00:00:00.000Z',
+      submittedAt: '2026-01-01T00:30:00.000Z',
       codeText: 'not-anchor',
     });
     const post = submission({
       id: postId,
       studentId,
       classroomTaskId,
-      attemptNo: 2,
+      attemptNo: 3,
       contentRevision: 0,
       submittedAt: '2026-01-03T00:00:00.000Z',
       codeText: 'post',
     });
 
     const samples = buildAiLearningAnalyticsStandardSamples(
-      [post, sameAttemptLaterId, anchor],
+      [post, secondAttempt, anchor],
       [
         job({
-          submissionId: laterId,
+          submissionId: secondId,
           status: AiFeedbackJobStatus.Succeeded,
           updatedAt: '2026-01-01T01:00:00.000Z',
         }),
         job({
-          submissionId: earlierId,
+          submissionId: anchorId,
           status: AiFeedbackJobStatus.Succeeded,
           updatedAt: '2026-01-01T01:00:00.000Z',
         }),
@@ -1181,15 +1181,15 @@ describe('AI learning analytics standard sample rules', () => {
       [
         feedback({ submissionId: postId, severity: FeedbackSeverity.Info }),
         feedback({
-          submissionId: earlierId,
+          submissionId: anchorId,
           severity: FeedbackSeverity.Error,
         }),
         feedback({
-          submissionId: laterId,
+          submissionId: secondId,
           severity: FeedbackSeverity.Error,
         }),
         feedback({
-          submissionId: laterId,
+          submissionId: secondId,
           severity: FeedbackSeverity.Error,
         }),
       ],

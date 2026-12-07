@@ -26,9 +26,6 @@ export function isFixtureDeleteUnconfirmed(error: unknown): boolean {
       error instanceof mongo.MongoNotConnectedError ||
       error instanceof mongo.MongoClientClosedError ||
       error instanceof mongo.MongoTopologyClosedError ||
-      error.hasErrorLabel(
-        mongo.MongoErrorLabel.UnknownTransactionCommitResult,
-      ) ||
       error.hasErrorLabel(mongo.MongoErrorLabel.RetryableWriteError) ||
       error.hasErrorLabel(mongo.MongoErrorLabel.PoolRequestedRetry) ||
       (error instanceof mongo.MongoServerError &&

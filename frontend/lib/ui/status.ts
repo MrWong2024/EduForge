@@ -96,16 +96,11 @@ const normalizeAiStatus = (status?: string | null): AiStatus | undefined => {
   return AI_STATUS_ORDER.find((item) => item === normalized);
 };
 
-export const getAiStatusLabel = (status?: unknown): string => {
-  if (
-    status === undefined ||
-    status === null ||
-    (typeof status === "string" && !status.trim())
-  ) {
+export const getAiStatusLabel = (status?: string | null): string => {
+  if (!status?.trim()) {
     return "—";
   }
-  const normalized =
-    typeof status === "string" ? normalizeAiStatus(status) : undefined;
+  const normalized = normalizeAiStatus(status);
   if (!normalized) {
     return "未知状态";
   }
@@ -147,16 +142,11 @@ const AI_FAILURE_REASON_LABELS: Readonly<Record<string, string>> = {
   MISSING_API_KEY: "AI 服务尚未配置完成",
 };
 
-export const getAiFailureReasonLabel = (value: unknown): string => {
-  if (
-    value === undefined ||
-    value === null ||
-    (typeof value === "string" && !value.trim())
-  ) {
+export const getAiFailureReasonLabel = (value?: string | null): string => {
+  if (!value?.trim()) {
     return "—";
   }
-  return typeof value === "string" &&
-    Object.hasOwn(AI_FAILURE_REASON_LABELS, value)
+  return Object.hasOwn(AI_FAILURE_REASON_LABELS, value)
     ? AI_FAILURE_REASON_LABELS[value]
     : "其他处理失败原因";
 };

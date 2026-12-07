@@ -7,10 +7,7 @@ import {
 import { Reflector } from '@nestjs/core';
 import { ROLES_KEY } from '../decorators/roles.decorator';
 import { IS_PUBLIC_KEY } from '../decorators/public.decorator';
-import {
-  hasAnyRole,
-  isUserRoles,
-} from '../../modules/users/schemas/user-roles.constants';
+import { hasAnyRole } from '../../modules/users/schemas/user-roles.constants';
 import type { AuthenticatedUser } from '../types/authenticated-user.type';
 
 @Injectable()
@@ -42,7 +39,7 @@ export class RolesGuard implements CanActivate {
       throw new ForbiddenException('Forbidden resource');
     }
 
-    if (isUserRoles(userRoles) && hasAnyRole(userRoles, requiredRoles)) {
+    if (userRoles && hasAnyRole(userRoles, requiredRoles)) {
       return true;
     }
 

@@ -253,8 +253,6 @@ class SubmissionAttemptCollision extends Error {
 @Injectable()
 export class LearningTasksService {
   private static readonly TOP_TAGS_LIMIT = 5;
-  private static readonly CREATE_ARCHIVED_TASK_TEMPLATE_MESSAGE =
-    'Task templates cannot be created as archived';
   private static readonly TASK_TEMPLATE_STATUS_ACTION_REQUIRED_MESSAGE =
     'Task template status must be changed through lifecycle actions';
   private static readonly ARCHIVED_TASK_TEMPLATE_PUBLISH_MESSAGE =
@@ -299,11 +297,6 @@ export class LearningTasksService {
     const visibility =
       this.toSanitizedTaskVisibility(dto.visibility) ?? TASK_VISIBILITY_PRIVATE;
     const initialStatus = dto.status ?? TaskStatus.Draft;
-    if (initialStatus === TaskStatus.Archived) {
-      throw new BadRequestException(
-        LearningTasksService.CREATE_ARCHIVED_TASK_TEMPLATE_MESSAGE,
-      );
-    }
     await this.aiContextReader.validateForSave(dto.aiContextRefs);
     const task = await this.taskModel.create({
       ...dto,

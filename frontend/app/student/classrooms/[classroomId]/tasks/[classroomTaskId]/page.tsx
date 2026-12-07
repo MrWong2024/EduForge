@@ -163,25 +163,25 @@ const getAiFeedbackStatusBadge = (
   const normalized = normalizeAiStatus(status);
   if (normalized === "NOT_REQUESTED") {
     return {
-      label: getAiStatusLabel(status),
+      label: getAiStatusLabel(normalized),
       title: "该提交尚未请求 AI 反馈",
       tone: "neutral",
     };
   }
   if (normalized === "PENDING") {
-    return { label: getAiStatusLabel(status), title: "AI 反馈正在排队生成", tone: "info" };
+    return { label: getAiStatusLabel(normalized), title: "AI 反馈正在排队生成", tone: "info" };
   }
   if (normalized === "RUNNING") {
-    return { label: getAiStatusLabel(status), title: "AI 反馈正在生成", tone: "info" };
+    return { label: getAiStatusLabel(normalized), title: "AI 反馈正在生成", tone: "info" };
   }
   if (normalized === "SUCCEEDED") {
-    return { label: getAiStatusLabel(status), title: "AI 反馈已生成", tone: "success" };
+    return { label: getAiStatusLabel(normalized), title: "AI 反馈已生成", tone: "success" };
   }
   if (normalized === "FAILED") {
-    return { label: getAiStatusLabel(status), title: "AI 反馈生成失败", tone: "danger" };
+    return { label: getAiStatusLabel(normalized), title: "AI 反馈生成失败", tone: "danger" };
   }
   if (normalized === "DEAD") {
-    return { label: getAiStatusLabel(status), title: "AI 反馈任务已终止", tone: "neutral" };
+    return { label: getAiStatusLabel(normalized), title: "AI 反馈任务已终止", tone: "neutral" };
   }
 
   return {

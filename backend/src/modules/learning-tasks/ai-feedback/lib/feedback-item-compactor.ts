@@ -236,10 +236,7 @@ const collectMergedSuggestion = (items: AiFeedbackItem[]) => {
   if (suggestions.length === 0) {
     return undefined;
   }
-  if (suggestions.length === 1) {
-    return suggestions[0];
-  }
-  return `${suggestions[0]}；${suggestions[1]}`;
+  return suggestions.join('；');
 };
 
 const getSemicolonDirection = (item: AiFeedbackItem) => {

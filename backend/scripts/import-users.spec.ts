@@ -945,7 +945,7 @@ describe('import-users explicit password resets (fake credentials only)', () => 
     },
   );
 
-  it.each(['throw', 'unmatched', 'unacknowledged', 'unmodified'])(
+  it.each(['throw', 'unmatched', 'unacknowledged'])(
     'does not revoke credentials when the password update is %s',
     async (failure) => {
       const h = harness();

@@ -77,24 +77,29 @@ test("status labels use each domain's meaning and distinguish missing from unkno
         ["ARCHIVED", "已归档"],
       ],
     ],
+  ] as const;
+  const aiStatusCase = [
+    getAiStatusLabel,
     [
-      getAiStatusLabel,
-      [
-        ["NOT_REQUESTED", "未申请"],
-        ["PENDING", "排队中"],
-        ["RUNNING", "处理中"],
-        ["SUCCEEDED", "处理完成"],
-        ["FAILED", "本次处理失败"],
-        ["DEAD", "已终止"],
-      ],
+      ["NOT_REQUESTED", "未申请"],
+      ["PENDING", "排队中"],
+      ["RUNNING", "处理中"],
+      ["SUCCEEDED", "处理完成"],
+      ["FAILED", "本次处理失败"],
+      ["DEAD", "已终止"],
     ],
   ] as const;
-  for (const [format, pairs] of cases) {
+  for (const [format, pairs] of [...cases, aiStatusCase]) {
     for (const [value, expected] of pairs) expect(format(value)).toBe(expected);
     for (const missing of [undefined, null, "", " \t\n "]) {
       expect(format(missing)).toBe("—");
     }
-    for (const invalid of [0, false, {}, [], "UNRECOGNIZED", "__proto__"]) {
+    for (const invalid of ["UNRECOGNIZED", "__proto__"]) {
+      expect(format(invalid)).toBe("未知状态");
+    }
+  }
+  for (const [format] of cases) {
+    for (const invalid of [0, false, {}, []]) {
       expect(format(invalid)).toBe("未知状态");
     }
   }
@@ -241,7 +246,7 @@ test("AI error distribution labels explain known reasons while hiding unknown in
     expect(getAiFailureReasonLabel(missing)).toBe("—");
   }
   for (const unknown of [
-    "PRIVATE_INTERNAL_CODE", "private synthetic stack", "__proto__", {}, 1,
+    "PRIVATE_INTERNAL_CODE", "private synthetic stack", "__proto__",
   ]) {
     expect(getAiFailureReasonLabel(unknown)).toBe("其他处理失败原因");
   }

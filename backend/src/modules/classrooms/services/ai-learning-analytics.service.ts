@@ -209,17 +209,7 @@ export const normalizeAiLearningAnalyticsCode = (codeText: string) =>
 const compareAnalyticsSubmissions = (
   left: AnalyticsSubmissionLean,
   right: AnalyticsSubmissionLean,
-) => {
-  if (left.attemptNo !== right.attemptNo) {
-    return left.attemptNo - right.attemptNo;
-  }
-  const leftSubmittedAt = left.submittedAt.getTime();
-  const rightSubmittedAt = right.submittedAt.getTime();
-  if (leftSubmittedAt !== rightSubmittedAt) {
-    return leftSubmittedAt - rightSubmittedAt;
-  }
-  return left._id.toString().localeCompare(right._id.toString());
-};
+) => left.attemptNo - right.attemptNo;
 
 const toIssueLoadHalfUnits = (feedbackItems: AnalyticsFeedbackLean[]) => {
   let halfUnits = 0;

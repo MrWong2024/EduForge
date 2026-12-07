@@ -1,6 +1,7 @@
 import { ValidationPipe } from '@nestjs/common';
 import { CreateTaskDto } from './create-task.dto';
 import { UpdateTaskDto } from './update-task.dto';
+import { TaskStatus } from '../schemas/task.schema';
 const valid = [
   {
     archivePath: '教材/配套_C++.zip',
@@ -66,6 +67,12 @@ const transform = (
   metatype: typeof UpdateTaskDto | typeof CreateTaskDto = UpdateTaskDto,
 ) => pipe.transform(value, { type: 'body', metatype });
 describe('nested context DTO and PATCH contract', () => {
+  it('rejects ARCHIVED in the formal create body', async () => {
+    await expect(
+      transform({ ...create, status: TaskStatus.Archived }, CreateTaskDto),
+    ).rejects.toMatchObject({ status: 400 });
+  });
+
   it('preserves exact names and order in both formal DTOs', async () => {
     expect(
       await transform({ ...create, aiContextRefs: valid }, CreateTaskDto),

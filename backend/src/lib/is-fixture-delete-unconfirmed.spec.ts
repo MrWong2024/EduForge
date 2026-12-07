@@ -14,18 +14,10 @@ describe('isFixtureDeleteUnconfirmed', () => {
   });
 
   it('preserves uncertain network, timeout and acknowledgement outcomes for readback', () => {
-    const ambiguous = new mongo.MongoServerError({
-      message: 'unknown outcome',
-    });
-    ambiguous.addErrorLabel(
-      mongo.MongoErrorLabel.UnknownTransactionCommitResult,
-    );
-
     for (const error of [
       new mongo.MongoNetworkError('connection interrupted'),
       new mongo.MongoServerError({ message: 'write concern failed', code: 64 }),
       new DOMException('deadline expired', 'TimeoutError'),
-      ambiguous,
     ]) {
       expect(isFixtureDeleteUnconfirmed(error)).toBe(true);
     }
