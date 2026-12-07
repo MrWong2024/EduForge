@@ -98,8 +98,8 @@
 
 | 输入 | 公开解析 |
 | --- | --- |
-| 教师看板 `includeClosedTasks` | Controller 单独绑定；仅布尔 true 或字符串 `"true"` 启用，默认 false，无独立 Query DTO。 |
-| [QueryStudentDashboardDto](../../backend/src/modules/classrooms/dto/query-student-dashboard.dto.ts) | 继承 `QueryClassroomDto`；`includeHistorical?` 经 Transform 将 true / `"true"` 转为 true，其余值转为 false，再 `IsBoolean`；默认 false。 |
+| 教师看板 `includeClosedTasks` | Controller 单独绑定；仅查询文本 `"true"` 启用，省略或其他值均关闭，无独立 Query DTO。 |
+| [QueryStudentDashboardDto](../../backend/src/modules/classrooms/dto/query-student-dashboard.dto.ts) | 继承 `QueryClassroomDto`；`includeHistorical?` 仅将查询文本 `"true"` 转为 true，其余现有值转为 false，再执行 `IsBoolean`。省略时控制器按关闭处理。 |
 
 教师看板返回 `{classroom,summary,archiveSuggestion,tasks}`：
 

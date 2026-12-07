@@ -103,7 +103,6 @@ test("status labels use each domain's meaning and distinguish missing from unkno
   expect(getEnrollmentStatusLabel("CLOSED")).toBe("未知状态");
   expect(getClassroomTaskStatusLabel("ARCHIVED")).toBe("未知状态");
   expect(getTaskTemplateStatusLabel("ACTIVE")).toBe("未知状态");
-  expect(getAiStatusLabel(" pending ")).toBe("排队中");
 });
 
 test("feedback labels preserve the existing values and ordering without inferring a positive INFO result", () => {

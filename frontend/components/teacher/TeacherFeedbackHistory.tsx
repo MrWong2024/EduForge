@@ -14,7 +14,6 @@ import {
   hasSameTeacherFeedbackTime,
   isTeacherFeedbackByViewer,
   resolveTeacherFeedbackItem,
-  toTeacherFeedbackListResponse,
   type TeacherFeedbackItem,
 } from "@/lib/api/types-teacher";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
@@ -125,8 +124,8 @@ export function TeacherFeedbackHistory({
   const readFeedback = useCallback(async (signal: AbortSignal, cancelled?: AbortSignal) => {
     const isCurrent = captureRead();
     try {
-      const payload = await readTeacherFeedbackForViewer(submissionId, viewerId, fetchJson, signal);
-      return isCurrent() && !signal.aborted ? payload : null;
+      const latest = await readTeacherFeedbackForViewer(submissionId, viewerId, fetchJson, signal);
+      return isCurrent() && !signal.aborted ? latest : null;
     } catch (error) {
       if (!isCurrent() || cancelled?.aborted) return null;
       if (
@@ -166,12 +165,11 @@ export function TeacherFeedbackHistory({
     const controller = new AbortController();
     const read = async () => {
       try {
-        const payload = await readFeedback(
+        const latest = await readFeedback(
           AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
           controller.signal,
         );
-        if (controller.signal.aborted || !payload) return;
-        const latest = toTeacherFeedbackListResponse(payload, submissionId).items;
+        if (controller.signal.aborted || !latest) return;
         setHistory((current) =>
           applyAutomaticTeacherFeedbackRead(current, items, candidates, latest, submissionId, viewerId),
         );
@@ -357,13 +355,13 @@ export function TeacherFeedbackHistory({
                           onOperationFinish={finishOperation}
                           onAccessDenied={onAccessDenied}
                           readFeedback={readFeedback}
-                          onLatestRead={(payload) =>
+                          onLatestRead={(latest) =>
                             setHistory((current) =>
                               applyTeacherFeedbackConflictRead(
                                 current,
                                 item,
                                 items,
-                                payload,
+                                latest,
                                 viewerId,
                               ),
                             )

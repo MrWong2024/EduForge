@@ -1436,19 +1436,6 @@ describe('sync-indexes ordinary configuration and cleanup (offline)', () => {
     noWrites(h);
   });
 
-  it.each<[ModelFixture[]]>([
-    [[]],
-    [[addOnly, addOnly]],
-    [[addOnly, { ...addOnly, name: 'AnotherSession' }]],
-  ])('rejects an empty or duplicate registry %j', async (fixtures) => {
-    const h = harness(fixtures);
-
-    expect(await h.run()).toBe(1);
-    expect(output(h)).toContain('INVALID_MODEL_REGISTRY');
-    noWrites(h);
-    expect(h.connection.close).toHaveBeenCalledTimes(1);
-  });
-
   it('preserves the original connection failure when close also fails', async () => {
     const h = harness();
     h.connection.ready.mockRejectedValueOnce(

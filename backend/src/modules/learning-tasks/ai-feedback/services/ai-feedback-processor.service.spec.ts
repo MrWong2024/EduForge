@@ -2,7 +2,6 @@ import { AiContextError } from '../../ai-context/ai-context.types';
 import { DefaultStubAiFeedbackProvider } from './default-stub-ai-feedback.provider';
 import { AiContextReaderService } from '../../ai-context/ai-context-reader.service';
 import { Test } from '@nestjs/testing';
-import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { mongo, Types, Mongoose } from 'mongoose';
@@ -860,15 +859,16 @@ describe('shutdown of shared AI feedback processing (no database)', () => {
 });
 
 describe('claim-local pre-persistence compaction diagnostics (no database)', () => {
+  const temporaryParent = resolve(
+    __dirname,
+    '../../../../../..',
+    '.local/deliverables',
+  );
+
   afterEach(() => jest.restoreAllMocks());
 
   it('correlates real request, response and compaction files for a merged fake-fetch result', async () => {
     const h = await harness();
-    const temporaryParent = resolve(
-      __dirname,
-      '../../../../../..',
-      '.local/deliverables',
-    );
     let ownedDirectory: string | undefined;
     try {
       await fs.mkdir(temporaryParent, { recursive: true });
@@ -1240,35 +1240,76 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
     'isolates compaction write and logging failures when providerFailed=%s',
     async (providerFailed) => {
       const h = await harness();
-      const diagnostic = diagnosticFor(h.job.submissionId.toString());
-      diagnostic.saveCompaction.mockRejectedValue(
-        new Error('private synthetic diagnostic error'),
-      );
-      jest.spyOn(Logger.prototype, 'warn').mockImplementation(() => {
-        throw new Error('synthetic diagnostic logger failure');
-      });
-      const analyze = jest
-        .spyOn(h.provider, 'analyzeSubmission')
-        .mockImplementation(async (_context, execution) => {
-          await execution.onDiagnosticHandle?.(diagnostic.handle);
-          if (providerFailed) {
-            throw new AiFeedbackProviderError(
-              'TIMEOUT',
-              true,
-              'synthetic timeout',
-            );
-          }
-          return [];
-        });
+      let ownedDirectory: string | undefined;
       try {
+        await fs.mkdir(temporaryParent, { recursive: true });
+        const directory = await fs.mkdtemp(
+          resolve(temporaryParent, '.tmp-ai-processor-diagnostics-'),
+        );
+        ownedDirectory = directory;
+        const warn = jest.fn(() => {
+          throw new Error('synthetic diagnostic logger failure');
+        });
+        const dumper = new AiFeedbackRequestBodyDumper(
+          { log: jest.fn(), warn },
+          directory,
+        );
+        const handle = dumper.createHandle(h.job.submissionId.toString());
+        const diagnosticFile = resolve(
+          directory,
+          'diagnostics',
+          `${handle.traceId}.compaction.json`,
+        );
+        const writeFile = fs.writeFile;
+        jest
+          .spyOn(fs, 'writeFile')
+          .mockImplementation((file, data, options) => {
+            if (file === diagnosticFile) {
+              return Promise.reject(
+                new Error('private synthetic diagnostic error'),
+              );
+            }
+            return writeFile(file, data, options);
+          });
+        const analyze = jest
+          .spyOn(h.provider, 'analyzeSubmission')
+          .mockImplementation(async (_context, execution) => {
+            await execution.onDiagnosticHandle?.(handle);
+            if (providerFailed) {
+              throw new AiFeedbackProviderError(
+                'TIMEOUT',
+                true,
+                'synthetic timeout',
+              );
+            }
+            return [];
+          });
         expect(await h.processor.processOnce(1)).toMatchObject(
           providerFailed ? { failed: 1, dead: 0 } : { succeeded: 1, dead: 0 },
         );
+        expect(warn).toHaveBeenCalledWith(
+          `AI feedback compaction diagnostics retention failed: submissionId=${handle.submissionId}`,
+        );
+        if (providerFailed) {
+          expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
+            $set: {
+              status: 'FAILED',
+              lastError: 'AI_FEEDBACK: TIMEOUT',
+              failureCode: 'UPSTREAM_UNAVAILABLE',
+              lockedAt: null,
+              lockOwner: null,
+            },
+          });
+        }
         expect(analyze).toHaveBeenCalledTimes(1);
         expect(h.release).toHaveBeenCalledTimes(1);
         expect(h.feedback.insertMany).not.toHaveBeenCalled();
       } finally {
-        await h.module.close();
+        try {
+          await h.module.close();
+        } finally {
+          await removeOwnedDiagnosticDirectory(ownedDirectory, temporaryParent);
+        }
       }
     },
   );

@@ -281,11 +281,7 @@ export class AiFeedbackProcessor {
         } finally {
           try {
             if (diagnosticHandle && compactionDiagnostic) {
-              try {
-                await diagnosticHandle.saveCompaction(compactionDiagnostic);
-              } catch {
-                this.warnCompactionDiagnostic(job, 'SAVE_FAILED');
-              }
+              await diagnosticHandle.saveCompaction(compactionDiagnostic);
             }
           } finally {
             release();
@@ -547,10 +543,7 @@ export class AiFeedbackProcessor {
   private warnCompactionDiagnostic(
     job: AiFeedbackJobWithMeta,
     reason:
-      | 'INITIALIZATION_FAILED'
-      | 'INPUT_CLONE_FAILED'
-      | 'OUTPUT_CLONE_FAILED'
-      | 'SAVE_FAILED',
+      'INITIALIZATION_FAILED' | 'INPUT_CLONE_FAILED' | 'OUTPUT_CLONE_FAILED',
   ): void {
     try {
       this.logger.warn(

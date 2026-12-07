@@ -91,9 +91,6 @@ export function parseCsv(content: string): CsvRecord[] {
     finishField();
     records.push({ cells, line: recordLine });
   }
-  if (records.length === 0) {
-    throw new CsvInputError('CSV_NO_ROWS', 1);
-  }
   return records;
 }
 

@@ -299,7 +299,6 @@ describe('Classroom Dashboards (e2e)', () => {
         whitelist: true,
         transform: true,
         forbidNonWhitelisted: true,
-        transformOptions: { enableImplicitConversion: true },
       }),
     );
     app.use(cookieParser());
@@ -538,7 +537,7 @@ describe('Classroom Dashboards (e2e)', () => {
     const publication = new Date(now - 45 * day);
     const pastDeadline = new Date(now - 31 * day);
     const futureDeadline = new Date(now + day);
-    const dashboard = (page = 1, includeHistorical = false) =>
+    const dashboard = (page = 1, includeHistorical?: 'true' | 'false') =>
       dateStudent.get('/api/classrooms/mine/dashboard').query({
         page,
         limit: 1,
@@ -571,7 +570,10 @@ describe('Classroom Dashboards (e2e)', () => {
       ).toEqual(ids);
     };
     expectPage(await dashboard().expect(200), currentClassroom, [current.id]);
-    expectPage(await dashboard(1, true).expect(200), currentClassroom, [
+    expectPage(await dashboard(1, 'false').expect(200), currentClassroom, [
+      current.id,
+    ]);
+    expectPage(await dashboard(1, 'true').expect(200), currentClassroom, [
       current.id,
       historical.id,
     ]);

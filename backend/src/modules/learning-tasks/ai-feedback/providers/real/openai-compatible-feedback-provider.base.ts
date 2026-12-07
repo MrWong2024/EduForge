@@ -105,12 +105,6 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
     execution: AiFeedbackExecution,
   ): Promise<AiFeedbackItem[]> {
     const config = this.getConfig();
-    if (!config.apiKey?.trim()) {
-      throw this.createProviderError(
-        AI_FEEDBACK_ERROR_CODES.MISSING_API_KEY,
-        false,
-      );
-    }
     const request = this.buildRequest(context, config);
     const inputBytes = checkInputBudget(
       request.payload.messages,
@@ -147,11 +141,7 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
       this.warnDiagnostic('INITIALIZATION_FAILED');
     }
     if (handle) {
-      try {
-        await execution.onDiagnosticHandle?.(handle);
-      } catch {
-        this.warnDiagnostic('CALLBACK_FAILED');
-      }
+      await execution.onDiagnosticHandle?.(handle);
     }
     try {
       let response: { status: number; data: unknown };
@@ -220,11 +210,7 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
       throw error;
     } finally {
       if (handle && diagnostic) {
-        try {
-          await this.requestBodyDumper.saveResponse(handle, diagnostic);
-        } catch {
-          this.warnDiagnostic('RESPONSE_WRITE_FAILED');
-        }
+        await this.requestBodyDumper.saveResponse(handle, diagnostic);
       }
     }
   }

@@ -84,13 +84,13 @@ export async function readTeacherFeedbackForViewer(
   viewerId: string,
   readJson: ReadSubmissionJson,
   signal = AbortSignal.timeout(30_000),
-): Promise<unknown[]> {
+): Promise<TeacherFeedbackItem[]> {
   const payload = await readJson(
     `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`,
     { cache: "no-store", signal },
   );
   await confirmSubmissionReviewViewer({ id: viewerId, role: "TEACHER" }, readJson, signal);
-  return toTeacherFeedbackListResponse(payload, submissionId).raw;
+  return toTeacherFeedbackListResponse(payload, submissionId).items;
 }
 
 export const sameTeacherFeedbackValues = (
@@ -121,7 +121,8 @@ export function findPersistedTeacherFeedback(
     !matchesTeacherFeedbackWrite(receipt, request)) return;
   const saved = work.feedback.items.find((item) => isSameObjectId(item.id, receipt.id));
   return saved &&
-    isTeacherFeedbackByViewer(saved, submissionId, viewerId) &&
+    saved.source === "TEACHER" &&
+    isSameObjectId(saved.createdBy, viewerId) &&
     matchesTeacherFeedbackWrite(saved, request)
     ? saved
     : undefined;
@@ -262,7 +263,7 @@ export function applyTeacherFeedbackConflictRead(
   history: TeacherFeedbackHistoryState,
   itemAtStart: TeacherFeedbackItem,
   listAtStart: TeacherFeedbackItem[],
-  payload: unknown,
+  items: readonly TeacherFeedbackItem[],
   viewerId: string,
 ): TeacherFeedbackHistoryState {
   const { editing } = history;
@@ -280,7 +281,7 @@ export function applyTeacherFeedbackConflictRead(
   );
   if (!current) return history;
 
-  const latest = findTeacherFeedbackForReview(payload, submissionId, id, viewerId);
+  const latest = findTeacherFeedbackForReview(items, submissionId, id, viewerId);
   if (!latest) {
     return { ...history, editing: { ...editing, conflict: { state: "failed" } } };
   }
@@ -340,15 +341,10 @@ function getTeacherFeedbackEdits(
   if (draft.severity !== baseline.severity) {
     patch.severity = draft.severity;
   }
-  if (
-    toMultilineInputValue(draft.message) !== toMultilineInputValue(baseline.message)
-  ) {
+  if (draft.message !== baseline.message) {
     patch.message = draft.message;
   }
-  if (
-    toMultilineInputValue(draft.suggestion) !==
-    toMultilineInputValue(baseline.suggestion)
-  ) {
+  if (draft.suggestion !== baseline.suggestion) {
     patch.suggestion = draft.suggestion;
   }
 
@@ -382,12 +378,12 @@ export function buildTeacherFeedbackEditPatch(
 }
 
 export function findTeacherFeedbackForReview(
-  payload: unknown,
+  items: readonly TeacherFeedbackItem[],
   submissionId: string,
   feedbackId: string,
   viewerId: string,
 ): TeacherFeedbackItem | undefined {
-  return toTeacherFeedbackListResponse(payload, submissionId).items.find(
+  return items.find(
     (item) =>
       isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
       isSameObjectId(item.id, feedbackId),

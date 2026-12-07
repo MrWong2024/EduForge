@@ -88,7 +88,7 @@ const normalizeAiStatus = (status?: string | null): AiStatus | undefined => {
     return undefined;
   }
 
-  const normalized = status.trim().toUpperCase();
+  const normalized = status.toUpperCase();
   if (!normalized) {
     return undefined;
   }

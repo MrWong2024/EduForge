@@ -119,14 +119,12 @@ test("conflict review keeps the saved baseline and draft until a matching author
       conflict: { state: "required" },
     },
   };
-  expect(() => applyTeacherFeedbackConflictRead(
-    history, openingItem, items, [{ ...feedback, createdBy: undefined }], viewerId,
-  )).toThrow("Invalid feedback author");
-  expect(history.editing?.conflict).toEqual({ state: "required" });
-  expect(history.editing?.draft).toBe(draft);
-
   const result = applyTeacherFeedbackConflictRead(
-    history, openingItem, items, [{ ...feedback, createdBy: otherTeacherId }], viewerId,
+    history,
+    openingItem,
+    items,
+    toTeacherFeedbackListResponse([{ ...feedback, createdBy: otherTeacherId }], submissionId).items,
+    viewerId,
   );
   expect(result.editing?.conflict).toEqual({ state: "failed" });
   expect(result.editing?.original).toBe(openingItem);
@@ -170,7 +168,7 @@ const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) =>
       },
     },
   }),
-  feedback: toTeacherFeedbackListResponse(feedbackRows),
+  feedback: toTeacherFeedbackListResponse(feedbackRows, submissionId),
 });
 
 test("a draft's same-version review is invalidated when the accepted page adds or removes feedback", () => {
@@ -230,7 +228,6 @@ test("recovering a history save verifies the edited fields and keeps a previous 
   expect(findPersistedTeacherFeedback(concurrent, receipt, viewerId, request)).toBe(concurrent.feedback.items[0]);
   for (const rows of [
     [{ ...saved, id: otherFeedbackId }],
-    [{ ...saved, submissionId: otherSubmissionId }],
     [{ ...saved, source: "AI" }],
     [{ ...saved, createdBy: otherTeacherId }],
   ]) {
@@ -257,7 +254,7 @@ test("the teacher feedback list preserves raw multiline text, empty suggestions 
   expect(missing.suggestion).toBeUndefined();
 });
 
-test("restoring either text, including equivalent textarea line endings, leaves no PATCH fields", () => {
+test("restoring either text to its opening textarea value leaves no PATCH fields", () => {
   expect(openingValues.message).toBe("\n  正文 A\n\t检查变量名\n末行  \n");
   expect(openingValues.suggestion).toBe("  建议 A\n\n另起一段  ");
 
@@ -279,8 +276,8 @@ test("restoring either text, including equivalent textarea line endings, leaves 
   expect(
     buildTeacherFeedbackEditPatch(openingItem, {
       ...changedDraft,
-      message: "\r  正文 A\n\t检查变量名\r\n末行  \n",
-      suggestion: "  建议 A\r\r\n另起一段  ",
+      message: openingValues.message,
+      suggestion: openingValues.suggestion,
     }),
   ).toStrictEqual({});
 });
@@ -410,8 +407,6 @@ test("POST confirms only a complete matching teacher receipt, including an exist
   const receipt = { ...feedback, tags: ["style", "naming"] };
   expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, createRequest))
     .toMatchObject({ id: feedbackId, tags: ["style", "naming"] });
-  const normalizedTags = { ...createRequest, tags: [" NAMING ", "Style", "naming"] };
-  expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, normalizedTags)).not.toBeNull();
   expect(toTeacherFeedbackWriteReceipt(
     { ...feedback, tags: ["other"] }, submissionId, viewerId, { ...createRequest, tags: undefined },
   )).not.toBeNull();
@@ -698,13 +693,13 @@ test("explicit conflict review takes the matching formal read independently of a
     severity: "ERROR",
     tags: ["correctness"],
   };
-  const formalResponse = [
+  const readItems = toTeacherFeedbackListResponse([
     { ...latestFeedback, id: otherFeedbackId },
     { ...latestFeedback, source: "AI" },
     latestFeedback,
-  ];
+  ], submissionId).items;
   const latest = findTeacherFeedbackForReview(
-    formalResponse,
+    readItems,
     submissionId,
     feedbackId,
     viewerId,
@@ -744,7 +739,7 @@ test("explicit conflict review takes the matching formal read independently of a
     },
     receipt,
     listAtStart,
-    formalResponse,
+    readItems,
     viewerId,
   );
   expect(accepted.editing?.conflict).toMatchObject({
@@ -767,15 +762,6 @@ test("explicit conflict review takes the matching formal read independently of a
     message: draft.message,
     expected: { message: latestMessage },
   });
-  expect(() => findTeacherFeedbackForReview([
-    { ...latestFeedback, source: "AI" },
-    { ...latestFeedback, message: null },
-    { ...latestFeedback, createdBy: otherTeacherId },
-  ], submissionId, feedbackId, viewerId)).toThrow("Invalid feedback response");
-  expect(() => findTeacherFeedbackForReview([
-    ...formalResponse,
-    { ...latestFeedback, submissionId: otherSubmissionId },
-  ], submissionId, feedbackId, viewerId)).toThrow("Invalid feedback response");
 });
 
 test("a delayed explicit conflict read cannot replace a newer equal-time history row or enable confirmation", async () => {
@@ -794,13 +780,13 @@ test("a delayed explicit conflict read cannot replace a newer equal-time history
       conflict: { state: "required" },
     },
   };
-  const { promise, resolve } = Promise.withResolvers<unknown>();
-  const applyingRead = promise.then((payload) => {
+  const { promise, resolve } = Promise.withResolvers<typeof listAtStart>();
+  const applyingRead = promise.then((latest) => {
     history = applyTeacherFeedbackConflictRead(
       history,
       openingItem,
       listAtStart,
-      payload,
+      latest,
       viewerId,
     );
   });
@@ -810,11 +796,11 @@ test("a delayed explicit conflict read cannot replace a newer equal-time history
     message: "正式列表的正文 C",
     suggestion: "正式列表的建议",
   };
-  const newerList = toTeacherFeedbackListResponse([newerFeedback]).items;
+  const newerList = toTeacherFeedbackListResponse([newerFeedback], submissionId).items;
   const [newer] = newerList;
   history = { ...history, items: newerList };
   expect(newer.updatedAt).toBe(savedFeedback.updatedAt);
-  resolve([savedFeedback]);
+  resolve(toTeacherFeedbackListResponse([savedFeedback], submissionId).items);
   await applyingRead;
 
   expect(history.editing?.conflict).toStrictEqual({ state: "outdated" });
@@ -833,7 +819,7 @@ test("a delayed explicit conflict read cannot replace a newer equal-time history
     history,
     displayed,
     newerList,
-    [newerFeedback],
+    newerList,
     viewerId,
   );
   expect(retried.editing?.conflict).toMatchObject({
@@ -897,16 +883,16 @@ test("the history read waits for confirmation of the original teacher after the 
   ]);
   viewer.resolve({ id: viewerId, roles: ["teacher"] });
   await delivery;
-  await expect(read).resolves.toEqual([feedback]);
+  await expect(read).resolves.toEqual([openingItem]);
 });
 
 test("history verification discards an old teacher's result and distinguishes a transient identity failure from denial", async () => {
   const viewerId = "a".repeat(24);
-  const probe = (result: unknown) => readTeacherFeedbackForViewer(
+  const probe = (result: unknown, payload: unknown = [feedback]) => readTeacherFeedbackForViewer(
     submissionId,
     viewerId,
     async (path) => {
-      if (path !== "users/me") return [feedback];
+      if (path !== "users/me") return payload;
       if (result instanceof Error) throw result;
       return result;
     },
@@ -924,7 +910,16 @@ test("history verification discards an old teacher's result and distinguishes a 
   await expect(readTeacherFeedbackForViewer(submissionId, viewerId, async () => {
     throw workDenied;
   })).rejects.toBe(workDenied);
-  await expect(probe({ id: viewerId, roles: ["teacher"] })).resolves.toEqual([feedback]);
+  const teacher = { id: viewerId, roles: ["teacher"] };
+  await expect(probe(teacher)).resolves.toEqual([openingItem]);
+  await expect(probe(teacher, [])).resolves.toEqual([]);
+  await expect(probe(teacher, { items: [feedback] })).rejects.toThrow("Invalid feedback list response");
+  await expect(probe(teacher, [feedback, { ...feedback, createdBy: undefined }]))
+    .rejects.toThrow("Invalid feedback author");
+  for (const change of [{ message: null }, { submissionId: otherSubmissionId }]) {
+    await expect(probe(teacher, [feedback, { ...feedback, ...change }]))
+      .rejects.toThrow("Invalid feedback response");
+  }
 });
 
 test("an accepted equal-time automatic read reaches both comparisons while preserving the open history draft", () => {

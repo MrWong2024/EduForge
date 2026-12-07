@@ -36,10 +36,8 @@ describe('ClassroomsController', () => {
 
   it.each([
     ['false', false],
-    [false, false],
     ['invalid', false],
     ['true', true],
-    [true, true],
   ] as const)(
     'parses includeClosedTasks=%p as %p',
     async (rawIncludeClosedTasks, expected) => {
@@ -79,10 +77,8 @@ describe('ClassroomsController', () => {
 
   it.each([
     ['false', false],
-    [false, false],
     ['invalid', false],
     ['true', true],
-    [true, true],
   ] as const)(
     'accepts and parses includeHistorical=%p as %p',
     async (rawIncludeHistorical, expected) => {

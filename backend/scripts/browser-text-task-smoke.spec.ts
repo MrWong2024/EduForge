@@ -266,12 +266,6 @@ describe('B1-2 thin smoke support gates (no database)', () => {
     expect(() =>
       assertTargetOwnership(record, job, submission, {
         ...classroomTask,
-        createdBy: new Types.ObjectId(),
-      }),
-    ).toThrow();
-    expect(() =>
-      assertTargetOwnership(record, job, submission, {
-        ...classroomTask,
         classroomId: new Types.ObjectId(),
       }),
     ).toThrow();

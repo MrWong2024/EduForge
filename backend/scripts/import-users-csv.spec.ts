@@ -141,14 +141,6 @@ describe('import-users CSV parsing', () => {
       line: testCase.line,
     });
   });
-
-  it.each(['', '\uFEFF'])('rejects empty input %j', (content) => {
-    expect(inputError(() => parseCsv(content))).toMatchObject({
-      code: 'CSV_NO_ROWS',
-      message: 'CSV_NO_ROWS',
-      line: 1,
-    });
-  });
 });
 
 describe('import-users CSV headers', () => {

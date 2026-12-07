@@ -4,7 +4,7 @@ import { QueryClassroomDto } from './query-classroom.dto';
 
 export class QueryStudentDashboardDto extends QueryClassroomDto {
   @IsOptional()
-  @Transform(({ value }) => value === true || value === 'true')
+  @Transform(({ value }) => value === 'true')
   @IsBoolean()
   includeHistorical?: boolean;
 }

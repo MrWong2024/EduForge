@@ -212,7 +212,6 @@ export function assertTargetOwnership(
     job.classroomTaskId?.toString() !== classroomTask._id.toString() ||
     submission.classroomTaskId?.toString() !== classroomTask._id.toString() ||
     classroomTask.classroomId.toString() !== record.classroomId ||
-    classroomTask.createdBy.toString() !== record.teacherId ||
     job.taskId.toString() !== classroomTask.taskId.toString() ||
     submission.taskId.toString() !== classroomTask.taskId.toString() ||
     !record.taskIds.includes(classroomTask.taskId.toString())

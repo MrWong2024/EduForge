@@ -2429,13 +2429,8 @@ export const isTeacherFeedbackByViewer = (
   isSameObjectId(item.createdBy, viewerId);
 
 const matchesTeacherFeedbackTags = (actual: string[], requested: string[]): boolean => {
-  // The write API normalizes the requested tags and treats an empty selection as "other".
-  const expected = new Set(
-    requested
-      .map((tag) => tag.trim().toLowerCase().replace(/[ _]+/g, "-").replace(/-+/g, "-"))
-      .filter(Boolean),
-  );
-  if (expected.size === 0) expected.add("other");
+  // The write API stores an empty selection as "other".
+  const expected = new Set(requested.length === 0 ? ["other"] : requested);
   return actual.length === expected.size && [...expected].every((tag) => actual.includes(tag));
 };
 

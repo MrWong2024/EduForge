@@ -111,13 +111,13 @@ export class ClassroomsController {
   getClassroomDashboard(
     @Param('id') id: string,
     @Query('includeClosedTasks')
-    includeClosedTasks: string | boolean | undefined,
+    includeClosedTasks: string | undefined,
     @CurrentUser() user: { id: string },
   ) {
     return this.classroomsService.getDashboard(
       id,
       user.id,
-      includeClosedTasks === true || includeClosedTasks === 'true',
+      includeClosedTasks === 'true',
     );
   }
 

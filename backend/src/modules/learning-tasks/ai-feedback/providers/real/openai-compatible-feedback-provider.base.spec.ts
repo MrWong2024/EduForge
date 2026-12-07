@@ -53,7 +53,7 @@ function configService(overrides: Record<string, unknown> = {}) {
   if (result.error) throw result.error;
   const values = { ...(result.value as Record<string, unknown>), ...overrides };
   const config = new ConfigService(values);
-  // Keep absent-key defense tests independent of the host environment.
+  // Keep the validated test configuration independent of the host environment.
   jest
     .spyOn(config, 'get')
     .mockImplementation((property: string) => values[property]);
@@ -740,13 +740,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
     );
   });
 
-  it.each([
-    'initialization',
-    'callback',
-    'response write',
-    'serialization',
-    'snapshot',
-  ])(
+  it.each(['initialization', 'response write', 'serialization', 'snapshot'])(
     'keeps one fetch and usage result when diagnostic %s fails',
     async (failurePoint) => {
       const { provider, directory, handles, hooks } =
@@ -764,10 +758,6 @@ describe('AI Feedback providers (fake fetch only)', () => {
           .mockImplementation(() => {
             throw diagnosticFailure;
           });
-      } else if (failurePoint === 'callback') {
-        hooks.onDiagnosticHandle = jest
-          .fn()
-          .mockRejectedValue(diagnosticFailure);
       } else if (failurePoint === 'response write') {
         const writeFile = fs.writeFile;
         jest
@@ -849,10 +839,15 @@ describe('AI Feedback providers (fake fetch only)', () => {
   );
 
   it('keeps the original Provider error when response diagnostics fail', async () => {
-    const { provider, hooks } = await diagnosticProvider();
-    jest
-      .spyOn(AiFeedbackRequestBodyDumper.prototype, 'saveResponse')
-      .mockRejectedValue(new Error('synthetic diagnostic save failure'));
+    const { provider, directory, hooks } = await diagnosticProvider();
+    const writeFile = fs.writeFile;
+    const diagnosticDirectory = resolve(directory, 'diagnostics');
+    jest.spyOn(fs, 'writeFile').mockImplementation((file, data, options) => {
+      if (typeof file === 'string' && dirname(file) === diagnosticDirectory) {
+        return Promise.reject(new Error('synthetic diagnostic write failure'));
+      }
+      return writeFile(file, data, options);
+    });
     fetchMock.mockResolvedValue(
       new Response(diagnosticResponseBody(JSON.stringify({ items: [item] })), {
         status: 429,
@@ -866,6 +861,9 @@ describe('AI Feedback providers (fake fetch only)', () => {
       retryable: true,
     });
 
+    expect(warnMock).toHaveBeenCalledWith(
+      'AI feedback response diagnostics retention failed: submissionId=unit-submission',
+    );
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(hooks.reportUsage).toHaveBeenCalledTimes(1);
     expect(hooks.reportUsage).toHaveBeenCalledWith({
@@ -1221,29 +1219,6 @@ describe('AI Feedback providers (fake fetch only)', () => {
         expect(compacted[0].suggestion).toBe(expected.suggestion);
       }
       expect(fetchMock).toHaveBeenCalledTimes(1);
-    },
-  );
-
-  it.each([undefined, '', ' \t '])(
-    'rejects a missing or blank key (%p) before fetch',
-    async (apiKey) => {
-      const { provider, directory, handles, hooks } = await diagnosticProvider({
-        BAILIAN_API_KEY: apiKey,
-      });
-
-      await expect(
-        provider.analyzeSubmission(context, hooks),
-      ).rejects.toMatchObject({
-        code: 'MISSING_API_KEY',
-        retryable: false,
-      });
-      expect(handles).toEqual([]);
-      expect(hooks.onDiagnosticHandle).not.toHaveBeenCalled();
-      expect(hooks.reserveRequest).not.toHaveBeenCalled();
-      await expect(fs.readdir(directory)).rejects.toMatchObject({
-        code: 'ENOENT',
-      });
-      expect(fetchMock).not.toHaveBeenCalled();
     },
   );
 

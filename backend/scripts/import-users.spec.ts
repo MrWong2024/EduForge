@@ -221,6 +221,19 @@ function enableReset(h: Harness, modifiedCount = 1) {
 }
 
 describe('import-users CLI configuration and connection gates (no database)', () => {
+  it.each(['', '\uFEFF'])(
+    'rejects an empty CSV file %j before connecting',
+    async (csv) => {
+      const h = harness({ csv });
+
+      expect(await h.run()).toBe(1);
+      expect(h.readFile).toHaveBeenCalledWith(csvPath);
+      expect(h.errors.join('\n')).toContain('CSV_EMPTY');
+      expect(h.createConnection).not.toHaveBeenCalled();
+      expectNoWrites(h);
+    },
+  );
+
   it('prints help without environment, files, hashing, or a connection', async () => {
     const h = harness({ env: {} });
     expect(await runImportUsersCli(['--help'], h.dependencies)).toBe(0);

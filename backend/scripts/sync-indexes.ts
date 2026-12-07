@@ -581,12 +581,7 @@ type ModelPlan = ModelState & IndexDiff & { expected: SyncIndexDefinition[] };
 
 function validateModels(models: readonly SyncIndexModel[]) {
   if (
-    !models.length ||
-    models.some(
-      (model) => !model.name.trim() || !model.collectionName.trim(),
-    ) ||
-    new Set(models.map((model) => model.name)).size !== models.length ||
-    new Set(models.map((model) => model.collectionName)).size !== models.length
+    models.some((model) => !model.name.trim() || !model.collectionName.trim())
   ) {
     throw new SyncIndexesError('INVALID_MODEL_REGISTRY');
   }

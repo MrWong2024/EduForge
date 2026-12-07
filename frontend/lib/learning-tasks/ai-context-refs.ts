@@ -126,9 +126,7 @@ export function isTaskTemplateAuthor(
   currentUserId: string | undefined,
   authorId: string | undefined,
 ): boolean {
-  return Boolean(
-    currentUserId?.trim() && authorId?.trim() && currentUserId === authorId,
-  );
+  return currentUserId !== undefined && currentUserId === authorId;
 }
 
 export function canEditTaskTemplate(

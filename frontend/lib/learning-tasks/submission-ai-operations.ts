@@ -172,9 +172,8 @@ export class SubmissionAiOperations {
   }
   private acceptDetail(detail: SubmissionDetailResponse): boolean {
     if (
-      detail.id !== this.submissionId ||
-      (this.accepted.contentRevision !== undefined &&
-        detail.contentRevision < this.accepted.contentRevision)
+      this.accepted.contentRevision !== undefined &&
+      detail.contentRevision < this.accepted.contentRevision
     ) {
       return false;
     }

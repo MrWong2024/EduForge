@@ -202,7 +202,7 @@ export function EditLearningTaskForm({
     setLastObservedTask(observedTask);
     setPendingLifecycleAction(null);
     if (observedTask) {
-      const refreshed = advanceTaskTemplateLifecycle(taskId, lifecycleTask, observedTask);
+      const refreshed = advanceTaskTemplateLifecycle(lifecycleTask, observedTask);
       if (refreshed !== lifecycleTask) {
         setLifecycleTask(refreshed);
         setSession((current) => reconcileTaskTemplateEditSession(current, refreshed));
@@ -459,7 +459,7 @@ export function EditLearningTaskForm({
         onAccessDenied({ mode: "denied", status: 403 });
         return;
       }
-      const refreshed = advanceTaskTemplateLifecycle(taskId, current, latest.task);
+      const refreshed = advanceTaskTemplateLifecycle(current, latest.task);
       if (refreshed !== latest.task) return;
       setReadProblem(null);
       setErrorState(null);
@@ -480,7 +480,7 @@ export function EditLearningTaskForm({
   const confirmLatest = () => {
     if (!conflict?.reviewed || operationInProgress.current || effectiveReadOnly) return;
     const { task, fields } = conflict.reviewed;
-    if (advanceTaskTemplateLifecycle(taskId, lifecycleTask, task) !== task) {
+    if (advanceTaskTemplateLifecycle(lifecycleTask, task) !== task) {
       setConflict({ expected: conflict.expected });
       return;
     }
@@ -573,9 +573,13 @@ export function EditLearningTaskForm({
               <select
                 disabled={effectiveReadOnly}
                 value={courseLabel}
-                onChange={(event) =>
-                  updateDraft("courseLabel", event.target.value)
-                }
+                onChange={(event) => {
+                  const { value } = event.currentTarget;
+                  const label = value === ""
+                    ? ""
+                    : TASK_COURSE_LABEL_FORM_OPTIONS.find((option) => option === value);
+                  if (label !== undefined) updateDraft("courseLabel", label);
+                }}
                 className="w-full rounded-md border border-zinc-300 px-3 py-2"
               >
                 <option value="">未分类（通用模板）</option>

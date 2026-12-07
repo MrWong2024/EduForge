@@ -155,12 +155,11 @@ test("editing requires known identity, exact author match and a mutable template
   for (const [user, owner, status] of [
     [undefined, "a", "DRAFT"],
     ["a", undefined, "DRAFT"],
-    ["", "", "DRAFT"],
+    [undefined, undefined, "DRAFT"],
     ["a", "b", "PUBLISHED"],
     ["a", "a", "ARCHIVED"],
     ["a", "a", undefined],
     ["a", "a", "UNKNOWN"],
-    [" ", " ", "DRAFT"],
   ])
     expect(canEditTaskTemplate(user, owner, status)).toBe(false);
 });

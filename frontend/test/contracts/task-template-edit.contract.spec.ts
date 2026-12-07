@@ -138,7 +138,7 @@ test("template lists project visibility and edit entry points require the exact 
   }
 });
 
-test("an archived snapshot advances only the matching edit session and stale props cannot reopen it", () => {
+test("an archived snapshot advances the edit session and stale props cannot reopen it", () => {
   const publishedTask = toLearningTaskDetailResponse({
     ...receipt,
     status: "PUBLISHED",
@@ -147,12 +147,9 @@ test("an archived snapshot advances only the matching edit session and stale pro
     ...receipt,
     status: "ARCHIVED",
   });
-  const otherTemplate = { ...archivedTask, id: "task-2" };
-  expect(advanceTaskTemplateLifecycle("task-1", publishedTask, otherTemplate))
-    .toBe(publishedTask);
-  expect(advanceTaskTemplateLifecycle("task-1", publishedTask, archivedTask))
+  expect(advanceTaskTemplateLifecycle(publishedTask, archivedTask))
     .toBe(archivedTask);
-  expect(advanceTaskTemplateLifecycle("task-1", archivedTask, publishedTask))
+  expect(advanceTaskTemplateLifecycle(archivedTask, publishedTask))
     .toBe(archivedTask);
 });
 
@@ -169,14 +166,14 @@ test("a late task snapshot cannot downgrade a confirmed publication or replace n
     { createdBy: "other", updatedAt: "2026-11-29T02:50:05.104Z" },
   ]) {
     const late = toLearningTaskDetailResponse({ ...confirmed.raw, title: "迟到的标题", ...change });
-    expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, late)).toBe(confirmed);
+    expect(advanceTaskTemplateLifecycle(confirmed, late)).toBe(confirmed);
   }
   const latest = toLearningTaskDetailResponse({
     ...confirmed.raw,
     title: "新查询标题",
     updatedAt: "2026-11-29T02:50:05.104Z",
   });
-  expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, latest)).toBe(latest);
+  expect(advanceTaskTemplateLifecycle(confirmed, latest)).toBe(latest);
 });
 
 test("template list preserves its formal update time and uses creation time only for a tie", () => {
@@ -213,12 +210,12 @@ test("missing, invalid and older template times cannot replace a confirmed edit 
   }
 
   const older = { ...receipt, ...draft };
-  expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, toLearningTaskDetailResponse(older)))
+  expect(advanceTaskTemplateLifecycle(confirmed, toLearningTaskDetailResponse(older)))
     .toBe(confirmed);
   expect(confirmTaskTemplateEditReceipt(receipt.id, older, draft, confirmed).kind).toBe("invalid");
   const next = { ...older, updatedAt: "2026-11-29T02:50:05.104Z" };
   const latest = toLearningTaskDetailResponse(next);
-  expect(advanceTaskTemplateLifecycle(receipt.id, confirmed, latest)).toBe(latest);
+  expect(advanceTaskTemplateLifecycle(confirmed, latest)).toBe(latest);
   expect(confirmTaskTemplateEditReceipt(receipt.id, next, draft, confirmed)).toMatchObject({
     kind: "valid", task: { title: draft.title, updatedAt: next.updatedAt },
   });
@@ -883,7 +880,7 @@ test("description and classification edits require matching persisted values in 
   const submitted = {
     description: "  新说明\r\n  保留缩进。\n",
     courseLabel: "",
-  };
+  } satisfies Parameters<typeof confirmTaskTemplateEditReceipt>[2];
   const cleared = { ...receipt, description: submitted.description, courseLabel: undefined };
   expect(confirmTaskTemplateEditReceipt(receipt.id, cleared, submitted).kind).toBe("valid");
   for (const invalid of [
@@ -896,8 +893,13 @@ test("description and classification edits require matching persisted values in 
   expect(confirmTaskTemplateEditReceipt(
     receipt.id,
     receipt,
-    { courseLabel: " 数据结构 " },
+    { courseLabel: "数据结构" },
   ).kind).toBe("valid");
+  expect(confirmTaskTemplateEditReceipt(
+    receipt.id,
+    { ...receipt, courseLabel: "软件工程" },
+    { courseLabel: "数据结构" },
+  ).kind).toBe("invalid");
 });
 
 test("wrong targets and incomplete receipts cannot confirm a save", () => {
@@ -1095,12 +1097,12 @@ test("publishing preserves a local description draft while adopting another page
 });
 
 test("publishing adopts server values after restored edits and equivalent formatting", () => {
-  const original = { ...baseline, courseLabel: "" };
-  const equivalent = {
+  const original: TaskTemplateEditDraft = { ...baseline, courseLabel: "" };
+  const equivalent: TaskTemplateEditDraft = {
     ...original,
     title: " \n原标题  ",
     knowledgeModule: "  原知识模块\n ",
-    courseLabel: "未分类",
+    courseLabel: "",
     rubricNotes: "旧评阅文字",
     aiContextText: JSON.stringify(refs, null, 4),
   };

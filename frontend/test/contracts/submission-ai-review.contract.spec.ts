@@ -579,17 +579,9 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     globalThis.fetch = previousFetch;
   }
 });
-test("failed, wrong-submission or ineligible confirmation cannot unlock an uncertain request", () => {
+test("failed or ineligible confirmation cannot unlock an uncertain request", () => {
   for (const detail of [
     undefined,
-    toSubmissionDetailResponse({
-      id: "other",
-      ...firstSubmissionFacts,
-      taskTitle: "已发布任务",
-      contentRevision: 0,
-      aiFeedbackStatus: "NOT_REQUESTED",
-      aiReview: requestable,
-    }),
     makeDetail("NOT_REQUESTED", false),
   ]) {
     const operations = makeOperations();

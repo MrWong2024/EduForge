@@ -20,8 +20,8 @@ import {
   readAiContextRefs,
 } from "./ai-context-refs";
 import {
-  normalizeTaskCourseLabel,
   TASK_COURSE_LABEL_UNCLASSIFIED,
+  type TaskCourseLabel,
 } from "./course-labels";
 import {
   toDifficultyInputValue,
@@ -35,7 +35,7 @@ export type TaskTemplateEditDraft = {
   title: string;
   description: string;
   knowledgeModule: string;
-  courseLabel: string;
+  courseLabel: Exclude<TaskCourseLabel, typeof TASK_COURSE_LABEL_UNCLASSIFIED> | "";
   visibility: TaskTemplateVisibility;
   difficulty: TaskDifficultyInputValue;
   rubricNotes: string;
@@ -164,10 +164,14 @@ export function startTaskTemplateEditSession(task: LearningTaskDetailResponse): 
   return { baseline, draft: baseline, expected: taskTemplateExpectedValues(task) };
 }
 
+type TaskTemplateEditPayload = Omit<UpdateLearningTaskRequest, "courseLabel"> & {
+  courseLabel?: TaskTemplateEditDraft["courseLabel"];
+};
+
 export type TaskTemplateEditRequestResult =
   | { kind: "unchanged" }
   | { kind: "invalid"; field: keyof TaskTemplateEditDraft; message: string }
-  | { kind: "changed"; payload: UpdateLearningTaskRequest };
+  | { kind: "changed"; payload: TaskTemplateEditPayload };
 
 export type TaskTemplateEditReceiptResult =
   | { kind: "invalid"; message: string }
@@ -176,11 +180,6 @@ export type TaskTemplateEditReceiptResult =
       task: LearningTaskDetailResponse;
       draft: TaskTemplateEditDraft;
     };
-
-const courseLabelInput = (value: unknown): string => {
-  const label = normalizeTaskCourseLabel(value);
-  return label && label !== TASK_COURSE_LABEL_UNCLASSIFIED ? label : "";
-};
 
 export function toTaskTemplateEditDraft(
   task: LearningTaskDetailResponse,
@@ -201,7 +200,6 @@ export function toTaskTemplateEditDraft(
 }
 
 export function advanceTaskTemplateLifecycle(
-  taskId: string,
   current: LearningTaskDetailResponse,
   observed: LearningTaskDetailResponse,
 ): LearningTaskDetailResponse {
@@ -209,7 +207,6 @@ export function advanceTaskTemplateLifecycle(
 
   // An earlier lookup must not undo a confirmed lifecycle action or newer data.
   if (
-    observed.id !== taskId ||
     observed.createdById !== current.createdById ||
     LEARNING_TASK_STATUSES.indexOf(observed.status) < LEARNING_TASK_STATUSES.indexOf(current.status) ||
     !Number.isFinite(observedTime) ||
@@ -252,9 +249,7 @@ function diffTaskTemplateEditDraft(
       knowledgeModule:
         toSingleLineInputValue(draft.knowledgeModule).trim() !==
         toSingleLineInputValue(baseline.knowledgeModule).trim(),
-      courseLabel:
-        courseLabelInput(draft.courseLabel) !==
-        courseLabelInput(baseline.courseLabel),
+      courseLabel: draft.courseLabel !== baseline.courseLabel,
       visibility: draft.visibility !== baseline.visibility,
       difficulty: difficultyPatch.difficulty !== undefined,
       rubricNotes:
@@ -348,7 +343,7 @@ export function buildTaskTemplateEditRequest(
     };
   }
 
-  const payload: UpdateLearningTaskRequest = {
+  const payload: TaskTemplateEditPayload = {
     ...diff.difficultyPatch,
     ...diff.references.patch,
   };
@@ -362,7 +357,7 @@ export function buildTaskTemplateEditRequest(
     payload.knowledgeModule = draft.knowledgeModule.trim();
   }
   if (diff.changed.courseLabel) {
-    payload.courseLabel = courseLabelInput(draft.courseLabel);
+    payload.courseLabel = draft.courseLabel;
   }
   if (diff.changed.visibility) {
     payload.visibility = draft.visibility;
@@ -450,7 +445,7 @@ export function taskTemplateConflictText(
 export function confirmTaskTemplateEditReceipt(
   taskId: string,
   rawResponse: unknown,
-  submittedPayload: UpdateLearningTaskRequest,
+  submittedPayload: TaskTemplateEditPayload,
   current?: LearningTaskDetailResponse,
 ): TaskTemplateEditReceiptResult {
   const invalid: TaskTemplateEditReceiptResult = {
@@ -460,9 +455,10 @@ export function confirmTaskTemplateEditReceipt(
   try {
     const task = toLearningTaskUpdateResponse(rawResponse);
     const source = task.raw;
+    const sentCourseLabel = submittedPayload.courseLabel;
     if (
       source.id !== taskId ||
-      (current && advanceTaskTemplateLifecycle(taskId, current, task) !== task) ||
+      (current && advanceTaskTemplateLifecycle(current, task) !== task) ||
       (submittedPayload.difficulty !== undefined && task.difficulty !== submittedPayload.difficulty)
     ) {
       return invalid;
@@ -470,8 +466,8 @@ export function confirmTaskTemplateEditReceipt(
     if (
       (submittedPayload.description !== undefined &&
         task.description !== submittedPayload.description) ||
-      (submittedPayload.courseLabel !== undefined &&
-        task.courseLabel !== normalizeTaskCourseLabel(submittedPayload.courseLabel))
+      (sentCourseLabel !== undefined &&
+        task.courseLabel !== (sentCourseLabel === "" ? undefined : sentCourseLabel))
     ) {
       return invalid;
     }
