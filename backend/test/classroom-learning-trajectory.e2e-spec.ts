@@ -610,7 +610,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       {
         type: FeedbackType.Security,
         severity: FeedbackSeverity.Error,
-        message: 'First attempt AI error two',
+        message: 'Do not expose credentials in a response.',
       },
     ]);
     await settleReview(studentAAgent, secondSubmissionBody, [

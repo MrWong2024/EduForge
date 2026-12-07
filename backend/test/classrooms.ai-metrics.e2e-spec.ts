@@ -17,9 +17,11 @@ import {
   Model,
   type PipelineStage,
   Types,
+  type mongo,
 } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
+import { finalize } from 'rxjs';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -169,10 +171,19 @@ describe('Classrooms AI Metrics (e2e)', () => {
   let classroomRaceControlId = '';
   let classroomTaskRaceControlId = '';
   const submissionIds: string[] = [];
+  const raceSubmissionReceipts: string[] = [];
+  const raceJoinCodes: string[] = [];
+  const pendingWrites = new Set<Promise<void>>();
+  let raceOwnershipRegistered = false;
+  let raceSetupComplete = false;
   let databaseVerified = false;
 
   const teacherId = new Types.ObjectId();
   const studentId = new Types.ObjectId();
+  const raceClassroomNames = [
+    `Metrics feedback interleaving ${teacherId.toHexString()}`,
+    `Metrics feedback from another classroom ${teacherId.toHexString()}`,
+  ] as const;
   const teacherEmail = `teacher.metrics.${Date.now()}@example.com`;
   const studentEmail = `student.metrics.${Date.now()}@example.com`;
   const syntheticPassword = '12345678';
@@ -281,6 +292,45 @@ describe('Classrooms AI Metrics (e2e)', () => {
       }),
     );
     app.use(cookieParser());
+    app.useGlobalInterceptors({
+      intercept(context, next) {
+        const { method, path, body } = context.switchToHttp().getRequest<{
+          method: string;
+          path: string;
+          body?: { name?: unknown; joinCode?: unknown };
+        }>();
+        if (!raceOwnershipRegistered || method !== 'POST') return next.handle();
+        const raceWrite =
+          (path === '/api/classrooms' &&
+            raceClassroomNames.some((name) => body?.name === name)) ||
+          (path === '/api/classrooms/join' &&
+            raceJoinCodes.some((joinCode) => body?.joinCode === joinCode)) ||
+          [
+            [classroomRaceId, classroomTaskRaceId],
+            [classroomRaceControlId, classroomTaskRaceControlId],
+          ].some(([classroomId, instanceId]) => {
+            if (!classroomId) return false;
+            const tasksPath = `/api/classrooms/${classroomId}/tasks`;
+            return (
+              path === tasksPath ||
+              (!!instanceId &&
+                path === `${tasksPath}/${instanceId}/submissions`)
+            );
+          });
+        if (!raceWrite) return next.handle();
+        let finish!: () => void;
+        const pending = new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        pendingWrites.add(pending);
+        return next.handle().pipe(
+          finalize(() => {
+            pendingWrites.delete(pending);
+            finish();
+          }),
+        );
+      },
+    });
     await assertReportSnapshotE2eConnections(app, readbackConnection);
     await app.init();
     configService = app.get(ConfigService);
@@ -403,28 +453,107 @@ describe('Classrooms AI Metrics (e2e)', () => {
   });
 
   const cleanupOwnedFixtures = async () => {
-    await assertAuthTestConnection(userModel.db);
-    const submissionObjectIds = submissionIds.map(
-      (id) => new Types.ObjectId(id),
+    await waitForFeedbackRead(
+      Promise.all(pendingWrites),
+      'AI metrics owned write drain timed out',
     );
-    const classroomTaskIds = [
-      classroomTaskAId,
-      classroomTaskBId,
-      classroomTaskSyntheticId,
-      classroomTaskRaceId,
-      classroomTaskRaceControlId,
-    ]
-      .filter(Boolean)
-      .map((id) => new Types.ObjectId(id));
-    const classroomIds = [
-      classroomAId,
-      classroomBId,
-      classroomSyntheticId,
-      classroomRaceId,
-      classroomRaceControlId,
-    ]
-      .filter(Boolean)
-      .map((id) => new Types.ObjectId(id));
+    await assertAuthTestConnection(userModel.db);
+    const db = readbackConnection?.db;
+    if (!db) throw new Error('Independent AI metrics connection unavailable');
+    const readOptions = () => ({
+      readPreference: 'primary' as const,
+      maxTimeMS: 5000,
+      signal: AbortSignal.timeout(5000),
+    });
+    const readOwnedIds = async (
+      collection: string,
+      ownership: mongo.Filter<mongo.Document>,
+    ) =>
+      (
+        await db
+          .collection(collection)
+          .find(ownership, { ...readOptions(), projection: { _id: 1 } })
+          .toArray()
+      ).map(({ _id }) => _id);
+
+    // Resolve the race fixture tree before removing any of its parents.
+    const raceClassroomFilter = raceOwnershipRegistered
+      ? {
+          courseId: new Types.ObjectId(courseId),
+          teacherId,
+          name: { $in: [...raceClassroomNames] },
+        }
+      : undefined;
+    const raceClassroomIds = raceClassroomFilter
+      ? await readOwnedIds(classroomModel.collection.name, raceClassroomFilter)
+      : [];
+    const raceClassroomTaskFilter = raceClassroomIds.length
+      ? {
+          classroomId: { $in: raceClassroomIds },
+          taskId: new Types.ObjectId(taskId),
+        }
+      : undefined;
+    const raceClassroomTaskIds = raceClassroomTaskFilter
+      ? await readOwnedIds(
+          classroomTaskModel.collection.name,
+          raceClassroomTaskFilter,
+        )
+      : [];
+    const raceSubmissionFilter = raceClassroomTaskIds.length
+      ? { classroomTaskId: { $in: raceClassroomTaskIds }, studentId }
+      : undefined;
+    const raceSubmissionIds = raceSubmissionFilter
+      ? await readOwnedIds(
+          submissionModel.collection.name,
+          raceSubmissionFilter,
+        )
+      : [];
+
+    const raceIds = {
+      classroomIds: raceClassroomIds.map((id) => id.toHexString()),
+      classroomTaskIds: raceClassroomTaskIds.map((id) => id.toHexString()),
+      submissionIds: raceSubmissionIds.map((id) => id.toHexString()),
+    };
+    if (raceOwnershipRegistered) {
+      console.info('AI metrics race fixture ids', JSON.stringify(raceIds));
+      const receipts = [
+        [classroomRaceId, classroomRaceControlId],
+        [classroomTaskRaceId, classroomTaskRaceControlId],
+        raceSubmissionReceipts,
+      ].map((ids) => ids.filter(Boolean).sort());
+      for (const [index, found] of Object.values(raceIds).entries()) {
+        if (raceSetupComplete) {
+          expect([...found].sort()).toEqual(receipts[index]);
+        } else if (receipts[index].length) {
+          expect(found).toEqual(expect.arrayContaining(receipts[index]));
+        }
+      }
+    }
+    const mergeIds = (receipts: string[], found: string[]) =>
+      [...new Set([...receipts.filter(Boolean), ...found])].map(
+        (id) => new Types.ObjectId(id),
+      );
+    const submissionObjectIds = mergeIds(submissionIds, raceIds.submissionIds);
+    const classroomTaskIds = mergeIds(
+      [
+        classroomTaskAId,
+        classroomTaskBId,
+        classroomTaskSyntheticId,
+        classroomTaskRaceId,
+        classroomTaskRaceControlId,
+      ],
+      raceIds.classroomTaskIds,
+    );
+    const classroomIds = mergeIds(
+      [
+        classroomAId,
+        classroomBId,
+        classroomSyntheticId,
+        classroomRaceId,
+        classroomRaceControlId,
+      ],
+      raceIds.classroomIds,
+    );
     const enrollmentModel = app.get<Model<Enrollment>>(
       getModelToken(Enrollment.name),
     );
@@ -478,39 +607,54 @@ describe('Classrooms AI Metrics (e2e)', () => {
         userModel.deleteMany({ _id: { $in: userIds } }),
     };
 
-    const filters = {
-      [feedbackModel.collection.name]: {
-        submissionId: { $in: submissionObjectIds },
-      },
-      [aiFeedbackJobModel.collection.name]: {
-        submissionId: { $in: submissionObjectIds },
-      },
-      [submissionModel.collection.name]: { _id: { $in: submissionObjectIds } },
-      [classroomTaskModel.collection.name]: {
-        $or: [
-          { _id: { $in: classroomTaskIds } },
-          { classroomId: { $in: classroomIds } },
-        ],
-      },
-      [taskModel.collection.name]: {
-        _id: { $in: taskId ? [new Types.ObjectId(taskId)] : [] },
-      },
-      [classroomModel.collection.name]: {
-        $or: [
-          { _id: { $in: classroomIds } },
-          {
-            courseId: { $in: courseId ? [new Types.ObjectId(courseId)] : [] },
-            teacherId,
-          },
-        ],
-      },
-      [enrollmentModel.collection.name]: { classroomId: { $in: classroomIds } },
-      [courseModel.collection.name]: {
-        _id: { $in: courseId ? [new Types.ObjectId(courseId)] : [] },
-      },
+    const filters: Record<string, mongo.Filter<mongo.Document>> = {
       [sessionModel.collection.name]: { userId: { $in: userIds } },
       [userModel.collection.name]: { _id: { $in: userIds } },
     };
+    const verifyIdsAndOwnership = (
+      collection: string,
+      ids: Types.ObjectId[],
+      ...ownership: Array<mongo.Filter<mongo.Document> | undefined>
+    ) => {
+      const scopes: mongo.Filter<mongo.Document>[] = [];
+      if (ids.length) scopes.push({ _id: { $in: ids } });
+      for (const scope of ownership) if (scope) scopes.push(scope);
+      if (scopes.length) filters[collection] = { $or: scopes };
+    };
+    verifyIdsAndOwnership(
+      classroomModel.collection.name,
+      classroomIds,
+      raceClassroomFilter,
+      courseId
+        ? { courseId: new Types.ObjectId(courseId), teacherId }
+        : undefined,
+    );
+    verifyIdsAndOwnership(
+      classroomTaskModel.collection.name,
+      classroomTaskIds,
+      raceClassroomTaskFilter,
+      classroomIds.length ? { classroomId: { $in: classroomIds } } : undefined,
+    );
+    verifyIdsAndOwnership(
+      submissionModel.collection.name,
+      submissionObjectIds,
+      raceSubmissionFilter,
+    );
+    if (submissionObjectIds.length) {
+      const submissionScope = { submissionId: { $in: submissionObjectIds } };
+      filters[feedbackModel.collection.name] = submissionScope;
+      filters[aiFeedbackJobModel.collection.name] = submissionScope;
+    }
+    if (classroomIds.length)
+      filters[enrollmentModel.collection.name] = {
+        classroomId: { $in: classroomIds },
+      };
+    if (taskId)
+      filters[taskModel.collection.name] = { _id: new Types.ObjectId(taskId) };
+    if (courseId)
+      filters[courseModel.collection.name] = {
+        _id: new Types.ObjectId(courseId),
+      };
     const confirmedDeletes = new Set<string>();
     let deletionUnconfirmed = false;
     await runFixtureSteps(
@@ -541,9 +685,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
             'serial',
           ),
         verifyFixtures: async () => {
-          const db = readbackConnection?.db;
-          if (!db)
-            throw new Error('Independent AI metrics connection unavailable');
           const residuals = new Map<string, number>();
           await runFixtureSteps(
             Object.fromEntries(
@@ -552,11 +693,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
                 async () => {
                   const remaining = await db
                     .collection(collection)
-                    .countDocuments(filter, {
-                      readPreference: 'primary',
-                      maxTimeMS: 5000,
-                      signal: AbortSignal.timeout(5000),
-                    });
+                    .countDocuments(filter, readOptions());
                   residuals.set(collection, remaining);
                   if (confirmedDeletes.has(collection))
                     expect(remaining).toBe(0);
@@ -600,12 +737,24 @@ describe('Classrooms AI Metrics (e2e)', () => {
   });
 
   it('derives feedback total, average and top tags from the same feedback read', async () => {
+    raceOwnershipRegistered = true;
+    console.info(
+      'AI metrics race fixture ownership',
+      JSON.stringify({
+        courseId,
+        teacherId,
+        taskId,
+        studentId,
+        classroomNames: raceClassroomNames,
+      }),
+    );
     const classroom = await teacherAgent
       .post('/api/classrooms')
-      .send({ courseId, name: 'Metrics feedback interleaving' })
+      .send({ courseId, name: raceClassroomNames[0] })
       .expect(201);
     const classroomBody = classroom.body as CreatedClassroomResponse;
     classroomRaceId = classroomBody.id;
+    raceJoinCodes.push(classroomBody.joinCode);
     const task = await teacherAgent
       .post(`/api/classrooms/${classroomRaceId}/tasks`)
       .send({ taskId })
@@ -618,10 +767,11 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
     const otherClassroom = await teacherAgent
       .post('/api/classrooms')
-      .send({ courseId, name: 'Metrics feedback from another classroom' })
+      .send({ courseId, name: raceClassroomNames[1] })
       .expect(201);
     const otherClassroomBody = otherClassroom.body as CreatedClassroomResponse;
     classroomRaceControlId = otherClassroomBody.id;
+    raceJoinCodes.push(otherClassroomBody.joinCode);
     const otherTask = await teacherAgent
       .post(`/api/classrooms/${classroomRaceControlId}/tasks`)
       .send({ taskId })
@@ -634,34 +784,34 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .send({ joinCode: otherClassroomBody.joinCode })
       .expect(201);
 
-    const first = new Types.ObjectId(
-      await createSubmissionForClassroomTask(
-        classroomRaceId,
-        classroomTaskRaceId,
-        'export const metricFeedbackSource = 1;',
-      ),
+    const createRaceSubmission = async (
+      ...args: Parameters<typeof createSubmissionForClassroomTask>
+    ) => {
+      const id = await createSubmissionForClassroomTask(...args);
+      raceSubmissionReceipts.push(id);
+      return new Types.ObjectId(id);
+    };
+    const first = await createRaceSubmission(
+      classroomRaceId,
+      classroomTaskRaceId,
+      'export const metricFeedbackSource = 1;',
     );
-    const second = new Types.ObjectId(
-      await createSubmissionForClassroomTask(
-        classroomRaceId,
-        classroomTaskRaceId,
-        'export const metricFeedbackSource = 2;',
-      ),
+    const second = await createRaceSubmission(
+      classroomRaceId,
+      classroomTaskRaceId,
+      'export const metricFeedbackSource = 2;',
     );
-    const historical = new Types.ObjectId(
-      await createSubmissionForClassroomTask(
-        classroomRaceId,
-        classroomTaskRaceId,
-        'export const historicalMetricFeedback = true;',
-      ),
+    const historical = await createRaceSubmission(
+      classroomRaceId,
+      classroomTaskRaceId,
+      'export const historicalMetricFeedback = true;',
     );
-    const foreign = new Types.ObjectId(
-      await createSubmissionForClassroomTask(
-        classroomRaceControlId,
-        classroomTaskRaceControlId,
-        'export const foreignMetricFeedbackSource = true;',
-      ),
+    const foreign = await createRaceSubmission(
+      classroomRaceControlId,
+      classroomTaskRaceControlId,
+      'export const foreignMetricFeedbackSource = true;',
     );
+    raceSetupComplete = true;
     const db = readbackConnection?.db;
     if (!db) throw new Error('Independent AI metrics connection unavailable');
     const feedbackReadback = db.collection<Feedback & { createdAt: Date }>(
