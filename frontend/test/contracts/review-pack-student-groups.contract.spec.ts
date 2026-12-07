@@ -171,12 +171,30 @@ test("uses only formal review-pack facts when old fields disagree", () => {
       submitRate: "75",
     },
     commonIssues: {
-      topTags: [{ tag: "readability", name: "旧标签", count: 0, total: 9 }],
-      topTypes: [{ type: "BUG", label: "旧类型", count: 1 }],
+      // Two BUG/WARN items, one of which is tagged readability.
+      topTags: [{ tag: "readability", name: "旧标签", count: 1, total: 9 }],
+      topTypes: [{ type: "BUG", label: "旧类型", count: 2 }],
       topSeverities: [{ severity: "WARN", level: "ERROR", count: 2 }],
     },
+    examples: [{
+      feedbackId: "661000000000000000000007",
+      submissionId: "661000000000000000000008",
+      attemptNo: 1,
+      severity: "WARN",
+      type: "BUG",
+      message: "拆分长函数",
+      source: "AI",
+      primaryTag: "readability",
+      matchedTags: ["readability"],
+      tags: ["readability"],
+    }],
     studentTiers: {
-      ...emptyTiers,
+      good: [
+        { ...student(4, "学生甲"), attemptsCount: 1, latestErrorCount: 0 },
+        { ...student(5, "学生乙"), attemptsCount: 3, latestErrorCount: 0 },
+        { ...student(6, "学生丙"), attemptsCount: 3, latestErrorCount: 0 },
+      ],
+      watch: [],
       notSubmitted: [{ ...formalStudent, userId: "legacy", name: "旧姓名", student: { name: "嵌套旧姓名" } }],
     },
   });
@@ -189,12 +207,14 @@ test("uses only formal review-pack facts when old fields disagree", () => {
   });
   expect(response.overview.attemptsDistribution).not.toHaveProperty("3+");
   expect(response.commonIssues).toEqual({
-    topTags: [{ label: "readability", count: 0 }],
-    topTypes: [{ label: "BUG", count: 1 }],
+    topTags: [{ label: "readability", count: 1 }],
+    topTypes: [{ label: "BUG", count: 2 }],
     topSeverities: [{ label: "WARN", count: 2 }],
   });
   expect(response.studentTiers.notSubmitted).toEqual([formalStudent]);
-  expect(formatDisplayRatio(toReviewPackResponse(emptyReviewPack).overview.submissionRate)).toBe("0%");
+  const empty = toReviewPackResponse(emptyReviewPack);
+  expect(formatDisplayRatio(empty.overview.submissionRate)).toBe("0%");
+  expect(empty.commonIssues.topTags).toEqual([]);
 });
 
 test("rejects wrapped responses and bad formal data even when legacy fields look usable", () => {
@@ -221,10 +241,32 @@ test("review examples preserve an optional suggestion and the exact formal attem
     severity: "WARN", type: "BUG", message: "测试样例", source: "AI",
     primaryTag: "readability", matchedTags: ["readability"], tags: ["readability"],
   };
-  const readExamples = (examples: unknown) => toReviewPackResponse({ ...emptyReviewPack, examples }).examples;
+  // The window contains one submission. Its stored attempt number can include older history.
+  const readExamples = (examples: unknown) => toReviewPackResponse({
+    ...emptyReviewPack,
+    window: "24h",
+    overview: {
+      ...emptyReviewPack.overview,
+      studentsCount: 1,
+      submittedStudentsCount: 1,
+      submissionRate: 1,
+      attemptsDistribution: { "0": 0, "1": 1, "2": 0, "3plus": 0 },
+      ai: { jobsTotal: 1, successRate: 1, errorsTop: [] },
+    },
+    commonIssues: {
+      topTags: [{ tag: "readability", count: 1 }],
+      topTypes: [{ type: "BUG", count: 1 }],
+      topSeverities: [{ severity: "WARN", count: 1 }],
+    },
+    studentTiers: {
+      ...emptyTiers,
+      good: [{ ...student(3, "学生甲"), attemptsCount: 1, latestErrorCount: 0 }],
+    },
+    examples,
+  }).examples;
   expect(readExamples([{ ...example, attemptNo: Number.MAX_SAFE_INTEGER }]))
     .toEqual([{ ...example, attemptNo: Number.MAX_SAFE_INTEGER, suggestion: undefined }]);
-  expect(readExamples([])).toEqual([]);
+  expect(toReviewPackResponse(emptyReviewPack).examples).toEqual([]);
   for (const attemptNo of [undefined, null, 0, [1]]) {
     expect(() => readExamples([{ ...example, attemptNo }])).toThrow("Invalid submission attempt number");
   }
@@ -244,22 +286,49 @@ const feedbackExample = {
 
 test("review examples preserve valid teacher feedback bodies verbatim", () => {
   const multiline = "  第一句\n    第二句  ";
+  const securityOnlyMessage = "核对权限";
   const result = toReviewPackResponse({
     ...emptyReviewPack,
+    overview: {
+      ...emptyReviewPack.overview,
+      studentsCount: 1,
+      submittedStudentsCount: 1,
+      submissionRate: 1,
+      attemptsDistribution: { "0": 0, "1": 1, "2": 0, "3plus": 0 },
+    },
+    commonIssues: {
+      topTags: [{ tag: "security", count: 3 }, { tag: "performance", count: 2 }],
+      topTypes: [{ type: "BUG", count: 3 }],
+      topSeverities: [{ severity: "WARN", count: 3 }],
+    },
+    studentTiers: {
+      ...emptyTiers,
+      watch: [{ ...student(3, "学生甲"), attemptsCount: 1, latestErrorCount: 0 }],
+    },
+    // The two newer warnings are the security examples. Both dual-tagged warnings are performance examples.
     examples: [
       { ...feedbackExample, message: "   " },
       {
         ...feedbackExample,
         feedbackId: "661000000000000000000013",
         message: multiline,
+        primaryTag: "security",
         matchedTags: ["performance", "security"],
+      },
+      {
+        ...feedbackExample,
+        feedbackId: "661000000000000000000014",
+        message: securityOnlyMessage,
+        primaryTag: "security",
+        matchedTags: ["security"],
+        tags: ["security"],
       },
     ],
   });
 
-  expect(result.examples.map(({ message }) => message)).toEqual(["   ", multiline]);
+  expect(result.examples.map(({ message }) => message)).toEqual(["   ", multiline, securityOnlyMessage]);
   expect(result.examples.map(({ matchedTags }) => matchedTags)).toEqual([
-    ["performance"], ["performance", "security"],
+    ["performance"], ["performance", "security"], ["security"],
   ]);
   expect(result.examples[0]).toMatchObject({ tags: ["performance", "security"], suggestion: undefined });
 });

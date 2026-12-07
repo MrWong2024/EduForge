@@ -12,6 +12,7 @@ import {
 import { formatDisplayRatio } from "../../lib/ui/format";
 
 const generatedAt = "2026-12-01T00:00:00.000Z";
+const classroomId = "65aa0011bb22cc33dd44ee51";
 const weeklyProgress = {
   studentsCount: 23,
   publishedClassroomTasks: 0,
@@ -22,11 +23,11 @@ const weeklyProgress = {
   lateStudentsCount: 0,
 };
 const weeklyReport = {
-  classroom: { id: "classroom-1", name: "班级甲" },
+  classroom: { id: classroomId, name: "班级甲" },
   window: "24h",
   generatedAt,
   progress: weeklyProgress,
-  atRisk: { notSubmittedStudentsCount: 0 },
+  atRisk: { notSubmittedStudentsCount: 23 },
   aiHealth: {
     jobs: { total: 0, succeeded: 0, failed: 0, pending: 0, running: 0, dead: 0 },
     successRate: 0,
@@ -45,7 +46,7 @@ test("weekly report uses the formal groups and keeps zero metrics and empty rank
     window: "24h",
     generatedAt,
     progress: { studentsCount: 23, submissionRate: 0 },
-    atRisk: { notSubmittedStudentsCount: 0 },
+    atRisk: { notSubmittedStudentsCount: 23 },
     aiHealth: { successRate: 0, errors: [] },
     topTags: [],
   });
@@ -74,7 +75,7 @@ test("weekly report refuses old groups and does not repair a corrupt formal metr
 });
 
 const assessmentStudent = {
-  studentId: "student-1",
+  studentId: "65aa0011bb22cc33dd44ee61",
   studentName: "学生甲",
   studentNo: null,
   submittedTasksCount: 0,
@@ -91,13 +92,35 @@ const assessmentStudent = {
   score: 0,
   topTags: [],
 };
+// Six of eight tasks submitted, with two submitted twice. Five tasks had one
+// AI job each. Four succeeded, with one WARN and three INFO items in total.
+const assessmentStudentWith75Points = {
+  ...assessmentStudent,
+  submittedTasksCount: 6,
+  publishedTasksCount: 8,
+  submittedTasksRate: 0.75,
+  iteratedTasksCount: 2,
+  aiRequestedCount: 5,
+  aiSucceededCount: 4,
+  aiRequestedTasksCount: 5,
+  aiSucceededTasksCount: 4,
+  avgWarnItems: 0.25,
+  riskLevel: "MEDIUM",
+  score: 75,
+};
+const assessedStudentPayload = {
+  ...assessmentStudentWith75Points,
+  submissionsCount: 8,
+  lateSubmissionsCount: 0,
+  lateTasksCount: 0,
+  avgFeedbackItems: 1,
+};
 const rubric = {
   submittedTasksRate: 0.45,
   submissionsCount: 0.15,
   aiRequestQualityProxy: 0.2,
   codeQualityProxy: 0.2,
 };
-const classroomId = "65aa0011bb22cc33dd44ee51";
 const emptyAssessment = {
   classroomId,
   window: "30d" as const,
@@ -110,23 +133,24 @@ const emptyAssessment = {
 };
 
 test("process assessment retains accepted scores when the auxiliary name is for another classroom", async () => {
-  const reportPayload = { ...emptyAssessment, total: 1, items: [{ ...assessmentStudent, score: 75 }] };
+  const reportPayload = { ...emptyAssessment, total: 1, items: [assessedStudentPayload] };
   const expected = { classroomId, window: "30d" } as const;
   const read = (namePayload: Promise<unknown>) => Promise.all([
     Promise.resolve(toProcessAssessmentResponse(reportPayload, expected)),
-    readProcessAssessmentClassroomName(classroomId, namePayload),
+    readProcessAssessmentClassroomName(classroomId.toUpperCase(), namePayload),
   ]);
-  const classroom = { id: classroomId.toUpperCase(), status: "ACTIVE", name: "正式 A 班" };
+  const classroom = { id: classroomId, status: "ACTIVE", name: "正式 A 班" };
+  const confirmedRow = expect.objectContaining({ score: 75, avgWarnItems: 0.25 });
   await expect(read(Promise.resolve(classroom))).resolves.toEqual([
-    expect.objectContaining({ items: [expect.objectContaining({ score: 75 })], page: 1, total: 1 }),
+    expect.objectContaining({ items: [confirmedRow], page: 1, total: 1 }),
     "正式 A 班",
   ]);
   await expect(read(Promise.resolve({ ...classroom, id: "65aa0011bb22cc33dd44ee52", name: "其他 B 班" }))).resolves.toEqual([
-    expect.objectContaining({ items: [expect.objectContaining({ score: 75 })], page: 1, total: 1 }),
+    expect.objectContaining({ items: [confirmedRow], page: 1, total: 1 }),
     undefined,
   ]);
   await expect(read(Promise.reject(new Error("Auxiliary read failed")))).resolves.toEqual([
-    expect.objectContaining({ items: [expect.objectContaining({ score: 75 })] }),
+    expect.objectContaining({ items: [confirmedRow] }),
     undefined,
   ]);
 });
@@ -151,9 +175,12 @@ test("process assessment keeps formal empty pages, short pages, and exact zero v
     data: { items: [assessmentStudent], rows: [assessmentStudent] },
     pagination: { page: 3, limit: 50, total: 999 },
   })).toEqual(empty);
-  expect(toProcessAssessmentResponse({ ...emptyAssessment, page: 10, total: 1 }).items).toEqual([]);
+  expect(toProcessAssessmentResponse({ ...emptyAssessment, page: 10, total: 1 }))
+    .toMatchObject({ page: 10, limit: 100, total: 1, items: [] });
   const short = toProcessAssessmentResponse({
     ...emptyAssessment,
+    page: 2,
+    limit: 4,
     total: 5,
     items: [{
       ...assessmentStudent,
@@ -164,6 +191,7 @@ test("process assessment keeps formal empty pages, short pages, and exact zero v
       comment: "旧评语",
     }],
   });
+  expect(short).toMatchObject({ page: 2, limit: 4, total: 5 });
   expect(short.items).toEqual([assessmentStudent]);
 });
 
@@ -200,9 +228,10 @@ test("process assessment confirms the requested classroom and window", () => {
 });
 
 test("process assessment accepts huge empty pages and preserves basic pagination", () => {
-  for (const page of [2, 9007199254740992, Number.MAX_VALUE]) {
-    const overflow = { ...emptyAssessment, page, total: 1 };
-    expect(toProcessAssessmentResponse(overflow)).toMatchObject({ page, items: [] });
+  // With one row per page, the large page still produces an integer skip in MongoDB's signed 64-bit range.
+  for (const page of [2, 9007199254740992]) {
+    const overflow = { ...emptyAssessment, page, limit: 1, total: 1 };
+    expect(toProcessAssessmentResponse(overflow)).toMatchObject({ page, limit: 1, total: 1, items: [] });
   }
   const first = { ...emptyAssessment, limit: 1, total: 1, items: [assessmentStudent] };
   expect(toProcessAssessmentResponse(first)).toMatchObject({ limit: 1, items: [assessmentStudent] });
@@ -214,13 +243,16 @@ test("process assessment accepts huge empty pages and preserves basic pagination
   }
   expect(() => toProcessAssessmentResponse({ ...emptyAssessment, total: 9007199254740992 })).toThrow();
   const lastPage = { ...emptyAssessment, total: 3, page: 2, limit: 2, items: [assessmentStudent] };
-  expect(toProcessAssessmentResponse(lastPage).items).toEqual([assessmentStudent]);
-  expect(toProcessAssessmentResponse({ ...lastPage, items: [] }).items).toEqual([]);
+  const last = toProcessAssessmentResponse(lastPage);
+  expect(last).toMatchObject({ page: 2, limit: 2, total: 3 });
+  expect(last.items).toEqual([assessmentStudent]);
+  expect(toProcessAssessmentResponse({ ...lastPage, page: 3, items: [] }))
+    .toMatchObject({ page: 3, limit: 2, total: 3, items: [] });
 });
 
 test("export snapshot keeps its own process assessment projection even above 100 rows", () => {
   const items = Array.from({ length: 101 }, (_, index) => ({
-    ...assessmentStudent, studentId: `student-${index}`,
+    ...assessmentStudent, studentId: `65aa0011bb22cc33dd44${index.toString(16).padStart(4, "0")}`,
   }));
   const processAssessment = { rubric, items };
   const payload = {
@@ -234,13 +266,47 @@ test("export snapshot keeps its own process assessment projection even above 100
 });
 
 test("weekly report accepts ratios on the unit interval and rejects fraction or overflow counts", () => {
-  expect([0, 0.75, 1].map(formatDisplayRatio)).toEqual(["0%", "75%", "100%"]);
-  for (const rate of [0, 0.75, 1]) {
-    expect(toWeeklyReportResponse({
-      ...weeklyReport,
-      progress: { ...weeklyProgress, submissionRate: rate },
-      aiHealth: { ...weeklyReport.aiHealth, successRate: rate },
-    })).toMatchObject({ progress: { submissionRate: rate }, aiHealth: { successRate: rate } });
+  const partialReport = {
+    ...weeklyReport,
+    progress: {
+      ...weeklyProgress,
+      studentsCount: 4,
+      publishedClassroomTasks: 2,
+      distinctStudentsSubmitted: 3,
+      submissionRate: 0.75,
+    },
+    atRisk: { notSubmittedStudentsCount: 1 },
+    aiHealth: {
+      ...weeklyReport.aiHealth,
+      jobs: { ...weeklyReport.aiHealth.jobs, total: 4, succeeded: 3, pending: 1 },
+      successRate: 0.75,
+    },
+  };
+  const completeReport = {
+    ...partialReport,
+    progress: { ...partialReport.progress, distinctStudentsSubmitted: 4, submissionRate: 1 },
+    atRisk: { notSubmittedStudentsCount: 0 },
+    aiHealth: {
+      ...partialReport.aiHealth,
+      jobs: { ...partialReport.aiHealth.jobs, succeeded: 4, pending: 0 },
+      successRate: 1,
+    },
+  };
+  for (const [payload, rate, display] of [
+    [weeklyReport, 0, "0%"],
+    [partialReport, 0.75, "75%"],
+    [completeReport, 1, "100%"],
+  ] as const) {
+    const report = toWeeklyReportResponse(payload);
+    expect(report).toMatchObject({
+      progress: { ...payload.progress, submissionRate: rate },
+      atRisk: payload.atRisk,
+      aiHealth: { jobs: payload.aiHealth.jobs, successRate: rate },
+    });
+    expect([
+      formatDisplayRatio(report.progress.submissionRate),
+      formatDisplayRatio(report.aiHealth.successRate),
+    ]).toEqual([display, display]);
   }
   for (const invalid of ["0.75", -0.25]) {
     expect(() => toWeeklyReportResponse({
@@ -258,14 +324,23 @@ test("weekly report accepts ratios on the unit interval and rejects fraction or 
 });
 
 test("process assessment keeps 75 points and fractional means, with independent ratio and count units", () => {
-  const items = [0, 0.75, 1].map((rate) => ({
+  const allTasksSubmitted = {
     ...assessmentStudent,
-    studentId: `student-${rate}`,
-    submittedTasksRate: rate,
-    score: 75,
-    avgWarnItems: 0.25,
-  }));
-  expect(toProcessAssessmentResponse({ ...emptyAssessment, total: 3, items }).items).toEqual(items);
+    studentId: "65aa0011bb22cc33dd44ee62",
+    submittedTasksCount: 8,
+    publishedTasksCount: 8,
+    submittedTasksRate: 1,
+    score: 78,
+  };
+  const noTasksSubmitted = {
+    ...assessmentStudent,
+    studentId: "65aa0011bb22cc33dd44ee63",
+    publishedTasksCount: 8,
+    riskLevel: "HIGH",
+  };
+  const items = [allTasksSubmitted, assessedStudentPayload, noTasksSubmitted];
+  expect(toProcessAssessmentResponse({ ...emptyAssessment, total: 3, items }).items)
+    .toEqual([allTasksSubmitted, assessmentStudentWith75Points, noTasksSubmitted]);
   for (const invalid of [
     { aiRequestedCount: 0.75 },
     { submittedTasksCount: Number.MAX_SAFE_INTEGER + 1 },
@@ -277,11 +352,12 @@ test("process assessment keeps 75 points and fractional means, with independent 
 });
 
 test("process assessment requires its formal generation timestamp and numeric rubric weights", () => {
-  for (const weight of [0, 0.75, 1]) {
-    expect(toProcessAssessmentResponse({
-      ...emptyAssessment, rubric: { ...rubric, aiRequestQualityProxy: weight },
-    }).rubric.aiRequestQualityProxy).toBe(weight);
-  }
+  expect(toProcessAssessmentResponse(emptyAssessment).rubric).toEqual({
+    submittedTasksRate: 0.45,
+    submissionsCount: 0.15,
+    aiRequestQualityProxy: 0.2,
+    codeQualityProxy: 0.2,
+  });
   for (const invalid of ["0.2", null, undefined]) {
     expect(() => toProcessAssessmentResponse({
       ...emptyAssessment, rubric: { ...rubric, codeQualityProxy: invalid },

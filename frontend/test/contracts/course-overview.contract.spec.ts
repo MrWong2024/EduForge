@@ -37,18 +37,26 @@ test("course overview accepts page 101 while keeping the limit capped at 100", (
 });
 
 const singleClassroomCases = [
-  { ratio: 0.005, display: "0.5%" },
-  { ratio: 0.01, display: "1%" },
-  { ratio: 1, display: "100%" },
-  { ratio: 0, display: "0%" },
+  { studentsCount: 200, distinctStudentsSubmitted: 1, jobsTotal: 200, ratio: 0.005, display: "0.5%" },
+  { studentsCount: 100, distinctStudentsSubmitted: 1, jobsTotal: 100, ratio: 0.01, display: "1%" },
+  { studentsCount: 1, distinctStudentsSubmitted: 1, jobsTotal: 1, ratio: 1, display: "100%" },
+  { studentsCount: 1, distinctStudentsSubmitted: 0, jobsTotal: 1, ratio: 0, display: "0%" },
 ];
 
-for (const { ratio, display } of singleClassroomCases) {
+for (const { studentsCount, distinctStudentsSubmitted, jobsTotal, ratio, display } of singleClassroomCases) {
   test(`course overview shows ${display} in both the detail row and single-classroom summary`, () => {
+    // One published task. Jobs may come from repeat attempts or from students who later withdrew.
     const data = toCourseOverviewResponse({
       ...overview,
       total: 1,
-      items: [{ classroomId: firstClassroomId, overallSubmissionCoverage: ratio, ai: { aiSuccessRate: ratio } }],
+      items: [{
+        classroomId: firstClassroomId,
+        studentsCount,
+        publishedClassroomTasks: 1,
+        distinctStudentsSubmitted,
+        overallSubmissionCoverage: ratio,
+        ai: { jobsTotal, aiSuccessRate: ratio },
+      }],
     });
     const [row] = data.items;
     const summary = buildCourseOverviewSummary(data);
@@ -65,11 +73,24 @@ for (const { ratio, display } of singleClassroomCases) {
 test("course overview averages all current-page coverage and only recorded AI success rates", () => {
   const data = toCourseOverviewResponse({
     ...overview,
+    limit: 3,
     total: 9,
     items: [
-      { classroomId: firstClassroomId, overallSubmissionCoverage: 0.02, ai: { aiSuccessRate: 0.01 } },
-      { classroomId: secondClassroomId, overallSubmissionCoverage: 0, ai: { aiSuccessRate: 0 } },
-      { classroomId: thirdClassroomId, overallSubmissionCoverage: 0, ai: { aiSuccessRate: null } },
+      {
+        classroomId: firstClassroomId,
+        studentsCount: 50,
+        publishedClassroomTasks: 1,
+        distinctStudentsSubmitted: 1,
+        overallSubmissionCoverage: 0.02,
+        ai: { jobsTotal: 100, aiSuccessRate: 0.01 },
+      },
+      {
+        classroomId: secondClassroomId,
+        overallSubmissionCoverage: 0,
+        // The only job failed and belongs to a student who withdrew.
+        ai: { jobsTotal: 1, aiSuccessRate: 0 },
+      },
+      { classroomId: thirdClassroomId, overallSubmissionCoverage: 0, ai: { jobsTotal: 0, aiSuccessRate: null } },
     ],
   });
   const summary = buildCourseOverviewSummary(data);
@@ -113,18 +134,21 @@ test("course overview keeps the formal compact course, pagination and classroom 
     ...overview,
     course: { ...overview.course, courseId: "old-course" },
     items: [{ classroomId: firstClassroomId, id: "other-class", studentsCount: 0, overallSubmissionCoverage: 0, ai: { aiSuccessRate: null } }],
+    limit: 1,
     total: 8,
   };
   expect(toCourseOverviewResponse({ ...data, data: { ...overview, total: 999 } })).toMatchObject({
     course: { id: courseId },
     items: [{ classroomId: firstClassroomId, studentsCount: 0, overallSubmissionCoverage: 0, aiSuccessRate: null }],
-    page: 1, limit: 100, total: 8,
+    page: 1, limit: 1, total: 8,
   });
   expect(() => toCourseOverviewResponse({ data })).toThrow("Invalid course overview response");
   expect(() => toCourseOverviewResponse({ ...data, course: { courseId: "old-course", status: "ACTIVE" } }))
     .toThrow("Invalid course response");
-  expect(() => toCourseOverviewResponse({ ...data, items: [...data.items, { id: secondClassroomId, overallSubmissionCoverage: 0 }] }))
-    .toThrow("Invalid course overview row");
+  expect(() => toCourseOverviewResponse({
+    ...data,
+    items: [{ ...data.items[0], classroomId: undefined, id: secondClassroomId }],
+  })).toThrow("Invalid course overview row");
 });
 
 test("course overview identifies the same course through a mixed-case ObjectId link", () => {
