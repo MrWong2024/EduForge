@@ -123,7 +123,7 @@ test("course overview keeps the formal compact course, pagination and classroom 
   expect(() => toCourseOverviewResponse({ data })).toThrow("Invalid course overview response");
   expect(() => toCourseOverviewResponse({ ...data, course: { courseId: "old-course", status: "ACTIVE" } }))
     .toThrow("Invalid course response");
-  expect(() => toCourseOverviewResponse({ ...data, items: [...data.items, { id: "old-class" }] }))
+  expect(() => toCourseOverviewResponse({ ...data, items: [...data.items, { id: secondClassroomId, overallSubmissionCoverage: 0 }] }))
     .toThrow("Invalid course overview row");
 });
 
