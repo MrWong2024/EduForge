@@ -74,7 +74,7 @@
 - 课程创建/编辑：`CreateCourseForm`、`EditCourseForm` -> `/api/proxy/courses*` -> `POST/PATCH /api/courses*`。
   - 调用页面：`/teacher/courses*`。
   - 注意：`courseLabel` 值域来源仍由前端统一候选和后端 DTO 校验共同约束。
-  - 完整课程、总览和包含分类的班级摘要只读正式可省略的 `courseLabel`，提供时须逐字匹配枚举，含“未分类”。表单继续按既有输入规则处理清空，只有身份和状态的精简回执沿用相应合同。
+  - 普通课程列表和班级内嵌课程摘要直接读取可选的 `courseLabel`。课程详情和课程总览仍核对正式枚举，包含“未分类”。表单继续按既有输入规则处理清空，只有身份和状态的精简回执沿用相应合同。
   - 编辑仅在比较净变化时移除 code/name/term 的 CR 和 LF（不插入空格），code 再按既有 trim 语义比较，name/term 保留首尾空格；等价字段省略。转换不写回详情或请求，实际改动沿用既有序列化，name/term 按当前输入原文发送。
 - 课程生命周期：`CourseLifecycleActions` -> `/api/proxy/courses/:id` -> `PATCH/DELETE /api/courses/:id`。
   - 调用页面：`/teacher/courses`。

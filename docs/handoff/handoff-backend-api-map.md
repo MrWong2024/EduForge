@@ -210,7 +210,8 @@ Notes:
 - 并发发布的成功响应返回同一首次发布时间。同一模板的并发归档只有一个请求可成功，归档后的发布或编辑继续返回原 `400`。写入前已校验的 ZIP 引用被替换且操作仍需依赖该校验时，返回普通 `409`「任务模板已变化，请刷新后再操作。」。服务端不重放请求。
 - 归档模板不能恢复为草稿。模板 restore POST 和模板级 submissions POST 已退役，按框架未注册路由返回 `404`。新作品通过课堂实例 POST 提交。
 - 模板列表默认 `scope=mine`，包含本人全部模板。`shared` 包含明确保存为 `SHARED` 的模板（含本人共享模板），`all` 是两者的并集。旧查询参数 `createdBy` 按未知属性返回 `400`。详情允许作者读取，其他教师仅能读取明确共享的模板。不可见的模板返回 `404`。
-- 模板级 submissions/stats/common-issues 继续要求模板作者权限，仅纳入该教师自有班级中属于当前模板的课堂实例；范围过滤先于分页、total、学生去重和反馈聚合。共享模板不授予作者访问他人班级作品的权限。学生 mine 仍仅本人；这些列表及学生看板只接受标量 ObjectId 的 classroomTaskId，不纳入无关联或非法类型提交，不按 taskId 推测归属。
+- 模板级 submissions/stats/common-issues 继续要求模板作者权限，仅纳入该教师自有班级中属于当前模板的课堂实例；范围过滤先于分页、total、学生去重和反馈聚合。共享模板不授予作者访问他人班级作品的权限。学生 mine 仍仅本人。上述接口只接受标量 ObjectId 的 `classroomTaskId`，排除无关联或非法类型提交，不按模板 `taskId` 推测归属。
+- 学生看板只统计当前学生在其可见课堂任务实例集合中的作品，不按模板 `taskId` 推测归属。
 - 提交详情与反馈读取要求有效课堂关联：学生本人可读合法历史作品，不额外要求当前 ACTIVE Enrollment 或 ACTIVE 班级；教师权限仅来自所属班级 owner，不回退模板作者。正常无权用户仍为 `403`；Submission、Task、Feedback 不存在及 Feedback 不属于该提交时保留相应 `404`。字段及 detail/list 的代码暴露区别见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
 - 独立详情 GET 和组合 GET 均沿用上述授权及关联校验。作品内容、版本、评阅固定、AI 状态和资格基于同一读取时点。组合 GET 同时返回该时点的反馈列表，空数组表示该时点没有反馈。反馈 GET 与提交 PATCH 的响应见各自入口。
 - 提交详情、反馈 GET/POST/PATCH、提交 PATCH 与 AI request 在基础身份/权限前置检查后统一校验关联：classroomTaskId 缺失、null 或非标量 ObjectId 返回 `409 Submission has no valid classroom task`；实例不存在返回 `404 Classroom task not found`；实例与提交的 taskId 不一致返回 `409 Submission does not match classroom task`；所属班级不存在返回 `404 Classroom not found`。关联失败早于作品修改、评阅版本固定及 Feedback/Job 写入；提交 PATCH 的关联异常不再沿用旧 `403`。

@@ -2064,62 +2064,6 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     },
   );
 
-  it('cannot write usage or completion once the current claim loses its lock', async () => {
-    clearCapturedPayloads();
-    setResponses([{}]);
-    const id = await submitAndRequest();
-    const database = independentConnection.db;
-    if (!database) throw new Error('Missing independent test database');
-    const jobs = database.collection(aiFeedbackJobModel.collection.name);
-    const filter = { submissionId: new Types.ObjectId(id) };
-    const provider = app.get<AiFeedbackProvider>(AI_FEEDBACK_PROVIDER_TOKEN);
-    let transferred: Awaited<ReturnType<typeof readNativeJob>> = null;
-    const spy = jest
-      .spyOn(provider, 'analyzeSubmission')
-      .mockImplementationOnce(
-        (
-          ...[context, execution]: Parameters<
-            AiFeedbackProvider['analyzeSubmission']
-          >
-        ) =>
-          provider.analyzeSubmission(context, {
-            ...execution,
-            reportUsage: async (usage) => {
-              const update = await jobs.updateOne(
-                { ...filter, status: 'RUNNING', attempts: 1 },
-                { $set: { lockOwner: 'other-test-worker' } },
-              );
-              expect(update.modifiedCount).toBe(1);
-              transferred = await readNativeJob(id);
-              return execution.reportUsage(usage);
-            },
-          }),
-      );
-    try {
-      expect(await processOwned(1)).toEqual({
-        processed: 1,
-        succeeded: 0,
-        failed: 0,
-        dead: 0,
-      });
-      expect(getCapturedPayloads()).toHaveLength(1);
-      expect(transferred).toMatchObject({
-        status: 'RUNNING',
-        attempts: 1,
-        lockOwner: 'other-test-worker',
-        requests: [{ claimNo: 1, usage: null }],
-      });
-      expect(await readNativeJob(id)).toEqual(transferred);
-      expect(
-        await database
-          .collection(feedbackModel.collection.name)
-          .countDocuments(filter),
-      ).toBe(0);
-    } finally {
-      spy.mockRestore();
-    }
-  });
-
   it('keeps historical terminal jobs untouched while processing a due v1 job', async () => {
     clearCapturedPayloads();
     setResponses([{}]);

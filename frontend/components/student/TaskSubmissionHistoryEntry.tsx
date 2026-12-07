@@ -22,10 +22,10 @@ export function TaskSubmissionHistoryEntry({
   feedbackHref,
   includeFeedbackItems,
 }: TaskSubmissionHistoryEntryProps) {
-  const { attemptNo, createdAt, feedbackItems } = submission;
-  const items = includeFeedbackItems && Array.isArray(feedbackItems)
-    ? feedbackItems.filter(isAiFeedback)
-    : null;
+  const { attemptNo, createdAt } = submission;
+  const items = includeFeedbackItems
+    ? (submission.feedbackItems as unknown[]).filter(isAiFeedback)
+    : [];
 
   return (
     <tbody>
@@ -51,9 +51,7 @@ export function TaskSubmissionHistoryEntry({
             <h3 className="font-medium text-zinc-900">
               第 {attemptNo} 次提交的 AI 反馈预览
             </h3>
-            {items === null ? (
-              <p className="mt-2 text-zinc-600">本次 AI 反馈预览暂不可用</p>
-            ) : items.length === 0 ? (
+            {items.length === 0 ? (
               <p className="mt-2 text-zinc-600">本次暂无 AI 反馈预览</p>
             ) : (
               <ol className="mt-2 space-y-2">

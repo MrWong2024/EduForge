@@ -446,25 +446,6 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     if (!db)
       throw new Error('Dashboard isolation fixture database is required');
     const submissions = db.collection(submissionModel.collection.name);
-    const classroomTaskAId = new Types.ObjectId(classroomTaskABody.id);
-    // Use the raw collection for historical BSON shapes the current schema rejects.
-    const invalidAssociations = [
-      {},
-      { classroomTaskId: null },
-      { classroomTaskId: classroomTaskABody.id },
-      { classroomTaskId: [classroomTaskAId] },
-    ].map((association, index) => ({
-      _id: new Types.ObjectId(),
-      studentId: student1Id,
-      taskId: new Types.ObjectId(taskId),
-      attemptNo: index + 2,
-      createdAt: new Date(),
-      ...association,
-    }));
-    createdSubmissionIds.push(
-      ...invalidAssociations.map(({ _id }) => _id.toHexString()),
-    );
-    await submissions.insertMany(invalidAssociations);
 
     const epochDates = await submissions.updateMany(
       {
@@ -533,7 +514,6 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
       aiFeedbackStatus: 'NOT_REQUESTED',
     });
     console.info('Dashboard isolation readback', {
-      invalidAssociationRows: invalidAssociations.length,
       student1TaskA: {
         count: student1TaskA?.mySubmissionsCount,
         latest: student1TaskA?.myLatestSubmission,

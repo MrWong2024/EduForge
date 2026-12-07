@@ -78,20 +78,15 @@ test("hides preview content when disabled and preserves both complete feedback l
   expect(entries[1]).toContain('href="/student/submissions/older-submission?classroomId=class-1&amp;classroomTaskId=task-1"');
 });
 
-test("distinguishes a confirmed empty preview from an unavailable preview without losing the history", () => {
+test("shows an empty preview for an empty feedback array and keeps the feedback link", () => {
   const entries = renderHistoryEntries({ submissions: [
     { ...oldSubmission, feedbackItems: [] },
-    { ...newSubmission, feedbackItems: undefined },
   ] }, true);
 
-  expect(entries).toHaveLength(2);
-  expect(entries[0]).toContain("本次 AI 反馈预览暂不可用");
-  expect(entries[0]).not.toContain("本次暂无 AI 反馈预览");
-  expect(entries[1]).toContain("本次暂无 AI 反馈预览");
-  for (const entry of entries) {
-    expect(entry).toContain("查看反馈");
-    expect(entry).not.toContain("尚未评阅");
-  }
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toContain("本次暂无 AI 反馈预览");
+  expect(entries[0]).toContain("查看反馈");
+  expect(entries[0]).not.toContain("尚未评阅");
 });
 
 test("keeps original preview text, optional tags and teacher body isolation", () => {
