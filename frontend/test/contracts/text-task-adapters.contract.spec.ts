@@ -127,7 +127,8 @@ test("teacher classroom submissions reject wrapped lists and mixed rows with leg
       .toThrow("Invalid classroom task submissions response");
   }
   for (const badRow of [
-    { ...otherFields, submissionId: id, studentId: student.id, studentName: student.name },
+    { ...otherFields, submissionId: id, student },
+    { ...otherFields, id, studentId: student.id, studentName: student.name },
     { ...classroomSubmission, id: "not-a-submission-id", submissionId: id },
     { ...classroomSubmission, student: { id: student.id, displayName: student.name } },
     { ...classroomSubmission, aiFeedbackStatus: undefined, ai: { feedbackStatus: "PENDING" } },
@@ -146,9 +147,9 @@ test("teacher classroom submissions reject wrapped lists and mixed rows with leg
 test("teacher classroom submissions preserve nullable names, zero feedback, gaps, and empty pages", () => {
   const unnamed = {
     id: "a00000000000000000000003",
-    student: { id: classroomSubmission.student.id, name: null, displayName: "旧姓名" },
+    student: { id: "c00000000000000000000002", name: null, displayName: "旧姓名" },
     attemptNo: 8,
-    submittedAt: classroomSubmission.submittedAt,
+    submittedAt: "2026-10-27T00:00:00.000Z",
     aiFeedbackStatus: "DEAD",
     feedbackCount: 0,
   };
@@ -203,23 +204,18 @@ test("publishable template pages advance through repeat rows and stop on an empt
   expect(
     mergePublishableTemplates(first.items, second.items).map(({ id }) => id),
   ).toEqual(["A", "B"]);
+  // A candidate can become ineligible after the independent total read for page 3.
   expect(
-    resolvePublishableTemplatePage({ items: [], total: 20, page: 3, limit: 2 }),
-  ).toEqual({ page: 3, limit: 2, total: 20, hasMore: false });
+    resolvePublishableTemplatePage({ items: [], total: 5, page: 3, limit: 2 }),
+  ).toEqual({ page: 3, limit: 2, total: 5, hasMore: false });
 });
 
-test("publishable template pagination stops on a short or full last page", () => {
-  const expected = { page: 2, limit: 2, total: 5 };
-  const { items } = toPublishableTaskTemplateListResponse({
-    ...expected,
-    items: ["C", "D"].map((id) => ({ ...templateFields, id, visibility: "SHARED", description: `任务 ${id}` })),
-  });
-  expect(
-    resolvePublishableTemplatePage({ ...expected, items: items.slice(0, 1) }),
-  ).toEqual({ ...expected, hasMore: false });
-  expect(
-    resolvePublishableTemplatePage({ ...expected, items, total: 4 }),
-  ).toEqual({ ...expected, total: 4, hasMore: false });
+test("publishable template pagination stops on a short page despite a stale count or on a full last page", () => {
+  const items = ["C", "D"].map((id) => ({ ...templateFields, id, visibility: "SHARED", description: `任务 ${id}` }));
+  for (const [total, rows] of [[5, items.slice(0, 1)], [4, items]] as const) {
+    const response = toPublishableTaskTemplateListResponse({ page: 2, limit: 2, total, items: rows });
+    expect(resolvePublishableTemplatePage(response)).toEqual({ page: 2, limit: 2, total, hasMore: false });
+  }
 });
 
 test("template difficulty comes from the top level without changing raw values", () => {
@@ -490,12 +486,12 @@ const trajectoryPage = {
   generatedAt: trajectoryGeneratedAt,
   page: 2,
   limit: 20,
-  total: 24,
+  total: 21,
 };
 const trajectoryStudent = {
   studentId: trajectoryStudentId,
   studentName: null,
-  student: { id: trajectoryStudentId.toUpperCase(), name: null, studentNo: null, email: null },
+  student: { id: trajectoryStudentId, name: null, studentNo: null, email: null },
   attemptsCount: 0,
   latestAttemptAt: null,
   latestAiFeedbackStatus: null,
@@ -505,7 +501,7 @@ const trajectoryStudent = {
 const trajectoryAttempt = {
   submissionId: "aa221100bb22cc33dd44ee58",
   attemptNo: 1,
-  createdAt: "2026-10-28T02:34:00.000Z",
+  createdAt: "2026-10-31T22:34:00.000Z",
   isLate: true,
   lateBySeconds: 0,
   aiFeedbackStatus: "NOT_REQUESTED",
@@ -538,19 +534,21 @@ test("learning trajectory rejects old wrappers and incomplete student identities
   expect(() => toLearningTrajectoryResponse({ ...trajectoryPage, items: null }))
     .toThrow("Invalid learning trajectory response");
   expect(() => toLearningTrajectoryResponse(
-    { ...trajectoryPage, items: [] },
+    { ...trajectoryPage, items: [trajectoryStudent] },
     { classroomId: trajectoryClassroomId, classroomTaskId: trajectoryStudentId },
   )).toThrow("Invalid learning trajectory response");
-  expect(() => toLearningTrajectoryResponse({ ...trajectoryPage, total: "24", items: [] }))
+  expect(() => toLearningTrajectoryResponse({ ...trajectoryPage, total: "21", items: [trajectoryStudent] }))
     .toThrow("Invalid learning trajectory response");
 });
 
 test("learning trajectory keeps the formal pagination and student projection despite legacy fields", () => {
+  const student = { ...trajectoryStudent.student, name: "同名投影" };
   const response = toLearningTrajectoryResponse({
     ...trajectoryPage,
     data: { window: "7d", page: 1, limit: 1, total: 0, items: [] },
     items: [{
       ...trajectoryStudent,
+      student,
       studentName: "同名投影",
       name: "旧姓名",
       studentNo: "旧学号",
@@ -560,22 +558,23 @@ test("learning trajectory keeps the formal pagination and student projection des
 
   expect(response).toEqual({
     ...trajectoryPage,
-    items: [{ ...trajectoryStudent, studentName: "同名投影" }],
+    items: [{ ...trajectoryStudent, studentName: "同名投影", student }],
   });
   expect(toLearningTrajectoryResponse({ ...trajectoryPage, page: 1, total: 0, items: [] }))
     .toMatchObject({ total: 0, items: [] });
 });
 
 test("learning trajectory preserves signed and null AI error trends when attempts are hidden", () => {
-  for (const [errorCountFirst, errorCountLatest, errorDelta] of [
-    [2, 0, -2],
-    [0, 3, 3],
-    [1, 1, 0],
-    [null, 0, null],
-  ]) {
+  const tagged = [{ tag: "readability", count: 1 }];
+  for (const [errorCountFirst, errorCountLatest, errorDelta, topTagsFirst] of [
+    [2, 0, -2, tagged],
+    [0, 3, 3, tagged],
+    [1, 1, 0, tagged],
+    [null, 0, null, []],
+  ] as const) {
     const trend = {
       errorCountFirst, errorCountLatest, errorDelta,
-      topTagsFirst: [{ tag: "readability", count: 1 }],
+      topTagsFirst,
       topTagsLatest: [],
     };
     const response = toLearningTrajectoryResponse({
@@ -583,7 +582,7 @@ test("learning trajectory preserves signed and null AI error trends when attempt
       items: [{
         ...trajectoryStudent,
         attemptsCount: 2,
-        latestAttemptAt: trajectoryGeneratedAt,
+        latestAttemptAt: trajectoryAttempt.createdAt,
         latestAiFeedbackStatus: "SUCCEEDED",
         trend,
       }],
@@ -664,9 +663,9 @@ test("teacher feedback groups keep teacher and AI records in descending creation
   const items = toTeacherFeedbackListResponse([
     teacherFeedback,
     aiFeedback,
-    { ...teacherFeedback, id: newerTeacherId, createdAt: "2026-11-01T00:00:00-03:00" },
-    { ...aiFeedback, id: newerAiId, createdAt: "2026-11-01T04:00:00.000Z" },
-    { ...teacherFeedback, id: sameTimeTeacherId, createdAt: "2026-11-01T09:00:00+08:00" },
+    { ...teacherFeedback, id: newerTeacherId, message: "教师补充反馈", createdAt: "2026-11-01T00:00:00-03:00" },
+    { ...aiFeedback, id: newerAiId, message: "AI 的另一条反馈", createdAt: "2026-11-01T04:00:00.000Z" },
+    { ...teacherFeedback, id: sameTimeTeacherId, message: "同一时刻的另一条教师反馈", createdAt: "2026-11-01T09:00:00+08:00" },
   ], submissionId).items;
   const before = JSON.stringify(items);
   Object.freeze(items);
@@ -740,7 +739,7 @@ test("full feedback preserves original text, optional facts and epoch timestamps
     scoreHint: 97.25,
     tags: [],
   };
-  const blankSuggestion = { ...ai, id: "f00000000000000000000005", suggestion: "" };
+  const blankSuggestion = { ...ai, id: "f00000000000000000000005", message: "另一个问题的反馈", suggestion: "" };
   const feedback = [teacher, ai, blankSuggestion];
   const standalone = toTeacherFeedbackListResponse(feedback, submissionId.toUpperCase()).items;
   const combined = (await submissionReadFixture({ detail: reviewedSubmission, feedback }).read).feedback.items;
@@ -1139,6 +1138,7 @@ test("a same-version confirmation preserves review locks and a newer save", () =
 });
 
 const submissionId = "a00000000000000000000001";
+const otherWorkId = "a000000000000000000000ff";
 const submissionWithFeedbackPath =
   `learning-tasks/submissions/${submissionId}/with-feedback`;
 const openSubmission = {
@@ -1179,9 +1179,14 @@ const reviewedSubmission = {
   contentRevision: 3,
   content: { ...openSubmission.content, codeText: "version B" },
   reviewStartedAt: "2026-10-28T01:00:00Z",
-  editing: { canEdit: false, reason: "REVIEW_STARTED", message: "已进入评阅" },
+  editing: { canEdit: false, reason: "REVIEW_STARTED", message: "本次提交已进入评阅，不能修改作品。" },
   aiFeedbackStatus: "SUCCEEDED",
-  aiReview: { ...openSubmission.aiReview, provider: "stub", canRequest: false },
+  aiReview: {
+    ...openSubmission.aiReview,
+    provider: "stub",
+    canRequest: false,
+    requestBlockReason: "该提交已有 AI 评阅任务，不能重复创建。",
+  },
 };
 
 for (const wrapper of ["data", "submission"]) {
@@ -1242,7 +1247,7 @@ for (const wrapper of ["data", "submission"]) {
 
 test("an edit receipt must identify the saved work and advance its revision", () => {
   const saved = { ...openSubmission, contentRevision: 3 };
-  expect.soft(readSubmissionEditReceipt(saved, teacherAuthor, 2)).toBeNull();
+  expect.soft(readSubmissionEditReceipt(saved, otherWorkId, 2)).toBeNull();
   expect.soft(readSubmissionEditReceipt(saved, submissionId, 3)).toBeNull();
   expect.soft(readSubmissionEditReceipt(saved, submissionId, 2))
     .toMatchObject({ id: submissionId, attemptNo: 1, contentRevision: 3 });
@@ -1278,7 +1283,7 @@ test("malformed successful work data cannot open or confirm an edit", async () =
   }
 });
 
-test("a lost edit response leaves one PATCH and the original draft until explicit verification", async () => {
+test("an uncertain edit keeps one PATCH and preserves the draft when explicit verification finds another tab's save", async () => {
   const viewer = { id: "a00000000000000000000002", role: "STUDENT" } as const;
   const path = `learning-tasks/submissions/${submissionId}`;
   const original = toSubmissionDetailResponse(openSubmission);
@@ -1287,7 +1292,8 @@ test("a lost edit response leaves one PATCH and the original draft until explici
   const codeText = "  synthetic unsaved source\n    trailing space  \n";
   const draft = Object.freeze({ ...baseline.content, codeText });
   const request = planSubmissionEdit(baseline, draft);
-  const saved = { ...openSubmission, contentRevision: 3 };
+  // The other tab's save won revision 3 while this tab's PATCH outcome was unknown.
+  const saved = { ...openSubmission, contentRevision: 3, content: { ...openSubmission.content, codeText: "other tab's source" } };
   const requests: string[] = [];
   const priorFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -1314,18 +1320,19 @@ test("a lost edit response leaves one PATCH and the original draft until explici
   try {
     await expect(fetchJson(path, { method: "PATCH", body: JSON.stringify(request) }))
       .rejects.toMatchObject({ status: 502 });
+    expect(requests).toEqual([`PATCH /api/proxy/${path}`]);
     expect(captureSubmissionEditBaseline(original, true)).toBeNull();
     expect(draft.codeText).toBe(codeText);
     const checked = await readSubmissionDetailForViewer(submissionId, viewer, fetchJson);
     const checkedBaseline = captureSubmissionEditBaseline(checked);
     if (!checkedBaseline) throw new Error("Expected editable work after explicit check");
-    expect(checkedBaseline).toMatchObject({ expectedRevision: 3 });
+    expect(checkedBaseline).toMatchObject({ expectedRevision: 3, content: { codeText: "other tab's source" } });
     expect(planSubmissionEdit(checkedBaseline, draft)).toStrictEqual({
       expectedRevision: 3,
       content: draft,
     });
     expect(draft.codeText).toBe(codeText);
-    expect(requests.filter((item) => item.startsWith("PATCH"))).toEqual([`PATCH /api/proxy/${path}`]);
+    expect(requests).toEqual([`PATCH /api/proxy/${path}`, `GET /api/proxy/${path}`, "GET /api/proxy/users/me"]);
   } finally {
     globalThis.fetch = priorFetch;
   }
@@ -1414,6 +1421,11 @@ test("a student refresh adopts restored editing eligibility for the confirmed wo
         reason: "CLASSROOM_TASK_CLOSED",
         message: "课堂任务已关闭，不能修改本次提交。",
       },
+      aiReview: {
+        ...openSubmission.aiReview,
+        canRequest: false,
+        requestBlockReason: "课堂任务已关闭，不能请求 AI 反馈。",
+      },
     },
     feedback: [],
   }).read;
@@ -1460,8 +1472,8 @@ test("accepting the paired refresh preserves a later save and a same-version rev
   expect(selectSubmissionDisplayDetail(old.detail, afterSave.saved)).toBe(saved);
 
   const reviewed = await submissionReadFixture({
-    detail: { ...reviewedSubmission, contentRevision: 2 },
-    feedback: [teacherFeedback],
+    detail: { ...reviewedSubmission, contentRevision: 2, content: openSubmission.content },
+    feedback: [aiFeedback],
   }).read;
   const afterRead = acceptSubmissionEditingSnapshot(
     { snapshot: reviewed, saved: reviewed.detail },
@@ -1473,16 +1485,22 @@ test("accepting the paired refresh preserves a later save and a same-version rev
 });
 
 test("preserves legitimate status and history combinations without guessing from feedback", async () => {
-  for (const [status, feedback] of [
-    ["SUCCEEDED", []],
-    ["RUNNING", [aiFeedback]],
-    ["NOT_REQUESTED", [teacherFeedback]],
+  const teacherReviewed = {
+    ...reviewedSubmission,
+    reviewStartedAt: teacherFeedback.createdAt,
+    aiFeedbackStatus: "NOT_REQUESTED",
+    aiReview: openSubmission.aiReview,
+  };
+  for (const [detail, feedback] of [
+    [reviewedSubmission, []],
+    [{ ...reviewedSubmission, aiFeedbackStatus: "RUNNING" }, [teacherFeedback]],
+    [teacherReviewed, [teacherFeedback]],
   ] as const) {
     const result = await submissionReadFixture({
-      detail: { ...reviewedSubmission, aiFeedbackStatus: status },
+      detail,
       feedback,
     }).read;
-    expect(result.detail.aiFeedbackStatus).toBe(status);
+    expect(result.detail.aiFeedbackStatus).toBe(detail.aiFeedbackStatus);
     expect(result.feedback.items).toMatchObject([...feedback]);
   }
 });
@@ -1496,7 +1514,7 @@ test("failed, incomplete and contradictory combination reads do not display empt
     { feedback: [] },
     { detail: reviewedSubmission },
     { detail: reviewedSubmission, feedback: { items: [] } },
-    { detail: { ...reviewedSubmission, id: "other" }, feedback: [] },
+    { detail: { ...reviewedSubmission, id: otherWorkId }, feedback: [] },
     { detail: { ...reviewedSubmission, contentRevision: null }, feedback: [] },
     { detail: { ...reviewedSubmission, contentRevision: undefined }, feedback: [] },
     { detail: { ...reviewedSubmission, taskTitle: undefined }, feedback: [] },
@@ -1518,7 +1536,7 @@ test("failed, incomplete and contradictory combination reads do not display empt
     { detail: reviewedSubmission, feedback: [{ ...teacherFeedback, createdBy: null }] },
     {
       detail: reviewedSubmission,
-      feedback: [{ ...aiFeedback, submissionId: "other" }],
+      feedback: [{ ...aiFeedback, submissionId: otherWorkId }],
     },
   ]) {
     const fixture = submissionReadFixture(contradictory);
@@ -1591,7 +1609,7 @@ test("the saved work check hands over detail only after confirming the same stud
 
   await expect(readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
     expect(path).not.toBe("users/me");
-    return { ...openSubmission, id: "another-submission" };
+    return { ...openSubmission, id: otherWorkId };
   })).rejects.toThrow("Incomplete detail");
   await expect(readSubmissionDetailForViewer(submissionId, viewer, async (path) => {
     expect(path).not.toBe("users/me");
@@ -1821,10 +1839,6 @@ test("a late empty page history cannot stand in for the explicit check after an 
     submissions: [{ id: historySubmissionId, attemptNo: 1 }],
   };
   const oldPageRead = Promise.withResolvers<unknown>();
-  oldPageRead.resolve({ ...payload, submissions: [] });
-  const oldHistory = toMyTaskDetailResponse(await oldPageRead.promise).submissionHistoryIds;
-  expect(oldHistory).toStrictEqual([]);
-
   const paths: string[] = [];
   const checked = await readTaskSubmissionHistoryForViewer(classroomId, classroomTaskId, studentId, "includeFeedbackItems=false", async (path) => {
     paths.push(path);
@@ -1836,9 +1850,13 @@ test("a late empty page history cannot stand in for the explicit check after an 
   ]);
   expect(checked).toStrictEqual({ mode: "ready", ids: [historySubmissionId] });
   if (checked?.mode !== "ready") throw new Error("Expected a verified read");
+  oldPageRead.resolve({ ...payload, submissions: [] });
+  const oldHistory = toMyTaskDetailResponse(await oldPageRead.promise).submissionHistoryIds;
+  expect(oldHistory).toStrictEqual([]);
+  const displayedHistory = toMyTaskDetailResponse(payload).submissionHistoryIds;
   expect(getTaskHistoryConfirmation(checked.ids, oldHistory, false)).toBeNull();
-  expect(getTaskHistoryConfirmation(checked.ids, checked.ids, true)).toBeNull();
-  expect(getTaskHistoryConfirmation(checked.ids, checked.ids, false)).toBe("here");
+  expect(getTaskHistoryConfirmation(checked.ids, displayedHistory, true)).toBeNull();
+  expect(getTaskHistoryConfirmation(checked.ids, displayedHistory, false)).toBe("here");
 
   for (const wrongScope of [
     { ...payload, me: { studentId: "d".repeat(24) } },
@@ -1914,8 +1932,13 @@ test("a history reread rejects invalid rows and recovers with formal unique IDs"
     const payload = { ...historyDetails, submissions };
     const detail = toMyTaskDetailResponse(payload);
     expect(detail.submissionHistoryIds).toBeNull();
-    await expect(readHistory(async () => payload))
+    const paths: string[] = [];
+    await expect(readHistory(async (path) => {
+      paths.push(path);
+      return path === "users/me" ? sameStudent : payload;
+    }))
       .resolves.toStrictEqual({ mode: "unavailable", status: 503 });
+    expect(paths).not.toContain("users/me");
   }
   const payload = {
     ...historyDetails,
@@ -1947,7 +1970,7 @@ test("credible identity change rejects access and missing identity data keeps re
     await expect(readHistory(async (path) => path === "users/me" ? me : historyDetails))
       .resolves.toStrictEqual({ mode: "unavailable", status: 503 });
   }
-  await expect(readHistory(async () => ({ ...historyDetails, submissions: [{}] })))
+  await expect(readHistory(async (path) => path === "users/me" ? sameStudent : { ...historyDetails, submissions: [{}] }))
     .resolves.toStrictEqual({ mode: "unavailable", status: 503 });
 });
 

@@ -100,7 +100,7 @@ test("matches the static path rules while retaining exact characters and case", 
   expect(parseAiContextRefsJson(JSON.stringify(exact))).toEqual(exact);
   for (const invalid of [
     [{ ...refs[0], archivePath: "a.zip" }],
-    [{ ...refs[0], archivePath: " 教材\\C++.ZIP " }],
+    [{ ...refs[0], archivePath: " 教材/week1\\C++.ZIP" }],
     [{ ...refs[0], archivePath: "/book/a.zip" }],
     [{ ...refs[0], entryPaths: ["work/../x.cpp"] }],
     [{ ...refs[0], entryPaths: ["notes.pdf"] }],
@@ -123,13 +123,14 @@ test("omits unchanged references despite indentation and object property order",
 });
 
 test("sends the full modified configuration and explicit clear, preserving significant array order", () => {
-  const next = [
-    refs[1],
-    { ...refs[0], entryPaths: ["src/C++.hpp", "正文/说明.md"] },
-  ];
-  expect(buildAiContextRefsPatch(JSON.stringify(next), refs)).toEqual({
-    aiContextRefs: next,
-  });
+  for (const next of [
+    [refs[1], refs[0]],
+    [{ ...refs[0], entryPaths: ["src/C++.hpp", "正文/说明.md"] }, refs[1]],
+  ]) {
+    expect(buildAiContextRefsPatch(JSON.stringify(next), refs)).toEqual({
+      aiContextRefs: next,
+    });
+  }
   expect(buildAiContextRefsPatch("[]", refs)).toEqual({ aiContextRefs: [] });
 });
 

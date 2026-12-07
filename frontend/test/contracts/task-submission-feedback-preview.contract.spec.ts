@@ -94,13 +94,14 @@ test("keeps original preview text, optional tags and teacher body isolation", ()
     ...oldSubmission,
     feedbackItems: [
       { source: "TEACHER", type: "OTHER", severity: "INFO", message: "不可展示的教师正文" },
-      { source: "AI", type: "OTHER", severity: "INFO", message: "   ", tags: [] },
-      { source: "AI", type: "STYLE", severity: "INFO", message: "  正文\n后续  ", suggestion: "  建议\n  ", tags: ["security", "correctness"] },
+      { source: "AI", type: "OTHER", severity: "INFO", message: "无标签反馈", tags: [] },
+      { source: "AI", type: "STYLE", severity: "INFO", message: "正文\n  后续", suggestion: "第一步\n  第二步", tags: ["security", "correctness"] },
     ],
   }] }, true);
   expect(entry).not.toContain("不可展示的教师正文");
-  expect(entry).toContain('text-zinc-900">   </p>');
-  expect(entry).toContain("  正文\n后续  ");
-  expect(entry).toContain("建议：  建议\n  ");
+  expect(entry).toContain(">无标签反馈</p>");
+  expect(entry).toContain("正文\n  后续");
+  expect(entry).toContain("建议：第一步\n  第二步");
+  expect(entry?.match(/标签：/g)).toEqual(["标签："]);
   expect(entry).toMatch(/security[\s\S]*correctness/);
 });

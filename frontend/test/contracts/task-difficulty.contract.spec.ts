@@ -15,7 +15,7 @@ import { buildQueryString } from "../../lib/ui/format";
 
 test("consecutive template filter choices retain the latest combined query", () => {
   const source =
-    "scope=mine&courseLabel=Web&knowledgeModule= design &limit=17&page=8&stage=legacy";
+    "scope=mine&courseLabel=Web+%E5%89%8D%E7%AB%AF%E5%BC%80%E5%8F%91&knowledgeModule= design &limit=17&page=8&stage=legacy";
   for (const [first, second] of [
     [{ status: "PUBLISHED" }, { difficulty: "hard" }],
     [{ difficulty: "hard" }, { status: "PUBLISHED" }],
@@ -24,7 +24,7 @@ test("consecutive template filter choices retain the latest combined query", () 
     const latest = new URLSearchParams(updateTemplateListQuery(requested, second));
     expect(Object.fromEntries(latest)).toEqual({
       scope: "mine",
-      courseLabel: "Web",
+      courseLabel: "Web 前端开发",
       knowledgeModule: " design ",
       limit: "17",
       page: "1",
@@ -36,7 +36,7 @@ test("consecutive template filter choices retain the latest combined query", () 
 
 test("reset and pagination preserve scope and leave cleared filters absent", () => {
   const reset = updateTemplateListQuery(
-    "scope=shared&limit=23&status=DRAFT&difficulty=medium&courseLabel=Web&knowledgeModule=HTML&page=4",
+    "scope=shared&limit=23&status=DRAFT&difficulty=medium&courseLabel=Web+%E5%89%8D%E7%AB%AF%E5%BC%80%E5%8F%91&knowledgeModule=HTML&page=4",
     {
       status: undefined,
       courseLabel: undefined,
@@ -170,10 +170,12 @@ test("edit omits unchanged values and sends an explicit empty string to clear", 
 });
 
 test("difficulty handling leaves input objects and the option catalog unchanged", () => {
-  const input = Object.freeze({ difficulty: "综合", title: "保留标题" });
+  const input = Object.freeze({ difficulty: "easy", title: "保留标题" });
   const before = JSON.stringify(TASK_DIFFICULTY_OPTIONS);
-  getDifficultyLabel(input);
-  toDifficultyInputValue(input);
-  expect(input).toEqual({ difficulty: "综合", title: "保留标题" });
+  expect(getDifficultyLabel(input)).toBe("未设置");
+  expect(toDifficultyInputValue(input)).toBe("");
+  expect(getDifficultyLabel(input.difficulty)).toBe("基础");
+  expect(toDifficultyInputValue(input.difficulty)).toBe("easy");
+  expect(input).toEqual({ difficulty: "easy", title: "保留标题" });
   expect(JSON.stringify(TASK_DIFFICULTY_OPTIONS)).toBe(before);
 });

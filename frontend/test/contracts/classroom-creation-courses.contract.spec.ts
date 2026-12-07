@@ -36,7 +36,7 @@ const firstPagePayload = {
   ],
   page: 1,
   limit: 100,
-  total: 101,
+  total: 2,
 };
 const firstPage = toClassroomCreationCourseListResponse(firstPagePayload);
 
@@ -65,7 +65,7 @@ for (const [listName, failedPath] of [
         response: { items: [], page: 2 },
         creationCourses: { accountId: teacherA, initialCourseId: secondCourseId },
       });
-    expect(requests).toHaveLength(4);
+    expect(requests.slice(2)).toEqual([`classrooms?${classroomQuery}`, "courses?page=1&limit=100"]);
   });
 }
 
@@ -100,8 +100,16 @@ test("ordinary and first-page entry points choose the expected course without a 
 });
 
 test("the matching supplemental course is selected and remains unique after the next page", async () => {
+  const courseRows = [...firstPagePayload.items, ...Array.from({ length: 98 }, (_, index) => ({
+    id: `64aa0011bb22cc33dd44${(index + 256).toString(16).padStart(4, "0")}`,
+    code: `C${index + 3}`,
+    name: `课程 ${index + 3}`,
+    status: "ACTIVE",
+    createdBy: teacherA,
+  }))];
+  const fullPage = toClassroomCreationCourseListResponse({ ...firstPagePayload, items: courseRows, total: 101 });
   const reads: string[] = [];
-  const contextual = await resolveClassroomCreationCourses(firstPage, supplementalCourseId, async (id) => {
+  const contextual = await resolveClassroomCreationCourses(fullPage, supplementalCourseId, async (id) => {
     reads.push(id);
     return { id: supplementalCourseId, code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA };
   });
@@ -126,27 +134,27 @@ test("the matching supplemental course is selected and remains unique after the 
   });
   expect(mergeClassroomCourseOptions(contextual.courses, next.status === "ready" ? next.courses : [])
     .map(({ id }) => id))
-    .toEqual([firstCourseId, secondCourseId, supplementalCourseId]);
+    .toEqual([...courseRows.map(({ id }) => id), supplementalCourseId]);
 });
 
 test("a continuation applies options and paging only when every course belongs to the page account", () => {
   const own = { id: supplementalCourseId, code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA };
   const foreign = { id: foreignCourseId, code: "B201", name: "乙的课程", status: "ACTIVE", createdBy: teacherB };
   const ownerless = { id: "64aa0011bb22cc33dd44ee05", code: "C301", name: "归属未知", status: "ACTIVE" };
-  const readPage = (items: unknown[]) => checkClassroomCreationCoursePage(
-    toClassroomCreationCourseListResponse({ items, page: 2, limit: 100, total: 300 }),
+  const readPage = (items: unknown[], limit: number, total: number) => checkClassroomCreationCoursePage(
+    toClassroomCreationCourseListResponse({ items, page: 2, limit, total }),
     2,
     teacherA,
   );
 
-  expect(readPage([own])).toEqual({
+  expect(readPage([own], 1, 3)).toEqual({
     status: "ready",
     courses: [{ id: supplementalCourseId, code: "C101", name: "后页课程" }],
     nextPage: 3,
   });
-  expect(readPage([foreign])).toEqual({ status: "mismatch" });
-  expect(readPage([own, ownerless])).toEqual({ status: "unverified" });
-  expect(readPage([])).toEqual({ status: "empty" });
+  expect(readPage([foreign], 1, 3)).toEqual({ status: "mismatch" });
+  expect(readPage([own, ownerless], 2, 4)).toEqual({ status: "unverified" });
+  expect(readPage([], 1, 1)).toEqual({ status: "empty" });
   expect(() => toClassroomCreationCourseListResponse({ page: 2, limit: 100, total: 300 }))
     .toThrow("Invalid course list response");
 });
@@ -172,8 +180,12 @@ test("an unavailable target never becomes the first available course", async () 
   const mismatched = await resolveClassroomCreationCourses(firstPage, "64aa0011bb22cc33dd44ee06", async () => ({
     id: "64aa0011bb22cc33dd44ee07",
     name: "另一个课程",
+    status: "ACTIVE",
+    createdBy: teacherA,
   }));
-  const empty = await resolveClassroomCreationCourses(firstPage, "", async () => ({ id: "" }));
+  const reads: string[] = [];
+  const empty = await resolveClassroomCreationCourses(firstPage, "", async (id) => { reads.push(id); });
+  expect(reads).toEqual([]);
 
   for (const result of [unavailable, mismatched, empty]) {
     expect(result.targetUnavailable).toBe(true);
@@ -241,16 +253,17 @@ test("a missing or mismatched exact read cannot restore the absent selection", a
 });
 
 test("classroom row names take precedence, then use the known-course mapping", () => {
+  const fallbackCourseId = "64aa0011bb22cc33dd44ee05";
   const rows = toClassroomListResponse({ total: 4, page: 1, limit: 20, items: [
     { id: firstClassroomId, status: "ACTIVE", courseId: supplementalCourseId, course: { name: "后页课程" } },
     { id: "64aa0011bb22cc33dd44ce02", status: "ACTIVE", courseId: firstCourseId, course: { name: "行内名称" } },
-    { id: "64aa0011bb22cc33dd44ce03", status: "ACTIVE", courseId: firstCourseId, course: { name: " " } },
+    { id: "64aa0011bb22cc33dd44ce03", status: "ACTIVE", courseId: fallbackCourseId },
     { id: "64aa0011bb22cc33dd44ce04", status: "ACTIVE", courseId: secondCourseId },
   ] }).items;
-  const names = new Map([[firstCourseId, "课程一"], [secondCourseId, " "]]);
+  const names = new Map([[firstCourseId, "课程一"], [fallbackCourseId, "回退课程名"]]);
 
   expect(rows.map((row) => classroomCourseName(row, names)))
-    .toEqual(["后页课程", "行内名称", "课程一", "未知课程"]);
+    .toEqual(["后页课程", "行内名称", "回退课程名", "未知课程"]);
 });
 
 test("an explicit create rejection allows correction while transport and 5xx errors require review", () => {

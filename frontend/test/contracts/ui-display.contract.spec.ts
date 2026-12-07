@@ -259,16 +259,13 @@ const emptyAiMetrics = {
   errors: [],
 };
 
-test("AI metrics displays one formal successful job without treating total as a state", () => {
+test("AI metrics preserves the total and five formal state counts, and labels the success key", () => {
   const data = toAiMetricsResponse({
     ...emptyAiMetrics,
     summary: { ...emptyAiMetrics.summary, jobs: { ...noAiJobs, total: 1, succeeded: 1 }, successRate: 1, avgAttempts: 1 },
   });
-  const { total, ...counts } = data.summary.jobs;
-  expect(total).toBe(1);
-  expect(counts).toEqual({ pending: 0, running: 0, succeeded: 1, failed: 0, dead: 0 });
-  expect(Object.entries(counts).map(([status, count]) => [getAiStatusLabel(status), count]))
-    .toContainEqual(["处理完成", 1]);
+  expect(data.summary.jobs).toEqual({ total: 1, pending: 0, running: 0, succeeded: 1, failed: 0, dead: 0 });
+  expect(getAiStatusLabel("succeeded")).toBe("处理完成");
   expect(data.hasCoreData).toBe(true);
 });
 
@@ -288,6 +285,7 @@ test("AI metrics distinguishes all-zero data from untagged feedback and keeps fr
   const empty = toAiMetricsResponse(emptyAiMetrics);
   expect(empty.summary).toMatchObject({ avgAttempts: 0, successRate: 0, avgLatencyMs: null });
   expect(empty.hasCoreData).toBe(false);
+  // A window boundary can fall between the Jobs' status updates and the insert of their feedback.
   const feedbackOnly = toAiMetricsResponse({
     ...emptyAiMetrics, feedback: { totalItems: 3, avgItemsPerSubmission: 1.5, topTags: [] },
   });
@@ -320,19 +318,20 @@ test("AI metrics rejects old-only and malformed formal statistics", () => {
 
 test("internal error details remain extractable but cannot be appended to the business summary", () => {
   const summary = "保存失败，草稿已保留，请核对当前状态。";
-  for (const source of [
-    "private synthetic stack",
-    { message: "private synthetic stack", code: "PRIVATE_INTERNAL_CODE" },
-    {
-      data: {
-        message: "private synthetic stack",
-        code: "PRIVATE_INTERNAL_CODE",
-      },
-    },
-    { data: { code: "PRIVATE_INTERNAL_CODE" } },
-  ]) {
+  for (const [source, expectedDetail] of [
+    ["private synthetic stack", "private synthetic stack"],
+    [
+      { message: "private synthetic stack", code: "PRIVATE_INTERNAL_CODE" },
+      "private synthetic stack (code: PRIVATE_INTERNAL_CODE)",
+    ],
+    [
+      { data: { message: "private synthetic stack", code: "PRIVATE_INTERNAL_CODE" } },
+      "private synthetic stack (code: PRIVATE_INTERNAL_CODE)",
+    ],
+    [{ data: { code: "PRIVATE_INTERNAL_CODE" } }, "PRIVATE_INTERNAL_CODE"],
+  ] as const) {
     const detail = extractRawDetail(source);
-    expect(detail).toBeTruthy();
+    expect(detail).toBe(expectedDetail);
     expect(buildErrorDescription(summary, detail)).toBe(summary);
   }
   for (const reason of [

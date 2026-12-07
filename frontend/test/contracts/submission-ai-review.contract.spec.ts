@@ -25,7 +25,7 @@ const firstSubmissionFacts = {
 const known = {
   provider: "bailian",
   canRequest: false,
-  requestBlockReason: "已有任务",
+  requestBlockReason: "该提交已有 AI 评阅任务，不能重复创建。",
   failure: null,
   retryScheduled: false,
   nextRetryAt: null,
@@ -73,6 +73,34 @@ const zeroUsage = {
   answerTokens: 0,
   totalTokens: 0,
 };
+const requestable = {
+  ...known,
+  provider: null,
+  canRequest: true,
+  requestBlockReason: null,
+  inputCoverage: "NOT_SENT",
+  usage: zeroUsage,
+};
+const queuedReview = {
+  ...requestable,
+  canRequest: false,
+  requestBlockReason: known.requestBlockReason,
+};
+const budgetFailure = {
+  code: "INPUT_BUDGET_EXCEEDED",
+  message: "作业已保存，完整内容超过 AI 输入限额，本次未生成 AI 反馈。",
+};
+const budgetRejectedReview = { ...queuedReview, provider: "bailian", failure: budgetFailure };
+const retryingReview = {
+  ...queuedReview,
+  provider: "bailian",
+  failure: {
+    code: "RATE_LIMITED",
+    message: "AI 服务请求过于频繁，请稍后查看处理状态。",
+  },
+  retryScheduled: true,
+  nextRetryAt: "2026-10-28T01:00:00.000Z",
+};
 test("adapts all public AI fields and retains reported usage", () => {
   expect(
     toSubmissionDetailResponse({
@@ -105,10 +133,19 @@ test("maps nonzero cached input and all reported breakdown fields independently"
 
 test("retains reported calculated values without computing them from other fields", () => {
   const usage = {
-    ...unknownUsage,
-    answerTokens: 402,
-    uncachedInputTokens: 12993,
-    unreportedRequests: 2,
+    reservedRequests: 2,
+    reportedRequests: 2,
+    unreportedRequests: 0,
+    promptTokens: 20,
+    inputTextTokens: null,
+    cachedInputTokens: 5,
+    uncachedInputTokens: 15,
+    completionTokens: 20,
+    outputTextTokens: 10,
+    reasoningTokens: 4,
+    // One request had 2 output text tokens and 3 reasoning tokens.
+    answerTokens: null,
+    totalTokens: 40,
   };
   expect(
     toAiReview({ ...known, usage })?.usage,
@@ -154,7 +191,7 @@ test("retains a complete historical unknown summary, real zeros and partial unkn
   expect(historicalReview?.usage).toEqual(unknownUsage);
   expect(displayAiUsage(historicalReview?.usage.totalTokens)).toBe("未知");
 
-  expect(toAiReview({ ...known, usage: zeroUsage })?.usage).toEqual(zeroUsage);
+  expect(toAiReview(requestable)?.usage).toEqual(zeroUsage);
   expect(displayAiUsage(0)).toBe("0");
 
   const partiallyKnown = {
@@ -166,11 +203,14 @@ test("retains a complete historical unknown summary, real zeros and partial unkn
   expect(
     toAiReview({ ...known, usage: partiallyKnown })?.usage,
   ).toEqual(partiallyKnown);
+
+  const unreported = { ...unknownUsage, reservedRequests: 3, reportedRequests: 1, unreportedRequests: 2 };
+  expect(toAiReview({ ...known, usage: unreported })?.usage).toEqual(unreported);
 });
 test("accepts only strict boolean eligibility and closes missing summary", () => {
   for (const canRequest of ["true", 1, null, undefined])
     expect(toAiReview({ ...known, canRequest })).toBeUndefined();
-  expect(toAiReview({ ...known, canRequest: true })?.canRequest).toBe(true);
+  expect(toAiReview(requestable)?.canRequest).toBe(true);
   expect(toAiReview({ ...known, canRequest: false })?.canRequest).toBe(false);
   expect(toSubmissionDetailResponse({ ...firstSubmissionFacts, taskTitle: "已发布任务", contentRevision: 0 }).aiReview).toBeUndefined();
 });
@@ -193,26 +233,18 @@ test("rejects malformed raw metadata instead of presenting a null summary value"
 });
 test("preserves stub and budget rejection semantics", () => {
   expect(
-    toAiReview({ ...known, provider: "stub", inputCoverage: "NOT_SENT" })
-      ?.provider,
+    toAiReview({ ...queuedReview, provider: "stub" })?.provider,
   ).toBe("stub");
-  const failure = {
-    code: "INPUT_BUDGET_EXCEEDED",
-    message: "作业已保存，完整内容超过 AI 输入限额，本次未生成 AI 反馈。",
-  };
   expect(
-    toAiReview({ ...known, failure, inputCoverage: "NOT_SENT" })?.failure,
-  ).toEqual(failure);
+    toAiReview(budgetRejectedReview)?.failure,
+  ).toEqual(budgetFailure);
 });
 test("polls only active processing or a scheduled FAILED retry", () => {
-  const scheduled = toAiReview({
-    ...known,
-    retryScheduled: true,
-    nextRetryAt: "2026-10-11T01:00:00.000Z",
-  });
+  const scheduled = toAiReview(retryingReview);
   for (const status of ["PENDING", "RUNNING"])
-    expect(getAutoRefreshPhase(status, scheduled)).toBe(status);
+    expect(getAutoRefreshPhase(status, toAiReview(queuedReview))).toBe(status);
   expect(getAutoRefreshPhase("FAILED", scheduled)).toBe("FAILED");
+  // An inapplicable retry flag must not override the status gate.
   for (const status of [
     "NOT_REQUESTED",
     "SUCCEEDED",
@@ -221,17 +253,21 @@ test("polls only active processing or a scheduled FAILED retry", () => {
     undefined,
   ])
     expect(getAutoRefreshPhase(status, scheduled)).toBeNull();
-  expect(getAutoRefreshPhase("FAILED", toAiReview(known))).toBeNull();
+  expect(getAutoRefreshPhase("FAILED", toAiReview({
+    ...retryingReview, retryScheduled: false, nextRetryAt: null,
+  }))).toBeNull();
   expect(
     getAutoRefreshPhase(
       "FAILED",
-      toAiReview({ ...known, retryScheduled: "true" }),
+      toAiReview({ ...retryingReview, retryScheduled: "true" }),
     ),
   ).toBeNull();
   expect(getAutoRefreshPhase("PENDING", undefined)).toBeNull();
 });
+const submissionId = "100000000000000000000001";
+const otherSubmissionId = "100000000000000000000003";
 const validRequestReceipt = {
-  submissionId: "s",
+  submissionId,
   jobId: "a00000000000000000000002",
   status: "PENDING",
   aiFeedbackStatus: "PENDING",
@@ -252,25 +288,27 @@ test("uses actual POST status and never assumes requeue or success", () => {
   );
 });
 
-const requestable = {
-  ...known,
-  provider: null,
-  canRequest: true,
-  requestBlockReason: null,
-  inputCoverage: "NOT_SENT",
-  usage: zeroUsage,
+const reviewByStatus = {
+  NOT_REQUESTED: requestable,
+  PENDING: queuedReview,
+  SUCCEEDED: known,
+  DEAD: budgetRejectedReview,
 };
-const makeDetail = (status = "NOT_REQUESTED", canRequest: unknown = true) =>
+const makeDetail = (
+  status: keyof typeof reviewByStatus = "NOT_REQUESTED",
+  aiReview = reviewByStatus[status],
+  id = submissionId,
+) =>
   toSubmissionDetailResponse({
-    id: "s",
+    id,
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
     aiFeedbackStatus: status,
-    aiReview: { ...requestable, canRequest },
+    aiReview,
   });
 const makeOperations = () =>
-  new SubmissionAiOperations("s", "NOT_REQUESTED", makeDetail().aiReview, 0);
+  new SubmissionAiOperations(submissionId, "NOT_REQUESTED", makeDetail().aiReview, 0);
 const postResult = (status: string) =>
   toRequestAiFeedbackResponse({
     ...validRequestReceipt,
@@ -287,18 +325,15 @@ for (const [shape, changes] of Object.entries({
   "malformed Job ID": { jobId: "job-id" },
   "surrounded Job ID": { jobId: " a00000000000000000000002 " },
   "missing target": { submissionId: undefined },
-  "wrong target": { submissionId: "other" },
-  "surrounded target": { submissionId: " s " },
+  "wrong target": { submissionId: otherSubmissionId },
+  "surrounded target": { submissionId: ` ${submissionId} ` },
 })) {
   test(`manual AI receipt fails closed with ${shape}`, () => {
     const operations = makeOperations();
     const request = operations.beginRequest()!;
-    expect(
-      operations.finishRequest(
-        request,
-        toRequestAiFeedbackResponse({ ...validRequestReceipt, ...changes }),
-      ),
-    ).toBe(false);
+    const receipt = toRequestAiFeedbackResponse({ ...validRequestReceipt, ...changes });
+    if (shape === "wrong target") expect(receipt?.submissionId).toBe(otherSubmissionId);
+    expect(operations.finishRequest(request, receipt)).toBe(false);
     expect(operations.view).toMatchObject({
       status: "NOT_REQUESTED",
       needsConfirmation: true,
@@ -340,13 +375,9 @@ test("an uncertain AI request still requires an explicit confirmation", () => {
 });
 
 test("a current poll publishes the completed AI summary", () => {
-  const current = makeDetail("PENDING", false);
-  const operations = new SubmissionAiOperations("s", "PENDING", current.aiReview, 0);
-  const completed = toSubmissionDetailResponse({
-    ...current.raw,
-    aiFeedbackStatus: "SUCCEEDED",
-    aiReview: known,
-  });
+  const current = makeDetail("PENDING");
+  const operations = new SubmissionAiOperations(submissionId, "PENDING", current.aiReview, 0);
+  const completed = makeDetail("SUCCEEDED");
   expect(operations.finishRead(operations.beginRead(false)!, completed)).toBe(true);
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
@@ -358,8 +389,8 @@ test("a current poll publishes the completed AI summary", () => {
 
 test("canceled reads and stale page recoveries cannot change the current AI state", () => {
   const operations = makeOperations();
-  const completed = makeDetail("SUCCEEDED", false);
-  const canceledRead = operations.beginRead(false)!;
+  const completed = makeDetail("SUCCEEDED");
+  const canceledRead = operations.beginRead(true)!;
   operations.cancelPending();
   const before = operations.view;
   expect(operations.finishRead(canceledRead, completed)).toBeNull();
@@ -394,7 +425,7 @@ test("plans a saved-version confirmation without starting an AI request", () => 
 });
 
 test("draft confirmation follows the existing AI eligibility and displayed revision", () => {
-  const withoutRevision = new SubmissionAiOperations("s", "NOT_REQUESTED", makeDetail().aiReview);
+  const withoutRevision = new SubmissionAiOperations(submissionId, "NOT_REQUESTED", makeDetail().aiReview);
   expect(withoutRevision.view.canRequest).toBe(false);
   expect(withoutRevision.planRequest(undefined, true)).toBeNull();
 
@@ -441,8 +472,8 @@ test("orders local reads and POST, and exposes only the real confirmed POST stat
 test("old read results before or after POST completion cannot regress confirmed status", () => {
   for (const returnWhilePostPending of [true, false]) {
     const operations = makeOperations(),
-      oldRead = operations.beginRead(false)!;
-    expect(operations.finishRead(oldRead, makeDetail())).toBe(true);
+      oldRead = operations.beginRead(true)!;
+    operations.cancelPending();
     const request = operations.beginRequest()!;
     if (returnWhilePostPending)
       expect(operations.finishRead(oldRead, makeDetail())).toBeNull();
@@ -462,8 +493,8 @@ test("old read results before or after POST completion cannot regress confirmed 
 });
 test("an uncertain POST can only be recovered by a subsequent explicit successful read", () => {
   const operations = makeOperations(),
-    oldRead = operations.beginRead(false)!;
-  operations.finishRead(oldRead, makeDetail());
+    oldRead = operations.beginRead(true)!;
+  operations.cancelPending();
   const request = operations.beginRequest()!;
   expect(operations.finishRequest(request)).toBe(false);
   expect(operations.finishRead(oldRead, makeDetail())).toBeNull();
@@ -489,7 +520,6 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     completionTokens: 0,
     totalTokens: 0,
   };
-  const submissionId = "100000000000000000000001";
   const viewer = { id: "100000000000000000000002", role: "STUDENT" } as const;
   const path = `learning-tasks/submissions/${submissionId}`;
   const detail = {
@@ -498,13 +528,12 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     taskTitle: "已发布任务",
     contentRevision: 0,
     content: { codeText: "let score = 1;", language: "javascript" },
-    editing: { canEdit: false, reason: null, message: null },
+    editing: { canEdit: false, reason: "REVIEW_STARTED", message: "本次提交已有评阅记录，不能修改作品。" },
     aiFeedbackStatus: "SUCCEEDED",
   };
   const complete = {
-    ...requestable,
-    canRequest: false,
-    requestBlockReason: "已有任务",
+    ...known,
+    provider: null,
     inputCoverage: "UNKNOWN",
     usage: unknownUsage,
   };
@@ -514,7 +543,7 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     { ...complete, nextRetryAt: "invalid timestamp" },
     { ...complete, requestBlockReason: { text: "已有任务" } },
   ];
-  let summary: unknown = requestable;
+  let summary: unknown;
   const sent: Array<{ path: string; method: string }> = [];
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (url, options) => {
@@ -525,10 +554,10 @@ test("one uncertain POST stays locked through malformed detail reads until a for
       expect(options?.body).toBe(JSON.stringify({ expectedRevision: 0 }));
       return Response.json({}, { status: 503 });
     }
-    if (target === `/api/proxy/${path}/with-feedback`) {
+    if (target === `/api/proxy/${path}/with-feedback` && method === "GET") {
       return Response.json({ detail: { ...detail, aiReview: summary }, feedback: [] });
     }
-    if (target === "/api/proxy/users/me") {
+    if (target === "/api/proxy/users/me" && method === "GET") {
       return Response.json({ id: viewer.id, roles: ["student"] });
     }
     throw new Error(`Unexpected request ${method} ${target}`);
@@ -562,8 +591,13 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     }
 
     summary = complete;
+    const beforeRefresh = sent.length;
     const refresh = operations.beginRead(true)!;
     const refreshed = await readSubmissionForViewer(submissionId, viewer, readJson);
+    expect(sent.slice(beforeRefresh)).toEqual([
+      { path: `/api/proxy/${path}/with-feedback`, method: "GET" },
+      { path: "/api/proxy/users/me", method: "GET" },
+    ]);
     expect(operations.finishRead(refresh, refreshed.detail)).toBe(true);
     expect(operations.view).toMatchObject({
       status: "SUCCEEDED",
@@ -582,7 +616,11 @@ test("one uncertain POST stays locked through malformed detail reads until a for
 test("failed or ineligible confirmation cannot unlock an uncertain request", () => {
   for (const detail of [
     undefined,
-    makeDetail("NOT_REQUESTED", false),
+    makeDetail("NOT_REQUESTED", {
+      ...requestable,
+      canRequest: false,
+      requestBlockReason: "班级已归档，不能请求 AI 反馈。",
+    }),
   ]) {
     const operations = makeOperations();
     operations.finishRequest(operations.beginRequest()!);
@@ -596,16 +634,12 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
   const operations = makeOperations();
   operations.finishRequest(operations.beginRequest()!, postResult("PENDING"));
   const detail = toSubmissionDetailResponse({
-    id: "s",
+    id: submissionId,
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
     aiFeedbackStatus: "FAILED",
-    aiReview: {
-      ...known,
-      retryScheduled: true,
-      nextRetryAt: "2026-10-11T01:00:00Z",
-    },
+    aiReview: retryingReview,
   });
   expect(operations.finishRead(operations.beginRead(false)!, detail)).toBe(
     true,
@@ -619,7 +653,7 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
   expect(
     operations.finishRead(
       operations.beginRead(false)!,
-      makeDetail("SUCCEEDED", false),
+      makeDetail("SUCCEEDED"),
     ),
   ).toBe(true);
   expect(operations.view.status).toBe("SUCCEEDED");
@@ -629,31 +663,24 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
 });
 test("page Retry accepts the completed AI summary after an older local read settles", () => {
   const operations = new SubmissionAiOperations(
-    "s",
+    submissionId,
     "PENDING",
-    makeDetail("PENDING", false).aiReview,
+    makeDetail("PENDING").aiReview,
     0,
   );
   const oldRead = operations.beginRead(true)!;
   expect(operations.capturePageRecovery()).toBeNull();
-  expect(operations.finishRead(oldRead, makeDetail("PENDING", false))).toBe(
+  expect(operations.finishRead(oldRead, makeDetail("PENDING"))).toBe(
     true,
   );
   const checkpoint = operations.capturePageRecovery();
   expect(checkpoint).not.toBeNull();
-  const completed = toSubmissionDetailResponse({
-    id: "s",
-    ...firstSubmissionFacts,
-    taskTitle: "已发布任务",
-    contentRevision: 0,
-    aiFeedbackStatus: "SUCCEEDED",
-    aiReview: { ...known, provider: "stub" },
-  });
+  const completed = makeDetail("SUCCEEDED", { ...queuedReview, provider: "stub" });
 
   expect(operations.acceptPageRecovery(checkpoint, completed)).toBe(true);
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
-    review: { provider: "stub", canRequest: false, usage: known.usage },
+    review: { provider: "stub", canRequest: false, inputCoverage: "NOT_SENT", usage: zeroUsage },
     displayedRevision: 0,
     canRequest: false,
     busy: null,
@@ -665,11 +692,11 @@ test("page recovery cannot replace a later local read or confirmed request", () 
   const beforeRead = operations.capturePageRecovery();
   const read = operations.beginRead(true)!;
   expect(operations.capturePageRecovery()).toBeNull();
-  expect(operations.finishRead(read, makeDetail("SUCCEEDED", false))).toBe(
+  expect(operations.finishRead(read, makeDetail("SUCCEEDED"))).toBe(
     true,
   );
   expect(
-    operations.acceptPageRecovery(beforeRead, makeDetail("PENDING", false)),
+    operations.acceptPageRecovery(beforeRead, makeDetail("PENDING")),
   ).toBeNull();
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
@@ -696,9 +723,9 @@ test("page recovery cannot replace a later local read or confirmed request", () 
 
 test("each failed page refresh settles before retry accepts the next complete result", () => {
   const operations = new SubmissionAiOperations(
-    "s",
+    submissionId,
     "PENDING",
-    makeDetail("PENDING", false).aiReview,
+    makeDetail("PENDING").aiReview,
     0,
   );
   let order = 0;
@@ -712,13 +739,13 @@ test("each failed page refresh settles before retry accepts the next complete re
   refresh();
   expect(operations.finishPageRecovery(null)).toBeNull();
   refresh();
-  expect(operations.finishPageRecovery(makeDetail("SUCCEEDED", false))).toBe(true);
+  expect(operations.finishPageRecovery(makeDetail("SUCCEEDED"))).toBe(true);
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
     review: { canRequest: false },
     canRequest: false,
   });
-  expect(operations.finishPageRecovery(makeDetail("PENDING", false))).toBeNull();
+  expect(operations.finishPageRecovery(makeDetail("PENDING"))).toBeNull();
   expect(operations.view.status).toBe("SUCCEEDED");
 });
 
@@ -726,9 +753,9 @@ test("a page refresh issued before a later accepted local read cannot replace it
   const operations = makeOperations();
   operations.beginPageRecovery(() => true);
   const newerRead = operations.beginRead(true)!;
-  expect(operations.finishRead(newerRead, makeDetail("SUCCEEDED", false))).toBe(true);
+  expect(operations.finishRead(newerRead, makeDetail("SUCCEEDED"))).toBe(true);
 
-  expect(operations.finishPageRecovery(makeDetail("PENDING", false))).toBeNull();
+  expect(operations.finishPageRecovery(makeDetail("PENDING"))).toBeNull();
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
     review: { canRequest: false },
@@ -761,14 +788,14 @@ test("a current page retry can show the paired summary without clearing an unkno
   expect(operations.acceptPageRecovery(beforeRequest, makeDetail())).toBeNull();
   expect(operations.acceptPageRecovery(null, makeDetail())).toBeNull();
   const afterRequest = operations.capturePageRecovery();
-  expect(operations.acceptPageRecovery(afterRequest, makeDetail("SUCCEEDED", false))).toBe(true);
+  expect(operations.acceptPageRecovery(afterRequest, makeDetail("SUCCEEDED"))).toBe(true);
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
     needsConfirmation: true,
     canRequest: false,
   });
   expect(operations.beginRequest()).toBeNull();
-  expect(operations.finishRead(operations.beginRead(true)!, makeDetail("SUCCEEDED", false))).toBe(
+  expect(operations.finishRead(operations.beginRead(true)!, makeDetail("SUCCEEDED"))).toBe(
     true,
   );
   expect(operations.view.needsConfirmation).toBe(false);
@@ -778,7 +805,7 @@ test("a current page retry can show the paired summary without clearing an unkno
 test("an older content revision cannot replace a later accepted paired summary", () => {
   const operations = makeOperations();
   const newer = toSubmissionDetailResponse({
-    ...makeDetail("SUCCEEDED", false).raw,
+    ...makeDetail("SUCCEEDED").raw,
     contentRevision: 1,
   });
   expect(operations.finishRead(operations.beginRead(true)!, newer)).toBe(true);
@@ -813,7 +840,7 @@ test("late results from canceled operations are ignored across a submission chan
   old.cancelPending();
   expect(old.finishRequest(request, postResult("DEAD"))).toBeNull();
   const current = new SubmissionAiOperations(
-    "other",
+    otherSubmissionId,
     "NOT_REQUESTED",
     makeDetail().aiReview,
     0,
@@ -825,7 +852,7 @@ test("late results from canceled operations are ignored across a submission chan
     current.finishRequest(
       newRequest,
       toRequestAiFeedbackResponse({
-        submissionId: "other",
+        submissionId: otherSubmissionId,
         jobId: "a00000000000000000000003",
         status: "PENDING",
         aiFeedbackStatus: "PENDING",
@@ -835,7 +862,7 @@ test("late results from canceled operations are ignored across a submission chan
   expect(current.view.status).toBe("PENDING");
   const staleRead = current.beginRead(true)!;
   current.cancelPending();
-  expect(current.finishRead(staleRead, makeDetail("DEAD", false))).toBeNull();
+  expect(current.finishRead(staleRead, makeDetail("DEAD", budgetRejectedReview, otherSubmissionId))).toBeNull();
   expect(current.view.status).toBe("PENDING");
 });
 test("incomplete successful POST response stays locked pending explicit confirmation", () => {
@@ -851,23 +878,23 @@ test("incomplete successful POST response stays locked pending explicit confirma
   expect(operations.beginRequest()).toBeNull();
 });
 
-test("AI requests require the displayed work revision and polling cannot silently upgrade it", () => {
+test("AI requests require the displayed work revision after a detail refresh", () => {
   const suspended = new SubmissionAiOperations(
-    "s",
+    submissionId,
     "NOT_REQUESTED",
     makeDetail().aiReview,
   );
   expect(suspended.beginRequest()).toBeNull();
   const operations = makeOperations();
   const newer = toSubmissionDetailResponse({
-    id: "s",
+    id: submissionId,
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 1,
     aiFeedbackStatus: "NOT_REQUESTED",
     aiReview: requestable,
   });
-  expect(operations.finishRead(operations.beginRead(false)!, newer)).toBe(true);
+  expect(operations.finishRead(operations.beginRead(true)!, newer)).toBe(true);
   expect(operations.view.contentRevision).toBe(1);
   expect(operations.view.displayedRevision).toBe(0);
   expect(operations.beginRequest()).toBeNull();
@@ -885,7 +912,7 @@ test("uncertain AI writes require an explicit read and still require viewing a c
   operations.finishRequest(request);
   expect(operations.beginRequest()).toBeNull();
   const newer = toSubmissionDetailResponse({
-    id: "s",
+    id: submissionId,
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 2,

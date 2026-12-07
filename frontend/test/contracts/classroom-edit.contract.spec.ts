@@ -49,11 +49,13 @@ test("classroom deletion gives the dedicated message only for its own root code 
 
 const classroomId = "64aa0011bb22cc33dd44ce01";
 const otherClassroomId = "64aa0011bb22cc33dd44ce02";
+const courseId = "64aa0011bb22cc33dd44ee01";
+const otherCourseId = "64aa0011bb22cc33dd44ee02";
 
 const classroomResponse = {
   id: classroomId,
   name: " 2026 秋-1 班 ",
-  courseId: "course-classroom-edit-contract",
+  courseId,
   teacherId: "teacher-classroom-edit-contract",
   joinCode: "CLASSROOM-EDIT",
   status: "ACTIVE",
@@ -86,7 +88,7 @@ test("classroom read-only detail, summary and list retain trimmed display names"
   ).toBe("2026 秋-1 班");
 });
 
-test("classroom detail and write receipts confirm only the official root identity", () => {
+test("classroom detail and write receipts confirm only the official root identity and status", () => {
   const oldRow = { id: otherClassroomId, name: "旧班级", status: "ARCHIVED" };
   const conflicting = { ...classroomResponse, classroomId: oldRow.id, data: oldRow };
   for (const parse of [toClassroomDetailResponse, toClassroomEditDetailResponse, toClassroomCreateResponse, toClassroomUpdateResponse]) {
@@ -94,10 +96,11 @@ test("classroom detail and write receipts confirm only the official root identit
     expect(() => parse({ data: classroomResponse })).toThrow("Invalid classroom response");
     expect(() => parse({ classroomId: oldRow.id, status: "ACTIVE" })).toThrow("Invalid classroom response");
     expect(() => parse({ ...classroomResponse, id: "bad" })).toThrow("Invalid classroom response");
+    expect(() => parse({ ...conflicting, status: undefined })).toThrow("Invalid classroom response");
   }
-  expect(toClassroomDetailResponse(conflicting)).toMatchObject({ courseId: "course-classroom-edit-contract", course: undefined });
-  expect(toClassroomDetailResponse({ ...conflicting, course: { id: "course-a", courseId: "course-b", name: "精简课程" } }).course)
-    .toMatchObject({ id: "course-a", name: "精简课程" });
+  expect(toClassroomDetailResponse(conflicting)).toMatchObject({ courseId, course: undefined });
+  expect(toClassroomDetailResponse({ ...conflicting, course: { id: courseId, courseId: otherCourseId, name: "精简课程" } }).course)
+    .toMatchObject({ id: courseId, name: "精简课程" });
 });
 
 test("classroom edit, members and update accept a case variant of the same valid ObjectId", () => {
@@ -110,15 +113,19 @@ test("classroom edit, members and update accept a case variant of the same valid
 });
 
 test("classroom pages accept empty and short official pages without legacy fallbacks", () => {
-  const official = { items: [classroomResponse], total: 30, page: 1, limit: 20 };
+  const official = { items: [classroomResponse], total: 21, page: 2, limit: 20 };
   expect(toClassroomListResponse({ ...official, data: { items: [], total: 0 } }))
-    .toMatchObject({ items: [{ id: classroomId }], total: 30, page: 1, limit: 20 });
+    .toMatchObject({ items: [{ id: classroomId }], total: 21, page: 2, limit: 20 });
   expect(toClassroomListResponse({ items: [], total: 0, page: 5, limit: 20, data: official }))
     .toEqual({ items: [], total: 0, page: 5, limit: 20 });
   for (const value of [{ data: official }, official.items, { ...official, page: null }]) {
     expect(() => toClassroomListResponse(value)).toThrow("Invalid classroom list response");
   }
-  expect(() => toClassroomListResponse({ ...official, items: [...official.items, { classroomId: otherClassroomId, status: "ACTIVE" }] }))
+  expect(() => toClassroomListResponse({
+    ...official,
+    total: 22,
+    items: [...official.items, { classroomId: otherClassroomId, status: "ACTIVE" }],
+  }))
     .toThrow("Invalid classroom response");
 });
 

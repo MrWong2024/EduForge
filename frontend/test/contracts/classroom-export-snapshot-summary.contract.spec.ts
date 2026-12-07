@@ -5,10 +5,30 @@ import { buildClassroomExportSnapshotSummary } from "../../lib/classroom-export-
 const classroomId = "64a001122334455667788990";
 const otherClassroomId = "65a001122334455667788990";
 const courseId = "64a001122334455667788991";
+const zeroSummary = {
+  progress: {
+    studentsCount: 0,
+    publishedClassroomTasks: 0,
+    dueClassroomTasks: 0,
+    distinctStudentsSubmitted: 0,
+    submissionRate: 0,
+    lateSubmissionsCount: 0,
+    lateStudentsCount: 0,
+  },
+  aiHealth: {
+    jobs: { total: 0, succeeded: 0, failed: 0, pending: 0, running: 0, dead: 0 },
+    successRate: 0,
+    rateLimitRatio: 0,
+    timeoutRatio: 0,
+    errors: [],
+  },
+  commonIssues: { topTags: [], topTypes: [], topSeverities: [] },
+  late: { lateStudentsCount: 0, lateSubmissionsCount: 0 },
+};
 const snapshot = {
   meta: {
     generatedAt: "2026-12-04T00:00:00.000Z",
-    window: "term",
+    window: "30d",
     effectiveWindow: "30d",
     notes: [],
   },
@@ -18,8 +38,11 @@ const snapshot = {
   classroomTasks: [],
   statsByClassroomTask: [],
   statsByStudent: [],
-  processAssessment: { rubric: {}, items: [] },
-  summary: {},
+  processAssessment: {
+    rubric: { submittedTasksRate: 0.45, submissionsCount: 0.15, aiRequestQualityProxy: 0.2, codeQualityProxy: 0.2 },
+    items: [],
+  },
+  summary: zeroSummary,
 };
 
 test("snapshot envelope rejects a legacy-wrapped 200", () => {
@@ -31,9 +54,10 @@ test("snapshot envelope rejects a legacy-wrapped 200", () => {
 });
 
 test("snapshot envelope reads official term, classroom and notes even when legacy fields conflict", () => {
+  const termNote = "term currently maps to 30d because semester boundary source is not connected yet.";
   const payload = {
     ...snapshot,
-    summary: { progress: { studentsCount: 0 } },
+    meta: { ...snapshot.meta, window: "term", notes: [termNote] },
     classroomId: otherClassroomId,
     window: "7d",
     data: {
@@ -45,21 +69,22 @@ test("snapshot envelope reads official term, classroom and notes even when legac
   expect(result).toMatchObject({
     classroomId,
     window: "term",
-    meta: { effectiveWindow: "30d", notes: [] },
-    notes: [],
+    meta: { effectiveWindow: "30d", notes: [termNote] },
+    notes: [termNote],
     summary: { progress: { studentsCount: 0 } },
   });
   expect(result.raw).toBe(payload);
   expect(result.raw.statsByClassroomTask).toEqual([]);
   expect(() => toExportSnapshotResponse(payload, otherClassroomId))
     .toThrow("Invalid classroom export snapshot response");
+  expect(toExportSnapshotResponse(snapshot).notes).toEqual([]);
 
-  const note = "statsByStudent truncated: original=2, exported=1";
-  const truncated = toExportSnapshotResponse({
+  const note = "perTask omitted by includePerTask=false";
+  const withoutPerTask = toExportSnapshotResponse({
     ...snapshot,
     meta: { ...snapshot.meta, notes: [note] },
   });
-  expect(truncated.notes).toEqual([note]);
+  expect(withoutPerTask.notes).toEqual([note]);
 });
 
 test("snapshot envelope rejects corrupt official fields in the presence of successful legacy values", () => {
@@ -83,35 +108,40 @@ test("snapshot envelope rejects corrupt official fields in the presence of succe
   }
 });
 
-test("snapshot preserves classroom task rows with nullable dates in the raw export", () => {
-  const publishedAt = "1970-01-01T00:00:00.000Z";
-  const dueAt = "1969-12-31T23:59:59.999Z";
-  const task = { classroomTaskId: "64a001122334455667788992", taskId: "64a001122334455667788993", allowLate: true };
-  const classroomTasks = [{ ...task, publishedAt, dueAt }, { ...task, publishedAt: null, dueAt: null }];
-  expect(toExportSnapshotResponse({ ...snapshot, classroomTasks }).raw.classroomTasks).toBe(classroomTasks);
+test("snapshot preserves classroom task rows with a nullable deadline in the raw export", () => {
+  const classroomTasks = [
+    { classroomTaskId: "64a001122334455667788992", taskId: "64a001122334455667788993", allowLate: true,
+      publishedAt: "2026-12-01T00:00:00.000Z", dueAt: "2026-12-02T00:00:00.000Z" },
+    { classroomTaskId: "64a001122334455667788994", taskId: "64a001122334455667788995", allowLate: true,
+      publishedAt: "2026-12-03T00:00:00.000Z", dueAt: null },
+  ];
+  const payload = {
+    ...snapshot,
+    meta: { ...snapshot.meta, notes: ["perTask omitted by includePerTask=false"] },
+    classroomTasks,
+    summary: { ...zeroSummary, progress: { ...zeroSummary.progress, publishedClassroomTasks: 2, dueClassroomTasks: 1 } },
+  };
+  expect(toExportSnapshotResponse(payload).raw.classroomTasks).toBe(classroomTasks);
 });
 
 test("snapshot preview displays the nested progress, AI, issues and late summaries", () => {
-  const { summary } = toExportSnapshotResponse({
-    ...snapshot,
-    summary: {
-      progress: { studentsCount: 8, distinctStudentsSubmitted: 4, submissionRate: 0.5 },
-      aiHealth: { jobs: { total: 6, succeeded: 3 }, successRate: 0.5 },
-      commonIssues: {
-        topTags: [{ tag: "readability", count: 2 }, { tag: "style", count: 1 }],
-        topTypes: [{ type: "SYNTAX", count: 2 }],
-        topSeverities: [{ severity: "WARN", count: 3 }],
-      },
-      late: { lateStudentsCount: 2, lateSubmissionsCount: 3 },
+  const summary = {
+    progress: { studentsCount: 8, distinctStudentsSubmitted: 4, submissionRate: 0.5 },
+    aiHealth: { jobs: { total: 6, succeeded: 3 }, successRate: 0.5 },
+    commonIssues: {
+      topTags: [{ tag: "readability", count: 2 }, { tag: "style", count: 1 }],
+      topTypes: [{ type: "SYNTAX", count: 2 }, { type: "OTHER", count: 1 }],
+      topSeverities: [{ severity: "WARN", count: 3 }],
     },
-  });
+    late: { lateStudentsCount: 2, lateSubmissionsCount: 3 },
+  };
 
   expect(buildClassroomExportSnapshotSummary(summary)).toEqual({
     progress: { studentsCount: "8", distinctStudentsSubmitted: "4", submissionRate: "50%" },
     aiHealth: { jobsTotal: "6", jobsSucceeded: "3", successRate: "50%" },
     commonIssues: {
       topTags: "readability - 可读性（2 次）、style - 代码风格（1 次）",
-      topTypes: "SYNTAX - 语法（2 次）",
+      topTypes: "SYNTAX - 语法（2 次）、OTHER - 其他（1 次）",
       topSeverities: "WARN - 警告（3 次）",
     },
     late: { lateStudentsCount: "2", lateSubmissionsCount: "3" },
@@ -119,17 +149,7 @@ test("snapshot preview displays the nested progress, AI, issues and late summari
 });
 
 test("snapshot preview displays numeric zeros and describes explicitly empty issue lists", () => {
-  const { summary } = toExportSnapshotResponse({
-    ...snapshot,
-    summary: {
-      progress: { studentsCount: 0, distinctStudentsSubmitted: 0, submissionRate: 0 },
-      aiHealth: { jobs: { total: 0, succeeded: 0 }, successRate: 0 },
-      commonIssues: { topTags: [], topTypes: [], topSeverities: [] },
-      late: { lateStudentsCount: 0, lateSubmissionsCount: 0 },
-    },
-  });
-
-  expect(buildClassroomExportSnapshotSummary(summary)).toEqual({
+  expect(buildClassroomExportSnapshotSummary(zeroSummary)).toEqual({
     progress: { studentsCount: "0", distinctStudentsSubmitted: "0", submissionRate: "0%" },
     aiHealth: { jobsTotal: "0", jobsSucceeded: "0", successRate: "0%" },
     commonIssues: {
@@ -141,21 +161,18 @@ test("snapshot preview displays numeric zeros and describes explicitly empty iss
   });
 });
 
-test("snapshot preview distinguishes missing fields from measured zeros or empty lists", () => {
-  const { summary } = toExportSnapshotResponse({
-    ...snapshot,
-    summary: {
-      progress: { studentsCount: 0, submissionRate: null },
-      aiHealth: { jobs: { total: 0 } },
-      commonIssues: {
-        topTags: [{ tag: "readability" }],
-        topTypes: [],
-      },
-      late: { lateSubmissionsCount: 0 },
+test("snapshot summary formatting distinguishes missing fields from measured zeros or empty lists", () => {
+  const partialSummary = {
+    progress: { studentsCount: 0, submissionRate: null },
+    aiHealth: { jobs: { total: 0 } },
+    commonIssues: {
+      topTags: [{ tag: "readability" }],
+      topTypes: [],
     },
-  });
+    late: { lateSubmissionsCount: 0 },
+  };
 
-  expect(buildClassroomExportSnapshotSummary(summary)).toEqual({
+  expect(buildClassroomExportSnapshotSummary(partialSummary)).toEqual({
     progress: { studentsCount: "0", distinctStudentsSubmitted: "—", submissionRate: "—" },
     aiHealth: { jobsTotal: "0", jobsSucceeded: "—", successRate: "—" },
     commonIssues: {

@@ -43,6 +43,7 @@ test("teacher feedback creation recognizes only the exact root tag message with 
   ]) {
     expect(getCreateTeacherFeedbackErrorSummary(400, body)).toBe("提交教师反馈失败，请稍后重试。");
   }
+  expect(getCreateTeacherFeedbackErrorSummary(404, { message })).toBe("功能未启用、不可用或资源不存在。");
   expect(getCreateTeacherFeedbackErrorSummary(500, { message })).toContain("反馈提交结果待核对");
 });
 
@@ -80,7 +81,7 @@ const openingValues = toTeacherFeedbackEditValues(openingItem);
 
 test("only the page teacher's own feedback can open an editor or confirm a write", () => {
   expect(isTeacherFeedbackByViewer(openingItem, submissionId, viewerId)).toBe(true);
-  expect(isTeacherFeedbackByViewer(openingItem, submissionId, "another-teacher")).toBe(false);
+  expect(isTeacherFeedbackByViewer(openingItem, submissionId, otherTeacherId)).toBe(false);
   expect(toTeacherFeedbackWriteReceipt(feedback, submissionId, viewerId, { message: feedback.message }, feedbackId))
     .toMatchObject({ id: feedbackId, submissionId, createdBy: viewerId });
   expect(toTeacherFeedbackWriteReceipt(feedback, submissionId, viewerId, createRequest))
@@ -171,7 +172,7 @@ const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) =>
   feedback: toTeacherFeedbackListResponse(feedbackRows, submissionId),
 });
 
-test("a draft's same-version review is invalidated when the accepted page adds or removes feedback", () => {
+test("a draft's same-version review is invalidated when the accepted page's feedback set changes", () => {
   const initial = reviewedPage([feedback]);
   const additional = { ...feedback, id: otherFeedbackId, message: "同版本新增反馈" };
   const newer = reviewedPage([feedback, additional]);
@@ -185,14 +186,14 @@ test("a draft's same-version review is invalidated when the accepted page adds o
   const current = applyTeacherFeedbackDraftPage(rechecked, equalRefresh);
   expect(getCheckedFeedbackRevision(current, equalRefresh)).toBe(4);
 
-  const removed = reviewedPage([additional]);
-  expect(applyTeacherFeedbackDraftPage(current, removed)).toBeNull();
-  expect(getCheckedFeedbackRevision(current, removed)).toBeNull();
+  const readBeforeAddition = reviewedPage([feedback]);
+  expect(applyTeacherFeedbackDraftPage(current, readBeforeAddition)).toBeNull();
+  expect(getCheckedFeedbackRevision(current, readBeforeAddition)).toBeNull();
   expect(applyTeacherFeedbackDraftPage(null, equalRefresh)).toBeNull();
 });
 
 test("a same-count body edit invalidates confirmation even when feedback time and work revision match", () => {
-  const initial = reviewedPage([feedback]);
+  const initial = reviewedPage([]);
   const direct = reviewedPage([feedback], 5);
   const waitingForRefresh: TeacherFeedbackDraftCheck = { result: direct, page: initial };
   expect(applyTeacherFeedbackDraftPage(waitingForRefresh, initial)).toBe(waitingForRefresh);
@@ -216,9 +217,10 @@ test("recovering a history save verifies the edited fields and keeps a previous 
   const checked = { result: initial, page: initial };
   const saved = { ...feedback, message: "正文 B\n\t仍保留换行" };
   const request = { message: saved.message };
-  const persisted = reviewedPage([saved]);
-  const [receipt] = persisted.feedback.items;
-  expect(findPersistedTeacherFeedback(persisted, receipt, viewerId, request)).toBe(receipt);
+  const receipt = toTeacherFeedbackWriteReceipt(saved, submissionId, viewerId, request, feedbackId);
+  if (!receipt) throw new Error("Expected a confirmed PATCH receipt");
+  const persisted = reviewedPage([{ ...saved }]);
+  expect(findPersistedTeacherFeedback(persisted, receipt, viewerId, request)).toBe(persisted.feedback.items[0]);
   expect(applyTeacherFeedbackDraftPage(checked, persisted)).toBeNull();
   expect(findPersistedTeacherFeedback(initial, receipt, viewerId, request)).toBeUndefined();
   const concurrentFeedback = {
@@ -236,12 +238,7 @@ test("recovering a history save verifies the edited fields and keeps a previous 
 });
 
 test("the teacher feedback list preserves raw multiline text, empty suggestions and historical null", () => {
-  const [item, empty, historicalNull, missing] = toTeacherFeedbackListResponse([
-    feedback,
-    { ...feedback, suggestion: "" },
-    { ...feedback, suggestion: null },
-    { ...feedback, suggestion: undefined },
-  ], submissionId).items;
+  const [item] = toTeacherFeedbackListResponse([feedback], submissionId).items;
 
   expect(item).toMatchObject({
     id: feedbackId,
@@ -249,9 +246,10 @@ test("the teacher feedback list preserves raw multiline text, empty suggestions 
     message: "\r\n  正文 A\r\n\t检查变量名\r末行  \r\n",
     suggestion: "  建议 A\r\n\r\n另起一段  ",
   });
-  expect(empty.suggestion).toBe("");
-  expect(historicalNull.suggestion).toBeNull();
-  expect(missing.suggestion).toBeUndefined();
+  for (const suggestion of ["", null, undefined]) {
+    const [row] = toTeacherFeedbackListResponse([{ ...feedback, suggestion }], submissionId).items;
+    expect(row.suggestion).toBe(suggestion);
+  }
 });
 
 test("restoring either text to its opening textarea value leaves no PATCH fields", () => {
@@ -456,7 +454,7 @@ test("POST confirms sent suggestion and score, including an empty string and zer
   }
 });
 
-test("POST recovery checks the original receipt before accepting later edits to omitted fields", () => {
+test("POST recovery accepts an independent later read with edits to omitted fields", () => {
   const request = { ...createRequest, suggestion: undefined, tags: undefined };
   const receipt = toTeacherFeedbackWriteReceipt(
     { ...feedback, suggestion: null, tags: ["other"] }, submissionId, viewerId, request,
@@ -582,7 +580,7 @@ test("historical PATCH without an accepted receipt leaves the matching compariso
     { ...savedFeedback, submissionId: otherSubmissionId },
     { ...savedFeedback, source: "AI" },
     { ...savedFeedback, createdBy: undefined },
-    { ...savedFeedback, createdBy: "another-teacher" },
+    { ...savedFeedback, createdBy: otherTeacherId },
   ]) {
     const receipt = toTeacherFeedbackWriteReceipt(payload, submissionId, viewerId, savedChanges, feedbackId);
     expect(receipt).toBeNull();
@@ -642,13 +640,11 @@ test("a list begun before the PATCH receipt cannot roll back its equal-time body
     feedbackId,
   );
   if (!confirmed) throw new Error("Missing matching receipt");
-  const [sameTimestamp, newer] = toTeacherFeedbackListResponse([
+  const [sameTimestamp] = toTeacherFeedbackListResponse([
     { ...feedback, updatedAt: "2026-11-25T16:02:00+08:00" },
-    {
-      ...feedback,
-      message: "正文 C",
-      updatedAt: "2026-11-25T02:03:00-06:00",
-    },
+  ]).items;
+  const [newer] = toTeacherFeedbackListResponse([
+    { ...feedback, message: "正文 C", updatedAt: "2026-11-25T02:03:00-06:00" },
   ]).items;
 
   expect(
@@ -700,10 +696,11 @@ test("explicit conflict review takes the matching formal read independently of a
     tags: ["correctness"],
   };
   const readItems = toTeacherFeedbackListResponse([
-    { ...latestFeedback, id: otherFeedbackId },
-    { ...latestFeedback, source: "AI" },
+    { ...latestFeedback, id: otherFeedbackId, message: "另一条反馈" },
     latestFeedback,
   ], submissionId).items;
+  const aiRows = toTeacherFeedbackListResponse([{ ...latestFeedback, source: "AI" }], submissionId).items;
+  expect(findTeacherFeedbackForReview(aiRows, submissionId, feedbackId, viewerId)).toBeUndefined();
   const latest = findTeacherFeedbackForReview(
     readItems,
     submissionId,
@@ -712,8 +709,8 @@ test("explicit conflict review takes the matching formal read independently of a
   );
   expect(latest?.message).toBe(latestMessage);
   if (!latest) throw new Error("Missing matching feedback");
-  const [oldListItem, laterListItem] = toTeacherFeedbackListResponse([
-    savedFeedback,
+  const [oldListItem] = toTeacherFeedbackListResponse([savedFeedback]).items;
+  const [laterListItem] = toTeacherFeedbackListResponse([
     { ...latestFeedback, suggestion: "另一标签的更晚建议" },
   ]).items;
   expect(resolveTeacherFeedbackItem(oldListItem, latest, openingItem)).toBe(latest);
@@ -869,7 +866,6 @@ test("a changed history read retires the old upper comparison and late read with
 });
 
 test("the history read waits for confirmation of the original teacher after the submitted work's feedback arrives", async () => {
-  const viewerId = "a".repeat(24);
   const viewer = Promise.withResolvers<unknown>();
   const probing = Promise.withResolvers<void>();
   const requests: string[] = [];
@@ -893,7 +889,6 @@ test("the history read waits for confirmation of the original teacher after the 
 });
 
 test("history verification discards an old teacher's result and distinguishes a transient identity failure from denial", async () => {
-  const viewerId = "a".repeat(24);
   const probe = (result: unknown, payload: unknown = [feedback]) => readTeacherFeedbackForViewer(
     submissionId,
     viewerId,
@@ -903,7 +898,7 @@ test("history verification discards an old teacher's result and distinguishes a 
       return result;
     },
   );
-  await expect(probe({ id: "b".repeat(24), roles: ["teacher"] })).rejects.toMatchObject({ status: 403 });
+  await expect(probe({ id: otherTeacherId, roles: ["teacher"] })).rejects.toMatchObject({ status: 403 });
   await expect(probe({ id: viewerId, roles: ["student"] })).rejects.toMatchObject({ status: 403 });
   await expect(probe({ id: viewerId, role: "teacher" })).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
   await expect(probe({ id: viewerId, roles: ["teacher", "unknown"] })).rejects.toBeInstanceOf(SubmissionViewerUnavailableError);
@@ -917,13 +912,14 @@ test("history verification discards an old teacher's result and distinguishes a 
     throw workDenied;
   })).rejects.toBe(workDenied);
   const teacher = { id: viewerId, roles: ["teacher"] };
+  const additional = { ...feedback, id: otherFeedbackId, message: "另一条反馈" };
   await expect(probe(teacher)).resolves.toEqual([openingItem]);
   await expect(probe(teacher, [])).resolves.toEqual([]);
   await expect(probe(teacher, { items: [feedback] })).rejects.toThrow("Invalid feedback list response");
-  await expect(probe(teacher, [feedback, { ...feedback, createdBy: undefined }]))
+  await expect(probe(teacher, [feedback, { ...additional, createdBy: undefined }]))
     .rejects.toThrow("Invalid feedback author");
   for (const change of [{ message: null }, { submissionId: otherSubmissionId }]) {
-    await expect(probe(teacher, [feedback, { ...feedback, ...change }]))
+    await expect(probe(teacher, [feedback, { ...additional, ...change }]))
       .rejects.toThrow("Invalid feedback response");
   }
 });

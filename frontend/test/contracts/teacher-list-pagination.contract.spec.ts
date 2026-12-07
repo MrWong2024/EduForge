@@ -82,7 +82,7 @@ test("member action identity, status and displayed fields come only from the off
 test("members keep official empty and short pages and refuse legacy-only pagination", () => {
   expect(toClassroomStudentsResponse({ items: [], total: 0, page: 4, limit: 100, data: membersPage }))
     .toEqual({ items: [], total: 0, page: 4, limit: 100 });
-  expect(toClassroomStudentsResponse({ ...membersPage, total: 151, page: 2 })).toEqual({ ...membersPage, total: 151, page: 2 });
+  expect(toClassroomStudentsResponse({ ...membersPage, total: 101, page: 2 })).toEqual({ ...membersPage, total: 101, page: 2 });
   for (const payload of [{ data: membersPage }, [member], { items: [member], pagination: membersPage }]) {
     expect(() => toClassroomStudentsResponse(payload)).toThrow("Invalid classroom members page");
   }

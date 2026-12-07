@@ -49,13 +49,13 @@ test("whitespace-only input shows validation without a request", async () => {
 
 test("interior spaces and characters outside ASCII lowercase stay in the request", async () => {
   const { request, calls } = captureJoinRequest(
-    new BrowserFetchJsonError(400, { message: "Invalid join code" }),
+    new BrowserFetchJsonError(404, { message: "Classroom not found" }),
   );
   const value = normalizeJoinCodeInput(" aBßñｃ  d12 ");
 
   expect(value).toBe(" ABßñｃ  D12 ");
   expect(await submitJoinClassroom(value, request)).toMatchObject({
-    status: 400,
+    status: 404,
     summary: invalidCodeSummary,
   });
   expect(calls).toEqual([

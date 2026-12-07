@@ -173,7 +173,14 @@ test("only a confirmed account mismatch closes the page scope", async () => {
     onMismatch: () => { mismatches += 1; },
     onUnconfirmedSuccess: () => { throw new Error("unexpected unconfirmed success"); },
   });
-  const write = () => client("courses", { method: "POST" });
+  const write = () => client(
+    "learning-tasks/submissions/000000000000000000000003/feedback/000000000000000000000004",
+    {
+      method: "PATCH",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ message: "编辑后的反馈", expected: { message: "编辑时的反馈" } }),
+    },
+  );
   try {
     globalThis.fetch = async () => { throw new Error("network unavailable"); };
     await expect(write()).rejects.toThrow("network unavailable");
@@ -182,11 +189,14 @@ test("only a confirmed account mismatch closes the page scope", async () => {
       Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
     await expect(write()).rejects.toMatchObject({ status: 401 });
     globalThis.fetch = async () =>
-      Response.json({ code: "REVISION_CONFLICT" }, { status: 409 });
+      Response.json({ code: "TEACHER_FEEDBACK_TEXT_CONFLICT" }, { status: 409 });
     await expect(write()).rejects.toMatchObject({
       status: 409,
-      data: { code: "REVISION_CONFLICT" },
+      data: { code: "TEACHER_FEEDBACK_TEXT_CONFLICT" },
     });
+    globalThis.fetch = async () =>
+      Response.json({ code: "PAGE_ACCOUNT_MISMATCH" }, { status: 403 });
+    await expect(write()).rejects.toMatchObject({ status: 403 });
     expect(mismatches).toBe(0);
 
     globalThis.fetch = async () =>
@@ -465,7 +475,7 @@ test("BFF forwards only the expected account on protected writes and preserves a
   try {
     expect((await dispatch("courses", "POST", pageAccountA)).status).toBe(401);
     expect((await dispatch("courses", "POST")).status).toBe(401);
-    await dispatch("users/me", "GET", pageAccountA);
+    expect((await dispatch("users/me", "GET", pageAccountA)).status).toBe(401);
     expect(sent).toEqual([
       { userId: pageAccountA, unrelated: null },
       { userId: "", unrelated: null },
@@ -569,6 +579,7 @@ test("FRONTEND_URL rejects empty or non-origin configuration without echoing it"
     if (value.trim()) {
       expect((error as Error).message).not.toContain(value);
     }
+    expect((error as Error).message).not.toMatch(/private-(?:user|password|query|fragment)/);
   }
 });
 
@@ -703,11 +714,12 @@ test("only status 400 plus a root stable code selects password or reset-token er
   expect(reset.summary).toMatch(/无效|过期/);
   expect(reset.recovery).toBe("reset");
 
-  const ordinary = getAuthError(new BrowserFetchJsonError(400, {}), "reset");
-  expect(ordinary.summary).not.toMatch(/链接.*(?:无效|过期)/);
+  const ordinary = { status: 400, summary: "输入有误，请检查填写内容后重新提交。" };
+  expect(getAuthError(new BrowserFetchJsonError(400, {}), "reset")).toEqual(ordinary);
   for (const data of [
     { error: { code: "RESET_TOKEN_INVALID" } },
     { data: { code: "RESET_TOKEN_INVALID" } },
+    { data: { code: "PASSWORD_POLICY_VIOLATION" } },
     { errorCode: "RESET_TOKEN_INVALID" },
     { message: "Reset token is invalid" },
     "RESET_TOKEN_INVALID",
@@ -716,12 +728,10 @@ test("only status 400 plus a root stable code selects password or reset-token er
       ordinary,
     );
   }
-  expect(
-    getAuthError(
-      new BrowserFetchJsonError(403, { code: "RESET_TOKEN_INVALID" }),
-      "reset",
-    ).recovery,
-  ).not.toBe("reset");
+  for (const code of ["RESET_TOKEN_INVALID", "PASSWORD_POLICY_VIOLATION"]) {
+    expect(getAuthError(new BrowserFetchJsonError(403, { code }), "reset"))
+      .toEqual({ status: 403, summary: "无权限执行该操作。" });
+  }
 });
 
 test("401 preserves safe login and changed-credential recovery boundaries", () => {
@@ -745,7 +755,7 @@ test("network/server failures and a post-login probe preserve uncertain outcomes
       expect(result.summary).toMatch(/确认/);
       expect(result.summary).toMatch(/新密码登录/);
       expect(result.summary).not.toMatch(/未修改|没有修改|没有改变/);
-      expect(result.recovery).toBeTruthy();
+      expect(result.recovery).toBe("reset");
     }
     const login = getAuthError(error, "login");
     expect(login.summary).toMatch(/确认|核对/);

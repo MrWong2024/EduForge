@@ -15,10 +15,11 @@ import {
 } from "../../lib/course-edit";
 
 const courseId = "64aa0011bb22cc33dd44ee01";
+const otherCourseId = "64aa0011bb22cc33dd44ee02";
 
 const courseResponse = {
   id: courseId,
-  code: " CS101 ",
+  code: "CS101",
   name: " 程序设计基础 ",
   term: " 2026 秋 ",
   courseLabel: "程序设计基础",
@@ -100,14 +101,15 @@ test("course projections preserve the formal optional label and identity-only re
 
 test("course detail and write receipts require the official root ID and status", () => {
   const root = { id: courseId, status: "ACTIVE" };
-  const onlyAlias = { courseId: "course-b", status: "ACTIVE" };
+  const onlyAlias = { courseId: otherCourseId, status: "ACTIVE" };
   for (const parse of [toCourseDetailResponse, toCourseCreateResponse, toCourseUpdateResponse]) {
-    expect(parse({ ...root, ...onlyAlias, data: { id: "course-b", status: "ARCHIVED" } }))
+    expect(parse({ ...root, ...onlyAlias, data: { id: otherCourseId, status: "ARCHIVED" } }))
       .toMatchObject(root);
     expect(() => parse({ data: root })).toThrow("Invalid course response");
     expect(() => parse(onlyAlias)).toThrow("Invalid course response");
     expect(() => parse({ id: [], data: root, status: "ACTIVE" })).toThrow("Invalid course response");
     expect(() => parse({ ...root, id: "bad" })).toThrow("Invalid course response");
+    expect(() => parse({ id: courseId, data: root })).toThrow("Invalid course response");
   }
 });
 
@@ -121,16 +123,20 @@ test("course detail and update compare only valid ObjectIds and preserve the ret
 });
 
 test("course list reads only official root pagination and never replaces or drops a broken row", () => {
-  const official = { items: [{ ...courseResponse, courseId: "course-b" }], page: 2, total: 150, limit: 100 };
+  const official = { items: [{ ...courseResponse, courseId: otherCourseId }], page: 2, total: 101, limit: 100 };
   const pagination = { page: 75, total: 999, limit: 80 };
   expect(toCourseListResponse({ ...official, data: { items: [], ...pagination }, pagination }))
-    .toMatchObject({ items: [{ id: courseId }], page: 2, total: 150, limit: 100 });
+    .toMatchObject({ items: [{ id: courseId }], page: 2, total: 101, limit: 100 });
   expect(toCourseListResponse({ items: [], page: 5, limit: 100, total: 0, data: official }))
     .toEqual({ items: [], page: 5, limit: 100, total: 0 });
   for (const value of [official.items, { data: official }, { items: official.items, pagination }, { ...official, total: null }]) {
     expect(() => toCourseListResponse(value)).toThrow("Invalid course list response");
   }
-  expect(() => toCourseListResponse({ ...official, items: [...official.items, { courseId: "course-b", status: "ACTIVE" }] }))
+  expect(() => toCourseListResponse({
+    ...official,
+    total: 102,
+    items: [...official.items, { courseId: otherCourseId, status: "ACTIVE" }],
+  }))
     .toThrow("Invalid course response");
 });
 
@@ -163,7 +169,7 @@ test("course CRLF name restored in a single-line input leaves only a term PATCH"
 for (const { field, original, restored } of [
   {
     field: "code",
-    original: " C\rS\n1\r\n01 ",
+    original: "C\rS\n1\r\n01",
     restored: "  CS101 \t",
   },
   {
