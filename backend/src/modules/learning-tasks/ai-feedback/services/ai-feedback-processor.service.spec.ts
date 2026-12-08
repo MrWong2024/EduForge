@@ -323,6 +323,7 @@ describe('claim and paid request persistence gates (no database)', () => {
     const fields = {
       status: 'SUCCEEDED',
       submissionId: new Types.ObjectId(),
+      classroomTaskId: new Types.ObjectId(),
       studentId: new Types.ObjectId(),
       taskId: new Types.ObjectId(),
       attempts: 0,
@@ -360,6 +361,7 @@ describe('claim and paid request persistence gates (no database)', () => {
     const fields = {
       status: 'FAILED',
       submissionId: new Types.ObjectId(),
+      classroomTaskId: new Types.ObjectId(),
       studentId: new Types.ObjectId(),
       taskId: new Types.ObjectId(),
       budgetVersion: 1,

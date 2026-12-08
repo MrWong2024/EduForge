@@ -1119,8 +1119,8 @@ export class LearningTasksService {
           if (
             !existing ||
             !this.readTeacherFeedbackAuthor(existing).equals(userId) ||
-            (existing.suggestion ?? null) !== (payload.suggestion ?? null) ||
-            (existing.scoreHint ?? null) !== (payload.scoreHint ?? null) ||
+            existing.suggestion !== payload.suggestion ||
+            existing.scoreHint !== payload.scoreHint ||
             JSON.stringify([...(existing.tags ?? [])].sort()) !==
               JSON.stringify([...payload.tags].sort())
           )

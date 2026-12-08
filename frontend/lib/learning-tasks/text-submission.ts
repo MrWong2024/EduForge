@@ -119,7 +119,7 @@ export function captureSubmissionEditBaseline(
     revision,
     detail.content.codeText,
     detail.content.language,
-    detail.content.submissionNote ?? "",
+    detail.content.submissionNote,
   );
 }
 

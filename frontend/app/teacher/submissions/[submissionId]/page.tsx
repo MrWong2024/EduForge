@@ -33,7 +33,6 @@ type TeacherSubmissionDetailPageProps = {
   params: Promise<{ submissionId: string }>;
   searchParams: Promise<{
     classroomId?: string | string[];
-    classroomTaskId?: string | string[];
   }>;
 };
 
@@ -50,16 +49,6 @@ const getTeacherSubmissionErrorSummary = (status: number): string => {
   return getCommonErrorSummary(status);
 };
 
-const buildContext = (
-  detail: SubmissionDetailResponse,
-  query: Awaited<TeacherSubmissionDetailPageProps["searchParams"]>,
-) => ({
-  classroomId: getSingleSearchParam(query.classroomId),
-  classroomTaskId:
-    detail.classroomTaskId ?? getSingleSearchParam(query.classroomTaskId),
-  studentName: detail.studentName ?? undefined,
-});
-
 type SubmissionFeedbackViewModel =
   | { mode: "denied" }
   | {
@@ -67,7 +56,6 @@ type SubmissionFeedbackViewModel =
       viewerId: string;
       detail: SubmissionDetailResponse;
       feedback: TeacherFeedbackListResponse;
-      context: ReturnType<typeof buildContext>;
     }
   | {
       mode: "error";
@@ -118,7 +106,6 @@ export default async function TeacherSubmissionDetailPage({
         mode: "ready",
         viewerId,
         ...result,
-        context: buildContext(result.detail, query),
       };
     } else {
       viewModel = {
@@ -158,15 +145,17 @@ export default async function TeacherSubmissionDetailPage({
 
   let rubric: Record<string, unknown> | undefined;
   let rubricAvailable = false;
-  if (viewModel.context.classroomId && viewModel.detail.classroomTaskId) {
+  const classroomId = getSingleSearchParam(query.classroomId);
+  const { classroomTaskId } = viewModel.detail;
+  if (classroomId) {
     try {
       const taskPayload = await fetchJson<unknown>(
-        `classrooms/${encodeURIComponent(viewModel.context.classroomId)}/tasks/${encodeURIComponent(viewModel.detail.classroomTaskId)}`,
+        `classrooms/${encodeURIComponent(classroomId)}/tasks/${encodeURIComponent(classroomTaskId)}`,
         { cache: "no-store" },
       );
       const task = toClassroomTask(taskPayload, {
-        classroomId: viewModel.context.classroomId,
-        classroomTaskId: viewModel.detail.classroomTaskId,
+        classroomId,
+        classroomTaskId,
       });
       if (isSameObjectId(task.taskId, viewModel.detail.taskId)) {
         rubric = task.rubric;
@@ -178,28 +167,20 @@ export default async function TeacherSubmissionDetailPage({
     }
   }
 
-  const backHref =
-    viewModel.context.classroomId && viewModel.context.classroomTaskId
-      ? paths.teacher.classroomTaskSubmissions(
-          viewModel.context.classroomId,
-          viewModel.context.classroomTaskId,
-        )
-      : null;
-  const taskHref =
-    viewModel.context.classroomId && viewModel.context.classroomTaskId
-      ? paths.teacher.classroomTaskDetail(
-          viewModel.context.classroomId,
-          viewModel.context.classroomTaskId,
-        )
-      : null;
-  const classroomDashboardHref = viewModel.context.classroomId
-    ? paths.teacher.classroomDashboard(viewModel.context.classroomId)
+  const backHref = classroomId
+    ? paths.teacher.classroomTaskSubmissions(classroomId, classroomTaskId)
+    : null;
+  const taskHref = classroomId
+    ? paths.teacher.classroomTaskDetail(classroomId, classroomTaskId)
+    : null;
+  const classroomDashboardHref = classroomId
+    ? paths.teacher.classroomDashboard(classroomId)
     : null;
   const overview = (
     <PageHeader
       title="提交详情 / 教师批阅"
       description={`任务：${viewModel.detail.taskTitle} | 学生：${toDisplayText(
-        viewModel.context.studentName,
+        viewModel.detail.studentName,
         "未知学生",
       )}`}
       actions={

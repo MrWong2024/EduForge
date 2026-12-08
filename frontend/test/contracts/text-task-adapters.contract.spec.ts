@@ -64,9 +64,13 @@ const firstSubmissionFacts = {
   isLate: false,
   lateBySeconds: 0,
 };
+const fullSubmissionFacts = {
+  ...firstSubmissionFacts,
+  classroomTaskId: "b00000000000000000000001",
+};
 const storedContent = {
   language: "typescript",
-  content: { language: "typescript", codeText: "const probe = 1;" },
+  content: { language: "typescript", codeText: "const probe = 1;", submissionNote: "" },
 };
 
 const classroomSubmission = {
@@ -403,9 +407,13 @@ test("student task detail requires a valid nested task title even with submit pe
 test("full student and teacher submission details require the published title but compact creation does not", () => {
   const receipt = { id: "65ab0011bb22cc33dd44ee55", contentRevision: 0 };
   const taskTitle = "  已布置任务\n标题原文  ";
-  const full = { ...receipt, ...firstSubmissionFacts, ...storedContent, taskTitle };
+  const full = { ...receipt, ...fullSubmissionFacts, ...storedContent, taskTitle };
   for (const read of [toSubmissionDetailResponse, toTeacherDetail]) {
-    expect(read(full).taskTitle).toBe(taskTitle);
+    expect(read(full)).toMatchObject({
+      taskTitle,
+      classroomTaskId: fullSubmissionFacts.classroomTaskId,
+      content: { submissionNote: "" },
+    });
     for (const invalidTitle of [undefined, null, "", "\t\n "]) {
       expect(() => read({ ...full, taskTitle: invalidTitle })).toThrow(
         "Invalid submission response",
@@ -432,7 +440,7 @@ test("compact creation confirms only a root ObjectId with a valid content revisi
 test("complete submission projections preserve stored dates and reject invented first submission facts", () => {
   const epoch = "1970-01-01T00:00:00.000Z";
   const submission = {
-    ...firstSubmissionFacts,
+    ...fullSubmissionFacts,
     ...storedContent,
     id: "saved-submission",
     taskTitle: "已布置任务",
@@ -896,7 +904,7 @@ test("history ordering preserves frozen records, feedback, raw facts and server 
 test("only a valid revision and an explicit server editing permission allow editing", () => {
   const valid = {
     contentRevision: 0,
-    ...firstSubmissionFacts,
+    ...fullSubmissionFacts,
     ...storedContent,
     taskTitle: "已发布任务",
     editing: { canEdit: true, reason: null, message: null },
@@ -964,7 +972,7 @@ test("a refreshed work version invalidates the captured student or teacher draft
   for (const text of ["学生保留的代码草稿", "教师保留的评语草稿"]) {
     const draft = { baseRevision: 2, text };
     const refreshed = toSubmissionDetailResponse({
-      ...firstSubmissionFacts,
+      ...fullSubmissionFacts,
       ...storedContent,
       taskTitle: "已发布任务",
       contentRevision: 3,
@@ -1038,7 +1046,7 @@ test("distinguishes real public 409 responses after the exception filter omits c
 test("saved work bridges an old page response and preserves an authoritative review lock", () => {
   const permission = { canEdit: true, reason: null, message: null };
   const old = toSubmissionDetailResponse({
-    ...firstSubmissionFacts,
+    ...fullSubmissionFacts,
     ...storedContent,
     taskTitle: "已发布任务",
     contentRevision: 0,
@@ -1046,7 +1054,7 @@ test("saved work bridges an old page response and preserves an authoritative rev
     editing: permission,
   });
   const saved = toSubmissionDetailResponse({
-    ...firstSubmissionFacts,
+    ...fullSubmissionFacts,
     ...storedContent,
     taskTitle: "已发布任务",
     contentRevision: 1,
@@ -1070,7 +1078,7 @@ test("saved work bridges an old page response and preserves an authoritative rev
 test("only a newly started authoritative editing read can clear an equal-revision refusal", () => {
   const open = toSubmissionDetailResponse({
     id: "submission-1",
-    ...firstSubmissionFacts,
+    ...fullSubmissionFacts,
     ...storedContent,
     taskTitle: "已发布任务",
     contentRevision: 3,
@@ -1101,7 +1109,7 @@ test("only a newly started authoritative editing read can clear an equal-revisio
 test("a same-version confirmation preserves review locks and a newer save", () => {
   const open = toSubmissionDetailResponse({
     id: "submission-1",
-    ...firstSubmissionFacts,
+    ...fullSubmissionFacts,
     ...storedContent,
     taskTitle: "已发布任务",
     contentRevision: 3,
@@ -1138,7 +1146,7 @@ const submissionWithFeedbackPath =
   `learning-tasks/submissions/${submissionId}/with-feedback`;
 const openSubmission = {
   id: submissionId,
-  ...firstSubmissionFacts,
+  ...fullSubmissionFacts,
   ...storedContent,
   taskTitle: "已发布任务",
   contentRevision: 2,
@@ -1259,11 +1267,17 @@ test("malformed successful work data cannot open or confirm an edit", async () =
     { ...valid, attemptNo: 0 },
     { ...valid, attemptNo: [Number.MAX_SAFE_INTEGER] },
     { ...valid, attemptNo: Number.MAX_SAFE_INTEGER + 1 },
+    { ...valid, classroomTaskId: undefined },
+    { ...valid, classroomTaskId: null },
+    { ...valid, classroomTaskId: ` ${valid.classroomTaskId}` },
     { ...valid, content: undefined },
     { ...valid, content: { ...valid.content, codeText: "" } },
     { ...valid, content: { ...valid.content, codeText: null } },
     { ...valid, content: { ...valid.content, language: undefined } },
     { ...valid, content: { ...valid.content, language: "" } },
+    { ...valid, content: { ...valid.content, submissionNote: undefined } },
+    { ...valid, content: { ...valid.content, submissionNote: null } },
+    { ...valid, content: { ...valid.content, submissionNote: 0 } },
   ];
   for (const payload of malformed) {
     expect(() => toSubmissionDetailResponse(payload)).toThrow();
@@ -1649,7 +1663,7 @@ test("preserves source, independent note and declaration without trimming", () =
   ).toEqual({ content: { codeText, language: "typescript", submissionNote } });
   const payload = {
     id: "submission-1",
-    ...firstSubmissionFacts,
+    ...fullSubmissionFacts,
     taskTitle: "发布标题",
     contentRevision: 0,
     language: "typescript",
@@ -2133,7 +2147,7 @@ test("language labels do not replace raw request or student and teacher response
     expect(
       buildUpdateSubmissionRequest(0, "code", language, "").content.language,
     ).toBe(language);
-    const payload = { ...firstSubmissionFacts, taskTitle: "已发布任务", contentRevision: 0, language, content: { language, codeText: "code" } };
+    const payload = { ...fullSubmissionFacts, taskTitle: "已发布任务", contentRevision: 0, language, content: { language, codeText: "code", submissionNote: "" } };
     for (const detail of [
       toSubmissionDetailResponse(payload),
       toTeacherDetail(payload),
@@ -2152,7 +2166,7 @@ test("student and teacher adapters preserve every nonempty raw language string",
     { language: " \t\r\n ", expected: " \t\r\n " },
   ]) {
     const payload = {
-      ...firstSubmissionFacts,
+      ...fullSubmissionFacts,
       taskTitle: "已发布任务",
       contentRevision: 0,
       language,
@@ -2172,7 +2186,7 @@ test("student and teacher adapters preserve every nonempty raw language string",
 
 test("editing only a submission note preserves original CRLF code in the whole request", () => {
   const detail = toSubmissionDetailResponse({
-    ...firstSubmissionFacts,
+    ...fullSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 2,
     language: "python",
@@ -2205,7 +2219,7 @@ test("editing only a submission note preserves original CRLF code in the whole r
 
 const submissionEditSource = Object.freeze({
   id: "submission-edit-plan",
-  ...firstSubmissionFacts,
+  ...fullSubmissionFacts,
   taskTitle: "已发布任务",
   studentId: "student-edit-plan",
   contentRevision: 7,

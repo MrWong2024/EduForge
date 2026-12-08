@@ -526,6 +526,7 @@ describe('Classroom Learning Loop (e2e)', () => {
         {
           ...foreignFilter,
           taskId: new Types.ObjectId(),
+          classroomTaskId: new Types.ObjectId(),
           studentId: new Types.ObjectId(),
           status: AiFeedbackJobStatus.Pending,
           attempts: 0,

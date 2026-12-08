@@ -15,8 +15,9 @@ import { readSubmissionForViewer } from "../../lib/learning-tasks/read-submissio
 import { getAiStatusHint, getAiStatusLabel } from "../../lib/ui/status";
 const firstSubmissionFacts = {
   attemptNo: 1,
+  classroomTaskId: "100000000000000000000004",
   language: "javascript",
-  content: { language: "javascript", codeText: "const probe = 1;" },
+  content: { language: "javascript", codeText: "const probe = 1;", submissionNote: "" },
   submittedAt: "2026-10-28T00:00:00.000Z",
   isLate: false,
   lateBySeconds: 0,
@@ -527,7 +528,7 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
-    content: { codeText: "let score = 1;", language: "javascript" },
+    content: { codeText: "let score = 1;", language: "javascript", submissionNote: "" },
     editing: { canEdit: false, reason: "REVIEW_STARTED", message: "本次提交已有评阅记录，不能修改作品。" },
     aiFeedbackStatus: "SUCCEEDED",
   };

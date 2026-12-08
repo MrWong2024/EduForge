@@ -291,7 +291,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   const giveFeedback = (
     id: string,
     expectedRevision = 0,
-    payload = reviewPayload,
+    payload: Omit<typeof reviewPayload, 'suggestion' | 'scoreHint'> & {
+      suggestion?: string | null;
+      scoreHint?: number | null;
+    } = reviewPayload,
   ) =>
     teacher
       .post(submissionUrl(id) + '/feedback')
@@ -3113,13 +3116,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   it('retains admission after feedback failure and lets an explicit same-revision retry reconcile an uncertain result', async () => {
     const created = await submit(await publish());
+    const { source, type, severity, message, tags } = reviewPayload;
+    const payload = { source, type, severity, message, tags };
     const spy = jest
       .spyOn(transactionFeedback, 'create')
       .mockRejectedValueOnce(
         new Error('Synthetic associated feedback write failure'),
       );
     try {
-      await giveFeedback(created.id).expect(500);
+      await giveFeedback(created.id, 0, payload).expect(500);
     } finally {
       spy.mockRestore();
     }
@@ -3128,7 +3133,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(fixed.reviewStartedAt).toEqual(expect.any(String));
     await noReviewRecords(created.id);
     await edit(created.id).expect(409);
-    const accepted = (await giveFeedback(created.id).expect(201))
+    const accepted = (await giveFeedback(created.id, 0, payload).expect(201))
       .body as Resource;
     const feedbackList = await teacher
       .get(submissionUrl(created.id) + '/feedback')
@@ -3141,19 +3146,22 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         }),
       ]),
     );
-    const retried = (await giveFeedback(created.id).expect(201))
-      .body as Resource;
-    expect(retried.id).toBe(accepted.id);
+    const retried = await giveFeedback(created.id, 0, {
+      ...payload,
+      suggestion: null,
+      scoreHint: null,
+    }).expect(201);
+    expect(retried.body).toEqual(accepted);
     await giveFeedback(created.id, 0, {
-      ...reviewPayload,
-      suggestion: 'Different suggestion.',
+      ...payload,
+      suggestion: '',
     }).expect(409);
     await giveFeedback(created.id, 0, {
-      ...reviewPayload,
-      scoreHint: 76,
+      ...payload,
+      scoreHint: 0,
     }).expect(409);
     await giveFeedback(created.id, 0, {
-      ...reviewPayload,
+      ...payload,
       tags: ['readability'],
     }).expect(409);
     expect(
@@ -3164,11 +3172,16 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect((await detail(student, created.id)).reviewStartedAt).toBe(
       fixed.reviewStartedAt,
     );
-    expect(
-      await feedback.collection.findOne({
-        _id: new Types.ObjectId(accepted.id),
-      }),
-    ).not.toHaveProperty('expectedRevision');
+    const saved = await independentDatabase()
+      .collection<StoredFeedback>(feedback.collection.name)
+      .findOne(
+        { _id: new Types.ObjectId(accepted.id) },
+        { readPreference: 'primary', signal: AbortSignal.timeout(5000) },
+      );
+    expect(saved).toMatchObject({ _id: new Types.ObjectId(accepted.id) });
+    expect(saved).not.toHaveProperty('suggestion');
+    expect(saved).not.toHaveProperty('scoreHint');
+    expect(saved).not.toHaveProperty('expectedRevision');
   });
 
   it('retains admission after AI Job failure and permits a deliberate same-revision request to complete it', async () => {
@@ -3283,13 +3296,22 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const created = await submit(await publish());
     const url = submissionUrl(created.id) + '/feedback';
     const submissionId = new Types.ObjectId(created.id);
-    const payload = { ...reviewPayload, message: '原教师反馈 A' };
+    const payload = {
+      ...reviewPayload,
+      message: '原教师反馈 A',
+      suggestion: '',
+      tags: ['naming', 'readability'],
+      scoreHint: 0,
+    };
     const updatedMessage = '已修改教师反馈 B';
     const initial = (await giveFeedback(created.id, 0, payload).expect(201))
       .body as FeedbackReceipt;
-    const samePayload = (await giveFeedback(created.id, 0, payload).expect(201))
-      .body as FeedbackReceipt;
-    expect(samePayload).toEqual(initial);
+    expect(initial).toMatchObject({ suggestion: '', scoreHint: 0 });
+    const reordered = await giveFeedback(created.id, 0, {
+      ...payload,
+      tags: ['readability', 'naming'],
+    }).expect(201);
+    expect(reordered.body).toEqual(initial);
     const otherPayload = await giveFeedback(created.id, 0, {
       ...payload,
       suggestion: '同一复合键，不同建议',

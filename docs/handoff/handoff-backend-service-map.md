@@ -407,7 +407,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 手工确保 Job、诊断查询与批量状态映射。
 - Upstream: `LearningTasksService` 手工请求，诊断读取入口及看板/提交查询。
 - Downstream / Dependencies: `AiFeedbackJobModel`。
-- Consistency / State / Idempotency: `unique(submissionId)` 防重复。新建 PENDING Job 显式保存 `budgetVersion=1`、空请求数组、`attempts=0` 和 `maxAttempts=3`。历史终态使用显式双 `null` 记录未知账本。在申请受理固定作品版本前校验已存在 Job 的状态。创建遇并发重复键时按真实 Job 回查。无 Job 时由调用方返回 `NOT_REQUESTED`；读到不合规状态走通用持久化异常。
+- Consistency / State / Idempotency: `unique(submissionId)` 防重复。`classroomTaskId` 是必填 ObjectId 引用，创建时取申请所对应作品的课堂实例。新建 PENDING Job 显式保存 `budgetVersion=1`、空请求数组、`attempts=0` 和 `maxAttempts=3`。历史终态使用显式双 `null` 记录未知账本。在申请受理固定作品版本前校验已存在 Job 的状态。创建遇并发重复键时按真实 Job 回查。无 Job 时由调用方返回 `NOT_REQUESTED`；读到不合规状态走通用持久化异常。
 - Isolation: Job 绑定 submissionId 并保留课堂任务关联；资源归属由 LearningTasksService 请求入口先行校验。
 - Side Effects: 写 Job，记录重复或异常日志。
 - Important Performance / Recovery: 显式 ensure 不吞掉非重复键错误。状态映射按 submissionIds 的 `$in` 批量读取，避免逐提交查询。

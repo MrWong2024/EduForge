@@ -188,7 +188,7 @@ export type SubmissionDetailResponse = {
   meta?: { aiUsageDeclaration?: string };
   id?: string;
   taskId?: string;
-  classroomTaskId?: string | null;
+  classroomTaskId: string;
   studentId?: string;
   studentName?: string | null;
   taskTitle: string;
@@ -196,7 +196,7 @@ export type SubmissionDetailResponse = {
   content: {
     language: string;
     codeText: string;
-    submissionNote?: string | null;
+    submissionNote: string;
   };
   submittedAt: string;
   attemptNo: number;
@@ -556,7 +556,8 @@ export const toSubmissionDetailResponse = (
   const meta = asRecord(source.meta);
   const editing = asRecord(source.editing);
   const revision = source.contentRevision;
-  if (!isValidContentRevision(revision))
+  const { classroomTaskId } = source;
+  if (!isValidContentRevision(revision) || !isObjectIdString(classroomTaskId))
     throw new Error("Invalid submission response");
   const taskTitle = source.taskTitle;
   if (typeof taskTitle !== "string" || !taskTitle.trim())
@@ -570,7 +571,8 @@ export const toSubmissionDetailResponse = (
   const { codeText, language, submissionNote } = contentRecord;
   if (
     typeof codeText !== "string" || codeText.length === 0 ||
-    typeof language !== "string" || language.length === 0
+    typeof language !== "string" || language.length === 0 ||
+    typeof submissionNote !== "string"
   ) {
     throw new Error("Invalid submission content");
   }
@@ -592,7 +594,7 @@ export const toSubmissionDetailResponse = (
         : undefined,
     id: asString(source.id),
     taskId: asString(source.taskId),
-    classroomTaskId: asNullableString(source.classroomTaskId),
+    classroomTaskId,
     studentId: asString(source.studentId),
     studentName: asNullableString(source.studentName),
     taskTitle,
@@ -600,10 +602,7 @@ export const toSubmissionDetailResponse = (
     content: {
       language,
       codeText,
-      submissionNote:
-        submissionNote === null || typeof submissionNote === "string"
-          ? submissionNote
-          : undefined,
+      submissionNote,
     },
     submittedAt: requireSubmissionTimestamp(source.submittedAt),
     attemptNo: requireSubmissionAttemptNo(source.attemptNo),

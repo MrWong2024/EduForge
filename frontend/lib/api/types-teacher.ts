@@ -1036,10 +1036,9 @@ export const toClassroomEditDetailResponse = (
   expectedId?: string,
 ): ClassroomDetailResponse => {
   const source = asRecord(payload);
-  const name = source.name;
   return {
     ...toClassroomSummary(source, expectedId),
-    name: typeof name === "string" && name.trim() ? name : undefined,
+    name: asOptionalString(source.name),
   };
 };
 
@@ -1092,11 +1091,10 @@ export const toCourseDetailResponse = (
   expectedId?: string,
 ): CourseDetailResponse => {
   const source = asRecord(payload);
-  const { name, term } = source;
   return {
     ...toCourseSummary(source, expectedId),
-    name: typeof name === "string" && name.trim() ? name : undefined,
-    term: typeof term === "string" && term.trim() ? term : undefined,
+    name: asOptionalString(source.name),
+    term: asOptionalString(source.term),
   };
 };
 

@@ -107,6 +107,7 @@ test("only the page teacher's own feedback can open an editor or confirm a write
 const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) => ({
   detail: toSubmissionDetailResponse({
     id: submissionId,
+    classroomTaskId: "65aa0011bb22cc33dd44ee75",
     taskTitle: "已发布任务",
     contentRevision,
     submittedAt: "2026-10-28T00:00:00.000Z",

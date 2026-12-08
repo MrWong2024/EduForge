@@ -54,6 +54,7 @@ type CreatedSubmissionResponse = {
   attemptNo: number;
   contentRevision: number;
   aiFeedbackStatus: string;
+  content: { submissionNote: string };
 };
 
 type RequestAiFeedbackResponse = {
@@ -135,6 +136,31 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
 
   const findSubmission = (items: SubmissionListItem[], id: string) =>
     items.find((item) => item.id === id);
+
+  const expectStoredJobAssociation = async (
+    jobId: string,
+    submissionId: string,
+  ) => {
+    const reader = independentConnection.db;
+    if (!reader) throw new Error('AI feedback independent database required');
+    const job = await reader
+      .collection<Pick<AiFeedbackJob, 'classroomTaskId' | 'submissionId'>>(
+        aiFeedbackJobModel.collection.name,
+      )
+      .findOne(
+        { _id: new Types.ObjectId(jobId) },
+        {
+          projection: { _id: 0, classroomTaskId: 1, submissionId: 1 },
+          readPreference: 'primary',
+          signal: AbortSignal.timeout(5000),
+        },
+      );
+    expect(job?.classroomTaskId).toBeInstanceOf(Types.ObjectId);
+    expect(job).toEqual({
+      classroomTaskId: new Types.ObjectId(classroomTaskId),
+      submissionId: new Types.ObjectId(submissionId),
+    });
+  };
 
   beforeAll(async () => {
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
@@ -343,6 +369,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     submissionIds.push(firstBody.id);
     expect(firstBody.attemptNo).toBe(1);
     expect(firstBody.aiFeedbackStatus).toBe('NOT_REQUESTED');
+    expect(firstBody.content.submissionNote).toBe('');
 
     const secondSubmission = await studentAgent
       .post(
@@ -407,9 +434,9 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       )
       .send({ expectedRevision: firstBody.contentRevision })
       .expect(200);
-    expect((firstRequest.body as RequestAiFeedbackResponse).status).toBe(
-      'PENDING',
-    );
+    const firstRequestBody = firstRequest.body as RequestAiFeedbackResponse;
+    expect(firstRequestBody.status).toBe('PENDING');
+    await expectStoredJobAssociation(firstRequestBody.jobId, firstBody.id);
 
     const requestResult = await studentAgent
       .post(
@@ -425,6 +452,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     expect(typeof requestBody.jobId).toBe('string');
     expect(requestBody.status).toBe('PENDING');
     expect(requestBody.aiFeedbackStatus).toBe('PENDING');
+    await expectStoredJobAssociation(requestBody.jobId, secondBody.id);
 
     const requestAgain = await studentAgent
       .post(
@@ -437,6 +465,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       .expect(200);
     const requestAgainBody = requestAgain.body as RequestAiFeedbackResponse;
     expect(requestAgainBody.jobId).toBe(requestBody.jobId);
+    await expectStoredJobAssociation(requestAgainBody.jobId, secondBody.id);
 
     const secondDetailAfterRequest = await studentAgent
       .get(`/api/learning-tasks/submissions/${secondBody.id}`)
@@ -540,10 +569,12 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       )
       .send({ expectedRevision: edited.contentRevision })
       .expect(200);
-    expect(finalRequest.body as RequestAiFeedbackResponse).toMatchObject({
+    const finalRequestBody = finalRequest.body as RequestAiFeedbackResponse;
+    expect(finalRequestBody).toMatchObject({
       jobId: requestBody.jobId,
       status: 'SUCCEEDED',
     });
+    await expectStoredJobAssociation(finalRequestBody.jobId, secondBody.id);
     console.info(
       'Manual chain verified: publish -> submit -> no job/unlocked -> edit same attempt -> manual request -> pinned revision -> same job -> stub feedback/usage',
     );
