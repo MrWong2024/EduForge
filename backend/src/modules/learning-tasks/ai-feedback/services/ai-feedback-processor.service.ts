@@ -164,17 +164,18 @@ export class AiFeedbackProcessor {
         if (!submission) {
           throw new Error('Submission not found');
         }
+        const classroomTaskObjectId = submission.classroomTaskId;
         if (
-          !(submission.classroomTaskId instanceof Types.ObjectId) ||
+          !(classroomTaskObjectId instanceof Types.ObjectId) ||
           !(job.classroomTaskId instanceof Types.ObjectId) ||
-          !submission.classroomTaskId.equals(job.classroomTaskId)
+          !classroomTaskObjectId.equals(job.classroomTaskId)
         ) {
           throw new AiFeedbackEligibilityError(
             'AI_ELIGIBILITY: CLASSROOM_TASK_ASSOCIATION_INVALID',
           );
         }
         const classroomTask = await this.classroomTaskModel
-          .findById(submission.classroomTaskId)
+          .findById(classroomTaskObjectId)
           .select({ taskId: 1, taskSnapshot: classroomTaskSnapshotProjection })
           .lean<ClassroomTaskAnalysisSource>()
           .exec();
@@ -190,9 +191,11 @@ export class AiFeedbackProcessor {
         const taskSnapshot = requireProjectedClassroomTaskSnapshot(
           classroomTask.taskSnapshot,
         );
+        const classroomTaskId = classroomTaskObjectId.toHexString();
         const analysisContext = this.buildAnalysisContext(
           submission,
           taskSnapshot,
+          classroomTaskId,
         );
         analysisContext.referenceFiles = await this.aiContextReader.read(
           taskSnapshot.aiContextRefs,
@@ -208,10 +211,9 @@ export class AiFeedbackProcessor {
           throw new Error('Claim no longer current');
         // Oversized complete input is terminal, including when locally throttled.
         this.aiFeedbackProvider.assertInputEligible?.(analysisContext);
-        const bucketKey = job.classroomTaskId?.toString();
-        if (!this.aiFeedbackGuards.tryConsume(bucketKey)) {
+        if (!this.aiFeedbackGuards.tryConsume(classroomTaskId)) {
           this.logger.debug(
-            `AI feedback rate-limited locally: jobId=${job._id.toString()}, submissionId=${job.submissionId.toString()}, classroomTaskId=${bucketKey ?? 'n/a'}, code=${AI_FEEDBACK_ERROR_CODES.RATE_LIMIT_LOCAL}`,
+            `AI feedback rate-limited locally: jobId=${job._id.toString()}, submissionId=${job.submissionId.toString()}, classroomTaskId=${classroomTaskId}, code=${AI_FEEDBACK_ERROR_CODES.RATE_LIMIT_LOCAL}`,
           );
           throw new AiFeedbackProviderError(
             AI_FEEDBACK_ERROR_CODES.RATE_LIMIT_LOCAL,
@@ -316,10 +318,11 @@ export class AiFeedbackProcessor {
   private buildAnalysisContext(
     submission: SubmissionAnalysisSource,
     task: TaskAnalysisSource,
+    classroomTaskId: string,
   ): AiSubmissionAnalysisContext {
     return {
       submissionId: submission._id.toString(),
-      classroomTaskId: submission.classroomTaskId?.toString?.(),
+      classroomTaskId,
       attemptNo: requireSubmissionAttemptNo(submission.attemptNo),
       language: requireSubmissionText(
         submission.content?.language,

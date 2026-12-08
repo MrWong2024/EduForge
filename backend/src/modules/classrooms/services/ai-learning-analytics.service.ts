@@ -417,7 +417,6 @@ export const buildAiLearningAnalyticsStandardSamples = (
   }
   const grouped = new Map<string, AnalyticsSubmissionLean[]>();
   for (const submission of submissions) {
-    if (!submission.classroomTaskId) continue;
     const key =
       submission.studentId.toString() +
       ':' +
@@ -430,7 +429,6 @@ export const buildAiLearningAnalyticsStandardSamples = (
   for (const bucket of grouped.values()) {
     bucket.sort(compareAnalyticsSubmissions);
     const classroomTaskId = bucket[0].classroomTaskId;
-    if (!classroomTaskId) continue;
     const warnings = new Set<AiLearningAnalyticsComparisonWarning>();
     const available: Array<{
       submission: AnalyticsSubmissionLean;

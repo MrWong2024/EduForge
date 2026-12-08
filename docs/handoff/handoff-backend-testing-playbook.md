@@ -34,7 +34,7 @@ Unit 与 HTTP E2E 可以覆盖同一业务区域，但不得重复承担同一�
 
 `src/modules/learning-tasks/task-difficulty-validation.spec.ts` 不连接数据库，通过实际 CreateTaskDto / UpdateTaskDto 和内存 Mongoose Task 模型验证四状态、仅 undefined 跳过及 null/异常输入拒绝，不以常量数组断言替代真实校验。
 
-`test/classroom-text-task-contract.e2e-spec.ts` 在既有文本教学验收内负责难度四状态写入、省略/清空、非法 POST/PATCH 无新增或字段/时间戳变化、新发布拒绝非法来源，以及已冻结快照的难度原字符串可读且不回写。教师模板详情返回资料引用，公开课堂实例详情省略内部引用。测试也覆盖非法分类在发布或配置写入中的拒绝，以独立 Mongo 回读核对拒写终态，并核对分类筛选、分页前组合过滤、items/total 一致和权限边界。字段合同见 [DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)，发布边界见 [Service](./handoff-backend-service-map.md#service-card-07)。
+`test/classroom-text-task-contract.e2e-spec.ts` 在既有文本教学验收内负责难度四状态写入、省略/清空、非法 POST/PATCH 无新增或字段/时间戳变化，以及师生详情均读取已冻结快照的难度原字符串且不回写。教师模板详情返回资料引用，公开课堂实例详情省略内部引用。测试也覆盖非法分类在发布或配置写入中的拒绝，以独立 Mongo 回读核对拒写终态，并核对分类筛选、分页前组合过滤、items/total 一致和权限边界。字段合同见 [DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)，发布边界见 [Service](./handoff-backend-service-map.md#service-card-07)。
 
 AI 反馈介入分析的 `ai-learning-analytics.service.spec.ts` 以独立固定时间线与手算结果覆盖 V1.2 配对、来源与时间缺证、空值和聚合。`test/classroom-ai-learning-analytics.e2e-spec.ts` 负责正式提交、修改、手动申请后的字段读取、入口一致性、授权隔离、筛选、只读副作用和精确清理。统计 E2E 可构造套件自有的 Job/Feedback 完成事实，用于验证读取计算。现行算法与字段分别归 [Service](./handoff-backend-service-map.md#service-card-08i) 和 [DTO](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
 

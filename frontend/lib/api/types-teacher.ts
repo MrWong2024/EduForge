@@ -26,6 +26,10 @@ import {
 } from "@/lib/learning-tasks/ai-context-refs";
 import { TASK_COURSE_LABELS, type TaskCourseLabel } from "@/lib/learning-tasks/course-labels";
 import {
+  readTaskDifficulty,
+  type TaskDifficultyInputValue,
+} from "@/lib/learning-tasks/difficulty";
+import {
   readTaskTemplateVisibility,
   type TaskTemplateScope,
   type TaskTemplateVisibility,
@@ -321,7 +325,7 @@ export const LEARNING_TASK_STATUSES = [
 export type LearningTaskStatus = (typeof LEARNING_TASK_STATUSES)[number];
 
 export type CreateLearningTaskRequest = {
-  difficulty?: string;
+  difficulty?: TaskDifficultyInputValue;
   title: string;
   description: string;
   knowledgeModule: string;
@@ -339,7 +343,7 @@ export type TaskTemplateEditExpected = {
 };
 
 export type UpdateLearningTaskRequest = {
-  difficulty?: string;
+  difficulty?: TaskDifficultyInputValue;
   title?: string;
   description?: string;
   knowledgeModule?: string;
@@ -368,7 +372,7 @@ export type ListPublishableTaskTemplatesRequest = {
 };
 
 export type PublishableTaskTemplate = {
-  difficulty?: string;
+  difficulty?: TaskDifficultyInputValue;
   id: string;
   title: string;
   description: string;
@@ -1288,7 +1292,7 @@ export const readPublishedClassroomTask = (
 
 const toTaskTemplateFields = (record: UnknownRecord) => {
   const { title } = requireClassroomTaskContent(record);
-  const { description, knowledgeModule } = record;
+  const { description, difficulty: rawDifficulty, knowledgeModule } = record;
   if (
     typeof description !== "string" ||
     typeof knowledgeModule !== "string" || !knowledgeModule.trim()
@@ -1297,11 +1301,13 @@ const toTaskTemplateFields = (record: UnknownRecord) => {
   }
   const id = readTaskId(record.id);
   const status = readTemplateStatus(record.status);
-  if (!id || !status) {
+  const difficulty: TaskDifficultyInputValue | undefined =
+    rawDifficulty === "" ? "" : readTaskDifficulty(rawDifficulty);
+  if (!id || !status || (rawDifficulty !== undefined && difficulty === undefined)) {
     throw new Error("Invalid task template response");
   }
   return {
-    difficulty: asOptionalString(record.difficulty),
+    difficulty,
     id,
     title,
     description,

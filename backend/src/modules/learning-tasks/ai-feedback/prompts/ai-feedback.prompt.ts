@@ -137,7 +137,7 @@ export const buildUserPrompt = (params: BuildUserPromptParams) => {
     'Treat language as a weak hint. Infer language primarily from code features when needed.',
     'Prefer exactly one item. Output two items only when the second category is clearly independent and improves student understanding.',
     `SubmissionId: ${params.context.submissionId}`,
-    `ClassroomTaskId: ${params.context.classroomTaskId ?? 'n/a'}`,
+    `ClassroomTaskId: ${params.context.classroomTaskId}`,
     `TaskId: ${params.context.taskId}`,
     '=== 课堂发布的任务说明与评阅标准 ===',
     `TaskTitle: ${params.context.taskTitle}`,

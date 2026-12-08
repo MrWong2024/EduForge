@@ -191,7 +191,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`TaskModel`、`SubmissionModel`、`AiFeedbackJobModel`、`FeedbackModel`、`UserModel`、`EnrollmentService`、`AiFeedbackJobService`、`LearningTasksService`、`AiContextReaderService`。
 - Consistency / State / Idempotency:
   - 发布前在同一只读快照内检查班级 owner 和明确的 ACTIVE 状态，以及模板发布态与归属或共享资格。使用选出的 Task 形成候选 taskSnapshot，在发布写入前通过公共字段校验入口验证候选，并在事务外通过 AiContextReaderService 校验引用资料一次。写事务及其重试使用同一已选定的快照。写事务重验所属班级为 ACTIVE，递增 Classroom 版本键并关闭该次时间戳更新，再用同一 session 插入状态为 ACTIVE 的 ClassroomTask。与 [Card 04](#service-card-04) 的删班和入班竞争同一 Classroom。实例插入明确命中 `unique(classroomId,taskId)` 时按重复发布拒绝。
-  - 新课堂发布写路径同时检查来源难度符合 [Task 写入值域](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family) 或缺失；非法值返回 400，提示先修改模板难度，不生成非法新快照。持久化快照的难度保留原字符串，包括合法空串。
+  - 新课堂发布从符合 [Task 写入值域](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family) 的来源模板读取难度构造快照。持久化快照的难度保留原字符串，包括合法空串。
   - 实例配置更新与生命周期分开处理。状态写入匹配班级、实例和本次读取到的精确合法源状态。配置写入要求当时仍为 ACTIVE 或 CLOSED，因而可以与关闭交错。两类写入均在生效前校验冻结快照的公开教学投影，成功回执复用该投影，状态、设置和时间字段取同一次写入返回的文档。未命中时从主节点复读实例状态，按缺失、状态拒绝或写冲突分流。撤回与首次提交的父实例协调写竞争同一文档；状态更新不以关联作品为前置条件，保留的 RECALLED 实例仍占用同班模板唯一键。公开转换与竞争结果见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 教师删除事务先按班级和实例主键写入父文档删除，再在同一 session 顺序检查 `Submission` 和 `AiFeedbackJob` 的直接引用。有任一引用即抛出业务冲突，回滚父文档删除。删除与 [Card 08](#service-card-08) 的提交协调写竞争同一 ClassroomTask。并发终态及公开错误见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 复用课堂事务执行器的写入路径共用本节规则。每次事务调用从单调时钟计算 10 秒截止，事务体、明确可重试的尝试、提交和确认共用剩余量。到期不发起业务写入、新尝试或提交确认。在途提交明确成功时按成功处理。事务专池关闭驱动自适应重试，首次提交可能只带 `RetryableWriteError` 标签。应用按公开错误类型、标签和明确排除项判断，结果未知时只允许在预算内确认一次同一 session 的同一事务，不重跑事务体。
@@ -219,7 +219,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 量规仍作为 BSON 对象保存。消费量规的查询及写后投影在 Mongo 用 `$toString` 编码对象，应用还原 JSON 字面值后用于响应及原值核对，字段缺省和 null 各自保留。原值条件继续以存储对象作为 `$literal` 加入原子写入。
   - 模板承担资产管理，ClassroomTask 承担教学运行态。内容编辑不隐式改变状态，同状态输入忽略后继续编辑。重复发布保持幂等，归档不检查或级联 ClassroomTask 引用。归档是模板终态，作品写入经课堂实例进入；路由见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
   - 模板读取按当前教师及确切的共享标记构造范围，权限合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。分类为治理坐标，不作为 Course 外键或发布一致性约束。分类筛选与发布候选共用正式枚举和未分类的缺省匹配规则。
-  - listTasks 按已认证教师与正式 scope 构造作者和可见性范围，并与 status、knowledgeModule、courseLabel、difficulty 取交集。同一完整 filter 在 skip/limit 前应用于 items 与 countDocuments，保留原排序。难度按保存值精确匹配，省略难度时不排除未知、缺失或空串值。查询值域见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
+  - listTasks 按已认证教师与正式 scope 构造作者和可见性范围，并与 status、knowledgeModule、courseLabel、difficulty 取交集。同一完整 filter 在 skip/limit 前应用于 items 与 countDocuments，保留原排序。显式难度按保存值精确匹配，省略难度时沿用其他条件确定的范围。查询值域见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
   - Submission 的 classroomTaskId 在 Schema 与内部创建入口必填；attemptNo 分配、冷却及创建时的既有提交查询始终按 classroomTaskId + studentId。旧通用写入口拒绝。实例提交要求有发布快照，逐次保存源码与说明，模板当前状态不参与准入。提交事务用同一快照核对有效学生成员、班级和实例 ACTIVE，并按该视图的截止规则受理。该事务递增父 ClassroomTask 的现有版本键并插入 Submission，两次写入共同提交或回滚。父实例协调写保留原有的 `updatedAt`。
   - 每轮编号冲突重读启动的事务有独立的 10 秒预算，遵循 [Card 07](#service-card-07) 的共同事务规则。POST 和 PATCH 的成功回执在暂存写入后、提交前生成。每条回执查询在派发时取写入事务的剩余量与同一取消信号。需要当前状态时，从主节点在写入快照外读取。到期停止派发并按事务规则回滚及释放会话。
   - 编号分配最多 3 轮。每轮从主节点先读同作用域的最高编号记录，仅无记录时从 1 分配。若最高编号非法或加 1 超出安全整数范围，终止并回滚。开启冷却时再读取最近 submittedAt。命中记录须有实际保存的有效日期，空结果按首次提交处理。分别在首条事务操作前和业务受理前采样应用时间。若迟交或冷却判断跨过边界，回滚并在原事务预算内重取全部受理条件。禁止迟交且已过截止时优先拒绝，再判断冷却。放行判断、submittedAt、isLate 与 lateBySeconds 使用同一时间，窗口等值允许提交，冷却关闭时跳过历史窗口查询。仅本轮 insert 已确认未成功且 E11000 的 keyPattern 精确命中现行 `{classroomTaskId:1,studentId:1,attemptNo:1}` 唯一键时在新事务中重读重判。未知提交结果、其它唯一键冲突及回执生成失败均不重试创建。首次提交回执在插入后、事务提交前按判定时刻计算编辑资格，坏值使本轮插入及父实例协调写一起回滚。三轮耗尽后停止写入，开启冷却时仅读取最新提交，仍优先核对截止，再返回 429 或提示刷新记录的 409。
@@ -434,7 +434,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: `AiFeedbackProcessor`，自动 Worker 与手工执行共同经过该层。
 - Downstream / Dependencies: `ConfigService`。
 - Consistency / State / Idempotency: acquire 排队取得许可，release 重复调用幂等忽略；限流按 60 秒窗口记时间戳，命中时返回 false，由 Processor 转为 RATE_LIMIT_LOCAL。配置读取无效时使用内部兜底。
-- Isolation: 限流桶按 classroomTaskId，缺失时使用 `no-classroomTask` 桶；许可队列与限流状态仅在当前进程内共享。
+- Isolation: 限流使用通过 Job、作品、课堂实例与模板关联核对的 `classroomTaskId`。许可队列与限流状态仅在当前进程内共享。
 - Side Effects: 修改内存队列与时间戳 Map，无持久化写入。
 - Important Performance / Recovery: 窗口过滤与惰性清理，Map 过大时清理；信号量队列限制突发并发。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/services/ai-feedback-guards.service.ts`；`backend/src/config/env.validation.ts`。
@@ -457,7 +457,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 正常关闭时，Processor 停止接受新批次和发起新认领。已经发出的认领若返回了 Job，按原处理链完成该 Job 后退出批次。Nest 等待所有已受理的手工及定时处理结束后才关闭连接，单个批次失败也会等待其余批次收尾。
   - 每次真实 HTTP 前通过回调在当前认领持久化预留。`claimNo` 取 1 至 3 且在账本内唯一。认领可以没有预留，认领号可以不连续。追加前要求少于三条，已有三条的合法账本仍可回报用量和提交终态。预留保存 provider、model、输入 bytes、输出 token 上限、`reservedAt` 和 `usage:null`。预留失败或未匹配时不发出请求，供应商可能已收到的未知预留继续保留。`reportUsage` 沿 `requests.$.usage` 按当前认领写入实报用量，落库先于反馈处理。数据库不保存 prompt、源码副本、完整请求正文、原始响应、密钥或请求头。可选本地诊断副作用见 [Provider Card B](#provider-card-b)。
   - 双 `null` 账本仅用于历史 SUCCEEDED/DEAD，不参与认领或占用批次。`LEGACY_JOB_UNSUPPORTED` 继续作为已保存的历史失败事实读取。预留条件要求标量版本 1 和实际请求数组，账本条件失配时不发出请求。
-- Isolation: 沿 Job 的 classroomTaskId 进入限流桶；成功条件写回校验认领者，不把 Worker 防重入当成 Job 跨入口互斥。
+- Isolation: 分析上下文、限流、日志与提示词使用同一个已核实的 `classroomTaskId`。成功条件写回按当前认领者校验，Job 跨入口互斥由原子认领承担。
 - Side Effects: 外部 Provider 调用、反馈写库、Job 状态/锁/错误/重试时间更新；Provider 调用及反馈持久化使用的信号量在 finally 释放。
 - Important Performance / Recovery: 事务内按完整键跳过已有项，插入失败按事务结果处理。Submission 缺失作为 INTERNAL_ERROR 终止，实例关联/资格失败不调用 Provider 或反复重试。Provider BAD_RESPONSE 进入现有失败分类。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/feedback-item-compactor.ts`；`backend/src/modules/learning-tasks/ai-feedback/interfaces/ai-feedback-provider.error-codes.ts`。

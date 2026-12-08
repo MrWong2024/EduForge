@@ -24,7 +24,6 @@ import {
   type TaskCourseLabel,
 } from "./course-labels";
 import {
-  toDifficultyInputValue,
   updateDifficultyPayload,
   type TaskDifficultyInputValue,
 } from "./difficulty";
@@ -193,7 +192,7 @@ export function toTaskTemplateEditDraft(
         ? ""
         : task.courseLabel ?? "",
     visibility: task.visibility,
-    difficulty: toDifficultyInputValue(task.difficulty),
+    difficulty: task.difficulty ?? "",
     rubricNotes: getRubricNotes(task.rubric),
     aiContextText: formatAiContextRefs(task.aiContextRefs ?? []),
   };

@@ -31,21 +31,20 @@ export class AiFeedbackGuardsService {
     });
   }
 
-  tryConsume(classroomTaskId?: string | null): boolean {
-    const key = classroomTaskId ?? 'no-classroomTask';
+  tryConsume(classroomTaskId: string): boolean {
     const now = Date.now();
     const cutoff = now - AiFeedbackGuardsService.WINDOW_MS;
-    const current = this.usageMap.get(key) ?? [];
+    const current = this.usageMap.get(classroomTaskId) ?? [];
     const filtered = current.filter((timestamp) => timestamp >= cutoff);
 
     if (filtered.length >= this.maxPerMinute) {
-      this.usageMap.set(key, filtered);
+      this.usageMap.set(classroomTaskId, filtered);
       this.cleanupIfNeeded(now);
       return false;
     }
 
     filtered.push(now);
-    this.usageMap.set(key, filtered);
+    this.usageMap.set(classroomTaskId, filtered);
     this.cleanupIfNeeded(now);
     return true;
   }

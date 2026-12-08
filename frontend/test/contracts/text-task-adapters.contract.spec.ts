@@ -219,21 +219,16 @@ test("publishable template pagination stops on a short page despite a stale coun
 });
 
 test("template difficulty comes from the top level without changing raw values", () => {
-  for (const difficulty of ["easy", "综合", "  综合\n设计  ", ""]) {
+  for (const difficulty of [undefined, "", "easy", "medium", "hard"]) {
     const payload = Object.freeze({
       ...templateFields,
       id: "template-1",
-      difficulty,
+      ...(difficulty === undefined ? {} : { difficulty }),
       task: Object.freeze({ difficulty: "hard" }),
     });
     const option = toLearningTaskOption(payload);
     expect(option.difficulty).toBe(difficulty);
     expect(option.raw).toBe(payload);
-  }
-  for (const difficulty of [undefined, null, 1, true, {}]) {
-    expect(
-      toLearningTaskOption({ ...templateFields, id: "template-1", difficulty }).difficulty,
-    ).toBeUndefined();
   }
 });
 

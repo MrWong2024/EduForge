@@ -1,6 +1,8 @@
 import { buildSystemPrompt, buildUserPrompt } from './ai-feedback.prompt';
 import type { AiFeedbackItem } from '../interfaces/ai-feedback-provider.interface';
 
+const classroomTaskId = '64b000000000000000000003';
+
 describe('AI feedback prompt constraints', () => {
   it('includes hard cardinality, merge and anti-noise constraints in system prompt', () => {
     const systemPrompt = buildSystemPrompt();
@@ -174,6 +176,7 @@ describe('AI feedback prompt constraints', () => {
     const userPrompt = buildUserPrompt({
       context: {
         submissionId: 'catalog-submission',
+        classroomTaskId,
         taskId: 'catalog-task',
         attemptNo: 1,
         language: 'python',
@@ -257,6 +260,7 @@ describe('AI feedback prompt constraints', () => {
       const userPrompt = buildUserPrompt({
         context: {
           submissionId: 'word-count-submission',
+          classroomTaskId,
           taskId: 'word-count-task',
           attemptNo: 1,
           language: 'ruby',
@@ -283,6 +287,7 @@ describe('AI feedback prompt constraints', () => {
     const userPrompt = buildUserPrompt({
       context: {
         submissionId: 'supported-submission',
+        classroomTaskId,
         taskId: 'supported-task',
         attemptNo: 1,
         language: 'python',
@@ -366,7 +371,7 @@ describe('AI feedback prompt constraints', () => {
     const userPrompt = buildUserPrompt({
       context: {
         submissionId: 'sub-1',
-        classroomTaskId: 'ct-1',
+        classroomTaskId,
         attemptNo: 2,
         language: 'typescript',
         codeText: 'function main(){return 1;}',
@@ -400,7 +405,7 @@ describe('AI feedback prompt constraints', () => {
     const userPrompt = buildUserPrompt({
       context: {
         submissionId: 'sub-1',
-        classroomTaskId: 'ct-1',
+        classroomTaskId,
         attemptNo: 2,
         language: 'typescript',
         codeText: 'function main(){return 1;}',
@@ -436,6 +441,7 @@ describe('full student materials', () => {
     const prompt = buildUserPrompt({
       context: {
         submissionId: 's',
+        classroomTaskId,
         taskId: 't',
         attemptNo: 2,
         language: 'unknown',
@@ -468,6 +474,7 @@ it('separates published requirements, reference data and actual student material
   const prompt = buildUserPrompt({
     context: {
       submissionId: 's',
+      classroomTaskId,
       taskId: 't',
       attemptNo: 1,
       language: 'cpp',

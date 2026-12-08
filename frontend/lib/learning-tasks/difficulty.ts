@@ -7,16 +7,18 @@ export const TASK_DIFFICULTY_OPTIONS = [
 type TaskDifficulty = (typeof TASK_DIFFICULTY_OPTIONS)[number]["value"];
 export type TaskDifficultyInputValue = TaskDifficulty | "";
 
-export const parseDifficultyFilter = (
+export const readTaskDifficulty = (
   value: unknown,
 ): TaskDifficulty | undefined =>
   TASK_DIFFICULTY_OPTIONS.find((option) => option.value === value)?.value;
+
+export const parseDifficultyFilter = readTaskDifficulty;
 
 export const TASK_DIFFICULTY_HELP =
   "相对于本课程当前教学阶段：基础侧重直接运用，进阶侧重综合运用，挑战侧重开放设计或复杂问题。仅用于教学定位，不影响评阅标准。";
 
 export const toDifficultyInputValue = (value: unknown): TaskDifficultyInputValue =>
-  parseDifficultyFilter(value) ?? "";
+  readTaskDifficulty(value) ?? "";
 
 export const getDifficultyLabel = (value: unknown): string =>
   TASK_DIFFICULTY_OPTIONS.find((option) => option.value === value)?.label ??

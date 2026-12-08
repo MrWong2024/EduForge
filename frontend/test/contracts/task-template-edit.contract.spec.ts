@@ -651,8 +651,8 @@ test("a title-only edit omits all other fields including the complete existing r
   });
 });
 
-test("legacy difficulty enters the edit form as unset and does not change on a title edit", () => {
-  for (const difficulty of ["综合", "Easy", " easy ", "  综合\n设计  "]) {
+test("missing and explicitly unset difficulty stay unchanged on a title edit", () => {
+  for (const difficulty of [undefined, ""]) {
     const loaded = toTaskTemplateEditDraft(toLearningTaskDetailResponse({ ...receipt, difficulty }));
     expect(loaded.difficulty).toBe("");
     expect(
@@ -960,7 +960,7 @@ test("wrong targets and incomplete receipts cannot confirm a save", () => {
 });
 
 test("an explicit difficulty change or clear must match the saved value", () => {
-  for (const difficulty of ["hard", ""]) {
+  for (const difficulty of ["hard", ""] as const) {
     expect(confirmTaskTemplateEditReceipt(
       receipt.id, { ...receipt, difficulty }, { difficulty },
     )).toMatchObject({ kind: "valid", task: { difficulty } });

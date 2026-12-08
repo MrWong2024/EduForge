@@ -2281,11 +2281,6 @@ export class LearningTasksService {
       submission.studentId.toString() !== user.id
     )
       return blocked('NOT_OWNER', '仅提交的学生本人可以修改作品。');
-    if (!(submission.classroomTaskId instanceof Types.ObjectId))
-      return blocked(
-        'CLASSROOM_TASK_REQUIRED',
-        '本次提交没有有效的课堂任务，不能修改。',
-      );
     const classroomTask =
       knownClassroomTask === undefined
         ? await this.execSubmissionRead(

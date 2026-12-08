@@ -2,7 +2,7 @@ import type { AiContextFile } from '../../ai-context/ai-context.types';
 
 export type AiSubmissionAnalysisContext = {
   submissionId: string;
-  classroomTaskId?: string;
+  classroomTaskId: string;
   attemptNo: number;
   language: string;
   codeText: string;

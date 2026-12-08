@@ -169,7 +169,7 @@
 | Task Template Visibility/Scope | `lib/learning-tasks/template-visibility-scope.ts` | 维护模板可见性与列表 scope 的值域、显示和请求规范化。只按正式值识别共享可见性 |
 | Task Template List Sorting | `lib/learning-tasks/template-list-sorting.ts` | 当前页模板默认排序单一来源：mine 最近更新优先，shared 已发布优先后按时间，all 我的模板优先；不复制多套 compare |
 | Task Rubric | `lib/learning-tasks/rubric.ts` | 字符串 notes 读取、首尾 trim 与创建/编辑请求构造。创建空白省略 rubric，编辑空白发送 {}。共享只读与列表按文字判断填写状态 |
-| Task Difficulty | `lib/learning-tasks/difficulty.ts` | 难度四状态的输入、安全显示和创建/编辑请求构造，以及独立的严格查询解析；未知输入只显示未设置，不生成自定义写入或隐式清理原值。由模板表单、模板选择/筛选 SSR 与组件及师生课堂详情复用，具体口径见 Frontend API Map |
+| Task Difficulty | `lib/learning-tasks/difficulty.ts` | 为表单提供四种难度状态和创建/编辑请求构造，为 URL 提供独立的三档精确筛选解析。当前模板使用可省略的三档或空串，课堂详情按同一套标签展示冻结原值，历史非标准字符串显示为未设置。具体口径见 Frontend API Map |
 | Submission Language | `lib/learning-tasks/submission-language.ts` | 提交语言选项目录与师生只读 label 映射，不转换请求值 |
 | UI Format | `lib/ui/format.ts` | query/date/display/safeGet 及共享首次提交迟交时长展示工具；不重复实现同类 parse |
 | Proxy Route | `app/api/proxy/[...path]/route.ts` | 正式 BFF 转发模块的修改落点，详细合同归 Frontend API Map；不绕过 proxy 或向其中加入业务逻辑 |

@@ -13,6 +13,7 @@ import { BailianFeedbackProvider } from './bailian-feedback.provider';
 
 const context: AiSubmissionAnalysisContext = {
   submissionId: 'unit-submission',
+  classroomTaskId: '64b000000000000000000003',
   taskId: 'unit-task',
   taskTitle: 'Return a number',
   taskDescription: 'Implement the function.',

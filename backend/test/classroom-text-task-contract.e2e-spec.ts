@@ -1281,64 +1281,54 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     ).toBe(0);
   });
 
-  it('validates template difficulty for publication and preserves the snapshot string independently', async () => {
+  it('reads historical snapshot difficulty independently of the valid template', async () => {
     const id = await makeTask(teacherA);
     const instance = await publish(teacherA, classA, id);
+    expect(instance.task).toHaveProperty('difficulty', 'easy');
+
     const templateId = new Types.ObjectId(id);
-    const instanceId = new Types.ObjectId(instance.id);
-    await instances.collection.updateOne(
-      { _id: instanceId, taskId: templateId },
-      { $set: { 'taskSnapshot.difficulty': 'historical difficulty' } },
-    );
-    const instanceBefore = await instances.collection.findOne({
-      _id: instanceId,
+    const templateScope = { _id: templateId, createdBy: userIds[0] };
+    const instanceScope = {
+      _id: new Types.ObjectId(instance.id),
+      classroomId: new Types.ObjectId(classA.id),
+      taskId: templateId,
+    };
+    const storedTemplates = database().collection(tasks.collection.name);
+    const storedInstances = database().collection(instances.collection.name);
+    const historicalDifficulty = 'historical difficulty';
+    expect(
+      await storedInstances.updateOne(
+        instanceScope,
+        { $set: { 'taskSnapshot.difficulty': historicalDifficulty } },
+        dbOptions,
+      ),
+    ).toMatchObject({ matchedCount: 1, modifiedCount: 1 });
+    const [templateBefore, instanceBefore] = await Promise.all([
+      storedTemplates.findOne(templateScope, dbOptions),
+      storedInstances.findOne(instanceScope, dbOptions),
+    ]);
+    expect(templateBefore).toHaveProperty('difficulty', 'easy');
+    expect(instanceBefore).toMatchObject({
+      taskSnapshot: { difficulty: historicalDifficulty },
     });
-    for (const difficulty of [null, '综合']) {
-      // Native writes construct only this spec's legacy compatibility record.
-      await tasks.collection.updateOne(
-        { _id: templateId, createdBy: userIds[0] },
-        { $set: { difficulty } },
-      );
-      const templateBefore = await tasks.collection.findOne({
-        _id: templateId,
+
+    const instanceUrl =
+      '/api/classrooms/' + classA.id + '/tasks/' + instance.id;
+    const teacherDetail = await teacherA.get(instanceUrl).expect(200);
+    const studentDetail = await studentA
+      .get(instanceUrl + '/my-task-detail')
+      .expect(200);
+    for (const detail of [teacherDetail, studentDetail]) {
+      expect(detail.body).toMatchObject({
+        task: { difficulty: historicalDifficulty },
       });
-      const denied = await teacherB
-        .post('/api/classrooms/' + classB.id + '/tasks')
-        .send({ taskId: id })
-        .expect(400);
-      expect((denied.body as { message: string }).message).toBe(
-        '请先修改模板难度，再发布课堂任务。',
-      );
-      expect(
-        await instances.countDocuments({
-          classroomId: new Types.ObjectId(classB.id),
-          taskId: templateId,
-        }),
-      ).toBe(0);
-      const teacherDetail = await teacherA
-        .get('/api/classrooms/' + classA.id + '/tasks/' + instance.id)
-        .expect(200);
-      const studentDetail = await studentA
-        .get(
-          '/api/classrooms/' +
-            classA.id +
-            '/tasks/' +
-            instance.id +
-            '/my-task-detail',
-        )
-        .expect(200);
-      for (const detail of [teacherDetail, studentDetail]) {
-        expect(
-          (detail.body as { task: { difficulty: string } }).task.difficulty,
-        ).toBe('historical difficulty');
-      }
-      expect(await tasks.collection.findOne({ _id: templateId })).toEqual(
-        templateBefore,
-      );
-      expect(await instances.collection.findOne({ _id: instanceId })).toEqual(
-        instanceBefore,
-      );
     }
+    expect(await storedTemplates.findOne(templateScope, dbOptions)).toEqual(
+      templateBefore,
+    );
+    expect(await storedInstances.findOne(instanceScope, dbOptions)).toEqual(
+      instanceBefore,
+    );
   });
 
   it('preserves rubric null, an empty rubric, empty difficulty and empty references at publication', async () => {

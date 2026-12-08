@@ -110,8 +110,8 @@
   - 内容 PATCH 收到 HTTP 5xx 时保留草稿并进入保存结果核对。发布和归档继续使用各自的独立动作与错误处理。
   - 内容 PATCH 逐字段提交净变化。仅在比较时，标题和知识模块移除 CR/LF 后 trim；描述将 CRLF 和单独 CR 视为 LF，除此之外逐字比较；可编辑的 notes 同样统一换行后按既有 trim 语义比较。比较转换不改写详情或提交值：描述真实改动仍发送输入原文，评阅文字仍按既有 trim 口径序列化，以 `{notes: …}` 或清空用的 `{}` 替换。未改 notes 时省略整个 `rubric`；未改的课程分类或可见性省略，从具体分类改为未分类发空串，对应后端移除持久化字段。保存与发布成功后的草稿合并共用净变化判断：等价格式变化采用回执值，真实未保存改动保留输入原文。生命周期走独立入口，普通 `409` 提示刷新后再操作。权限与状态合同见 [Backend API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
   - 教师模板详情和编辑回执校验描述、引用和分类，普通列表直接读取可选分类。正式响应的资料引用逐项投影 `archivePath` 和 `entryPaths`，手写 JSON 仍拒绝未知键。编辑仅在引用语义改变时发送完整数组，显式 `[]` 清空。编辑会话区分原引用缺省与原数组为空。读取失败进入页面错误流程，回执不合规保留草稿并要求核对。确认保存时验证目标 ID、正式表单字段及引用。省略 `rubric` 的保存或无 body 的生命周期操作不因其 `notes` 类型否定成功；显式提交文字或清空则按原始回执的键和值精确核对，不靠展示 mapper 确认空对象。显式提交引用须与回包相符，省略引用时采用回包中的最新合法引用。完整字段、验证与快照合同见 [Backend DTO ZIP 资料引用配置](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。课堂公开接口及学生消费不补取教师模板资料。
-  - `difficulty` 的写入 UI 仅有四状态，由 `lib/learning-tasks/difficulty.ts` 维护：未设置 `""`、基础 `easy`、进阶 `medium`、挑战 `hard`；后端写入约束见 [Task template DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。创建未选时省略字段，选定时发送英文值；编辑未变省略，明确清空发送 `difficulty:""`，不发送 null 或自定义值。编辑下拉框不提供动态旧值选项，意外未知初值映射为未设置，未改难度时仍省略，不随标题修改隐式清理数据库。成功创建重置难度，编辑成功按正式响应同步，失败保留草稿。
-  - 模板顶层 `difficulty` 原值进入模板 view model，mapper 不转换或改写上游数据，raw 引用保持；表单只读、模板列表、发布选择及师生课堂详情复用同一安全显示函数：只有准确三档显示基础/进阶/挑战，缺失、null、空白、未知字符串或非法类型统一显示未设置。不做别名、大小写或自动判级，也不将安全显示回写数据库。难度只用于教学定位，不影响评阅标准或统计校正。
+  - `difficulty` 的写入 UI 有四种状态，由 `lib/learning-tasks/difficulty.ts` 维护。缺省及 `""` 对应未设置，`easy`、`medium`、`hard` 对应基础、进阶、挑战。创建未选时省略字段，选定时发送英文值。编辑未改难度时省略，明确清空发送 `difficulty:""`，编辑回执核对实际发送的难度。成功创建后重置难度，编辑成功按正式响应同步，失败保留草稿。后端写入约束见 [Task template DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
+  - 当前模板从响应顶层读取可省略的 `difficulty`，保留三档或空串的原值及 raw 引用。表单只读、模板列表、发布选择及师生课堂详情复用同一套标签。师生课堂详情继续读取实例发布时冻结的原字符串，历史非标准字符串显示为未设置。难度只用于教学定位，不影响评阅标准或统计校正。
 - 班级发布候选：`PublishClassroomTaskForm` -> `/api/proxy/classrooms/:id/publishable-task-templates`。
   - 对应后端：`GET /api/classrooms/:id/publishable-task-templates`。
   - 候选使用顶层分页与自身的教学投影，读取 `id`、正式状态和可空 `publisher`，保留后端返回顺序。

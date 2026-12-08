@@ -134,7 +134,7 @@ test("missing, blank and invalid difficulty values remain unset", () => {
   }
 });
 
-test("nonstandard strings display and enter forms as unset without aliases or case guessing", () => {
+test("nonstandard frozen strings display as unset and select parsing uses no aliases", () => {
   for (const value of [
     "综合",
     "基础",

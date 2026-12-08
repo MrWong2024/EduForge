@@ -66,7 +66,6 @@ import {
 } from '../../../learning-tasks/rubric-projection';
 import { taskCourseLabelFilter } from '../../../learning-tasks/task-template-fields';
 import type { TaskCourseLabel } from '../../../learning-tasks/task-course-labels.constants';
-import { TASK_DIFFICULTY_WRITE_VALUES } from '../../../learning-tasks/task-difficulty-filter.constants';
 import {
   SHARED_TASK_VISIBILITY_FILTER,
   TASK_VISIBILITY_SHARED,
@@ -420,14 +419,6 @@ export class ClassroomTasksService {
         }
         if (task.status !== TaskStatus.Published) {
           throw new BadRequestException('Task must be published');
-        }
-        if (
-          task.difficulty !== undefined &&
-          !TASK_DIFFICULTY_WRITE_VALUES.some(
-            (value) => value === task.difficulty,
-          )
-        ) {
-          throw new BadRequestException('请先修改模板难度，再发布课堂任务。');
         }
         return {
           task,
@@ -1341,7 +1332,6 @@ export class ClassroomTasksService {
         statusMap.get(submission._id.toString()) ??
           AiFeedbackStatus.NotRequested,
         feedbackCountMap.get(submission._id.toString()) ?? 0,
-        classroomTaskObjectId,
       ),
     );
 
@@ -2252,14 +2242,11 @@ export class ClassroomTasksService {
     student: SubmissionStudentLean | undefined,
     aiFeedbackStatus: AiFeedbackStatus,
     feedbackCount: number,
-    classroomTaskId: Types.ObjectId,
   ): ClassroomTaskSubmissionListItem {
     return {
       id: submission._id.toString(),
       taskId: submission.taskId.toString(),
-      classroomTaskId: (
-        submission.classroomTaskId ?? classroomTaskId
-      ).toString(),
+      classroomTaskId: submission.classroomTaskId.toString(),
       student: {
         id: submission.studentId.toString(),
         email: student?.email ?? '',
