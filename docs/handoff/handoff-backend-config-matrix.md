@@ -205,7 +205,7 @@ AI Job 统一由有权师生正式手动申请，提交本身不触发入队。`
 | 完整输入字节限额 | `AI_FEEDBACK_MAX_INPUT_BYTES` | 根据课堂材料体积在静态边界内配置 |
 | 上游输出上限 | `AI_FEEDBACK_MAX_OUTPUT_TOKENS` | 根据反馈长度在静态边界内配置 |
 
-选择 Bailian 真实 Provider 后，并发/限流/maxItems 会直接影响调用成本与上游压力。
+选择百炼 Provider 后，并发与软限流影响调用节奏和上游压力。收到响应后，`AI_FEEDBACK_MAX_ITEMS` 限制保留的反馈条数。上游请求的 `max_tokens` 由 `AI_FEEDBACK_MAX_OUTPUT_TOKENS` 控制。
 
 
 ## 7) ZIP 资料资源

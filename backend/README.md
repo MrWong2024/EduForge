@@ -23,7 +23,7 @@
 
 ## Description
 
-[Nest](https://github.com/nestjs/nest) framework TypeScript starter repository.
+EduForge backend, built with NestJS and TypeScript.
 
 ## Project setup
 
@@ -32,6 +32,8 @@ $ npm install
 ```
 
 ## Compile and run the project
+
+For local configuration and startup, follow the [repository startup guide](../README.md#本地启动).
 
 ```bash
 # development
@@ -50,12 +52,11 @@ $ npm run start:prod
 # unit tests
 $ npm run test
 
-# e2e tests
-$ npm run test:e2e
-
 # test coverage
 $ npm run test:cov
 ```
+
+For HTTP E2E, follow the `standard_test` setup, inherited connection variable cleanup, and serial execution steps in the [backend testing playbook](../docs/handoff/handoff-backend-testing-playbook.md#4-真实命令).
 
 ## Deployment
 

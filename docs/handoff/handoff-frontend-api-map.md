@@ -82,9 +82,10 @@
   - 删除只在 HTTP 409 且正文根 `code` 精确为 `COURSE_NOT_EMPTY` 时展示非空课程专用提示。删除资格由后端判定。
 - 班级列表与详情：Server pages -> `/api/proxy/classrooms*` -> `GET /api/classrooms*`。
   - 调用页面：`/teacher/classrooms*`。
-  - 列表读取顶层分页，详情、创建和更新从根对象取实体 `id` 和关联 `courseId`。正式 `course` 摘要按该投影允许省略。
+  - 列表读取顶层分页，详情使用根对象。列表行和详情均读取 `id`、关联 `courseId` 和允许省略的正式 `course` 摘要。
 - 班级创建/编辑：`CreateClassroomForm`、`EditClassroomForm` -> `/api/proxy/classrooms*` -> `POST/PATCH /api/classrooms*`。
   - 调用页面：`/teacher/classrooms*`。
+  - 创建、更新回执均只消费根对象的 `id` 和 `status`。
   - 班级编辑详情在 API 适配边界要求 `name` 为字符串，按服务端原文交给表单。
   - 编辑仅在 HTTP 400 的正文根 `message` 完整匹配后端归档文案时提示归档限制，其余错误沿用通用提示。
 - 班级生命周期：`ClassroomLifecycleActions` -> `/api/proxy/classrooms/:id` -> `PATCH/DELETE /api/classrooms/:id`。
@@ -98,7 +99,7 @@
 
 - 任务模板列表：`/teacher/tasks/page.tsx` -> `/api/proxy/learning-tasks/tasks?...` -> `GET /api/learning-tasks/tasks`。
   - 列表取顶层分页，模板详情和写回执取根对象。模板实体用 `id`，作者用顶层 `createdBy`。写回执未确认时保留输入并沿用核对流程。
-  - 完整模板使用正式 `updatedAt/createdAt`。列表按更新时间排序，同一时刻按创建时间排序。编辑和显式刷新只采纳合法且未早于已接受版本的回执或详情。
+  - 完整模板使用正式 `updatedAt/createdAt`。当前页按 `scope` 排序，`mine` 最近更新优先，`shared` 已发布优先，`all` 本人模板优先。排序职责见 [Component Map](./handoff-frontend-component-map.md#9-shared-lib--pure-modules)。编辑和显式刷新只采纳合法且未早于已接受版本的回执或详情。
   - 普通模板列表和课堂发布候选的 `description` 必须为字符串，适配时保留首尾空白、换行和缩进。
   - 注意：`scope/courseLabel/status/knowledgeModule/difficulty/page` 由 URL 驱动并透传后端。模板列表与课堂候选页忽略旧 URL 的 `stage`，筛选、分页和回跳链接不再携带它；后端参数合同见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#learning-tasks)。
   - 难度筛选与下述模板写入选项分开：字段名“任务难度”，选项为全部难度（UI `""`，请求省略）、基础 `easy`、进阶 `medium`、挑战 `hard`，复用共享三档目录；不提供未设置/其他筛选。`parseDifficultyFilter` 只接受准确单个标准值，非法 URL 值（含数组）按全部显示且不传后端，后续筛选及分页导航移除非法值；不据此清洗存储或展示值。模板 SSR、筛选控件及外层实际分页链接使用规范化难度，筛选变更回第1页，保留其他条件和 fromClassroomId，编辑 returnTo 保留当前列表条件；清空筛选包含难度并沿用既有 scope 重置规则。
@@ -172,7 +173,7 @@
   - 师生共用 `lib/learning-tasks/ai-review.ts` 的 `toAiReview` 适配及 `SubmissionAiReview` 展示后端用量摘要。完整详情要求 12 项均存在，每项为非负安全整数或显式 `null`。合法零显示“0”，未知显示“未知”。公开字段、计算值含义和包含关系由 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 维护。
   - 精简 POST 回执须匹配 `submissionId`，含有效 `jobId`，并使用正式 `status`，其值为  `PENDING/RUNNING/FAILED/SUCCEEDED/DEAD`。不明确时保持待核对，显式刷新取得同作品的正式完整详情后才更新。普通详情与核对共用原始摘要校验，`failure`、`requestBlockReason`、`nextRetryAt` 及用量字段须在转换前符合各自的可空合同。核对流程不自动重发申请。
   - 显式刷新、轮询和页面刷新恢复只接纳当前页面、账号和作品的有效结果。草稿继续绑定原内容版本，更新后的 AI 详情按既有顺序门禁接纳。
-- 教师班级看板：`dashboard/page.tsx` 使用 `GET /api/classrooms/:classroomId/dashboard` 的 `classroom/summary/archiveSuggestion/tasks`。每行 AI 数据读取该行的 `aiFeedback`。合法空任务列表、零值及可空归档建议按正式响应展示。
+- 教师班级看板：`dashboard/page.tsx` 使用 `GET /api/classrooms/:classroomId/dashboard` 的 `classroom/summary/archiveSuggestion/tasks`。每行 AI 数据读取该行的 `aiFeedback`。合法空任务列表与零值按正式响应展示。`archiveSuggestion` 必须为对象并包含布尔 `suggested`，其余子字段可为 `null`。
 - 班级周报：`weekly-report/page.tsx` -> `/api/proxy/classrooms/:id/weekly-report`。
   - 对应后端：`GET /api/classrooms/:classroomId/weekly-report`。
   - 读取正式 `classroom/window/generatedAt/progress/atRisk/aiHealth/topTags`。学生总数取 `progress.studentsCount`，零值和空榜按正式响应展示。保留 `24h` 链接和现有窗口选项。窗口和字段合同见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#weekly-report)。

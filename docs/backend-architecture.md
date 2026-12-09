@@ -139,13 +139,12 @@ src/modules/<module>/
 
 职责：
 
-- 定义接口输入结构
-- 配合 `class-validator` 与 `ValidationPipe`
-- 明确 Create DTO / Update DTO 的边界
+- 请求 DTO 定义输入结构，明确 Create DTO 和 Update DTO 的边界，可配合 `class-validator` 与 `ValidationPipe` 校验。
+- 响应 DTO 定义公开输出形状，实际字段由返回投影组织。
 
 约束：
 
-- DTO 用于输入契约和校验，不承担业务规则
+- 业务规则由 Service 承担。
 - 分页、过滤、排序等请求参数应在 DTO 中显式声明
 
 ### 5.4 Schema

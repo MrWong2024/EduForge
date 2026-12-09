@@ -89,19 +89,7 @@ Codex 执行边界和验证策略以 `docs/codex-rules.md` 为准；数据库隔
 
 ## 5. E2E 执行方式
 
-Windows PowerShell 示例：
-
-```powershell
-cd backend
-$env:NODE_ENV="test"
-npm run test:e2e -- <spec-file>.e2e-spec.ts
-```
-
-说明：
-
-- 上述命令仅为示例
-- 实际命令以 `backend/package.json` 为准
-- 是否执行 E2E，以 `docs/codex-rules.md` 和具体任务验收要求为准
+是否执行 E2E，以 `docs/codex-rules.md` 和具体任务验收要求为准。环境准备、测试范围发现与执行方式见[后端测试手册的正式命令](./handoff/handoff-backend-testing-playbook.md#4-真实命令)。
 
 ---
 
@@ -270,7 +258,7 @@ if (previousFeatureFlag === undefined) {
 ## 11. 认证与权限 E2E 原则
 
 - 未认证访问受保护接口应返回 `401`
-- 已认证但无权限应返回 `403`
+- 已认证请求按接口合同区分角色不足与资源隐藏。角色不足按合同断言 `403`，需隐藏资源存在性的接口可返回 `404`。
 - 公共接口应可在未登录状态访问
 - 登录成功后应能通过认证探针或受保护接口确认登录态
 - logout 后原 Cookie / session 不应继续访问受保护接口

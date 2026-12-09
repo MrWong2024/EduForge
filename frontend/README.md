@@ -2,7 +2,9 @@ This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-
 
 ## Getting Started
 
-First, run the development server:
+Full login and application workflows require configuring `FRONTEND_BACKEND_ORIGIN` and starting both services. Follow the [repository startup guide](../README.md#本地启动).
+
+Run the frontend development server from this directory.
 
 ```bash
 npm run dev

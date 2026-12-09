@@ -46,7 +46,7 @@ tags 词表只在 `feedback-normalizer.ts` 维护，协议层通过 `getFeedback
 
 **Consequences**  
 新增/调整 tags 只改一处，协议和归一化自动同步。  
-未知 tag 一律映射 `other`，降低脏数据风险。  
+内部归一化将词表外 tag 映射为 `other`。百炼正式响应含词表外 tag 时，协议校验在归一化前返回 `BAD_RESPONSE`。
 
 ## 4) 严格 JSON 协议 + prompt 资产化 + 解析收敛（可回归）
 
@@ -175,8 +175,7 @@ AI 行为从“隐式默认入队”转变为“显式请求驱动”。
 ## 13) Submission detail 必须使用稳定读源，且 detail/list 的 `codeText` 边界分离
 
 **Decision**  
-`GET /api/learning-tasks/submissions/:id` 被定义为 submission detail 的稳定读源。  
-Teacher / Student submission detail 主体信息应以该接口为主，而不是主要依赖 query 透传。  
+师生作品详情主体以服务端的稳定授权读取为准，URL query 用于导航上下文。
 detail 接口允许返回 `content.codeText`；课堂任务提交列表接口 `GET /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions` 继续不返回 `content.codeText`。  
 
 **Rationale**  
@@ -185,7 +184,7 @@ detail 主视图需要稳定读取 `taskTitle/studentName/language/submittedAt/a
 列表与详情的数据暴露目标不同，必须分离边界：列表保持轻量并避免代码文本外泄，详情在有权访问前提下可返回代码内容。  
 
 **Consequences**  
-前端 submission detail 页统一改接 `GET /api/learning-tasks/submissions/:id`。  
+早期师生作品详情页以 `GET /api/learning-tasks/submissions/:id` 作为主体读源。现行两页使用 `GET /api/learning-tasks/submissions/:id/with-feedback`，学生编辑后的独立回读仍使用 `GET /api/learning-tasks/submissions/:id`。调用分工见 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)。
 列表接口继续保持“轻量、分页、无 `content.codeText`”约束。  
 读取提交详情须有有效的课堂任务关联。学生可读取本人的提交，教师可读取自己负责班级的提交。关联校验及错误语义见 [Backend API Map](./handoff-backend-api-map.md#learning-tasks)。
 

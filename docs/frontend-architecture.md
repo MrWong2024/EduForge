@@ -135,7 +135,7 @@ Admin/System -> User / Role / Config Management
 
 - 权限强相关、登录态强相关、当前操作强相关的数据默认 `no-store`。
 - 低频变化的统计、概览、报表、配置、字典类数据可以使用 `revalidate` 或 tag 缓存。
-- 写操作后根据影响范围执行 `revalidatePath` 或 `revalidateTag`。
+- 写操作后按数据获取方式保证受影响数据的新鲜度。可用 `revalidatePath` 或 `revalidateTag` 使相关缓存失效，也可显式重新获取数据。`no-store` 读取可在写后直接重新获取。
 - 禁止只刷新局部 UI 但保留过期主数据。
 
 通用接口示例：

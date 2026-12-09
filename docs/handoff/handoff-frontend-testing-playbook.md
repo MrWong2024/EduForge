@@ -36,7 +36,7 @@ Browser/test infrastructure 的通用复杂度治理由 [Codex instruction spec]
 | 证据类别 | 当前资产 / 工具 | 当前证明语义 | 重复与缺口 | 是否扩张 |
 |---|---|---|---|---|
 | A. Pure / Static Contract | Playwright Test contracts runner 与 route-path spec（见第 4 节）；ESLint、Next typegen、TypeScript、Next build | 路径稳定性、动态段/查询编码，以及静态类型、import、路由/build 可生成性与 lint | 已有独立 contracts 目录；不证明运行时 Session、HTTP 或 UI | 按变更复用现有 runner，不为数量扩张 |
-| B. Unit / Logic | 独立 unit/component spec = 0；pure/static contract 归 A 类 | 当前无独立组件或其他局部逻辑证据 | 若未来抽出稳定的 formatter/state helper，可出现低成本缺口；当前空白本身不阻断 | 仅为独立、稳定、低成本逻辑增加，优先复用现有 runner，不机械补齐组件快照 |
+| B. Unit / Logic | 无独立 unit/component 套件，pure/static contract 归 A 类 | 展示格式化与 AI 状态逻辑已有 `ui-display`、`submission-ai-review` 合约 | 纯逻辑证据见第 4 节 | 按独立逻辑的实际变化复用现有 contracts runner |
 | C. HTTP E2E / Integration | 前端无独立 HTTP suite；后端 Jest + Supertest E2E 是公开 API 主 Owner | 认证、DTO、角色/ownership、Submission/AI Feedback 与数据库终态 | 不重复搬到 Browser；BFF Cookie/Context 子事实由第 7.3 节提供专门证据 | API 风险优先补后端 HTTP E2E；仅 Browser-only 部分再升级 |
 | D. Scripted Browser | 独立 Playwright Browser runner；1 个 BFF Cookie/Context micro-profile（见第 7.3 节） | 系统 Chrome 接受 Cookie、HttpOnly、自动发送及 Context Cookie/Storage 隔离 | 不验证 UI，不替代 HTTP E2E，不证明其他 Browser 合同 | 仅通过准入的独立 Browser-native 候选才扩张 |
 | E. Agent-assisted Browser smoke | 本文定义治理；执行时使用 Agent 可控制的真实 Browser | 当前真实产品 UI 的客观可操作性、页面 wiring 与真实用户主流程 | 不是仓库内 CI asset；执行状态以当次报告为准，不能直接继承历史通过结论 | 按产品主链和实际变更选择少量场景，不固定全量矩阵 |
@@ -65,7 +65,7 @@ npm run build
 - 纯展示映射、序列化、资格判断等逻辑如果可以脱离 React/Browser 独立证明，应优先复用现有 contracts runner，不因假设未来需求新增依赖或并行 runner。
 - 课程总览的 `course-overview.contract.spec.ts` 核对第 101 页等合法页码与每页最多 100 条的独立解析，也覆盖当前页百分比摘要。
 - 教学快照预检的 `classroom-export-snapshot-query.contract.spec.ts` 核对正式页面使用的查询默认值、合法上限、明细开关和链接参数保留。`classroom-export-snapshot-summary.contract.spec.ts` 核对正式根响应、错层与旧包装拒绝，以及四组摘要的零值、缺失值和空榜。真实页面控件、导航及可见结果由第 8 节 Agent-assisted smoke 验证。
-- 教师三件套的正式响应合约使用 `text-task-adapters`、`review-pack-student-groups` 和 `ui-display`。轨迹核对正式学生身份、趋势和反馈口径。复盘核对正式比率、分布、分组与建议。AI 指标核对正式状态、标签冲突和有反馈无标签的显示语义。课堂发布回执由 `classroom-task-settings` 核对快照状态、无截止和等价时区截止。
+- 教师三件套的正式响应合约使用 `text-task-adapters`、`review-pack-student-groups` 和 `ui-display`。轨迹核对正式学生身份、趋势和反馈口径。复盘核对正式比率、分布、分组与建议。AI 指标核对正式状态、标签冲突和有反馈无标签的显示语义。`classroom-task-settings` 核对发布回执的目标课堂、模板、实例 ID 和实例 `ACTIVE` 状态，以及无截止、等价时区截止和迟交设置。课堂任务列表与详情必须提供合法模板状态，写回执可附带该字段。见 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)。
 - 课堂日期与课程分类的合约使用 `text-task-adapters`、`classroom-task-settings` 和 `course-edit`，区分完整响应、合法省略、允许 `null` 的报表投影及精简回执。学生任务详情的可见冒烟使用无库受控上游，对照正式无截止、畸形成功响应关闭提交入口、显式重试恢复。
 - `ui-display.contract.spec.ts` 负责按领域划分的中文状态、问题类型/严重程度/预设反馈标签的“英文 value - 中文”双语及来源中文显示、空缺/非法/未知值、选项 value/顺序和输入不变、标签 helper 与 label 一致且无重复前缀，以及原始错误内部提取与最终业务 summary 的边界；复用公开消息适配验证版本冲突、迟交与冷却等提示保留，不证明 Browser 页面流程。
 - `text-task-adapters.contract.spec.ts` 负责同次提交的详情与资格、精简创建回执、迟交字段和原文处理、净变化及显式核对后的基准推进。完整反馈合约核对组合数组与独立裸数组、逐条身份和正式字段、原文、合法缺省和坏行整体拒绝，也保留教师与 AI 的现行分组顺序及合法空数组。AI 展示版本与未知结果资格由 `submission-ai-review.contract.spec.ts` 负责，学生任务精简反馈预览由 `task-submission-feedback-preview.contract.spec.ts` 负责。真实页面的草稿、显式重读和写入次数由第 8 节 Agent-assisted smoke 验证。
@@ -91,7 +91,7 @@ npm run build
 
 ## 5. Unit / Logic
 
-当前前端除第 4 节的 pure/static contract 外，没有独立 unit/component test 资产。未来只有在逻辑已经稳定抽离、错误风险真实且静态类型不能充分证明时，才增加最低充分测试，并优先复用现有标准 runner；组件结构、文案或 selector 不应默认用脆弱快照重复维护。
+当前前端的纯逻辑证据由第 4 节的 pure/static contracts 承担，包括展示格式化和 AI 状态转换。无独立 unit/component 套件。组件结构、文案或 selector 不应默认用脆弱快照重复维护。
 
 ## 6. HTTP E2E 与前端相关边界
 

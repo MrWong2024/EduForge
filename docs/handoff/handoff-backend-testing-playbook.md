@@ -419,7 +419,7 @@ Browser launcher 在监听前核对默认和命名事务连接的实际库名、
 
 `test/submission-edit.e2e-spec.ts`、`test/classroom-ai-learning-analytics.e2e-spec.ts`、`test/classroom-text-task-contract.e2e-spec.ts` 和 `test/learning-tasks.ai-feedback.bailian-context.e2e-spec.ts` 使用独立 `standard_test` 进程，并在真实连接后同时核对 `authenticatedUsers` 与 `authenticatedUserRoles`，按 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理) 确认本机 root 账号，不能只凭 URI 或角色名称通过门禁。按文件串行运行，正常初始化可建立集合和索引元数据；业务写入及 cleanup 限于各 spec 的合成 namespace、记录 ID 和关联资源，清理后核对残留并关闭自有 app/连接，不清空整个数据库。
 
-标准 E2E 在第一笔账号写入前，将预分配 ID 或套件专属邮箱纳入 teardown 使用的归属条件。直接写入 MongoDB 的业务夹具也可在派发前登记精确 `_id`，或使用已知且足以精确界定子记录的专属父资源。正式 HTTP 由服务端产生 ID，每笔成功后立即登记回执 ID。小批量准备逐笔等待。保留并行时，逐项保证归属并等待所有已派发写入结束，再传播原始准备错误和确定清理范围。通过全部实际连接门禁后才允许写入及清理。
+标准 E2E 在第一笔账号写入前，将预分配 ID 或套件专属邮箱纳入 teardown 使用的归属条件。直接写入 MongoDB 的业务夹具也可在派发前登记精确 `_id`，或使用已知且足以精确界定子记录的专属父资源。正式 HTTP 创建在派发前掌握足以找回本轮记录的精确归属，例如已有专属父资源或唯一字段组合，以便在已写入但尚未取得回执时清理。取得成功回执后立即登记服务端生成的 ID。小批量准备逐笔等待。保留并行时，逐项保证归属并等待所有已派发写入结束，再传播原始准备错误和确定清理范围。通过全部实际连接门禁后才允许写入及清理。
 
 清理保留归属查询与子记录的依赖顺序。某项明确失败后，继续执行归属已知且可独立完成的清理与核验。等待每条连接上的相关操作结束，再关闭连接，所有关闭分支结束后恢复测试环境。Jest 收到单项原错误，多项失败应保留各原始错误及对应操作。
 

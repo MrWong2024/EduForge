@@ -37,7 +37,8 @@
 ### 密码与公开错误合同
 
 - 新密码先 trim，规范化后至少 8 个 Unicode 码点，UTF-8 最多 72 字节；登录密码与 `currentPassword` 保留原文、不 trim，分别至少 6 个和 1 个 Unicode 码点，UTF-8 同样最多 72 字节。字符数量不使用 UTF-16 length，超字节输入不截断，也不进行旧超长密码兼容比较。
-- DTO 负责字符串等结构校验，Service 与正式导入复用共享密码 helper；字符串密码策略拒绝返回 400 与 `PASSWORD_POLICY_VIOLATION`，非字符串、非法邮箱等结构校验仍为 400。新密码不能与当前密码相同，原有拒绝语义保留。
+- DTO 负责字符串等结构校验，Service 与正式导入复用共享密码 helper；字符串密码策略拒绝返回 400 与 `PASSWORD_POLICY_VIOLATION`，非字符串、非法邮箱等结构校验仍为 400。
+- 登录后的自助改密拒绝与当前密码相同的新密码。凭有效令牌重置时，密码校验仅执行新密码策略，允许再次使用符合策略的旧密码。
 - 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；可选 code 仅按 HTTP 状态与已公开业务码配对白名单投影。除下述认证 400 外，[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 已承诺的非空删除、禁止迟交和提交冷却错误保留对应 code。作品版本竞争的 409 公开 `SUBMISSION_REVISION_CONFLICT`。指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。异常对象中的内部原因及其他扩展字段保持私有。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
 - 认证 400 继续仅公开 `PASSWORD_POLICY_VIOLATION`、`RESET_TOKEN_INVALID` 两个 code；无效重置凭据的 message 为 `Reset token is invalid`。
 
@@ -106,14 +107,14 @@
 - `classroom`：`{id,name,courseId,status,joinCode}`。
 - `summary`：`{studentsCount,publishedTasksCount,lateSubmissionsTotal,lateStudentsTotal}`。
 - `tasks[]`：`{classroomTaskId,classroomTaskStatus,taskId,taskPublisher,taskTemplateStatus,title,knowledgeModule,publishedAt,dueAt,submissionsCount,distinctStudentsSubmitted,lateSubmissionsCount,lateDistinctStudentsCount,aiFeedback,topTags}`。
-- `taskTemplateStatus` 为 `DRAFT | PUBLISHED | ARCHIVED | null`；`taskPublisher` 为 `{id,name?} | null`，不含完整 User；`dueAt` 可为 null。`aiFeedback` 包含 `pending/running/succeeded/failed/dead/notRequested` 数量；`topTags` 是 `{tag,count}[]`。
-- `archiveSuggestion`：`{suggested:boolean,reason,message,lastSubmissionAt,latestActiveTaskDueAt,inactiveDays}`；后五项均可为 null。`reason` 非空值为 `NO_ACTIVE_TASKS | NO_RECENT_SUBMISSIONS | NO_ACTIVE_TASKS_AND_NO_RECENT_SUBMISSIONS`；时间为字符串，`inactiveDays` 为 number。判定过程见 [Service Card 05](./handoff-backend-service-map.md#service-card-05)。
+- `taskTemplateStatus` 为 `DRAFT | PUBLISHED | ARCHIVED | null`；`taskPublisher` 仅投影 `{id,name?}`，缺少发布者关联 ID 时为 null，有 ID 但缺少用户或姓名时返回 `{id}`；`dueAt` 可为 null。`aiFeedback` 包含 `pending/running/succeeded/failed/dead/notRequested` 数量；`topTags` 是 `{tag,count}[]`。
+- `archiveSuggestion`：`{suggested:boolean,reason,message,lastSubmissionAt,latestActiveTaskDueAt,inactiveDays}`；后五项均可为 null。`reason` 枚举为 `NO_ACTIVE_TASKS | NO_RECENT_SUBMISSIONS | NO_ACTIVE_TASKS_AND_NO_RECENT_SUBMISSIONS`。现行建议触发时返回 `NO_ACTIVE_TASKS_AND_NO_RECENT_SUBMISSIONS`，未触发时返回 null。时间为字符串，`inactiveDays` 为 number。判定过程见 [Service Card 05](./handoff-backend-service-map.md#service-card-05)。
 
 学生看板返回 `{items,total,page,limit}`；`items[]` 为 `{classroom,tasks}`，`total` 是最终班级分组数。
 
 - `classroom`：`{id,name,courseId,status,teacher,course}`。`teacher={id,name,employeeNo}`；`course={id,name,term,code}`。关联记录缺失仍保留 id，文本缺失或空白为 null。
 - 教师摘要无 email；课程摘要无 `courseLabel/createdBy/status/createdAt/updatedAt`；均不返回完整关联对象。
-- `tasks[]`：`{classroomTaskId,taskId,title,publishedAt,dueAt,studentVisibilityStatus,isHistorical,myLatestSubmission,mySubmissionsCount,completionStatus}`；时间字段可为 null；`myLatestSubmission` 为 `{submissionId,attemptNo,createdAt,aiFeedbackStatus} | null`，无提交时数量为 0。
+- `tasks[]`：`{classroomTaskId,taskId,title,publishedAt,dueAt,studentVisibilityStatus,isHistorical,myLatestSubmission,mySubmissionsCount,completionStatus}`。`publishedAt` 必返 ISO 日期时间字符串，`dueAt` 为 ISO 日期时间字符串或 null。`myLatestSubmission` 有提交时为 `{submissionId,attemptNo,createdAt,aiFeedbackStatus}`，其中 `createdAt` 为 ISO 日期时间字符串。无提交时整个 `myLatestSubmission` 为 null，`mySubmissionsCount` 为 0。
 - `studentVisibilityStatus: CURRENT | RECENTLY_EXPIRED | HISTORICAL`，稳定必返；`isHistorical` 是相应布尔标志。时间窗口与访问过滤见 [API Classrooms](./handoff-backend-api-map.md#classrooms)。
 
 ### Student completion / participation public state
@@ -164,7 +165,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 - HTTP `publishedAt` 为日期字符串。完整实例和学生任务详情在无截止时省略 `dueAt`。看板及导出中约定的无截止 `null` 由持久化缺省得到。存储的 `publishedAt` 与已提供的 `dueAt` 均为 JavaScript 可表示的标量 BSON Date，设置 PATCH 清空以 `$unset` 移除截止字段。
 
 - 普通列表、详情和 my-task-detail 的实例状态来自持久化的 `ACTIVE | CLOSED | RECALLED`。新发布写入 `ACTIVE`。
-- `taskPublisher: {id,name?} | null` 来自模板发布者，安全字段仅 id/name。
+- 完整实例成功回包中的 `taskPublisher` 仅投影 `{id,name?}`。没有可用姓名时仍返回模板发布者的 `{id}`。`ClassroomTaskResponseDto` 的可选和 nullable 声明比实际回包更宽。
 - `task={title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`。教学字段来自发布快照，`status` 仍为当前模板资产状态。公开投影省略内部资料引用。
 - 持久化 `settings` 可缺省，存在时须为 BSON 对象。`allowLate` 可缺省，存在时须为 BSON 布尔。公开 `settings` 仅白名单投影 `allowLate`，沿用既有的省略语义和有效默认值。GET 不回填、不清理、不更新时间戳。持续写入使用默认 true 的发布，以及教师设置更新的扁平布尔参数。
 - 发布候选的 Query / response 与 Task 模板 family 共用，见[发布候选模板](#发布候选模板)。
@@ -333,7 +334,7 @@ CSV 单元格编码保留 `string / number` 区别：字符串首字符为 `=`�
 
 - `meta={generatedAt,window,effectiveWindow,notes:string[]}`；当前 term 回显仍为 term，effectiveWindow 为 30d，notes 说明该兼容口径；不把它描述为已接入学期边界。
 - `course={id,code,name,term,status}`；`classroom={id,name,courseId,status}`；`students={total,exported}`，total 是正式学生总数，exported 是导出的 statsByStudent 项数。
-- `classroomTasks[]={classroomTaskId,taskId,publishedAt,dueAt,allowLate}`，时间可为 null；allowLate 是 boolean。
+- `classroomTasks[]={classroomTaskId,taskId,publishedAt,dueAt,allowLate}`。`publishedAt` 必返 ISO 日期时间字符串，`dueAt` 为 ISO 日期时间字符串或 null，`allowLate` 是 boolean。
 - `summary={progress,aiHealth,commonIssues,late}`；progress/aiHealth 复用 Weekly report family，`late={lateSubmissionsCount,lateStudentsCount}`。
 - `statsByClassroomTask[]` 包含 `classroomTaskId,taskId,submissions:{total,lateTotal,distinctStudents},ai:{jobsTotal,succeeded,failed,dead,pending,running,errorsTop},commonIssues`。
 - `statsByStudent[]={studentId,submittedTasksCount,submissionsCount,lateSubmissionsCount,aiRequestedCount,aiSucceededCount,topTags,riskLevel,score}`；`processAssessment={rubric,items}` 复用 Process Assessment family。
@@ -427,7 +428,7 @@ summary、taskTrend 和学生 metrics 均有 `evidenceSummary={sourceUncertainCo
 - 难度查询合同：`QueryTaskDto` 与 `QueryPublishableTaskTemplateDto` 的可选 `difficulty` 仅接受准确单值 `easy/medium/hard`；省略表示不限制。显式空串、空白、未知值、大小写变体或数组均返回 400，不 trim、不转大小写、不推断别名。写入允许空串不代表查询也允许空串。
 - `visibility: PRIVATE | SHARED` 是模板和发布候选的必有字段。请求值 trim + uppercase，空白视为未传。创建省略时写入 `PRIVATE`，PATCH 省略时保留原值。
 - 模板列表和发布候选按 `courseLabel` 筛选时，`未分类` 匹配字段缺省或值为 `未分类` 的模板；具名分类按指定值筛选。items 与 total 共用同一筛选条件。scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。模板列表和详情直接使用已对齐的描述与课程分类，并按下节投影资料引用。写回执使用实际保存的描述，保留分类和资料引用校验。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。`publisher={id,name?}|null`，不返回完整 User。
+- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。模板列表和详情直接使用已对齐的描述与课程分类，并按下节投影资料引用。写回执使用实际保存的描述，保留分类和资料引用校验。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。实际成功回包的 `publisher` 仅投影 `{id,name?}`，没有可用姓名时仍返回 `{id}`。DTO 的可选和 nullable 声明比实际回包更宽。
 
 ### ZIP 资料引用配置
 
@@ -462,7 +463,7 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 - 可选 `difficulty` 沿用 [Task 模板 family 的难度查询合同](#task-template-dto--response-family)。
 - `onlyMine?` 经 Transform，支持布尔/数字 true/false/1/0，以及 trim + lowercase 后对应字符串；空白视为未传，再 IsBoolean。
 - 分页校验同通用分页约定。
-- 返回 `{items,total,page,limit}`；item 为 `{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,status,createdBy,createdById,publisher,createdAt,updatedAt,publishedAt?}`；publisher 同上。候选资格与已发布排除见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)，课程分类排序见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)。
+- 返回 `{items,total,page,limit}`；item 为 `{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,status,createdBy,createdById,publisher,createdAt,updatedAt,publishedAt?}`。实际成功回包的 `publisher` 沿用 [普通模板](#task-template-dto--response-family) 的 `{id,name?}` 投影，DTO 的可选和 nullable 声明比实际回包更宽。候选资格与已发布排除见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)，课程分类排序见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)。
 
 ### Feedback DTO / response family
 
@@ -474,11 +475,11 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 | `source` | 合法来源仅 AI / TEACHER；公开创建只允许 TEACHER（Equals），其余值及 null 为 400；更新不可写。 |
 | `type` | 创建必填，更新可选；`SYNTAX \| STYLE \| DESIGN \| BUG \| PERFORMANCE \| SECURITY \| OTHER`。 |
 | `severity` | 创建必填，更新可选；`INFO \| WARN \| ERROR`。 |
-| `message` | 创建必填字符串；更新可选字符串且 MinLength(1)，空字符串不合法。 |
-| `suggestion` | 可选字符串；更新允许空字符串。 |
-| `expected` | 仅更新可选对象，允许 `message?: string`、`suggestion?: string \| null`。使用服务端原文，保留换行和首尾空白。只用于同次提交更新的对应字段。`suggestion: null` 匹配历史缺省或 null，空字符串精确匹配空字符串。省略整个对象保持旧合同。 |
+| `message` | 创建必填字符串，更新可选字符串。两者提供时均要求 `MinLength(1)`。 |
+| `suggestion` | 可选字符串，创建与更新均保留空字符串。创建显式 null 视为省略。 |
+| `expected` | 仅更新可选对象，允许 `message?: string`、`suggestion?: string \| null`。使用服务端原文，保留换行和首尾空白。只用于同次提交更新的对应字段。`expected.suggestion: null` 表示原建议缺省，现有 MongoDB 条件也匹配存储中的显式 null。空字符串精确匹配空字符串。省略整个对象保持旧合同。 |
 | `tags` | 可选字符串数组，IsArray + IsString(each)；教师反馈另有统一词表归一化与白名单约束。 |
-| `scoreHint` | 可选 number，IsNumber，0..100。 |
+| `scoreHint` | 可选 number，`IsNumber`，0..100，保留零分。创建显式 null 视为省略。 |
 
 更新至少一个可写字段，`expected` 只提供前置条件。更新字段和整个 `expected` 对象都拒绝显式 null，只有 `expected.suggestion` 接受 null。更新白名单不含 `source/submissionId/createdBy/createdAt/updatedAt` 或任何任务、学生、课堂归属字段。
 
