@@ -8,6 +8,7 @@ import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import {
   type ClassroomDetailResponse,
+  type ClassroomEditDetailResponse,
   toClassroomUpdateResponse,
 } from "@/lib/api/types-teacher";
 import {
@@ -22,7 +23,7 @@ import { getClassroomStatusLabel } from "@/lib/ui/status";
 
 type EditClassroomFormProps = {
   classroomId: string;
-  initialClassroom: ClassroomDetailResponse;
+  initialClassroom: ClassroomEditDetailResponse;
 };
 
 type EditClassroomFormErrorState = {
@@ -67,7 +68,7 @@ export function EditClassroomForm({ classroomId, initialClassroom }: EditClassro
   const fetchJson = usePageFetch();
   const router = useRouter();
   const captureCurrentPage = useCurrentPage();
-  const [baselineName] = useState(initialClassroom.name ?? "");
+  const [baselineName] = useState(initialClassroom.name);
   const [name, setName] = useState(() => toClassroomNameInputValue(baselineName));
   const submitLocked = useRef(false);
   const [saveStatus, setSaveStatus] = useState<"idle" | "submitting" | "saved">("idle");

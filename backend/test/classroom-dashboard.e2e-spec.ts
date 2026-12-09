@@ -1160,6 +1160,9 @@ describe('Classroom Dashboards (e2e)', () => {
       (task) => task.classroomTaskId,
     );
     expect(teacherTaskIds).toEqual([classroomTaskId]);
+    expect(teacherBody.tasks[0]).toHaveProperty('taskPublisher', {
+      id: teacherId.toHexString(),
+    });
 
     const createdSubmission = await studentAgent
       .post(

@@ -2,8 +2,8 @@ import { readPageAccountId } from "./api/page-account";
 import { isSameObjectId } from "./api/object-id";
 import {
   toClassroomCreationCourseListResponse,
+  toClassroomCreationCourseResponse,
   toClassroomListResponse,
-  toCourseDetailResponse,
   type ClassroomSummary,
   type CourseSummary,
 } from "./api/types-teacher";
@@ -93,7 +93,7 @@ export function selectClassroomCreationCourseId(
 }
 
 function checkClassroomCreationCourse(
-  course: CourseSummary,
+  course: ReturnType<typeof toClassroomCreationCourseResponse>,
   requestedCourseId: string,
   expectedUserId: string | null,
 ): ClassroomCourseDetailResult {
@@ -110,7 +110,7 @@ export async function readClassroomCreationCourse(
   expectedUserId: string | null,
   readCourse: (id: string) => Promise<unknown>,
 ): Promise<ClassroomCourseDetailResult> {
-  const course = toCourseDetailResponse(await readCourse(requestedCourseId));
+  const course = toClassroomCreationCourseResponse(await readCourse(requestedCourseId));
   return checkClassroomCreationCourse(course, requestedCourseId, expectedUserId);
 }
 
@@ -126,7 +126,7 @@ export async function resolveClassroomCreationCourses(
   if (!coursesUnverified && requestedCourseId && !courses.some((course) => isSameObjectId(course.id, requestedCourseId))) {
     try {
       // The server reads both resources with the same incoming request cookie.
-      const detail = toCourseDetailResponse(await readCourse(requestedCourseId));
+      const detail = toClassroomCreationCourseResponse(await readCourse(requestedCourseId));
       const targetAccountId = accountId ?? readPageAccountId(detail.createdBy);
       const target = checkClassroomCreationCourse(detail, requestedCourseId, targetAccountId);
       if (target.status === "confirmed") {

@@ -100,16 +100,26 @@ test("course projections preserve the formal optional label and identity-only re
 });
 
 test("course detail and write receipts require the official root ID and status", () => {
-  const root = { id: courseId, status: "ACTIVE" };
-  const onlyAlias = { courseId: otherCourseId, status: "ACTIVE" };
+  const { id, status, name, term } = courseResponse;
+  const root = { id, status, name, term };
+  const onlyAlias = { courseId: otherCourseId, status, name, term };
   for (const parse of [toCourseDetailResponse, toCourseCreateResponse, toCourseUpdateResponse]) {
     expect(parse({ ...root, ...onlyAlias, data: { id: otherCourseId, status: "ARCHIVED" } }))
-      .toMatchObject(root);
+      .toMatchObject({ id, status });
     expect(() => parse({ data: root })).toThrow("Invalid course response");
     expect(() => parse(onlyAlias)).toThrow("Invalid course response");
-    expect(() => parse({ id: [], data: root, status: "ACTIVE" })).toThrow("Invalid course response");
+    expect(() => parse({ ...root, id: [], data: root })).toThrow("Invalid course response");
     expect(() => parse({ ...root, id: "bad" })).toThrow("Invalid course response");
-    expect(() => parse({ id: courseId, data: root })).toThrow("Invalid course response");
+    expect(() => parse({ id, name, term, data: root })).toThrow("Invalid course response");
+  }
+});
+
+test("course edit detail requires string name and term in the response", () => {
+  for (const field of ["name", "term"] as const) {
+    for (const value of [undefined, null, 42]) {
+      expect(() => toCourseDetailResponse({ ...courseResponse, [field]: value }))
+        .toThrow("Invalid course response");
+    }
   }
 });
 

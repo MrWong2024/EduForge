@@ -2385,7 +2385,7 @@ export class ClassroomTasksService {
       status: task.status,
       createdBy: createdById,
       createdById,
-      publisher: publisher ?? this.toPublisherSummary(task.createdBy, null),
+      publisher: publisher ?? { id: createdById },
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       publishedAt: task.publishedAt,
@@ -2432,8 +2432,7 @@ export class ClassroomTasksService {
       createdBy: classroomTask.createdBy.toString(),
       createdAt: classroomTask.createdAt,
       updatedAt: classroomTask.updatedAt,
-      taskPublisher:
-        taskPublisher ?? this.toPublisherSummary(task.createdBy, null),
+      taskPublisher: taskPublisher ?? { id: task.createdBy.toHexString() },
       task: {
         ...publicTaskContent(teachingContent),
         status: task.status,
@@ -2442,7 +2441,7 @@ export class ClassroomTasksService {
   }
 
   private async getPublisherSummaryById(
-    userId: Types.ObjectId | string | null | undefined,
+    userId: Types.ObjectId,
     snapshot: ClassroomReadSnapshot,
   ) {
     const publisherMap = await this.getPublisherSummaryMap([userId], snapshot);
@@ -2450,23 +2449,19 @@ export class ClassroomTasksService {
   }
 
   private async getPublisherSummaryMap(
-    userIds: Array<Types.ObjectId | string | null | undefined>,
+    userIds: Types.ObjectId[],
     snapshot?: ClassroomReadSnapshot,
   ) {
-    const idStrings = Array.from(
-      new Set(
-        userIds
-          .map((userId) => this.normalizeObjectId(userId))
-          .filter((userId): userId is string => Boolean(userId)),
-      ),
+    const idsByValue = new Map(
+      userIds.map((userId) => [userId.toHexString(), userId]),
     );
-    if (idStrings.length === 0) {
+    if (idsByValue.size === 0) {
       return new Map<string, PublisherSummary>();
     }
 
     const model = snapshot ? snapshot.model(this.userModel) : this.userModel;
     const query = model
-      .find({ _id: { $in: idStrings.map((id) => new Types.ObjectId(id)) } })
+      .find({ _id: { $in: [...idsByValue.values()] } })
       .select('_id name')
       .lean<PublisherUserLean[]>();
     if (snapshot) {
@@ -2475,45 +2470,24 @@ export class ClassroomTasksService {
     const users = await query.exec();
     const publisherMap = new Map<string, PublisherSummary>();
     for (const user of users) {
-      const summary = this.toPublisherSummary(user._id, user);
-      if (summary) {
-        publisherMap.set(summary.id, summary);
-      }
+      const summary = this.toPublisherSummary(user);
+      publisherMap.set(summary.id, summary);
     }
     return publisherMap;
   }
 
   private getPublisherSummaryFromMap(
-    userId: Types.ObjectId | string | null | undefined,
+    userId: Types.ObjectId,
     publisherMap: Map<string, PublisherSummary>,
   ) {
-    const id = this.normalizeObjectId(userId);
-    if (!id) {
-      return null;
-    }
+    const id = userId.toHexString();
     return publisherMap.get(id) ?? { id };
   }
 
-  private toPublisherSummary(
-    userId: Types.ObjectId | string | null | undefined,
-    user: PublisherUserLean | null | undefined,
-  ): PublisherSummary | null {
-    const id = this.normalizeObjectId(user?._id ?? userId);
-    if (!id) {
-      return null;
-    }
-    const name = this.toOptionalName(user?.name);
+  private toPublisherSummary(user: PublisherUserLean): PublisherSummary {
+    const id = user._id.toHexString();
+    const name = this.toOptionalName(user.name);
     return name ? { id, name } : { id };
-  }
-
-  private normalizeObjectId(value: unknown) {
-    if (value instanceof Types.ObjectId) {
-      return value.toString();
-    }
-    if (typeof value === 'string' && Types.ObjectId.isValid(value)) {
-      return new Types.ObjectId(value).toString();
-    }
-    return null;
   }
 
   private toOptionalName(value: unknown) {

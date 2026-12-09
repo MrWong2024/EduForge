@@ -25,8 +25,8 @@ export function toCourseEditFields(
 ): CourseEditFields {
   return {
     code: course.code ?? "",
-    name: course.name ?? "",
-    term: course.term ?? "",
+    name: course.name,
+    term: course.term,
     courseLabel: toEditCourseLabel(course.courseLabel),
   };
 }

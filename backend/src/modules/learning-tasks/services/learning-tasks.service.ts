@@ -1630,6 +1630,7 @@ export class LearningTasksService {
     task: TaskResponseRow,
     publisher?: PublisherSummary | null,
   ): TaskResponseDto {
+    const createdBy = task.createdBy.toHexString();
     return {
       id: task._id.toString(),
       title: task.title,
@@ -1644,8 +1645,8 @@ export class LearningTasksService {
         entryPaths: [...ref.entryPaths],
       })),
       status: task.status,
-      createdBy: task.createdBy.toString(),
-      publisher: publisher ?? this.toPublisherSummary(task.createdBy, null),
+      createdBy,
+      publisher: publisher ?? { id: createdBy },
       createdAt: task.createdAt,
       updatedAt: task.updatedAt,
       publishedAt: task.publishedAt,
@@ -1662,73 +1663,44 @@ export class LearningTasksService {
     });
   }
 
-  private async getPublisherSummaryById(
-    userId: Types.ObjectId | string | null | undefined,
-  ) {
+  private async getPublisherSummaryById(userId: Types.ObjectId) {
     const publisherMap = await this.getPublisherSummaryMap([userId]);
     return this.getPublisherSummaryFromMap(userId, publisherMap);
   }
 
-  private async getPublisherSummaryMap(
-    userIds: Array<Types.ObjectId | string | null | undefined>,
-  ) {
-    const idStrings = Array.from(
-      new Set(
-        userIds
-          .map((userId) => this.normalizeObjectId(userId))
-          .filter((userId): userId is string => Boolean(userId)),
-      ),
+  private async getPublisherSummaryMap(userIds: Types.ObjectId[]) {
+    const idsByValue = new Map(
+      userIds.map((userId) => [userId.toHexString(), userId]),
     );
-    if (idStrings.length === 0) {
+    if (idsByValue.size === 0) {
       return new Map<string, PublisherSummary>();
     }
 
     const users = await this.userModel
-      .find({ _id: { $in: idStrings.map((id) => new Types.ObjectId(id)) } })
+      .find({ _id: { $in: [...idsByValue.values()] } })
       .select('_id name')
       .lean<PublisherUserLean[]>()
       .exec();
     const publisherMap = new Map<string, PublisherSummary>();
     for (const user of users) {
-      const summary = this.toPublisherSummary(user._id, user);
-      if (summary) {
-        publisherMap.set(summary.id, summary);
-      }
+      const summary = this.toPublisherSummary(user);
+      publisherMap.set(summary.id, summary);
     }
     return publisherMap;
   }
 
   private getPublisherSummaryFromMap(
-    userId: Types.ObjectId | string | null | undefined,
+    userId: Types.ObjectId,
     publisherMap: Map<string, PublisherSummary>,
   ) {
-    const id = this.normalizeObjectId(userId);
-    if (!id) {
-      return null;
-    }
+    const id = userId.toHexString();
     return publisherMap.get(id) ?? { id };
   }
 
-  private toPublisherSummary(
-    userId: Types.ObjectId | string | null | undefined,
-    user: PublisherUserLean | null | undefined,
-  ): PublisherSummary | null {
-    const id = this.normalizeObjectId(user?._id ?? userId);
-    if (!id) {
-      return null;
-    }
-    const name = this.toOptionalName(user?.name);
+  private toPublisherSummary(user: PublisherUserLean): PublisherSummary {
+    const id = user._id.toHexString();
+    const name = this.toOptionalName(user.name);
     return name ? { id, name } : { id };
-  }
-
-  private normalizeObjectId(value: unknown) {
-    if (value instanceof Types.ObjectId) {
-      return value.toString();
-    }
-    if (typeof value === 'string' && Types.ObjectId.isValid(value)) {
-      return new Types.ObjectId(value).toString();
-    }
-    return null;
   }
 
   private toOptionalName(value: unknown) {

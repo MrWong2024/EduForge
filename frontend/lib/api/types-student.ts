@@ -212,7 +212,7 @@ type FeedbackItemFields = {
   type: FeedbackTypeValue;
   severity: FeedbackSeverityValue;
   message: string;
-  suggestion?: string | null;
+  suggestion?: string;
   tags: string[];
   scoreHint?: number;
   createdAt: string;
@@ -427,7 +427,7 @@ export const toFeedbackItem = (
     (source !== "TEACHER" && source !== "AI") ||
     !type || !severity ||
     typeof message !== "string" || message.length === 0 ||
-    (suggestion !== undefined && suggestion !== null && typeof suggestion !== "string") ||
+    (suggestion !== undefined && typeof suggestion !== "string") ||
     (tags !== undefined && (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string"))) ||
     (scoreHint !== undefined && (
       typeof scoreHint !== "number" || !Number.isFinite(scoreHint)

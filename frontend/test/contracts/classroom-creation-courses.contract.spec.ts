@@ -99,7 +99,7 @@ test("ordinary and first-page entry points choose the expected course without a 
   expect(reads).toEqual([]);
 });
 
-test("the matching supplemental course is selected and remains unique after the next page", async () => {
+test("a supplemental course without term is selected and remains unique after the next page", async () => {
   const courseRows = [...firstPagePayload.items, ...Array.from({ length: 98 }, (_, index) => ({
     id: `64aa0011bb22cc33dd44${(index + 256).toString(16).padStart(4, "0")}`,
     code: `C${index + 3}`,
@@ -111,11 +111,12 @@ test("the matching supplemental course is selected and remains unique after the 
   const reads: string[] = [];
   const contextual = await resolveClassroomCreationCourses(fullPage, supplementalCourseId, async (id) => {
     reads.push(id);
-    return { id: supplementalCourseId, code: "C101", name: "后页课程", status: "ACTIVE", createdBy: teacherA };
+    return { id: supplementalCourseId, code: "C101", name: " 后页课程 ", status: "ACTIVE", createdBy: teacherA };
   });
 
   expect(reads).toEqual([supplementalCourseId]);
   expect(contextual.initialCourseId).toBe(supplementalCourseId);
+  expect(contextual.courses.at(-1)).toEqual({ id: supplementalCourseId, code: "C101", name: " 后页课程 " });
   expect(contextual.targetUnavailable).toBe(false);
   expect(contextual.nextPage).toBe(2);
   expect(classroomCoursePagePath(2)).toBe("courses?page=2&limit=100");
@@ -202,7 +203,7 @@ test("a missing selection never submits the old ID or silently picks a replaceme
   expect(selectClassroomCreationCourseId(freshOptions)).toBe(secondCourseId);
 });
 
-test("an exact read restores a valid later-page selection and uses the latest course label", async () => {
+test("an exact read without term restores a valid later-page selection with the latest name", async () => {
   const reads: string[] = [];
   const previousSelection = supplementalCourseId;
   const freshOptions = [{ id: firstCourseId, code: "C001", name: "课程一" }];
@@ -210,12 +211,12 @@ test("an exact read restores a valid later-page selection and uses the latest co
 
   const checked = await readClassroomCreationCourse(previousSelection, teacherA, async (id) => {
     reads.push(id);
-    return { id: supplementalCourseId, code: "C101", name: "后页课程现名", status: "ARCHIVED", createdBy: teacherA };
+    return { id: supplementalCourseId, code: "C101", name: " 后页课程现名 ", status: "ARCHIVED", createdBy: teacherA };
   });
   expect(reads).toEqual([supplementalCourseId]);
   expect(checked).toEqual({
     status: "confirmed",
-    course: { id: supplementalCourseId, code: "C101", name: "后页课程现名" },
+    course: { id: supplementalCourseId, code: "C101", name: " 后页课程现名 " },
   });
 
   const restoredOptions = mergeClassroomCourseOptions(

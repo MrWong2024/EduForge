@@ -499,23 +499,22 @@ export class TeacherClassroomDashboardService {
   }
 
   private async getPublisherSummaryMap(
-    userIds: Array<Types.ObjectId | string | null | undefined>,
+    userIds: Array<Types.ObjectId | null | undefined>,
     snapshot: ClassroomReadSnapshot,
   ) {
-    const idStrings = Array.from(
-      new Set(
-        userIds
-          .map((userId) => this.normalizeObjectId(userId))
-          .filter((userId): userId is string => Boolean(userId)),
-      ),
-    );
-    if (idStrings.length === 0) {
+    const idsByValue = new Map<string, Types.ObjectId>();
+    for (const userId of userIds) {
+      if (userId != null) {
+        idsByValue.set(userId.toHexString(), userId);
+      }
+    }
+    if (idsByValue.size === 0) {
       return new Map<string, PublisherSummary>();
     }
 
     const users = await snapshot
       .model(this.userModel)
-      .find({ _id: { $in: idStrings.map((id) => new Types.ObjectId(id)) } })
+      .find({ _id: { $in: [...idsByValue.values()] } })
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .select('_id name')
@@ -523,45 +522,27 @@ export class TeacherClassroomDashboardService {
       .exec();
     const publisherMap = new Map<string, PublisherSummary>();
     for (const user of users) {
-      const summary = this.toPublisherSummary(user._id, user);
-      if (summary) {
-        publisherMap.set(summary.id, summary);
-      }
+      const summary = this.toPublisherSummary(user);
+      publisherMap.set(summary.id, summary);
     }
     return publisherMap;
   }
 
   private getPublisherSummaryFromMap(
-    userId: Types.ObjectId | string | null | undefined,
+    userId: Types.ObjectId | null | undefined,
     publisherMap: Map<string, PublisherSummary>,
   ) {
-    const id = this.normalizeObjectId(userId);
-    if (!id) {
+    if (userId == null) {
       return null;
     }
+    const id = userId.toHexString();
     return publisherMap.get(id) ?? { id };
   }
 
-  private toPublisherSummary(
-    userId: Types.ObjectId | string | null | undefined,
-    user: PublisherUserLean | null | undefined,
-  ): PublisherSummary | null {
-    const id = this.normalizeObjectId(user?._id ?? userId);
-    if (!id) {
-      return null;
-    }
-    const name = this.toOptionalName(user?.name);
+  private toPublisherSummary(user: PublisherUserLean): PublisherSummary {
+    const id = user._id.toHexString();
+    const name = this.toOptionalName(user.name);
     return name ? { id, name } : { id };
-  }
-
-  private normalizeObjectId(value: unknown) {
-    if (value instanceof Types.ObjectId) {
-      return value.toString();
-    }
-    if (typeof value === 'string' && Types.ObjectId.isValid(value)) {
-      return new Types.ObjectId(value).toString();
-    }
-    return null;
   }
 
   private toOptionalName(value: unknown) {

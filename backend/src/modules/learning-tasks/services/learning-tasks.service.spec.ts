@@ -1232,13 +1232,20 @@ describe('LearningTasksService task template publisher contract', () => {
     const tasks = [
       createTask({ createdBy: currentTeacherId, title: 'Mine' }),
       createTask({ createdBy: otherTeacherId, title: 'Shared' }),
+      createTask({
+        createdBy: new Types.ObjectId(currentTeacherId.toHexString()),
+        title: 'Another mine',
+      }),
     ];
     const taskModel = {
       find: jest.fn(() => makeQuery(tasks)),
       aggregate: jest.fn(() => makeQuery([{ total: tasks.length }])),
     };
     const userModel = {
-      find: jest.fn(() =>
+      find: jest.fn<
+        ReturnType<typeof makeQuery>,
+        [{ _id: { $in: Types.ObjectId[] } }]
+      >(() =>
         makeQuery([
           {
             _id: currentTeacherId,
@@ -1268,7 +1275,7 @@ describe('LearningTasksService task template publisher contract', () => {
       currentTeacherId.toString(),
     );
 
-    expect(result.items).toHaveLength(2);
+    expect(result.items).toHaveLength(3);
     expect(result.items[0].publisher).toEqual({
       id: currentTeacherId.toString(),
       name: 'Current Teacher',
@@ -1277,9 +1284,19 @@ describe('LearningTasksService task template publisher contract', () => {
       id: otherTeacherId.toString(),
       name: 'Other Teacher',
     });
+    expect(result.items[2].publisher).toEqual({
+      id: currentTeacherId.toString(),
+      name: 'Current Teacher',
+    });
     expect(result.items[0].publisher).not.toHaveProperty('email');
     expect(result.items[1].publisher).not.toHaveProperty('roles');
     expect(userModel.find).toHaveBeenCalledTimes(1);
+    const queriedIds = userModel.find.mock.calls[0][0]._id.$in;
+    expect(queriedIds).toHaveLength(2);
+    expect(queriedIds).toEqual(
+      expect.arrayContaining([currentTeacherId, otherTeacherId]),
+    );
+    expect(queriedIds.some((id) => id === otherTeacherId)).toBe(true);
   });
 
   it('returns publisher summary for shared task template detail visible to a non-author', async () => {

@@ -69,12 +69,13 @@
   - 课程列表读取顶层 `items/total/page/limit`。课程详情、创建与更新使用根对象，实体身份取 `id`。课程总览从正式 `course` 摘要取 `id`，班级关联仍取正式 `courseId`。
   - 课程、班级和课堂任务使用有效的 24 位十六进制 ObjectId 核对路由与回执。比较忽略大小写并保留正式 ID 原值。创建回执的非法 ID 沿用结果核对，保留输入与当前页面。
   - 调用页面：`/teacher/courses`、`/teacher/courses/:courseId/overview`、`/teacher/courses/:courseId/edit`、`/teacher/classrooms`。
-  - 班级页服务端读取首批课程，显式指定的课程未命中首批时再请求 `GET /api/courses/:id`，核对响应 ID。教师点击「加载更多课程」时，`CreateClassroomForm` 经浏览器 API 客户端和 BFF 请求 `GET /api/courses` 的下一页。
+  - 班级页服务端读取首批课程，显式指定的课程未命中首批时再请求 `GET /api/courses/:id`。已选课程不在已加载分页时，`CreateClassroomForm` 也可经浏览器 API 客户端和 BFF 补读详情。两处补读核对响应 `id` 和 `createdBy`，选项使用 `code` 和 `name`。教师点击「加载更多课程」时，表单请求 `GET /api/courses` 的下一页。
   - 注意：课程总览请求参数见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#课程总览)，页面交互由 Route Map 维护。
 - 课程创建/编辑：`CreateCourseForm`、`EditCourseForm` -> `/api/proxy/courses*` -> `POST/PATCH /api/courses*`。
   - 调用页面：`/teacher/courses*`。
   - 注意：`courseLabel` 值域来源仍由前端统一候选和后端 DTO 校验共同约束。
   - 普通课程列表和班级内嵌课程摘要直接读取可选的 `courseLabel`。课程详情和课程总览仍核对正式枚举，包含“未分类”。表单继续按既有输入规则处理清空，只有身份和状态的精简回执沿用相应合同。
+  - 课程编辑详情在 API 适配边界要求 `name`、`term` 为字符串，按服务端原文交给表单。
   - 编辑仅在比较净变化时移除 code/name/term 的 CR 和 LF（不插入空格），code 再按既有 trim 语义比较，name/term 保留首尾空格；等价字段省略。转换不写回详情或请求，实际改动沿用既有序列化，name/term 按当前输入原文发送。
 - 课程生命周期：`CourseLifecycleActions` -> `/api/proxy/courses/:id` -> `PATCH/DELETE /api/courses/:id`。
   - 调用页面：`/teacher/courses`。
@@ -84,6 +85,7 @@
   - 列表读取顶层分页，详情、创建和更新从根对象取实体 `id` 和关联 `courseId`。正式 `course` 摘要按该投影允许省略。
 - 班级创建/编辑：`CreateClassroomForm`、`EditClassroomForm` -> `/api/proxy/classrooms*` -> `POST/PATCH /api/classrooms*`。
   - 调用页面：`/teacher/classrooms*`。
+  - 班级编辑详情在 API 适配边界要求 `name` 为字符串，按服务端原文交给表单。
   - 编辑仅在 HTTP 400 的正文根 `message` 完整匹配后端归档文案时提示归档限制，其余错误沿用通用提示。
 - 班级生命周期：`ClassroomLifecycleActions` -> `/api/proxy/classrooms/:id` -> `PATCH/DELETE /api/classrooms/:id`。
   - 调用页面：`/teacher/classrooms`。
@@ -134,9 +136,9 @@
 - 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 校验正式编号、源码及 `content.language`，保留源码、语言、独立说明、已有声明原文与 AI 摘要。完整详情的 `classroomTaskId` 必须为有效的 ObjectId 字符串，`content.submissionNote` 必须为字符串，空串为合法说明。`taskTitle` 必须为非空白字符串，并要求有效的 `submittedAt`、布尔 `isLate` 和非负安全整数 `lateBySeconds`。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - Server 首开与错误页重试在数据读取后核对页面角色。页内组合读取在数据读取后核对 `users/me` 返回的账号与角色，核对成功才交付结果。教师返回课堂任务、返回作品列表及量规辅助读取均使用 URL query 的 `classroomId` 与已确认的详情 `classroomTaskId`。学生返回导航沿用 URL query 上下文。
   - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`，与 PATCH 成功回执均从响应根对象读取完整详情。组合接口读取顶层 `detail` 和 `feedback`，并校验 `detail` 自身。额外的 `data` 或 `submission` 不参与取值。
-  - 完整反馈在独立 `GET /api/learning-tasks/submissions/:id/feedback` 中读取裸数组，在组合响应中读取 `feedback` 数组。逐行校验正式 ID、作品关联、来源、类型、严重级别、作者以及两项时间。教师作者必有，AI 作者可省略。正文及建议保留原文，空数组和合法缺省可读，任一坏行使本次读取失败。历史编辑以正式 `updatedAt` 核对新旧，保留同毫秒时已确认回执及显式复读的优先级。字段定义见 [Backend DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)。
+  - 完整反馈在独立 `GET /api/learning-tasks/submissions/:id/feedback` 中读取裸数组，在组合响应中读取 `feedback` 数组。逐行校验正式 ID、作品关联、来源、类型、严重级别、作者以及两项时间。教师作者必有，AI 作者可省略。正文和字符串建议均保留原文，建议允许缺省及空串，显式 `null` 属于坏行。空数组按暂无反馈展示，任一坏行使本次读取失败。历史编辑以正式 `updatedAt` 核对新旧，保留同毫秒时已确认回执及显式复读的优先级。字段定义见 [Backend DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)。
   - 新增教师反馈发送撰写时绑定的 `expectedRevision`。POST 与 PATCH 均以完整教师反馈确认成功，核对本页作品、当前教师及本次实际发送的字段，PATCH 另核对目标反馈 ID。POST 可确认同内容的既有反馈，标签比较使用服务端写入口径，包括空选择回为 `["other"]`。即时和延迟取得的 POST 回执均核对实际发送的建议和分数，包含空字符串和零。之后的独立读取可反映未提交字段的并发修改。无法确认的 2xx 保留草稿并进入显式核对，读取和确认过程不重发写请求。固定版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
-  - 历史反馈 PATCH 只发送净变化。真正编辑正文或建议时，`expected` 携带该字段服务端原文。只改建议或标签时省略未改的正文，包括已保存的纯空白正文。服务端变更未提交字段可与本次保存并存。遇 `409 TEACHER_FEEDBACK_TEXT_CONFLICT` 时独立读取同一作品的反馈列表，保留草稿供核对，教师确认后再主动保存。
+  - 历史反馈 PATCH 只发送净变化。真正编辑正文或建议时，`expected` 携带该字段服务端原文，原建议缺省时用 `expected.suggestion: null` 表示匹配缺省。只改建议或标签时省略未改的正文，包括已保存的纯空白正文。服务端变更未提交字段可与本次保存并存。遇 `409 TEACHER_FEEDBACK_TEXT_CONFLICT` 时独立读取同一作品的反馈列表，保留草稿供核对，教师确认后再主动保存。
   - 新增反馈的非法标签提示只匹配 HTTP 400 的正文根 `message`，要求与后端公开文案完整相同。
 
 - 教师提交页的可选评阅标准：在权威 detail/feedback 成功后，使用上下文 classroomId 与 detail 的权威 classroomTaskId 经 BFF 读取 `GET /api/classrooms/:classroomId/tasks/:classroomTaskId`，复用 `toClassroomTask`。响应班级、实例和模板身份均核对通过后展示实例投影 rubric。无上下文、读失败或不匹配时提示从任务详情核对，保留已保存作品和反馈表单。

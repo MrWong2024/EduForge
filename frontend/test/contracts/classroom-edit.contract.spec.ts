@@ -63,8 +63,7 @@ const classroomResponse = {
   updatedAt: "2026-11-21T08:00:00.000Z",
 };
 
-const baselineName =
-  toClassroomEditDetailResponse(classroomResponse).name ?? "";
+const baselineName = toClassroomEditDetailResponse(classroomResponse).name;
 
 for (const conflicting of [false, true]) {
   test(`classroom edit detail preserves legal name whitespace${conflicting ? " with a conflicting envelope" : ""}`, () => {
@@ -74,7 +73,7 @@ for (const conflicting of [false, true]) {
 
     expect(detail.id).toBe(classroomId);
     expect(detail.name).toBe(" 2026 秋-1 班 ");
-    expect(toClassroomNameInputValue(detail.name ?? "")).toBe(" 2026 秋-1 班 ");
+    expect(toClassroomNameInputValue(detail.name)).toBe(" 2026 秋-1 班 ");
   });
 }
 
@@ -88,7 +87,14 @@ test("classroom read-only detail, summary and list retain trimmed display names"
   ).toBe("2026 秋-1 班");
 });
 
-test("classroom detail and write receipts confirm only the official root identity and status", () => {
+test("classroom edit detail requires a string name in the response", () => {
+  for (const name of [undefined, null, 42]) {
+    expect(() => toClassroomEditDetailResponse({ ...classroomResponse, name }))
+      .toThrow("Invalid classroom response");
+  }
+});
+
+test("classroom details and write receipts confirm the official root identity and status", () => {
   const oldRow = { id: otherClassroomId, name: "旧班级", status: "ARCHIVED" };
   const conflicting = { ...classroomResponse, classroomId: oldRow.id, data: oldRow };
   for (const parse of [toClassroomDetailResponse, toClassroomEditDetailResponse, toClassroomCreateResponse, toClassroomUpdateResponse]) {
@@ -189,7 +195,7 @@ for (const { label, name } of namesWithNewlines) {
       ...classroomResponse,
       name,
     });
-    const rawBaselineName = detail.name ?? "";
+    const rawBaselineName = detail.name;
     const inputName = toClassroomNameInputValue(rawBaselineName);
 
     expect(detail.name).toBe(name);
@@ -211,7 +217,7 @@ test("single-line comparison removes CR and LF without adding or collapsing spac
     ...classroomResponse,
     name: " 一\r\n班  A\tB ",
   });
-  const rawBaselineName = detail.name ?? "";
+  const rawBaselineName = detail.name;
 
   expect(toClassroomNameInputValue(rawBaselineName)).toBe(" 一班  A\tB ");
   expect(

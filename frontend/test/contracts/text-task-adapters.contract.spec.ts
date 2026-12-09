@@ -709,6 +709,7 @@ test("full feedback requires the official bare array; an invalid row invalidates
     { createdBy: "bad-id" },
     { message: "" },
     { message: null },
+    { suggestion: null },
     { suggestion: 1 },
     { tags: ["correctness", 2] },
     { tags: null },
@@ -738,7 +739,6 @@ test("full feedback preserves original text, optional facts and epoch timestamps
   const ai = {
     ...aiFeedback,
     message: "  原文\n保留尾部空格  ",
-    suggestion: null,
     scoreHint: 97.25,
     tags: [],
   };
@@ -749,6 +749,7 @@ test("full feedback preserves original text, optional facts and epoch timestamps
   for (const items of [standalone, combined]) {
     expect(items).toMatchObject(feedback);
     expect(items[1].createdBy).toBeUndefined();
+    expect(items[1].suggestion).toBeUndefined();
   }
   const [omitted] = toTeacherFeedbackListResponse([aiFeedback], submissionId).items;
   expect(omitted.suggestion).toBeUndefined();

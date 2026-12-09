@@ -204,7 +204,7 @@ test("recovering a history save verifies the edited fields and keeps a previous 
   expect(findPersistedTeacherFeedback(other, receipt, viewerId, request)).toBeUndefined();
 });
 
-test("the teacher feedback list preserves raw multiline text, empty suggestions and historical null", () => {
+test("the teacher feedback list preserves raw multiline text, empty and omitted suggestions", () => {
   const [item] = toTeacherFeedbackListResponse([feedback], submissionId).items;
 
   expect(item).toMatchObject({
@@ -213,7 +213,7 @@ test("the teacher feedback list preserves raw multiline text, empty suggestions 
     message: "\r\n  正文 A\r\n\t检查变量名\r末行  \r\n",
     suggestion: "  建议 A\r\n\r\n另起一段  ",
   });
-  for (const suggestion of ["", null, undefined]) {
+  for (const suggestion of ["", undefined]) {
     const [row] = toTeacherFeedbackListResponse([{ ...feedback, suggestion }], submissionId).items;
     expect(row.suggestion).toBe(suggestion);
   }
@@ -304,8 +304,8 @@ test("clearing an existing suggestion sends an explicit empty string", () => {
   });
 });
 
-test("missing and null suggestions share an expectation while an empty string stays exact", () => {
-  for (const [original, expected] of [[undefined, null], [null, null], ["", ""]] as const) {
+test("an omitted suggestion uses a null PATCH expectation and an empty string stays exact", () => {
+  for (const [original, expected] of [[undefined, null], ["", ""]] as const) {
     const [item] = toTeacherFeedbackListResponse([{ ...feedback, suggestion: original }]).items;
     const draft = toTeacherFeedbackEditValues(item);
     expect(buildTeacherFeedbackEditPatch(item, draft)).toStrictEqual({});
@@ -407,14 +407,14 @@ test("POST confirms sent suggestion and score, including an empty string and zer
   expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, request)).not.toBeNull();
   expect(toTeacherFeedbackWriteReceipt(
     { ...receipt, suggestion: null }, submissionId, viewerId, request,
-  )).not.toBeNull();
+  )).toBeNull();
 
   const explicit = { suggestion: "", scoreHint: 0 };
   const explicitRequest = { ...request, ...explicit };
   expect(toTeacherFeedbackWriteReceipt(
     { ...receipt, ...explicit }, submissionId, viewerId, explicitRequest,
   )).toMatchObject(explicit);
-  for (const different of [{ suggestion: null }, { scoreHint: undefined }, { scoreHint: 1 }]) {
+  for (const different of [{ suggestion: "另一条建议" }, { scoreHint: undefined }, { scoreHint: 1 }]) {
     expect(toTeacherFeedbackWriteReceipt(
       { ...receipt, ...explicit, ...different }, submissionId, viewerId, explicitRequest,
     )).toBeNull();
@@ -424,7 +424,7 @@ test("POST confirms sent suggestion and score, including an empty string and zer
 test("POST recovery accepts an independent later read with edits to omitted fields", () => {
   const request = { ...createRequest, suggestion: undefined, tags: undefined };
   const receipt = toTeacherFeedbackWriteReceipt(
-    { ...feedback, suggestion: null, tags: ["other"] }, submissionId, viewerId, request,
+    { ...feedback, suggestion: undefined, tags: ["other"] }, submissionId, viewerId, request,
   );
   if (!receipt) throw new Error("Expected a confirmed create receipt");
 
@@ -440,6 +440,9 @@ test("a body-only PATCH confirms the sent body even when unsent fields change", 
   expect(toTeacherFeedbackWriteReceipt(concurrent, submissionId, viewerId, request, feedbackId))
     .toMatchObject({ message: request.message, scoreHint: 0, suggestion: concurrent.suggestion });
   expect(toTeacherFeedbackWriteReceipt(
+    { ...concurrent, suggestion: null }, submissionId, viewerId, request, feedbackId,
+  )).toBeNull();
+  expect(toTeacherFeedbackWriteReceipt(
     { ...concurrent, message: request.message.trim() }, submissionId, viewerId, request, feedbackId,
   )).toBeNull();
   expect(toTeacherFeedbackWriteReceipt(
@@ -448,7 +451,7 @@ test("a body-only PATCH confirms the sent body even when unsent fields change", 
 });
 
 test("a suggestion-only PATCH leaves a valid all-whitespace body untouched", () => {
-  const stored = { ...feedback, message: " \t\r\n ", suggestion: null };
+  const stored = { ...feedback, message: " \t\r\n ", suggestion: undefined };
   const [original] = toTeacherFeedbackListResponse([stored], submissionId).items;
   const draft = { ...toTeacherFeedbackEditValues(original), suggestion: "  preserve suggestion  " };
   const request = buildTeacherFeedbackEditPatch(original, draft);
@@ -885,7 +888,7 @@ test("history verification discards an old teacher's result and distinguishes a 
   await expect(probe(teacher, { items: [feedback] })).rejects.toThrow("Invalid feedback list response");
   await expect(probe(teacher, [feedback, { ...additional, createdBy: undefined }]))
     .rejects.toThrow("Invalid feedback author");
-  for (const change of [{ message: null }, { submissionId: otherSubmissionId }]) {
+  for (const change of [{ message: null }, { suggestion: null }, { submissionId: otherSubmissionId }]) {
     await expect(probe(teacher, [feedback, { ...additional, ...change }]))
       .rejects.toThrow("Invalid feedback response");
   }
