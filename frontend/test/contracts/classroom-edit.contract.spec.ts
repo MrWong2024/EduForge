@@ -100,7 +100,7 @@ test("classroom details and write receipts confirm the official root identity an
   for (const parse of [toClassroomDetailResponse, toClassroomEditDetailResponse, toClassroomCreateResponse, toClassroomUpdateResponse]) {
     expect(parse(conflicting)).toMatchObject({ id: classroomId, status: "ACTIVE" });
     expect(() => parse({ data: classroomResponse })).toThrow("Invalid classroom response");
-    expect(() => parse({ classroomId: oldRow.id, status: "ACTIVE" })).toThrow("Invalid classroom response");
+    expect(() => parse({ classroomId: oldRow.id, status: "ACTIVE", name: classroomResponse.name })).toThrow("Invalid classroom response");
     expect(() => parse({ ...classroomResponse, id: "bad" })).toThrow("Invalid classroom response");
     expect(() => parse({ ...conflicting, status: undefined })).toThrow("Invalid classroom response");
   }
