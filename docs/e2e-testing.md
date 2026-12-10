@@ -89,7 +89,7 @@ Codex 执行边界和验证策略以 `docs/codex-rules.md` 为准；数据库隔
 
 ## 5. E2E 执行方式
 
-是否执行 E2E，以 `docs/codex-rules.md` 和具体任务验收要求为准。环境准备、测试范围发现与执行方式见[后端测试手册的正式命令](./handoff/handoff-backend-testing-playbook.md#4-真实命令)。
+是否执行 E2E，以 `docs/codex-rules.md` 和本次任务的验收要求为准。环境准备、测试发现和执行方式以当前项目的测试手册及实际测试脚本、运行器配置为准。
 
 ---
 

@@ -100,9 +100,9 @@
   - `rg --hidden`
   - `rg -uuu`
   - `rg -g "*"`
-- 如确需全局搜索，先确认实际源码目录，再用明确目录、文件类型或排除规则限制范围。以下示例从本仓库根目录执行。
-  - 搜索源码和文档：`rg -n "pattern" backend/src frontend/app frontend/components frontend/lib docs`
-  - 只搜索 TypeScript 源码：`rg -n "pattern" -g "*.ts" -g "*.tsx" backend/src frontend/app frontend/components frontend/lib`
+- 如确需全局搜索，先确认实际源码目录，再通过明确目录、文件类型或排除规则限制搜索范围。将以下模板中的尖括号内容替换为当前项目的实际值。
+  - 搜索源码和文档：`rg -n "<关键词>" "<源码目录>" "<文档目录>"`
+  - 限定 TypeScript 文件：`rg -n -g "*.ts" -g "*.tsx" "<关键词>" "<源码目录>"`
   - 需要排除目录时的写法：`rg -n "pattern" --glob "!**/node_modules/**" --glob "!frontend/.next/**"`
 - 搜索关键词应尽量使用业务字段、函数名、接口路径、DTO 名、环境变量名等精准词，不得用过宽泛词替代精准定位。
 - 如搜索结果明显异常膨胀，应停止输出，收窄路径或关键词后重试。
@@ -114,10 +114,10 @@
 
 数据库用途类别只允许使用以下抽象值：
 
-- `none`：当前进程无需连接数据库。适用于纯文档、lint、typecheck、build、静态审计、离线单测、纯合约和仅用内存上游的浏览器测试。真实页面冒烟中，操作页面的浏览器进程也属于 `none`，无需 Mongo URI。
+- `none`：当前进程不连接数据库。适用于纯文档、静态检查、离线单测、纯合约测试，以及其他无需数据库连接的进程。
 - `development`：日常开发、人工调试和本地业务验证。
 - `standard_test`：使用普通隔离测试数据库的进程，例如需要真实数据库的集成测试和 HTTP E2E。
-- `browser_acceptance`：真实页面冒烟中连接浏览器验收数据库的后端、夹具及核对进程。
+- `browser_acceptance`：当前进程为浏览器验收而实际连接该项目专用的隔离验收数据库。
 - `production_or_operations`：生产、迁移、运维或真实数据操作；仅在用户对目标环境和允许操作明确授权后允许。
 
 强制规则：
