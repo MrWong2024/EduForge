@@ -361,11 +361,11 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Service: `backend/src/modules/classrooms/services/ai-learning-analytics.service.ts`
 - Domain / Responsibility: 解析有效任务，构造学生—课堂任务标准样本，再聚合班级/任务/学生分析并完成搜索筛选分页。
 - Upstream: `ClassroomsService` 委托总览、学生列表、详情或组合报表计算。分析服务在读取快照内校验教师角色和课堂归属。
-- Downstream / Dependencies: `ClassroomModel`、`CourseModel`、`ClassroomTaskModel`、`TaskModel`、`SubmissionModel`、`AiFeedbackJobModel`、`FeedbackModel`、`UserModel`、`EnrollmentService`；同文件纯计算入口 `buildAiLearningAnalyticsStandardSamples`。
+- Downstream / Dependencies: `ClassroomModel`、`CourseModel`、`ClassroomTaskModel`、`SubmissionModel`、`AiFeedbackJobModel`、`FeedbackModel`、`UserModel`、`EnrollmentService`；同文件纯计算入口 `buildAiLearningAnalyticsStandardSamples`。
 - Consistency / State / Idempotency:
   - 每次分析请求通过命名事务连接进入 `runClassroomReadSnapshot`，授权、课程、课堂、任务、ACTIVE 成员、公开资料、Submission、Job 和 AI Feedback 均使用该快照的模型和 session，数据库操作串行。窗口下界与 `generatedAt` 来自同一 `referenceTime`，事务重试沿用该时间。
   - 学生详情在同一快照内先确认课堂归属与目标学生的 ACTIVE 成员资格，再读取分析任务。成员结果用于当前请求，无需复读全班名单。
-  - 各读取入口按 classroomId、ClassroomTask.publishedAt 窗口及排除项筛选明确为 ACTIVE 或 CLOSED 的课堂任务。按 `publishedAt asc, classroomTaskId asc` 稳定排序。入选任务保留完整提交链。
+  - 各读取入口按 classroomId、ClassroomTask.publishedAt 窗口及排除项筛选明确为 ACTIVE 或 CLOSED 的课堂任务。分析使用的任务标题来自实例发布时冻结的 `taskSnapshot.title`。按 `publishedAt asc, classroomTaskId asc` 稳定排序。入选任务保留完整提交链。
   - 每个 studentId + classroomTaskId 最多一个标准样本，同组提交按 `attemptNo` 升序排列。requested 表示存在任意 Job；delivered 要求 SUCCEEDED Job 加该提交至少一条实际 AI Feedback，排除已知 stub。成功空反馈没有可用评价；实际 INFO 条目可以有零 ERROR/WARN 负荷。历史来源缺失的实际反馈可作记录对照，但不能被推定为真实 Provider 或相同模型。
   - V1.2 取代旧“首个后续版本”口径：基线从有效反馈中按可确认的 Job.updatedAt 完成时间取最早项，同刻以稳定提交顺序打破平局。较早 attempt 后补评不能把基线移向更晚。分析直接使用已保存的 `contentRevision` 和 `submittedAt`。版本为 0 且未编辑时，用 `submittedAt` 作为内容形成时间。正版本须有 `lastEditedAt`，编辑时间须不早于首次提交。缺少可靠编辑时间或 Job 完成时间时保留 `TIME_UNKNOWN`，内容形成时间无法确定时为 null。可独立确认的提交、再次提交及反馈交付仍计入。
   - 后续版本必须是基线以外的提交，且内容形成时间严格晚于基线反馈完成时间，不要求 attemptNo 更大；反馈前创建、反馈后修改的旧 attempt 可以入选。从有有效反馈的后续版本中，按内容形成时间取最新比较终点，同刻稳定打破平局，不按 Job 完成先后选择。基线已冻结，不虚构同一提交的历史 revision；每次只读重算，不持久化结果。

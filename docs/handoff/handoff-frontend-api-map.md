@@ -22,7 +22,7 @@
 - 受保护的业务写入收到成功回执后，浏览器限时、禁用缓存读取 `users/me`。确认同账号后交付回执。确认已换号时结束旧编辑会话；暂不能确认时保留当前输入、暂停继续写入并提示先核对已获成功回执的操作。账号核对不会重发业务请求。
 - proxy 响应透传 `content-type/content-disposition/cache-control/location/set-cookie`；配置缺失或网络错误返回 `502` + `{ method, path, type }`。
 - JSON 请求默认 `cache: "no-store"`；下载类链接可直接使用 `buildProxyPath(...)` 生成 `/api/proxy/**` href。
-- 错误处理：Server 侧抛 `FetchJsonError`，Client 侧抛 `BrowserFetchJsonError`；原始 data 及 `error-presenter.ts` 提取的 message/code 继续用于内部原因识别，最终说明只显示已生成的业务 summary，不附原始错误；既有公开消息匹配与可操作提示保持。
+- 错误处理：收到非成功 HTTP 响应时，Server 侧抛 `FetchJsonError`，Client 侧抛 `BrowserFetchJsonError`。连接失败可能透传原始 `fetch` 错误，例如 `TypeError`。Client 侧的页面账号变化沿用专门处理。原始 `data` 和 `error-presenter.ts` 提取的 `message/code` 用于内部识别。用户只看到安全业务摘要，沿用既有公开消息匹配与可操作提示。
 
 ## 2) API client / helper 文件地图
 
@@ -153,7 +153,7 @@
   - 注意：只提交 joinCode，入班权限与重复入班由后端判定。
 - 学生任务详情：`student/classrooms/:cid/tasks/:ctid/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/my-task-detail`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/my-task-detail`。
-  - 详情使用正式 `latest`、`completionStatus`、`participationStatus`。参与状态按照正式 `readOnly/canSubmit/canRequestAiFeedback` 控制入口，并展示服务端消息。课程精简摘要和按请求选项省略的反馈预览沿用各自合同。
+  - 详情使用正式 `latest`、`completionStatus`、`participationStatus`。提交操作受 `readOnly` 和 `canSubmit` 约束，并展示服务端消息。此页的 `canRequestAiFeedback` 仅用于选择 AI 尚未申请时的提示文字。实际申请在作品详情按 `aiReview.canRequest`、显示版本确认和当前操作状态开放，见 [AI Feedback 请求](#35-ai-feedback--报表--导出)。课程精简摘要和按请求选项省略的反馈预览沿用各自合同。
   - 注意：完整响应要求正式 `task` 对象和非空白 `title`，描述和知识模块按冻结快照原文展示。缺少必需的任务对象或标题时进入详情加载错误流程。合法响应消费 `participationStatus`；模板当前状态不作为前端阻断依据。前端历史展示按 `createdAt` 倒序，使用各作品的正式编号，排序不改变后端 latest、完成状态及参与资格。
   - AI 反馈预览沿用该 GET 的 `includeFeedbackItems`（默认 `true`）和 `feedbackLimit`（默认 `5`，页面档位为 `3`、`5`、`10`、`20`）。每次提交只展示自己的精简 `submissions[i].feedbackItems` 中来源为 `AI` 的条目，保留服务端顺序与正文原文。开启时空数组表示零条，关闭时允许省略数组。历史行的 AI 状态按正式枚举展示。
   - 基础信息难度直接读取正式响应的 `viewModel.data.task.difficulty`，复用上述共享显示规则；沿用后端 task 投影，不查询实时模板补值。
@@ -199,7 +199,7 @@
   - “下载全班 CSV”继续走 `/api/proxy/**`，固定传 `scope=all`，使用页面解析后的 `window` 和 `excludedTaskIds`，不携带页面 `page` 或 `limit`。
 - AI 反馈介入成效分析主页使用 `/api/proxy/classrooms/:id/ai-learning-analytics/report`。根对象提供完整的 `overview`、`students`，两区分别复用独立概览和学生列表适配器。两区由服务端的同一上下文生成，用概览核对本次请求的班级、窗口和排除任务范围。班级 ID 按 ObjectId 比较。学生区使用请求中的页码、页大小和筛选构造查询。正式学生分页接受有限正整数页码和 1～100 的整数 `limit`。保留筛选前的 `activeStudentsTotal`、筛选后的 `total`、短页和越界空页。
   - 正常只发一次分析 GET，课堂任务候选独立读取。分析 URL 支持逗号分隔和重复的 `excludedTaskIds`；有效 ObjectId 转为小写并按首次出现去重，候选框、请求和返回链接使用同一身份。非法非空 ID 保留原有请求错误。参数作用范围及人数口径见 [Backend API Classrooms](./handoff-backend-api-map.md#classrooms) 与 [DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
-  - 仅在传输故障或 HTTP 5xx 时另发一次独立授权的 overview GET，只传 `window` 和 `excludedTaskIds`。概览通过正式形状和目标核对后显示，学生区保留读取错误。4xx、畸形或错目标的 200 进入页面错误。其他公开错误行为见 [Route Map](./handoff-frontend-route-map.md#2-teacher-路由)。
+  - 组合请求失败时，仅在错误对象的 `status` 为数值 5xx，或错误是不带 `status` 属性的 `TypeError` 时，另发一次独立授权的 overview GET，只传 `window` 和 `excludedTaskIds`。概览通过正式形状和目标核对后显示，学生区保留读取错误。其余请求错误、畸形或错目标的 200 进入页面错误。其他公开错误行为见 [Route Map](./handoff-frontend-route-map.md#2-teacher-路由)。
 - AI 反馈介入成效分析学生详情：`ai-learning-analytics/students/[studentId]/page.tsx` -> `/api/proxy/classrooms/:id/ai-learning-analytics/students/:studentId` -> `GET /api/classrooms/:classroomId/ai-learning-analytics/students/:studentId`。
   - 使用 `toAiLearningAnalyticsStudentDetailResponse`，核对路由班级、学生 ObjectId 和查询范围。后端请求只传 `window/excludedTaskIds`；`page/q/overallOutcome/engagementStatus` 仅用于恢复班级分析列表导航。详情读取失败保留返回班级分析和班级看板的入口。
   - 任务点直接读取后端行为标志、结论和比较警告。基线、比较及最新版本是正式对象或显式 `null`。已有端点校验作品 ID、尝试编号、版本和提交时间，链接使用对应 `submissionId` 及课堂上下文。

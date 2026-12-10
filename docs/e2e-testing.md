@@ -175,7 +175,7 @@ jest.setTimeout(30000);
 
 ## 9. 启动期环境变量注入时机
 
-如果某个环境变量会影响 NestJS 模块装配阶段的行为，必须在 `import AppModule` 之前设置。
+如果某个环境变量会影响 NestJS 模块装配阶段的行为，必须在 `AppModule` 或任何会触发相关装配的依赖首次加载前设置。
 
 典型场景包括：
 
@@ -190,13 +190,13 @@ jest.setTimeout(30000);
 - `ConfigModule.forRoot()` 会在模块装配阶段读取配置
 - 模块树装配完成后，再改 `process.env` 往往已经太晚
 
-通用示例：
+赋值后通过动态 `import()` 或 `require()` 加载。示例：
 
 ```ts
 const previousFeatureFlag = process.env.FEATURE_DEBUG_ENABLED;
 process.env.FEATURE_DEBUG_ENABLED = 'true';
 
-import { AppModule } from '../src/app.module';
+const { AppModule } = require('../src/app.module');
 ```
 
 恢复示例：
@@ -209,10 +209,8 @@ if (previousFeatureFlag === undefined) {
 }
 ```
 
-禁止做法：
-
-- 在 `beforeAll()` 中设置会影响模块装配的环境变量
-- 在多个测试文件之间共享未恢复的 `process.env` 修改
+- 若顶层静态导入或其他依赖已提前加载相关模块，在 `beforeAll()` 设置环境变量已经太晚。首次加载确实发生在赋值之后时，可以在 `beforeAll()` 中设置并加载。
+- 测试结束后恢复原 `process.env`，避免影响其他测试文件。
 
 ---
 
@@ -220,7 +218,7 @@ if (previousFeatureFlag === undefined) {
 
 ### 10.1 必须在启动前设 env 的场景
 
-若配置会影响以下启动期行为，必须在 `import AppModule` 之前设置 `process.env`：
+若配置会影响以下启动期行为，按[第 9 节](#9-启动期环境变量注入时机)在相关模块首次加载前设置 `process.env`：
 
 - 模块装配或模块结构
 - Provider 选择 / 注册
@@ -244,7 +242,7 @@ if (previousFeatureFlag === undefined) {
 
 若无法确认配置是启动期读取还是运行时现读，默认按更稳妥方式处理：
 
-- 在 `import AppModule` 之前设置 `process.env`
+- 按[第 9 节](#9-启动期环境变量注入时机)在相关模块首次加载前设置 `process.env`
 
 通用配置示例：
 
@@ -279,7 +277,7 @@ if (previousFeatureFlag === undefined) {
   - 权限与数据隔离
   - 错误语义
 - 避免过度断言完整响应，降低无关字段变化导致的脆弱性
-- 时间字段断言应使用范围、存在性或格式断言，不要依赖固定时间值
+- 对由未受控的运行时生成的时间，按合同断言范围、存在性或格式。明确输入的截止时间、确定的时间换算、业务边界或受控时钟允许按合同断言精确值。
 - ID 字段断言应验证存在性、格式或关联关系，不要依赖硬编码 ID
 
 ---

@@ -6,7 +6,7 @@
 - `/teacher/**` 与 `/student/**` 由对应 layout 执行 server-side role gate。探针明确返回 401 时重定向到干净的 `/`。合法身份缺少页面角色时展示既有 403 UI，探针角色字段无效时沿用错误处理。
 - 正式业务请求统一走 `/api/proxy/**`。API helper、BFF、backend endpoint、request/response adaptation 与 integration boundary 由 [Frontend API Map](./handoff-frontend-api-map.md) 维护；下表只列高层数据依赖，不维护第二套接口清单。
 - 组件职责、local state 与 composition 见 [Component Map](./handoff-frontend-component-map.md)，稳定 UX/视觉/交互原则见 [Design Baseline](./handoff-frontend-design-baseline.md)，Browser/smoke/evidence 见 [Frontend Testing Playbook](./handoff-frontend-testing-playbook.md)。本文不复制 DTO 字段、HTTP error matrix、普通分页参数、mapper、selector/Portal 或完整布局。
-- 完成度是 route implementation state：`Done` = 当前主视图、主要交互和真链路已存在；`Partial` = 页面存在但能力不完整。Done 不等于最终交付定版，也不替代 [Roadmap](./handoff-roadmap.md) 的 CURRENT/ACTIVE/PLANNED/DEFERRED。
+- 页面完成度记录路由实现情况。`Done` 表示当前主视图、主要交互和真实链路已存在。`Partial` 表示页面已存在但能力仍不完整。项目阶段见 [Roadmap 状态语义](./handoff-roadmap.md#2-状态语义)。
 
 ## 1) Auth 与入口
 

@@ -200,7 +200,7 @@ Notes:
 
 Notes:
 
-- 模板可见性只影响读取，不改变作者的管理权限。课程分类不参与权限、发布约束或跨课程复用限制；字段/默认/白名单见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
+- 模板可见性用于模板读取和[课堂任务实例发布](#classroom-tasksclassrooms-子资源)的资格校验。教师可用他人已发布的共享模板向自己有权发布的班级创建实例。以他人私有模板的已知 ID 请求创建实例仍返回 `404`。编辑、发布或归档原模板仍要求模板作者身份。课程分类不参与权限、发布约束或跨课程复用限制；字段/默认/白名单见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
 - 模板创建仅允许初始 DRAFT/PUBLISHED，不能直接创建 ARCHIVED；后续单向 `DRAFT -> PUBLISHED -> ARCHIVED`。
 - 普通 PATCH 不承担生命周期变更：status 与当前状态不同时返回 `400 Task template status must be changed through lifecycle actions`；相同时忽略该字段并继续编辑其它内容。ARCHIVED 模板普通更新返回 `400 Archived tasks cannot be updated`。
 - 模板 PATCH 可为本次提交的说明、评分标准和 ZIP 引用携带编辑起始值，格式见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。任一条件不符返回公开 `409 TASK_TEMPLATE_CONTENT_CONFLICT`，整笔 PATCH 不写入。原值和当前值核对使用正式详情 GET。省略条件的旧调用沿用既有写入合同。

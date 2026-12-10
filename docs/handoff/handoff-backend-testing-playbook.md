@@ -466,6 +466,8 @@ Mongo password、production credential、Bailian API Key、SMTP password、第�
 
 ### 6.2 文本教学任务专用 Smoke 支持
 
+执行 `prepare` 前，按[第 5 节的启动与就绪说明](#5-database-purpose-与-browser-process-roles)启动专用 Browser 后端，并用[本地启动中的前端命令](../../README.md#本地启动)在独立进程启动 Next.js。确认两端均已就绪，实际监听端口和传给 `prepare` 的 `--backend-port`、`--frontend-port` 一致，并确认 Next 同源 BFF 的 `FRONTEND_BACKEND_ORIGIN` 指向这个 Browser 后端。写入合成账号后，`prepare` 会立即通过 Next 的同源代理登录并创建课程和班级。
+
 入口为 `backend/scripts/browser-text-task-smoke.ts`，从 `backend` 目录运行以下命令；`b1-2-<unique>` 和 `<job-id>` 须替换为当前任务的准确值：
 
 ```powershell

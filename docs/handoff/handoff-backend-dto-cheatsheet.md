@@ -59,7 +59,7 @@
 
 | Family | 公开输入 |
 | --- | --- |
-| `UpdateProfileDto` | 可选字符串 `name` 最长 100，`studentNo/employeeNo` 各最长 64；允许 `{}`，不要发送 JSON `null`。白名单仅这三个字段，不接受 `email/roles/status/passwordHash` 或内部凭据字段。 |
+| `UpdateProfileDto` | 可选字段 `name`、`studentNo`、`employeeNo`。字符串 `name` 最长 100，`studentNo/employeeNo` 各最长 64。省略某字段保留原值，`{}` 返回当前资料。字段显式传 `null` 时保存并返回 `null`，例如 `{"name":null}`。白名单仅这三个字段，不接受 `email/roles/status/passwordHash` 或内部凭据字段。 |
 | `ChangePasswordDto` | 必填字符串 `currentPassword/newPassword`；原文、trim、Unicode 码点及 UTF-8 字节校验统一见[密码与公开错误合同](#密码与公开错误合同)；不接受目标 `userId`、`sessionId` 或 `credentialVersion`。 |
 
 当前用户读取与资料更新共用公开投影 `{id,email,roles,status,name?,studentNo?,employeeNo?,createdAt}`，不返回 `passwordHash`。改密成功数据为 `{ok:true}`；会话副作用见 [API Users](./handoff-backend-api-map.md#users)。
@@ -251,7 +251,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 - `window?: all | 7d | 24h | 30d`，默认 all，24h/30d 为兼容窗口；`topK?` 经 Type(Number)，整数 1..30，默认 10；`examplesPerTag?` 同样转换，整数 1..5，默认 2。
 - 顶层 `{classroomId,classroomTaskId,window,generatedAt,overview,commonIssues,examples,studentTiers}`。
 - `overview` 包含 `studentsCount/submittedStudentsCount/submissionRate/attemptsDistribution/lateSubmissionsCount/lateStudentsCount` 与 `ai={jobsTotal,successRate,errorsTop}`。
-- `commonIssues` 包含 `topTags/topTypes/topSeverities`；topTags 是按标签计数，多标签反馈可贡献多个标签。`examples` 是按 feedbackId 去重的典型样例池，元素 `{feedbackId,submissionId,attemptNo,severity,type,message,suggestion,source,primaryTag,matchedTags,tags}`。
+- `commonIssues` 包含 `topTags/topTypes/topSeverities`；topTags 是按标签计数，多标签反馈可贡献多个标签。`examples` 是按 feedbackId 去重的典型样例池，元素 `{feedbackId,submissionId,attemptNo,severity,type,message,suggestion?,source,primaryTag,matchedTags,tags}`。符合条件的反馈即使没有保存 `suggestion` 也可入选，回包可省略该字段。
 - `studentTiers={good,watch,notSubmitted}`，三组为当前范围的完整 ACTIVE 学生分层，不是预览切片。每项 `{studentId,studentName,studentNo}`；good/watch 另有 `attemptsCount/latestErrorCount`。姓名缺失回落 `未知学生`。
 - good 表示最新提交 AI job 成功且 AI ERROR 数为 0；watch 为其余已提交学生；notSubmitted 为窗口内无提交。`latestErrorCount` 仅指最新提交的 AI ERROR 数量。内部取样与分层步骤见 [Service Card 08F](./handoff-backend-service-map.md#service-card-08f)。
 - examples 不返回 `codeText/prompt/apiKey`；响应无 `actionItems/teacherScript`。
