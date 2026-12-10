@@ -153,7 +153,7 @@ scripted Browser 采用以下止损：
 - 配置：`frontend/playwright.browser.config.ts`；spec：`frontend/test/browser/bff-cookie-isolation.browser.spec.ts`；合成上游：`frontend/test/browser/support/browser-probe-upstream.mjs`。与 `test/contracts` 物理分离，使用系统已安装的 Google Chrome Stable：`browserName: "chromium"` 表示浏览器引擎，`channel: "chrome"` 选择系统 Chrome；不硬编码安装路径，不回退到 Playwright Chromium。
 - 安装项目依赖使用锁文件对应的 `npm ci`（Windows PowerShell 可用 `npm.cmd ci`）；当前 `@playwright/test` 不在 npm 安装时自动下载浏览器。此 profile 不执行 `playwright install`、`playwright install chromium` 或重新初始化 Playwright 脚手架，也不需要预先提供业务数据。Chrome 缺失时报告环境前置未满足，不自动安装或切换浏览器；不删除其他项目可能共用的 `ms-playwright` 缓存。仅运行 contracts 不需要 Chrome。
 - Chrome 可独立自动更新，执行 Browser 验证时记录实际 Chrome 与 Playwright 版本；锁文件固定 npm 依赖，不固定系统 Chrome 版本。
-- 准入理由是普通 HTTP E2E 无法完整证明真实 Browser 是否接受 `Set-Cookie`、Cookie 是否进入 Context store、HttpOnly 是否阻止 `document.cookie` 访问、后续 Browser 请求是否自动发送 Cookie，以及两个 Context 的 Cookie/Storage 是否隔离；不是因为 BFF 业务重要而升级 Browser。Header forwarding 逻辑、API 状态及普通业务分支仍由 HTTP E2E 负责。
+- 此 profile 核对真实 Browser 接受 `Set-Cookie` 并存入 Context、HttpOnly 限制 `document.cookie` 访问、后续请求自动发送 Cookie，以及独立 Context 的 Cookie/Storage 隔离。代理转发和后端实际会话校验的证据分工见第 8 节的认证验收。
 - 两个场景分别验证同一 Context 的 Cookie roundtrip，以及独立 Context A/B 的 Cookie、localStorage 与 sessionStorage 隔离。只导航到非 UI BFF route 并使用 Browser primitive，无 UI locator、表单、点击、视觉或业务页面断言。
 - Topology：系统 Chrome → real Next.js frontend origin → `/api/proxy/*` BFF → Node 标准库 synthetic upstream `/api/*`。Playwright `webServer` 托管两个服务，使用 health/BFF echo 就绪检查，`reuseExistingServer: false`，退出时回收其创建的进程；不复用来源不明的已有服务。
 - 默认 frontend `127.0.0.1:3100`、upstream `127.0.0.1:5100`；分别用 `EDUFORGE_BROWSER_FRONTEND_PORT`、`EDUFORGE_BROWSER_UPSTREAM_PORT` 覆盖。端口必须不同且专用，不允许 3000/5000；冲突时选择其他空闲端口，不终止已有进程。frontend 的 `FRONTEND_URL` 由 runner 显式设为 frontendOrigin，`FRONTEND_BACKEND_ORIGIN` 显式设为该 synthetic upstream，运行真实 Next dev/BFF，涉及同一 `.next` 的命令必须串行。
@@ -225,7 +225,7 @@ AI 学习成效分析响应验收可用真实 Next 和本机内存上游核对�
 
 四认证表单的 Agent-assisted smoke 使用 [Backend 窄认证 fixture](./handoff-backend-testing-playbook.md#窄认证-smoke-支持) 与受控 APP，核对 Login 的失败保留、成功清空与 next、Change 的正式改密和会话恢复、Forgot 通用成功与冷却、Reset 缺失/无效 token；少量代表性操作核对 pending 禁用和重复提交门禁。页面上的探针失败、Reset 成功/策略/普通 400/不确定结果可使用工具原生的精确临时拦截或延迟。受控响应只证明当前真实页面 UI，不证明真实 backend 重置成功或邮件送达；backend 凭据生命周期事实由后端既有 HTTP 证据承担。没有工具支持的具体交互、拦截或延迟逐项记 `not_executed`，归第二批前端交互验收，不能以纯合同/API/源码替代。实际执行和 cleanup 结果归任务报告。
 
-换号后的业务写入由 `auth-security.contract.spec.ts` 核对页面账号请求头、缺少账号时的本地拦截、BFF 转发、普通冲突和账号冲突的区分，以及成功回执到达后再次核对账号。定向执行使用 `npm.cmd run test:contracts:list -- auth-security.contract.spec.ts` 确认发现范围，再用 `npm.cmd run test:contracts -- auth-security.contract.spec.ts` 实跑。同一业务写请求的真实会话校验及业务写入保护由后端 guard 测试和 HTTP E2E 覆盖。
+换号后的业务写入由 `auth-security.contract.spec.ts` 核对页面账号请求头、缺少账号时的本地拦截、普通冲突和账号冲突的区分，以及成功回执到达后再次核对账号。该合约也直接调用生产 Next 代理 handler，以受控上游核对页面账号头转发、缺值处理、无关头剔除，以及登出清 Cookie 回执的传递。定向执行使用 `npm.cmd run test:contracts:list -- auth-security.contract.spec.ts` 确认发现范围，再用 `npm.cmd run test:contracts -- auth-security.contract.spec.ts` 实跑。请求到达 Nest 后的真实会话、路由权限和业务写入保护由后端 guard 测试和 HTTP E2E 覆盖。浏览器原生 Cookie 和 Context 合同见第 7.3 节。
 
 师生顶栏退出的合同覆盖页面账号请求头、缺账号时停住及退出成功后直接使用回执。Browser 用同源双标签先建立一个旧页，再换号，核对旧页退出提示及另一标签仍已登录。正常退出另查首页和会话失效。
 

@@ -16,10 +16,10 @@
 - 全局 `SessionAuthGuard` 通过 `APP_GUARD` 保护非 `@Public()` 路由；公开例外包括登录、忘记密码、重置密码等显式 Public 路由。
 - 已登录师生页面的业务写入可携带 `X-Expected-User-Id`。Guard 先验证该请求的真实会话，未认证返回原有 401。有效会话与页面预期账号不一致，或所传 ID 为空或无效时，返回 409，公开错误码为 `PAGE_ACCOUNT_MISMATCH`，提示重新打开页面。这个字段只约束写入归属，角色和资源权限仍由服务端判定。省略请求头的既有后端直连调用沿用原合同。
 - `RolesGuard` 由 Controller 显式启用；Service 继续执行资源归属校验，前端 role gate 仅承担体验层入口约束，不能替代后端授权。
-- `TEACHER` 管理自己创建/拥有的课程、班级、课堂任务、提交与报表；`STUDENT` 仅访问自己 Enrollment ACTIVE 的班级任务、自己的提交与反馈。
-- 成员与默认教学统计的权威来源为 Enrollment-only（`role=STUDENT,status=ACTIVE`）；旧 `classroom.studentIds` 已退役，不再输出或作为 fallback，公开数据见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)。
-- 课堂分析、报表、复盘、导出以及课堂提交读取均按 `classroomId + classroomTaskId + studentId` 的资源边界隔离；禁止使用模板 `taskId` 兜底跨班聚合。通用模板入口的独立语义见 Learning Tasks。
-- 登录与会话均要求用户 active；会话须未过期且凭据版本有效，非字符串或不符合格式的 Cookie 不进入查询。认证失败、停用或凭据失效统一返回 `401 Unauthorized`，不区分账号不存在、停用和密码错误；debug/ops 门禁关闭时优先返回 `404`，不暴露入口存在性。
+- `TEACHER_ROLES` 接受 `teacher` 或 `admin`，课程、班级、课堂任务、提交与报表仍按各入口校验资源归属；`STUDENT` 仅访问自己 Enrollment ACTIVE 的班级任务、自己的提交与反馈。
+- Enrollment 是成员关系的权威来源。采用当前学生范围的授权与统计使用 `role=STUDENT,status=ACTIVE` 的 Enrollment；旧 `classroom.studentIds` 已退役，不再输出或作为 fallback，公开数据见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)。
+- 课堂分析、报表、复盘、导出及课堂提交读取按班级和课堂任务实例隔离，教师所有权及学生范围依各入口校验。禁止用模板 `taskId` 兜底跨班聚合，通用模板入口的独立语义见 Learning Tasks。课堂任务 AI 指标在授权实例上分别按 Job 和 AI 反馈各自的时间口径应用查询窗口，符合条件的已移出学生历史记录仍计入，见 [Service Card 11](./handoff-backend-service-map.md#service-card-11)。
+- 登录与会话均要求用户 active；会话须未过期且凭据版本有效，非字符串或不符合格式的 Cookie 不进入查询。认证失败、停用或凭据失效统一返回 `401 Unauthorized`，不区分账号不存在、停用和密码错误。会话认证通过后，debug/ops 开关关闭返回 `404`，优先于角色拒绝的 `403`。详见 [AI Feedback Debug / Ops](#ai-feedback-debug--ops门禁接口)。
 
 - 已授权操作在正常流程中确认其实际依赖的持久化字段违反契约时，返回通用 `500 Internal server error`。响应不包含字段名或原值。既有资源不可见、无权限和正常竞争继续按各入口合同处理。
 - 课程、班级、课堂任务、模板、作品和反馈的正式 `createdAt`、`updatedAt` 取自各自的持久化字段。正常读取确认实际依赖的时间字段非法时沿用通用 500。分页总数统计原查询范围内符合条件的记录。没有提交时的 `lastSubmissionAt: null` 及未取得独立时间证据时的 `TIME_UNKNOWN` 沿用各自合同。
@@ -75,7 +75,7 @@ Notes:
 
 Notes:
 
-- teacher only；资源必须由当前教师创建，课程总览仅涵盖该教师名下班级，并遵守全局 Enrollment-only 与课堂任务隔离边界。
+- `teacher` 或 `admin` 可通过课程角色门禁，课程仍须由当前用户创建。总览仅涵盖该用户名下班级，课堂任务按实例隔离，采用当前学生范围的指标以有效 Enrollment 为准。
 - 总览是当前课程口径下的提交覆盖与 AI 运行概览，支持无时间下界的历史读取；各窗口、兼容提交率与整体覆盖率的区别见 [DTO 课程总览](./handoff-backend-dto-cheatsheet.md#课程总览)，聚合见 [Service Card 08C](./handoff-backend-service-map.md#service-card-08c)。
 - 课程状态为 `ACTIVE | ARCHIVED`。PATCH 省略状态时保留原值，支持归档与恢复。已归档课程允许创建班级，普通内容编辑仍返回 `400`。重复提交已满足的合法状态保留原 `updatedAt`。
 - 编辑与归档交错时，归档先写入则含基础字段的 PATCH 整笔返回 `400 Archived courses cannot be updated`。编辑先写入时两项均可成功，归档回执包含已保存资料。DELETE 先删除空课程时，在途的资料更新或归档返回 `404 Course not found`。PATCH 条件写未命中后，若复读确认课程仍允许本次修改且目标值已满足，返回 200 并沿用当前 `updatedAt`。若仍允许修改但目标值未满足，返回通用 `409 Conflict`，保留其他写入方已保存的值。PATCH 成功返回 200，兼容 POST archive 成功返回 201。
@@ -205,8 +205,8 @@ Notes:
 - 普通 PATCH 不承担生命周期变更：status 与当前状态不同时返回 `400 Task template status must be changed through lifecycle actions`；相同时忽略该字段并继续编辑其它内容。ARCHIVED 模板普通更新返回 `400 Archived tasks cannot be updated`。
 - 模板 PATCH 可为本次提交的说明、评分标准和 ZIP 引用携带编辑起始值，格式见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。任一条件不符返回公开 `409 TASK_TEMPLATE_CONTENT_CONFLICT`，整笔 PATCH 不写入。原值和当前值核对使用正式详情 GET。省略条件的旧调用沿用既有写入合同。
 - 创建/保存模板先验证最终生效的 ZIP 引用；创建 PUBLISHED、DRAFT 实际 publish 及课堂发布均须读取验证。DTO 非法和缺失/损坏/不可读/不支持/超限资料返回 400，使用引用/条目序号及安全原因，不暴露系统路径；不保存部分编辑、不创建无效实例。模板已 PUBLISHED 的重复 publish 保持幂等。已授权请求读取所依赖的持久化字段发现坏值时返回通用 `500`，写入前即拒绝。配置及公开投影见 [DTO ZIP 资料引用](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。
-- publish 为 teacher only、作者 only；DRAFT 可发布，PUBLISHED 幂等返回当前模板，ARCHIVED 返回 `400 Archived task templates cannot be published`。
-- archive 为 teacher only、作者 only；仅 PUBLISHED 可归档，其余返回 `400 Only published task templates can be archived`。被 ClassroomTask 引用仍可归档，不影响已发布实例运行。
+- publish 要求 `teacher` 或 `admin` 且为模板作者。DRAFT 可发布，PUBLISHED 幂等返回当前模板，ARCHIVED 返回 `400 Archived task templates cannot be published`。
+- archive 要求 `teacher` 或 `admin` 且为模板作者。仅 PUBLISHED 可归档，其余返回 `400 Only published task templates can be archived`。被 ClassroomTask 引用仍可归档，不影响已发布实例运行。
 - 并发发布的成功响应返回同一首次发布时间。同一模板的并发归档只有一个请求可成功，归档后的发布或编辑继续返回原 `400`。写入前已校验的 ZIP 引用被替换且操作仍需依赖该校验时，返回普通 `409`「任务模板已变化，请刷新后再操作。」。服务端不重放请求。
 - 归档模板不能恢复为草稿。模板 restore POST 和模板级 submissions POST 已退役，按框架未注册路由返回 `404`。新作品通过课堂实例 POST 提交。
 - 模板列表默认 `scope=mine`，包含本人全部模板。`shared` 包含明确保存为 `SHARED` 的模板（含本人共享模板），`all` 是两者的并集。旧查询参数 `createdBy` 按未知属性返回 `400`。详情允许作者读取，其他教师仅能读取明确共享的模板。不可见的模板返回 `404`。
@@ -231,8 +231,8 @@ Notes:
 
 门禁条件：
 
-- 全局 SessionAuthGuard 要求登录；路由显式使用 AiFeedbackDebugEnabledGuard + RolesGuard，teacher only。
-- `AI_FEEDBACK_DEBUG_ENABLED !== 'true'` 时返回 `404`，优先于角色拒绝的 `403`；它不关闭上文产品手工 AI request。
+- 两个入口均先经过全局 `SessionAuthGuard`。调试队列 GET 在会话缺失或无效时先返回 `401`。
+- 会话认证通过后，`AiFeedbackDebugEnabledGuard` 在 `AI_FEEDBACK_DEBUG_ENABLED !== 'true'` 时返回 `404`。开启时由 `RolesGuard` 要求 `teacher` 或 `admin`（`TEACHER_ROLES`），角色不足返回 `403`。产品手工 AI request 沿用其独立的授权条件。
 
 | Method | Path                                                | 用途                                    |
 | ------ | --------------------------------------------------- | --------------------------------------- |

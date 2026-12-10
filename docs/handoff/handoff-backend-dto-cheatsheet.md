@@ -160,14 +160,14 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 {"dueAt": null}
 ```
 
-`ClassroomTaskResponseDto`：`{id,classroomId,taskId,status,publishedAt,dueAt?,settings?,createdBy,createdAt,updatedAt,taskPublisher,task}`。
+完整课堂实例的成功 HTTP 回包为 `{id,classroomId,taskId,status,publishedAt,dueAt?,settings,createdBy,createdAt,updatedAt,taskPublisher,task}`。`ClassroomTaskResponseDto` 将 `settings` 静态声明为可选，实际回包始终提供该对象。
 
 - HTTP `publishedAt` 为日期字符串。完整实例和学生任务详情在无截止时省略 `dueAt`。看板及导出中约定的无截止 `null` 由持久化缺省得到。存储的 `publishedAt` 与已提供的 `dueAt` 均为 JavaScript 可表示的标量 BSON Date，设置 PATCH 清空以 `$unset` 移除截止字段。
 
 - 普通列表、详情和 my-task-detail 的实例状态来自持久化的 `ACTIVE | CLOSED | RECALLED`。新发布写入 `ACTIVE`。
 - 完整实例成功回包中的 `taskPublisher` 仅投影 `{id,name?}`。没有可用姓名时仍返回模板发布者的 `{id}`。`ClassroomTaskResponseDto` 的可选和 nullable 声明比实际回包更宽。
 - `task={title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`。教学字段来自发布快照，`status` 仍为当前模板资产状态。公开投影省略内部资料引用。
-- 持久化 `settings` 可缺省，存在时须为 BSON 对象。`allowLate` 可缺省，存在时须为 BSON 布尔。公开 `settings` 仅白名单投影 `allowLate`，沿用既有的省略语义和有效默认值。GET 不回填、不清理、不更新时间戳。持续写入使用默认 true 的发布，以及教师设置更新的扁平布尔参数。
+- 持久化 `settings` 可缺省，存在时须为 BSON 对象。`allowLate` 可缺省，存在时须为 BSON 布尔。完整课堂实例和学生任务详情的公开 `settings` 仅白名单投影 `allowLate`。缺少公开 `allowLate` 时返回 `settings: {}`，显式 `false` 原值保留。合法省略时按允许迟交处理，发布省略时默认写入 `true`，教师设置更新使用扁平布尔参数。GET 不回填、不清理、不更新时间戳。
 - 发布候选的 Query / response 与 Task 模板 family 共用，见[发布候选模板](#发布候选模板)。
 
 ### Submission request / response family
@@ -209,7 +209,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 
 顶层返回 `{classroom,classroomTask,task,me,submissions,latest,completionStatus,participationStatus}`：
 
-- `classroom={id,name,courseId,status}`；`classroomTask={id,classroomId,taskId,status,publishedAt,dueAt?,settings?}`（settings 使用上述 allowLate 白名单）；`task={id,title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`；`me={studentId}`。
+- `classroom={id,name,courseId,status}`；`classroomTask={id,classroomId,taskId,status,publishedAt,dueAt?,settings}`（`settings` 必返，沿用[完整实例的公开投影](#classroomtask-dto--response-family)）；`task={id,title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`；`me={studentId}`。
 - `submissions[]`：`{id,attemptNo,createdAt,aiFeedbackStatus,feedbackSummary,feedbackItems?}`。
 - `latest`：`{submissionId,attemptNo,aiFeedbackStatus,feedbackSummary,feedbackItems?} | null`；未提交时为 null。
 - `feedbackSummary={totalItems,topTags,severityBreakdown}`，只统计 AI 反馈；`topTags` 为 `{tag,count}[]`；`severityBreakdown={INFO,WARN,ERROR}`。空摘要为总量 0、tags 空数组、三类严重程度计数 0。

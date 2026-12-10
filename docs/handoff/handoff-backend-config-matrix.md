@@ -26,8 +26,8 @@ purpose 仅在 test 环境允许上述两个值；空值、未知值或非 test 
 - `MONGO_URI` 是应用、索引同步、导入和 Browser 进程唯一有效的数据库连接配置键。旧管理及 Browser 专用连接键不再参与选择，不提供别名或回退，也不因旧键存在而单独拒绝配置。声明与实际 databaseName 必须符合上述映射；缺失或不匹配均 fail-closed，不回退到其他数据库。
 - 当前本机 development、standard_test、browser_acceptance 经用户明确授权共用现有 `root@admin` 账号，仍分别使用上表中的三个独立数据库；账号共用不允许用途、环境文件或数据库混用。应用与管理操作保留独立进程职责，同一用途下共用 `MONGO_URI`，不表示本机存在不同的 APP/ADMIN 账号。该有限本机例外的治理入口见 [数据库规范 §2.5](../database-conventions.md#25-用户明确授权的独立本机环境例外)。
 - 本机三个用途使用单节点副本集 `rs0`，唯一公布成员为 `localhost:27017`，须为可写 PRIMARY。各用途分别使用 `backend/.env.development`、`backend/.env.test` 和 `backend/.env.browser-acceptance`，目标库见上表。URI 显式配置 `replicaSet=rs0`，本机配置与 tracked example 默认省略 `directConnection`。
-- 本机例外之外，专用应用账号权限限于对应库 `readWrite`，专用管理账号用于索引同步、导入、迁移等人工/脚本操作。当前 production 的 `MONGO_URI` 使用 `root` 账号；本机例外不改变生产映射。
-- 普通后端环境配置来源按优先级为 `.env.<NODE_ENV>`、`.env`；tracked example 与各环境配置组合见第 3 节，真实 `.env*` 是 ignored 本机配置，不得提交。
+- 本机例外之外，专用应用账号权限限于对应库 `readWrite`，专用管理账号用于索引同步、导入、迁移等人工/脚本操作。基线提交 `bd95c4ab` 中的本矩阵曾记载 production 的 `MONGO_URI` 使用 `root` 账号，实际部署的观测时间未载明。运行账号原则与本机例外分别见 [数据库规范 §2.1](../database-conventions.md#21-应用账号) 和 [§2.5](../database-conventions.md#25-用户明确授权的独立本机环境例外)。
+- 普通后端配置的优先级依次为进程中已有的环境变量、`.env.<NODE_ENV>`、`.env`。三处均未提供时，有默认值的配置项采用默认值。受版本控制的配置示例与各环境配置组合见第 3 节，真实 `.env*` 是 ignored 本机配置，不得提交。
 
 Browser acceptance 配置：
 
@@ -41,12 +41,13 @@ Browser acceptance 配置：
 
 索引与 `autoIndex`：
 
-| `NODE_ENV` | Mongoose `autoIndex` |
+| `NODE_ENV` | 默认连接 `autoIndex` |
 |---|---|
 | `development` | `true` |
 | `test` | `true` |
 | `production` | `false` |
 
+- 命名课堂事务连接在各环境均设置 `autoIndex=false` 和 `autoCreate=false`。
 - production 的 Schema 索引同步唯一入口为 [sync-indexes 普通模式](#sync-indexes-普通索引同步) 的显式 apply。应用启动时保持 `autoIndex=false`。
 - `sessions` 的会话凭据只存 SHA-256 十六进制 `tokenHash`，必须具备 `userId_1`、`tokenHash_1 unique`、`expiresAt_1 expireAfterSeconds:0`；明文 token 字段及 `token_1` 已从当前 Schema 退役。
 - 新版接入真实存量前，用户须通过独立运维完成 User 的 `credentialVersion/passwordResetRequestedAt` 对齐、旧 Session/reset token 失效及 Session 索引切换，并停止旧版本写入。当前 Schema、编译或合成测试不构成真实存量已对齐的证据；本规则不授予迁移或索引写入权限。具体边界见[当前数据契约与存量对齐](../database-conventions.md#当前数据契约与存量对齐)。
@@ -151,7 +152,7 @@ Mock Bailian 等测试组合的执行方案见 [Backend Testing Playbook](./hand
 | `MAIL_FROM_NAME` | `EduForge` | Joi | SMTP 发件人显示名，可省略。 |
 | `SMTP_HOST`                                    | 无                                                  | Joi                                                  | SMTP 主机；必填条件见下文。                                    |
 | `SMTP_PORT`                                    | `465`                                               | Joi                                                  | SMTP 端口。                                                                     |
-| `SMTP_SECURE`                                  | `true`                                              | Joi                                                  | SMTP 是否启用 TLS/SMTPS。                                                       |
+| `SMTP_SECURE`                                  | `true`                                              | Joi                                                  | 传给 Nodemailer 的 `secure`。`true` 从连接开始使用 TLS。`false` 先建立普通 SMTP 连接，服务器支持 STARTTLS 时可升级为 TLS。 |
 | `SMTP_USER`                                    | 无                                                  | Joi                                                  | SMTP 用户名；必填条件见下文。                                  |
 | `SMTP_PASS`                                    | 无                                                  | Joi                                                  | SMTP 密码；必填条件见下文，不得写入日志。                    |
 | `MONGO_SERVER_SELECTION_TIMEOUT_MS`            | `5000`                                              | Joi                                                  | MongoDB 服务器选择等待上限（毫秒）。                                            |

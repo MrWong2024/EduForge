@@ -42,9 +42,12 @@ $ npm run start
 # watch mode
 $ npm run start:dev
 
-# production mode
+# production mode from a clean checkout, after installing dependencies and preparing configuration
+$ npm run build
 $ npm run start:prod
 ```
+
+`npm run start:prod` sets `NODE_ENV=production` and loads `dist/src/main.js` directly. If a matching build is already available, this command is sufficient.
 
 ## Run tests
 

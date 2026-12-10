@@ -123,7 +123,7 @@ npm run test:e2e -- --runInBand --runTestsByPath ./test/users-me.e2e-spec.ts
 使用 `openAuthTestConnection()` 的定向 E2E 按操作路径应用期限。直接夹具设置各自的操作预算。启用 `budgetModelReads` 后，受支持的模型读取在进入 MongoDB 调用前设置 10 秒信号，选服与连接池排队计入该预算，已有较短的服务端上限继续生效。多批读取中，已经发出的 `getMore` 可能在截止时间之后才收尾。正式模型写入适用所用连接的阶段上限和该操作指定的服务端上限。
 
 - **直接夹具。** 合成用户经实际 Mongoose Schema 校验和序列化后，用带信号的原生写命令持久化。归属查询、定向清理及残留读回继续使用已有的较短操作期限。CSV 安全套件的单次操作有 10 秒预算，原有 5 秒服务端限制仍生效。写入已派发且回执不明时，等待驱动调用收尾，按本次命令标记只读检查在途操作，再按自有 ID 核对。相关写入和清理保持停止，保留 ID 供后续核对。
-- **注入的 HTTP 模型。** CSV 安全、课堂报表、提交冷却和教学资源四个套件在测试连接的 Mongoose 查询执行入口为 `find`、`findOne`、`countDocuments` 及只读聚合设置 10 秒信号，保留较短服务端限制。登录的会话创建与删除、用户资料更新、课程和班级创建或变更、入班写入、任务模板和课堂任务的创建及状态更新使用正式模型。普通模型的创建、保存、更新、删除与 `distinct` 仍分别受 5 秒选服、10 秒排队、10 秒 socket 等待及原有服务端限制约束。课堂事务专池遵循既有事务期限。
+- **注入的 HTTP 模型。** 将启用 `budgetModelReads` 的测试连接注入为 HTTP 默认连接时，Mongoose 在 `find`、`findOne`、`countDocuments` 及受支持的只读聚合执行前设置 10 秒信号，保留较短服务端限制。过程性评价和课堂 AI 指标均使用这一配置。登录的会话创建与删除、用户资料更新、课程和班级创建或变更、入班写入、任务模板和课堂任务的创建及状态更新使用正式模型。普通模型的创建、保存、更新、删除与 `distinct` 仍分别受 5 秒选服、10 秒排队、10 秒 socket 等待及原有服务端限制约束。命名课堂事务连接使用独立专池及既有事务期限。
 - **真实导入 Store。** 认证套件通过 `openAuthTestConnection({ budgetModelReads: true })` 建立独立连接，正式 Store 的用户查找受 10 秒测试读取信号约束。用户 CAS 更新、旧会话删除和旧重置令牌作废由 `createMongooseStore()` 的正式 Mongoose 方法执行，使用该测试连接的 5 秒选服、10 秒连接池排队和 10 秒 socket 等待上限。四个操作均设置 `maxTimeMS: 5000`，约束服务端执行时间。正式导入 CLI 以其独立连接配置为准。
 
 从 `backend` 目录先 discovery；结果须恰好命中同一显式集合，再正式运行。以下离线命令使用独立 `none` 进程，不加载真实环境文件、不继承真实 Mongo/SMTP/Provider 凭据：
@@ -248,7 +248,7 @@ npm.cmd run test:e2e -- --runInBand --runTestsByPath ./test/classroom-report-tas
 - `./test/learning-tasks.ai-feedback.ops.e2e-spec.ts` 以真实定时 Worker 在途时触发 Nest `app.close()`，验证已认领 Job 能收尾、下一条仍待处理。Worker 和 Processor 单测覆盖在途认领及手工调用的关闭边界。应用生命周期验收与实际系统信号分别报告，宿主强停不作正常关闭证据。
 - `./test/classroom-ai-learning-analytics.e2e-spec.ts` 在真实作品或评阅读取后暂停，使用正式修改和申请入口、独立 Mongo 原子完成夹具，核对学生详情与组合报表的在途及再次读取。保留真正空反馈、stub、权限、筛选及分页对照。先用 `test:e2e -- --listTests --runInBand --runTestsByPath` 定向发现该 spec，再按相同路径完整执行。
 - `./test/classroom-student-task-detail.e2e-spec.ts` 通过正式学生 GET 对照最新任务作品的反馈摘要、完成态、可选预览和教师反馈优先级。历史尝试用真实批量读取屏障和独立首条 AI 反馈写入，对照在途响应、再次读取、预览上限和关闭预览。
-- `./test/classrooms.ai-metrics.e2e-spec.ts` 在真实反馈聚合完成、结果交付前暂停，期间独立写入首条 AI 反馈。通过正式 HTTP 和独立回读核对在途结果、再次读取及多标签计数。
+- `./test/classrooms.ai-metrics.e2e-spec.ts` 在真实反馈聚合完成、结果交付前暂停。暂停期间由受控 Processor 结算同一个已排队 Job，在同一事务中写入成功状态与 `BUG`、`STYLE` 两条 AI 反馈。独立回读核对落库，在途 GET 保持旧快照，下一次 GET 显示一个成功 Job 和两条反馈。之后单独结算第二个 Job 的一条无标签反馈，核对统计与多标签计数。
 
 ### 课程删除与建班定向验收
 

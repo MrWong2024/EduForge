@@ -55,7 +55,7 @@ backend/
 
 成员、课程与课堂隔离：
 
-- Enrollment-only：授权、默认教学统计和个人班级读取均以有效学生 Enrollment 为准，不回退到成员镜像。
+- Enrollment-only：成员关系以 Enrollment 为准。需要当前学生身份的授权、个人班级读取及采用当前学生名单的指标使用有效学生 Enrollment，不回退到成员镜像。
 - 课程与班级支持归档、恢复及空对象删除；存在成员历史或教学引用的非空对象不能删除，应归档。具体拒绝条件见 [API Map](./handoff-backend-api-map.md)。
 - 课堂提交、分析、报表、复盘与导出固定按 `classroomTaskId` 隔离，禁止用 `taskId` 跨班兜底。
 
@@ -93,7 +93,7 @@ AI Feedback：
 - 班级/学生看板、课程总览、周报、学习轨迹、课堂复盘、AI 指标、过程性评价、AI 反馈介入成效分析及教学快照导出均已有后端能力。
 - 过程性评价支持临时排除任务后重算并提供同口径 JSON/CSV；排除仅作用于本次查询，不修改教学记录或教师偏好。
 - AI 反馈介入成效分析覆盖班级、任务与有效学生，并支持必要筛选；V1.2 提供作品更新、反馈条目负荷及比较版本/来源证据，不能当作成绩、能力、时间趋势或因果评价。算法与公开字段见 Service/DTO Owner。
-- 聚合能力共同遵守 Enrollment-only 与课堂实例隔离；公开数据和内部算法分别由 [DTO](./handoff-backend-dto-cheatsheet.md#query-dto--public-response读取接口) / [Service Map](./handoff-backend-service-map.md) 维护。
+- 聚合按班级与课堂任务实例隔离，教师所有权及适用的有效成员范围由各入口决定。课堂任务 AI 指标仍计入授权实例内符合窗口条件的已移出学生历史 Job 和 AI 反馈。公开边界见 [API Map](./handoff-backend-api-map.md#全局认证与授权口径)，公开数据与 AI 指标算法分别见 [DTO](./handoff-backend-dto-cheatsheet.md#query-dto--public-response读取接口) 和 [Service Card 11](./handoff-backend-service-map.md#service-card-11)。
 
 ## 5) 当前不可误判事项
 
