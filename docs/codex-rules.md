@@ -38,7 +38,7 @@
 - Codex 不得只输出命令、步骤或建议让开发者自行运行，也不得把整个验收阶段作为人工操作清单交还开发者。
 - 开发者批准权限提示、确认高风险命令或提供外部授权，只是 Codex 执行对应步骤的前置条件，不改变命令执行主体；获得批准后，Codex 必须继续执行。
 - 权限审查超时、命令未启动或执行许可未获得时，该步骤必须准确记为 `not_executed`。Codex 应请求必要授权，并在获得授权后重新执行，不得要求开发者复制命令到终端。
-- “已请求执行”“已获授权”或“已提供命令”均不构成验收通过；命令已经启动但退出码非 0 时属于实际执行失败。`not_executed`、人工待签收和工具限制均不得记为通过。
+- 分别报告命令是否实际执行，以及实际结果是否满足预先约定的验收条件。按命令自身语义解释退出码和输出。用 `rg` 验收零残留时，无匹配可以满足验收条件，检索出错须报告失败。构建或测试失败须如实报告，禁止吞错。“已请求执行”“已获授权”“已提供命令”、`not_executed`、人工待签收和工具限制均不得记为通过。
 - 只有当前工具无法支持的实体设备操作、无法可靠产生或观察的原生交互、必须由人工完成且当前工具无法可靠替代的主观感知或专业判断、Codex 无法代替的外部登录 / 验证码 / 硬件 / 安全审批动作，或取得授权后仍因环境缺少必要工具或权限而无法自动执行的具体单项，才允许请求开发者操作或授权。
 - 每个人工例外必须逐项说明 Codex 无法执行的原因、开发者需要完成的具体动作、需要返回的脱敏结果及该项的准确状态。人工协助不得扩张到其他可自动化步骤；人工结果返回后，Codex 仍负责继续完成后续自动化验证和整体收口。
 - 开发者默认不负责手工复制 Codex 已能运行的命令，不负责手工执行 Codex 已能完成的 lint、typecheck、build、unit、E2E、fixture 或 Git 检查，也不因权限弹窗存在而接管整个命令执行。
@@ -47,11 +47,11 @@
 
 ## 仓库边界与 Git 操作规则（强制）
 
-- Codex 仅允许访问和修改当前 Git 仓库根目录内的文件。
-- 不得通过相对路径、绝对路径、脚本或命令访问、读取或修改相邻项目及仓库外目录。
+- Codex 对项目文件的访问和修改限于当前 Git 仓库内的任务范围。不得通过相对路径、绝对路径、脚本或命令读取或修改相邻项目、用户资料及其他无关仓外内容。
+- 已获授权执行的测试或工具可按既有生命周期在系统临时位置创建、使用并精确回收本轮自有资源。清理仅限已确认归属的具体目标，禁止借此遍历或清理整个临时目录。
 - 不得假设相邻目录中的项目、代码或文档可作为当前项目事实依据。
 - 如发现当前工作目录或 Git 根目录与任务预期不一致，应停止修改并报告。
-- 本地生成的操作指南、演示指南及同类非正式生成物必须统一写入 `.local/deliverables/`；不得在仓库根目录创建 `deliverables/`，且这些内容不作为 Git 跟踪资产。
+- 本地生成的操作指南、演示指南及同类非正式生成物须写入当前项目约定且已被版本控制忽略的位置。
 - 除非任务明确要求，否则 Codex 不得执行以下 Git 操作：
   - `git commit`
   - `git push`
@@ -134,8 +134,8 @@
 10. 数据库账号密码、完整数据库连接串、production / operations 凭据、真实人员账号密码、真实应用用户或业务主体认证凭据、可访问真实业务数据或非隔离环境的凭据、OSS AccessKey / Secret、ASR / LLM / SMS 等第三方 Secret，以及未经用户明确授权的其他 Secret，均属于严格保护对象。它们不得出现在 Codex 指令正文、Git 跟踪文件、日志、manifest、截图、生成物、最终报告或提交记录中；本规则不因数据库用途为 `standard_test` 或 `browser_acceptance` 而放宽数据库账号密码和完整连接串。
 11. unit / E2E 创建的 synthetic application user、Browser fixture 创建的 synthetic application user，以及本地人工冒烟专用 synthetic application user，只要明确为测试或人工冒烟专用、不对应真实人员、不复用真实密码、不具备生产或真实业务数据访问能力，且创建脚本或 fixture 具有正确的环境和数据库 fail-closed 门禁，其应用账号密码属于普通测试常量。该有限规则只适用于被测应用的纯合成账号密码，不适用于第 10 条的任何严格 Secret。
 12. 符合上一条条件的 synthetic application account password 可以使用固定简单值（例如 `12345678`），可以直接写入 tracked test、fixture 或人工冒烟准备脚本，也可以在 Codex 指令、测试文档和测试结果中按需要声明。此类密码不强制来自 Git ignored 文件、环境变量、剪贴板、随机生成、Secret Manager 或父进程注入，也不要求为每个 Profile 单独生成。
-13. 同一 synthetic application account 在其 fixture namespace 或人工冒烟生命周期中仍应使用一个确定性固定值，避免无意义的密码生命周期复杂度。固定值可以由 tracked 测试常量或既有稳定配置提供；不得从数据库 URI、数据库用户密码、时间、进程值或其他 Secret 派生，也不得在不同创建、认证或校验阶段无故切换值。
-14. 如已准备的 namespace 因 synthetic application account password 不一致而无法通过账号密码校验，不得反复执行 verify、手工补插或修改数据库账号、降低账号有效性或密码校验标准，也不得把 verify 未执行、未通过或密码校验失败记为 prepared gate 通过。必须在继续遵守显式确认、namespace ownership 和数据库隔离规则的前提下，使用正确的固定应用测试密码执行受控 replace，再在相同固定值下执行只读 prepared verify；只有该门禁通过后才能进入 Browser。
+13. 普通 fixture 和人工冒烟使用确定的 synthetic application account password，同一账号在同一凭据状态下的准备、登录和核验使用一致值。被测合同包含改密或重置时，按预定步骤使用旧值和新值，后续核验以该阶段应有的凭据状态为准。可使用 tracked 测试常量或既有稳定配置提供凭据，不得从数据库 URI、数据库用户密码、时间、进程值或其他 Secret 派生。无需校验密码的 cleanup 按资源归属执行。
+14. 只有确认已准备的 namespace 的凭据确实偏离准备阶段应有的状态时，才按既有显式确认、namespace ownership 和数据库隔离规则，用该阶段应有的密码执行受控 replace，再执行只读 prepared verify，通过后方可进入 Browser。合同内的改密或重置不得触发 fixture 重建。不得反复执行 verify、手工补插或修改数据库账号、降低账号有效性或密码校验标准，也不得把 verify 未执行、未通过或密码校验失败记为 prepared gate 通过。
 15. 数据库账号密码、完整连接串和第 10 条列出的其他严格 Secret 即使来自本地忽略文件，也不得复制到 Git 跟踪文件、文档、日志、manifest、截图、生成物、最终报告或提交记录。第 11 条的 synthetic application account password 不受这项复制禁令约束；具体 Codex 指令仍可填写允许和禁止的数据库名，但不得回显数据库密码或完整连接串。
 16. synthetic application account password 不要求仅为了保密而在每一步或命令结束后立即清空。`standard_test` 与 `browser_acceptance` 的配置不得叠加加载到同一进程；同一 shell 将切换数据库用途或被复用时，必须优先启动独立进程，或在切换前清除或覆盖数据库主连接变量、管理连接变量、项目定义的数据库用途变量及其他用途相关变量。具体变量名必须从项目级 testing playbook、项目环境约定、任务声明或用户明确输入中解析；通用规则不得硬编码项目专属变量名。该清理是防止串库的数据库隔离要求，不是密码保密仪式，也不得依赖旧变量或后加载覆盖行为选择数据库。
 17. 上述有限例外不削弱第 10 条的严格保护范围；synthetic application account password 与数据库账号密码、数据库 URI、真实人员账号密码及第三方 Secret 必须始终明确区分。
@@ -379,7 +379,7 @@ return projects.map(toProjectSummaryResponse);
 
 ## 验证规则（强制）
 
-- 仅执行当前 `package.json` 中真实存在的脚本，不得凭空假设存在 `lint:file`、`test:e2e` 等命令。
+- 使用项目提供的验证命令时须核对其实际配置，不得凭空假设 `package.json` 中存在 `lint:file`、`test:e2e` 等脚本。
 - 对代码修改，优先执行与本次修改范围匹配的 `build`、`lint` 和测试。
 - 修改少量文件时，优先使用已有的定向检查能力。
 - 不默认执行带自动修复或大范围写入效果的命令。
@@ -387,7 +387,7 @@ return projects.map(toProjectSummaryResponse);
 - 如全量检查失败，必须区分：
   - 本次修改导致的问题；
   - 仓库原有或任务范围外的问题。
-- `backend\` 和 `frontend\` 应分别在各自目录执行对应验证命令。
+- 前后端验证命令分别按项目为各入口确定的工作目录执行。
 - 纯文档任务通常只需执行差异检查、关键词检查和仓库状态检查，不应机械执行前后端构建。
 
 ---
@@ -396,16 +396,10 @@ return projects.map(toProjectSummaryResponse);
 
 ### 触发范围
 
-凡任务修改以下任一内容，必须在 `backend` 目录执行 `npm run typecheck`：
+凡任务修改以下任一内容，必须执行项目正式的后端 TypeScript 全量类型检查：
 
-- `backend/src/**/*.ts`
-- `backend/test/**/*.ts`
-- `backend/scripts/**/*.ts`
-- `backend/**/*.spec.ts`
-- `backend/**/*.e2e-spec.ts`
-- `backend/test/support/**/*.ts`
-- `backend/tsconfig*.json`
-- `backend/package.json` 中会影响 TypeScript、测试或构建的 script
+- 后端 TypeScript 源码、测试及脚本，包括各层级的 spec、E2E 和测试支持文件。
+- 后端 TypeScript 配置，以及会影响后端 TypeScript、测试或构建的项目脚本定义。
 
 以下情况均不得免除全量类型检查：
 
@@ -417,11 +411,8 @@ return projects.map(toProjectSummaryResponse);
 
 ### 命令口径
 
-- 固定命令：`npm run typecheck`。
-- 执行目录：`backend`。
-- 不得用临时 `npx tsc` 命令替代正式 package script 作为最终验收。
-- 不得只检查某个文件或目录后宣称全量类型检查通过。
-- 不得改用 `tsconfig.build.json` 替代 `tsconfig.typecheck.json`。
+- 使用项目正式、可核实的全量类型检查入口，覆盖受门禁约束的后端源码、测试和脚本。包管理器、脚本名、执行目录和 TypeScript 配置文件以项目实际配置为准。已有等效入口可以使用，缺少可核实的全量入口时须如实报告验证缺口。
+- 不得用临时拼装的命令替代正式入口，或只检查部分文件、目录或编译范围后宣称全量类型检查通过。
 - 不得在命令尾部过滤错误输出。
 - 不得使用 `|| true`、PowerShell 等价吞错写法、修改脚本吞掉退出码或忽略退出码。
 
@@ -434,7 +425,7 @@ return projects.map(toProjectSummaryResponse);
 
 ### 完成标准
 
-`npm run typecheck` 必须同时满足以下条件才算通过：
+后端 TypeScript 全量类型检查必须同时满足以下条件才算通过：
 
 - 命令退出码为 0。
 - TypeScript errors 为 0。
@@ -445,7 +436,7 @@ return projects.map(toProjectSummaryResponse);
 
 ### 失败处理
 
-如果 `npm run typecheck` 失败，必须报告：
+如果后端 TypeScript 全量类型检查失败，必须报告：
 
 - 错误总数。
 - 涉及文件。
@@ -453,7 +444,7 @@ return projects.map(toProjectSummaryResponse);
 - 哪些错误属于本次修改。
 - 哪些错误属于任务前既有问题。
 
-本次修改引入的错误必须修复。任务范围外既有问题不得被静默修改。如果任务目标要求全量后端门禁，`npm run typecheck` 未通过时不得宣称后端任务完成。
+本次修改引入的错误必须修复。任务范围外既有问题不得被静默修改。触发全量后端类型检查门禁时，须在全量类型检查通过后方可宣称后端任务完成。
 
 不得为了制造 typecheck 通过而：
 
@@ -468,9 +459,9 @@ return projects.map(toProjectSummaryResponse);
 
 ### 后端验证范围与最终门禁
 
-后端验证直接复用 `docs/handoff/handoff-backend-testing-playbook.md` 的既有分层规则，并遵循 `docs/codex-instruction-spec.md` 的最低充分证据原则；不建立另一套测试分类或门禁体系。
+后端验证直接复用当前项目维护后端测试分层的手册或配置，并遵循 `docs/codex-instruction-spec.md` 的最低充分证据原则。沿用既有测试分类和门禁体系。
 
-- 命中上方“后端 TypeScript 全量类型检查门禁”触发范围时，`npm run typecheck` 仍是不可替代的独立强制静态门禁，必须按其完整命令、完成标准和失败处理执行。本节不削弱 TypeScript 类型安全。
+- 命中上方“后端 TypeScript 全量类型检查门禁”触发范围时，须独立执行全量类型检查，遵循上述命令口径、完成标准和失败处理。
 - lint、typecheck、build、unit 与 HTTP E2E 按各自真实职责和修改影响选择。默认从定向 unit、定向 HTTP E2E 与必要静态门禁中选择能覆盖实际变化的最低充分集合；在最终代码态实际通过的定向 unit / HTTP E2E 可以作为最终有效动态证据，不要求为了“保险”再机械执行完整 unit 或完整 E2E。
 - 只有存在明确影响依据时才扩大验证范围，例如公共 Guard / Pipe / auth、Schema 或共享持久化合同、共享测试或运行基础设施、跨模块公共合同、修改影响无法由定向测试可靠界定、当前任务或工作包最终收口明确要求，或用户明确要求。
 - 要求完整 unit 或完整 E2E 时，必须写明具体影响依据和需要覆盖的风险；不得仅以“为了保险”“为了完整”或“后端代码有修改所以全跑”作为理由。
