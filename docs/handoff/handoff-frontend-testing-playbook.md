@@ -2,9 +2,9 @@
 
 ## 1. Scope / Owner
 
-本文是 EduForge 前端项目级 Risk Classification、evidence hierarchy、Browser evidence、scripted / Agent-assisted / Human execution mode、Browser profile admission、Failure Attribution 与 Browser stop-loss 的 Owner。通用验收设计、证据选择与完成判定由 [Codex instruction spec](../codex-instruction-spec.md) §3.9 维护；本文不复制其完整规则。
+本文是 EduForge 前端项目级 Risk Classification、evidence hierarchy、Browser evidence、scripted / Agent-assisted / Human execution mode、Browser profile admission、Failure Attribution 与 Browser stop-loss 的 Owner。通用验收规则见[验收范围、证据选择与完成判定](../codex-rules.md#验收范围证据选择与完成判定强制)；本文不复制其完整规则。
 
-Browser/test infrastructure 的通用复杂度治理由 [Codex instruction spec](../codex-instruction-spec.md) §3.10 统一维护；本文只维护前端 / Browser 项目级准入、薄 micro-profile 与 stop-loss 规则，不复制其通用正文。
+Browser/test infrastructure 的通用复杂度治理由[实现与测试资产复杂度治理](../codex-rules.md#实现与测试资产复杂度治理强制)统一维护；本文只维护前端 / Browser 项目级准入、薄 micro-profile 与 stop-loss 规则，不复制其通用正文。
 
 后端 Jest/HTTP E2E、测试数据库、fixture 与 cleanup 由 [Backend testing playbook](./handoff-backend-testing-playbook.md) 维护；当前页面与路由事实见 [Frontend route map](./handoff-frontend-route-map.md)，稳定 UI/UX 判断基线见 [Frontend design baseline](./handoff-frontend-design-baseline.md)。
 
@@ -87,7 +87,7 @@ npm run build
 - 文档-only 变化只做文档、链接、diff 与范围门禁，不机械运行 frontend build。
 - 仅 lint 配置、开发依赖与静态 contract 变化时不为形式强制 build；应用源码变化后按影响执行，build 不替代 lint 验收。
 
-命令生成期核验、discovery、定向执行、目标集合精确匹配、`not_executed` 判定与是否扩大回归统一遵循 [Codex instruction spec](../codex-instruction-spec.md) §3.8 / §3.9；本文只保留 EduForge 当前真实 runner 与命令入口。不得仅因“最终代码态”“为了保险”或追求形式完整而机械扩大完整测试套件。
+设计命令时，对照仓库实际脚本和配置核实本文列出的 runner 与参数入口。执行前核验、discovery、定向执行、目标集合精确匹配及 `not_executed` 判定遵循[命令与运行环境核验](../codex-rules.md#命令与运行环境核验)，是否扩大回归遵循[最低充分证据](../codex-rules.md#最低充分证据)；本文只保留 EduForge 当前真实 runner 与命令入口。不得仅因“最终代码态”“为了保险”或追求形式完整而机械扩大完整测试套件。
 
 ## 5. Unit / Logic
 
@@ -114,7 +114,7 @@ scripted deterministic Browser 只用于不可由 Pure/Unit/HTTP E2E 可靠证�
 
 页面重要、流程短、selector 稳定、希望 CI 回归或属于黄金路径，都不单独赋予 scripted 资格。普通 API/DTO/业务分支、页面文案、组件层级、点击顺序和整条用户 workflow 不应 Browser 化。
 
-Browser spec 的 expected contract 独立冻结与自证闭环防线遵循 [Codex instruction spec](../codex-instruction-spec.md) §3.9。current production code 可以用于 wiring、selector 与 integration discovery，但不得成为 expected behavior 的唯一事实来源。
+Browser spec 的 expected contract 独立冻结与自证闭环防线遵循[独立判定依据](../codex-rules.md#独立判定依据)和[Browser 证据执行方式与专项自证防线](../codex-rules.md#browser-证据执行方式与专项自证防线)。current production code 可以用于 wiring、selector 与 integration discovery，但不得成为 expected behavior 的唯一事实来源。
 
 ### 7.2 Micro-profile
 
