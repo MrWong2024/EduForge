@@ -2,7 +2,7 @@
 
 ## 1. Scope / Owner
 
-本文是 EduForge 前端项目级 Risk Classification、evidence hierarchy、Browser evidence、scripted / Agent-assisted / Human execution mode、Browser profile admission、Failure Attribution 与 Browser stop-loss 的 Owner。通用验证候选生成、初始 / 增量 A/B/C、候选归属、即时验收、覆盖对账及实现单元 / 工作包完成治理由 [Codex instruction spec](../codex-instruction-spec.md) §3.9 维护；本文不复制其完整规则。
+本文是 EduForge 前端项目级 Risk Classification、evidence hierarchy、Browser evidence、scripted / Agent-assisted / Human execution mode、Browser profile admission、Failure Attribution 与 Browser stop-loss 的 Owner。通用验收设计、证据选择与完成判定由 [Codex instruction spec](../codex-instruction-spec.md) §3.9 维护；本文不复制其完整规则。
 
 Browser/test infrastructure 的通用复杂度治理由 [Codex instruction spec](../codex-instruction-spec.md) §3.10 统一维护；本文只维护前端 / Browser 项目级准入、薄 micro-profile 与 stop-loss 规则，不复制其通用正文。
 
