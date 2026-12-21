@@ -2,9 +2,9 @@
 
 ## 1. Scope / Owner
 
-本文是 EduForge 前端项目级 Risk Classification、evidence hierarchy、Browser evidence、scripted / Agent-assisted / Human execution mode、Browser profile admission、Failure Attribution 与 Browser stop-loss 的 Owner。通用验收规则见[测试与验收](../codex-rules.md#测试与验收)；本文不复制其完整规则。
+本文是 EduForge 前端项目级 Risk Classification、evidence hierarchy、Browser evidence、scripted / Agent-assisted / Human execution mode、Browser profile admission、跨层 Failure Attribution 及 Browser 测试范围与复杂度控制的 Owner。通用验收规则见[测试与验收](../codex-rules.md#测试与验收)；本文不复制其完整规则。
 
-Browser/test infrastructure 的通用复杂度治理由[最低充分复杂度](../codex-rules.md#最低充分复杂度)和[测试资产与断言](../codex-rules.md#测试资产与断言)统一维护；本文只维护前端 / Browser 项目级准入、薄 micro-profile 与 stop-loss 规则，不复制其通用正文。
+Browser/test infrastructure 的通用复杂度治理由[最低充分复杂度](../codex-rules.md#最低充分复杂度)和[测试资产与断言](../codex-rules.md#测试资产与断言)统一维护；本文只维护前端 / Browser 项目级准入、薄 micro-profile 与测试资产扩张边界，不复制其通用正文。
 
 后端 Jest/HTTP E2E、测试数据库、fixture 与 cleanup 由 [Backend testing playbook](./handoff-backend-testing-playbook.md) 维护；当前页面与路由事实见 [Frontend route map](./handoff-frontend-route-map.md)，稳定 UI/UX 判断基线见 [Frontend design baseline](./handoff-frontend-design-baseline.md)。
 
@@ -114,7 +114,7 @@ scripted deterministic Browser 只用于不可由 Pure/Unit/HTTP E2E 可靠证�
 
 页面重要、流程短、selector 稳定、希望 CI 回归或属于黄金路径，都不单独赋予 scripted 资格。普通 API/DTO/业务分支、页面文案、组件层级、点击顺序和整条用户 workflow 不应 Browser 化。
 
-Browser spec 的 expected contract 独立冻结与自证闭环防线遵循[独立判定依据](../codex-rules.md#独立判定依据)和[Browser 验收方式与证据要求](../codex-rules.md#browser-验收方式与证据要求)。current production code 可以用于 wiring、selector 与 integration discovery，但不得成为 expected behavior 的唯一事实来源。
+Browser 验收预期遵循[独立判定依据](../codex-rules.md#独立判定依据)，执行方式与证据要求遵循[Browser 验收方式与证据要求](../codex-rules.md#browser-验收方式与证据要求)。当前产品代码可用于核对调用链、页面定位和集成关系，不得作为正确预期的唯一依据。
 
 ### 7.2 Micro-profile
 
@@ -139,14 +139,6 @@ readiness 轮询次数、request 事件数量、内部日志数量和 synthetic 
 synthetic upstream、synthetic HTML 或 probe topology 可以证明明确声明的 Browser primitive / Browser runtime semantic，证据等级严格限于该合同；不得据此声称当前真实产品 UI、真实用户业务流程、真实 backend integration 或 production environment 已通过。
 
 新增候选仍须先报告证据缺口与准入理由，再评估现有标准 Playwright 的配置与执行边界；runner 和依赖的存在不自动赋予资格，不得私建 Browser runner 或无故安装依赖。
-
-scripted Browser 采用以下止损：
-
-- 静态审计已经确认某 profile 的主要断言是 UI semantic 时，不必先让它失败若干轮；直接放弃 scripted 方案，转为 Agent-assisted、Human 或更合适的低层证据。
-- 对真正合格的 non-UI scripted profile，测试资产自身只允许一次最低充分修复。
-- 同一种 execution mode / asset 方案连续两轮主要因 `spec/test`、`fixture`、`support/runner`、`environment` 或 `tool_limitation` 失败时，禁止第三轮机械 patch / rerun；必须重新选择 evidence layer、execution mode 或 profile 设计。
-
-该止损防止 scripted Browser 退化为 locator 维护、sleep / timeout 堆叠、testid 扩张或 UI 自动化泥潭；明确的 product contract violation 仍按产品问题处理，不能用模式切换掩盖。
 
 ### 7.3 Current Micro-profile
 
@@ -271,7 +263,7 @@ Human smoke 有独立证据职责，不是 scripted Browser 或 Agent-assisted B
 
 **Happy Path First：**证据实施顺序为：先证明正常主链可用；再补高价值 defensive / non-UI Browser 风险；再补少量代表性 recovery；最后处理工作包收口型证据。Happy Path 尚未稳定时，不持续扩大低频异常状态矩阵。该顺序是通用治理，不在本文提前定义未来业务流程。
 
-**Failure Attribution：**测试失败不自动等于产品失败；先归因，再决定修改 production code、test/spec、fixture、runner/support、environment 或 execution mode。
+**Failure Attribution：**测试失败不自动等于产品失败；先归因，再决定修改 production code、test/spec、fixture、runner/support、environment 或 execution mode。已确认的产品合同违例须按产品问题处理，不得通过更换验收方式或降低证据标准掩盖。
 
 | 归因 | 语义 |
 |---|---|
