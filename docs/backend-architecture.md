@@ -100,7 +100,7 @@ Schema 负责持久化字段、索引、基础约束及必要的持久化配置�
 
 Service、Controller 等单元测试与对应实现就近组织，HTTP E2E 测试放在 `backend/test/`，采用 `*.e2e-spec.ts` 命名。
 
-测试证据按实际经过的调用路径及验证机制判定。直接调用 Controller 方法不能单独证明 HTTP 路由绑定、Guard 或未实际执行的 Pipe 已生效。测试分层与 E2E 组织遵循[E2E 测试规范](./e2e-testing.md)，证据选择及验收要求遵循[测试与验收](./codex-rules.md#测试与验收)。
+测试分层、证据选择及验收要求遵循[测试与验收](./codex-rules.md#测试与验收)。后端 E2E 的组织与执行遵循[E2E 测试规范](./e2e-testing.md)。
 
 ---
 
