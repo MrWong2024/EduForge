@@ -52,9 +52,9 @@
 | 课程、班级与成员 | `course-edit`、`classroom-edit` 对照服务端原文、控件换行和净变化 PATCH。`classroom-creation-courses` 查跨页补选、账号归属和目标缺失时不擅自替选。`join-classroom-form` 查入班码转换及空输入零请求，`teacher-list-pagination` 查末页恢复和逐成员移出结果。 |
 | 模板与课堂发布 | `task-template-edit`、`task-difficulty`、`task-ai-context-refs` 查作者与状态、筛选、原文及引用顺序，区分省略、清空和回执确认。`classroom-task-settings` 查目标实例、截止时刻、迟交设置与下次编辑基准。 |
 | 作品、反馈与 AI 申请 | `text-task-adapters`、`submission-ai-review`、`teacher-feedback-edit` 对照首次提交与历史身份、同次编辑版本、组合读取、反馈归属、AI 申请资格及结果未确认时的恢复。用受控交错核对旧读取不会覆盖新操作。 |
-| 看板、轨迹与复盘 | `dashboard-response` 查师生投影、空页及学生参与资格。`text-task-adapters`、`review-pack-student-groups` 对照轨迹、分组、AI 指标与无标签结果。`course-overview` 区分页码、页大小和当前页摘要。 |
+| 看板、轨迹与复盘 | `dashboard-response` 查师生投影、空页及学生参与资格。`text-task-adapters`、`review-pack-student-groups` 分别核对学习轨迹与复盘分组。`course-overview` 区分页码、页大小和当前页摘要。 |
 | 报表与学习分析 | `classroom-report-responses` 查周报、过程性评价及辅助班名失败。`classroom-export-snapshot-query`、`classroom-export-snapshot-summary` 核对查询参数保留与正式摘要。`ai-learning-analytics` 查组合读取、筛选分页、可降级条件及调用次数。区分合法零值、空集合、未知值和缺失必需字段。 |
-| 展示与工具 | `ui-display` 查状态、反馈标签和公开错误摘要。`eslint-config` 用 ESLint 公共 API 核对实际配置的规则标识、严重级别及忽略范围，只静态检查探针 MJS 源码。 |
+| 展示与工具 | `ui-display` 查状态、反馈标签、公开错误摘要、AI 指标及有反馈无标签的显示语义。`eslint-config` 用 ESLint 公共 API 核对实际配置的规则标识、严重级别及忽略范围，只静态检查探针 MJS 源码。 |
 
 - `auth-security.contract.spec.ts` 通过 `NextRequest` 直接调用生产 BFF 的 GET、POST，临时设置 `FRONTEND_BACKEND_ORIGIN` 并替换 `fetch`，核对页面账号头、缺值、无关头剔除及退出清 Cookie 回执，结束后恢复两者。`classroom-task-settings` 临时设置并恢复 `TZ` 来核对本地时间。
 - `classroom-task-settings`、`review-pack-student-groups`、`task-submission-feedback-preview` 用 `renderToStaticMarkup` 分别验证课堂实例标签、复盘分组卡和按次反馈预览。项目没有独立组件测试套件。
