@@ -25,7 +25,7 @@
 | [Backend Service map](./handoff-backend-service-map.md) | 内部 Service / Provider / workflow 职责与依赖、状态/一致性/幂等、隔离与副作用、补偿/恢复及职责边界 |
 | [Backend config matrix](./handoff-backend-config-matrix.md) | 环境变量、配置来源、默认/校验、数据库用途映射与运行模式 |
 | [Backend decisions](./handoff-backend-decisions.md) | 稳定工程决策的 CURRENT/SUPERSEDED 生命周期、理由、影响与替代历史 |
-| [Backend testing playbook](./handoff-backend-testing-playbook.md) | 后端测试分层、runner/runtime、数据库用途与进程隔离、Browser backend foundation、fixture/verifier/cleanup 准入及证据治理 |
+| [Backend testing playbook](./handoff-backend-testing-playbook.md) | 后端测试分层、runner/runtime、数据库用途与进程隔离、Browser backend foundation、现有夹具、核验与清理恢复 |
 
 前端路由、API 调用、组件、设计原则以及 Browser evidence / smoke 治理从 [Frontend Handoff 入口](./handoff-frontend-INDEX.md) 进入对应 Owner。
 

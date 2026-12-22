@@ -205,13 +205,13 @@ AI 学习成效分析响应验收可用真实 Next 和本机内存上游核对�
 
 公开首页和详情在已有可用交互式 Browser 工具时执行上述 Agent-assisted 检查；不下载 Browser、不新增 scripted UI 测试或运行无关 Cookie profile。工具不可用时逐项记为 not_executed，列明未完成页面动作；案例验收标准不计入项目真实测试结果。
 
-文本教学任务的真实前后端 smoke 由 Agent 操作实际师生页面：课堂发布、源码与独立说明保存/历史回读、权限内 AI 申请与实际 stub 反馈、教师人工反馈、学生修订，以及任务关闭后的只读访问。它补充真实页面 wiring、防重复入口、正常冷却、失败后的显式核对与恢复、批阅草稿保护和代表性 CSS viewport 的客观可操作性；不重复完整服务端攻击矩阵或 pure 精确乱序。合成账号、前置、受控 APP Processor 与 ADMIN 精确清理引用 [Backend testing playbook §6.2](./handoff-backend-testing-playbook.md#62-文本教学任务专用-smoke-支持)，不在此复制 fixture 字段。
+文本教学任务的真实前后端 smoke 由 Agent 操作实际师生页面：课堂发布、源码与独立说明保存/历史回读、权限内 AI 申请与实际 stub 反馈、教师人工反馈、学生修订，以及任务关闭后的只读访问。它补充真实页面 wiring、防重复入口、正常冷却、失败后的显式核对与恢复、批阅草稿保护和代表性 CSS viewport 的客观可操作性；不重复完整服务端攻击矩阵或 pure 精确乱序。合成账号、前置、受控 APP Processor 与 ADMIN 精确清理引用 [Backend testing playbook §7.2](./handoff-backend-testing-playbook.md#72-文本教学任务专用-smoke-支持)，不在此复制 fixture 字段。
 
 该执行方式是 Agent-assisted interactive Browser smoke，不是 scripted UI golden path 或 CI 资产。实际命令、请求、截图、结果与资源收尾归当次报告；stub 不证明真实模型质量，教学可理解性与真实课堂效果仍由 Human/真实教学验证承担。
 
 学生提交详情的异常响应恢复使用可见学生会话、真实 Next 和无库受控上游。页面由合法详情切换到畸形 200 后显示加载失败，页内重试取得合法响应后恢复原文和编辑入口。详情及精简提交回执的判定由 `text-task-adapters.contract.spec.ts` 负责，真实存储及公开 HTTP 行为由后端验收负责。
 
-教师模板资料引用 UI 变更按实际影响选择 smoke：创建页无引用入口且请求省略引用；无引用模板编辑/只读栏目隐藏；有引用编辑会话在修改、非法输入、失败及清空保存/局部刷新后保持栏目，完整重载按持久值决定显示；未变更省略、正式 API 补引用后重新打开；只读仅显示完整分组文件列表；桌面/窄视口长文本滚动与编辑草稿保护。共享/归档权限、真实后端资源拒绝和学生公开页隐藏仅在对应边界受影响时复验。复用同一隔离基础及后端 §6.2 支持；不增加 scripted UI spec，不调用模型，不以历史后端通过代替当前页面证据。
+教师模板资料引用 UI 变更按实际影响选择 smoke：创建页无引用入口且请求省略引用；无引用模板编辑/只读栏目隐藏；有引用编辑会话在修改、非法输入、失败及清空保存/局部刷新后保持栏目，完整重载按持久值决定显示；未变更省略、正式 API 补引用后重新打开；只读仅显示完整分组文件列表；桌面/窄视口长文本滚动与编辑草稿保护。共享/归档权限、真实后端资源拒绝和学生公开页隐藏仅在对应边界受影响时复验。复用同一隔离基础及后端 §7.2 支持；不增加 scripted UI spec，不调用模型，不以历史后端通过代替当前页面证据。
 
 认证安全验收按职责分层：`auth-security.contract.spec.ts` 直接调用生产纯 helper，证明可信 frontend origin、safe-next、密码码点/UTF-8 字节边界及稳定错误分类；不以源码字符串或实现返回值生成 expected。真实 SSR HTTP 使用一次性内存 upstream / 攻击观察端与独立 Next，经 `/teacher/account` 的 layout → role gate → `getMe` 触发，证明恶意 Host/forwarded 输入不改变 BFF 目标、请求内 Cookie 到达可信上游且不到攻击端，以及 3xx 不自动跟随。入口被 Next 拒绝不构成该证明；观察端须有无 Cookie 连通性正控。该探针不连接数据库，与 `.next` 写入及真实 APP 验收串行，结束后精确回收，不建立长期 runner。
 
@@ -242,7 +242,7 @@ Human smoke 有独立证据职责，不是 scripted Browser 或 Agent-assisted B
 
 ## 10. Database / Fixture Coordination
 
-- 后端已建立独立 Browser acceptance database foundation 与受控 backend launcher，和普通 HTTP E2E database 实现 database-level isolation；用途与配置见 [Backend testing playbook](./handoff-backend-testing-playbook.md)。文本教学任务已有薄专用准备、只读核验、受控消费与 cleanup 入口，见后端手册 §6.2；与 Browser 工具、HTTP APP backend 分进程执行。
+- 后端已建立独立 Browser acceptance database foundation 与受控 backend launcher，和普通 HTTP E2E database 实现 database-level isolation；用途与配置见 [Backend testing playbook](./handoff-backend-testing-playbook.md)。文本教学任务已有薄专用准备、只读核验、受控消费与 cleanup 入口，见后端手册 §7.2；与 Browser 工具、HTTP APP backend 分进程执行。
 - FT-02 BFF Cookie/Context micro-profile 的数据库用途仍为 `none`，只使用内存 synthetic upstream 和独立 BrowserContext，不启动 backend、不连接 DB，也不需要业务 fixture、verifier 或数据库 cleanup。
 - 任何写入型 Agent-assisted/Human smoke 在执行前必须明确环境、实际 database、合成账号/数据 ownership 与 cleanup；不得复用来源不明的服务或账号，也不得与可能清理 `eduforge_test` 的 E2E 并行。
 - 后续写入型 Browser acceptance 资产须在现有 DB foundation 上单独建立明确的 fixture、ownership 与 cleanup 合同；namespace 不能替代数据库用途隔离。
