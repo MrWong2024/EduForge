@@ -407,7 +407,12 @@ describe('Classroom Student Task Detail (e2e)', () => {
       if (firstAttemptStatus === 'SUCCEEDED') {
         expect(detailBody.submissions).toHaveLength(1);
         expect(detailBody.latest?.feedbackSummary.totalItems).toBe(1);
-        expect(detailBody.latest?.feedbackSummary.topTags).toHaveLength(1);
+        expect(detailBody.latest?.feedbackSummary.topTags).toEqual([]);
+        expect(detailBody.completionStatus).toMatchObject({
+          status: 'QUALIFIED',
+          source: FeedbackSource.AI,
+          severity: FeedbackSeverity.Info,
+        });
         break;
       }
       await processOwned();
@@ -490,7 +495,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
       secondFinalStatus = secondAttempt?.aiFeedbackStatus ?? '';
       if (secondFinalStatus === 'SUCCEEDED') {
         expect(secondAttempt?.feedbackSummary.totalItems).toBe(1);
-        expect(secondAttempt?.feedbackSummary.topTags).toHaveLength(1);
+        expect(secondAttempt?.feedbackSummary.topTags).toEqual([]);
         expect(secondAttempt?.feedbackItems).toHaveLength(1);
         break;
       }
@@ -651,6 +656,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
         {
           ...firstFeedback,
           severity: FeedbackSeverity.Info,
+          tags: [],
           message: 'A newer historical AI remark',
           suggestion: 'Keep the historical input check',
           createdAt: new Date('2024-01-02T00:00:00.000Z'),
@@ -670,7 +676,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
     expect(limited.feedbackSummary).toEqual({
       totalItems: 2,
       severityBreakdown: { INFO: 1, WARN: 0, ERROR: 1 },
-      topTags: [{ tag: 'correctness', count: 2 }],
+      topTags: [{ tag: 'correctness', count: 1 }],
     });
     expect(limited.feedbackItems).toEqual([
       {
@@ -679,7 +685,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
         severity: FeedbackSeverity.Info,
         message: 'A newer historical AI remark',
         suggestion: 'Keep the historical input check',
-        tags: ['correctness'],
+        tags: [],
       },
     ]);
     const withoutPreview = readHistoricalRow(await readDetail(false));
@@ -972,6 +978,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
       ...feedback,
       severity: FeedbackSeverity.Info,
       message: 'A newer AI observation',
+      tags: [],
       suggestion: 'Retain the input validation',
       createdAt: new Date('2024-01-02T00:00:00.000Z'),
     };
@@ -986,7 +993,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
         severity: FeedbackSeverity.Info,
         message: 'A newer AI observation',
         suggestion: 'Retain the input validation',
-        tags: ['correctness'],
+        tags: [],
       },
     ]);
     expect(full.latest?.feedbackItems?.map(({ severity }) => severity)).toEqual(

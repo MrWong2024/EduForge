@@ -587,7 +587,7 @@ describe('Classroom Weekly Report (e2e)', () => {
     expect(body.aiHealth.jobs.total).toBe(1);
     expect(body.aiHealth.jobs.succeeded).toBe(1);
     expect(body.aiHealth.successRate).toBe(1);
-    expect(body.topTags).toEqual([{ tag: 'other', count: 1 }]);
+    expect(body.topTags).toEqual([]);
 
     const snapshot = await teacherAgent
       .get(`/api/classrooms/${classroomId}/export/snapshot`)
@@ -874,36 +874,40 @@ describe('Classroom Weekly Report (e2e)', () => {
         dueClassroomTasks: 1,
       });
 
+      const problem = {
+        type: FeedbackType.Style,
+        severity: FeedbackSeverity.Warn,
+        source: FeedbackSource.AI,
+      };
       const taggedFeedback: DatedFeedbackFixture[] = [
         {
-          ...feedbackShape,
+          ...problem,
           submissionId: selectedSubmissionId,
-          source: FeedbackSource.AI,
-          message: 'Before window fixture',
+          message:
+            'Repeated nested checks make the code hard to follow and maintain.',
           tags: ['maintainability', 'readability'],
           createdAt: beforeLowerBound,
         },
         {
-          ...feedbackShape,
+          ...problem,
           submissionId: selectedSubmissionId,
-          source: FeedbackSource.AI,
-          message: 'At window fixture',
+          type: FeedbackType.Bug,
+          message: 'Ambiguous grouping hides an incorrect boundary comparison.',
           tags: ['correctness', 'readability'],
           createdAt: lowerBound,
         },
         {
-          ...feedbackShape,
+          ...problem,
           submissionId: selectedSubmissionId,
-          source: FeedbackSource.AI,
-          message: 'Inside window fixture',
+          message: 'Inconsistent indentation obscures the loop body.',
           tags: ['readability', 'style'],
           createdAt: now,
         },
         {
-          ...feedbackShape,
+          ...problem,
           submissionId: olderTaskSubmissionId,
-          source: FeedbackSource.AI,
-          message: 'Older task fixture',
+          type: FeedbackType.Bug,
+          message: 'The required input validation is missing.',
           tags: ['validation'],
           createdAt: now,
         },

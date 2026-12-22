@@ -478,7 +478,7 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 | `message` | 创建必填字符串，更新可选字符串。两者提供时均要求 `MinLength(1)`。 |
 | `suggestion` | 可选字符串，创建与更新均保留空字符串。创建显式 null 视为省略。 |
 | `expected` | 仅更新可选对象，允许 `message?: string`、`suggestion?: string \| null`。使用服务端原文，保留换行和首尾空白。只用于同次提交更新的对应字段。`expected.suggestion: null` 表示原建议缺省，现有 MongoDB 条件也匹配存储中的显式 null。空字符串精确匹配空字符串。省略整个对象保持旧合同。 |
-| `tags` | 可选字符串数组，IsArray + IsString(each)；教师反馈另有统一词表归一化与白名单约束。 |
+| `tags` | 可选字符串数组，IsArray + IsString(each)。AI INFO 无标签，可缺省或为 `[]`。AI WARN、ERROR 可标注实际问题。教师反馈沿用原词表、归一化和白名单规则，INFO 仍可带标签。 |
 | `scoreHint` | 可选 number，`IsNumber`，0..100，保留零分。创建显式 null 视为省略。 |
 
 更新至少一个可写字段，`expected` 只提供前置条件。更新字段和整个 `expected` 对象都拒绝显式 null，只有 `expected.suggestion` 接受 null。更新白名单不含 `source/submissionId/createdBy/createdAt/updatedAt` 或任何任务、学生、课堂归属字段。

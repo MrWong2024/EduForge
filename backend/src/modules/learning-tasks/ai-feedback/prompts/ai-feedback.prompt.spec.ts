@@ -22,6 +22,13 @@ describe('AI feedback prompt constraints', () => {
       '若存在 ERROR/WARN，不要输出独立的表扬型 INFO 噪音条目',
     );
     expect(systemPrompt).toContain('返回 1 条 INFO，suggestion 可以省略');
+    expect(systemPrompt).toContain('INFO 不带标签');
+    expect(systemPrompt).toContain('WARN 和 ERROR 只标注本条明确指出');
+    expect(systemPrompt).toContain('不给受到肯定的维度加标签');
+    expect(systemPrompt).toContain('可省略 tags，不用 other 凑数');
+    expect(systemPrompt).toContain(
+      '不为生成标签寻找缺陷、提出建议或提高严重程度',
+    );
     expect(systemPrompt).toContain('Language is a hint, not ground truth.');
     expect(systemPrompt).toContain(
       'If language hint is auto/unknown/empty, infer language mainly from code content.',
@@ -64,6 +71,7 @@ describe('AI feedback prompt constraints', () => {
     const prefixes = [
       'Valid shape example A',
       'Valid boundary example E',
+      'Valid shape example B',
       'Valid boundary example C',
       'Schema example:',
     ];
@@ -77,8 +85,19 @@ describe('AI feedback prompt constraints', () => {
           },
       );
 
-    expect(examples).toHaveLength(4);
-    const [multidimension, collaboration, affirmation, schema] = examples;
+    expect(examples).toHaveLength(5);
+    const [multidimension, collaboration, issues, affirmation, schema] =
+      examples;
+    expect(issues.items).toMatchObject([
+      { type: 'SYNTAX', severity: 'ERROR', tags: ['correctness'] },
+      {
+        type: 'SECURITY',
+        severity: 'WARN',
+        tags: ['security', 'input-sanitization'],
+      },
+    ]);
+    expect(multidimension.items[0].tags).toBeUndefined();
+    expect(collaboration.items[0].tags).toBeUndefined();
     expect(systemPrompt).toContain('合成前提及人工编写的反馈示例');
     expect(systemPrompt).toContain('不是真实模型输出');
     expect(systemPrompt).toContain('不推定其他任务存在同样缺项');
@@ -148,6 +167,7 @@ describe('AI feedback prompt constraints', () => {
           '源码为空列表设置了独立返回分支，符合空列表返回空列表的任务要求。',
       });
       expect(example.items[0].suggestion).toBeUndefined();
+      expect(example.items[0].tags).toBeUndefined();
     }
   });
 
@@ -304,7 +324,7 @@ describe('AI feedback prompt constraints', () => {
     expect(systemPrompt).toContain('不因平台未复现或未独立认证就机械判 WARN');
     expect(systemPrompt).toContain('WARN 必须对应具体任务要求及实际缺项');
     expect(systemPrompt).toContain('肯定成果和已有材料，并说明具体判断边界');
-    expect(systemPrompt).toContain('可使用 OTHER/WARN 和合适标签');
+    expect(systemPrompt).toContain('可使用 OTHER/WARN');
     expect(systemPrompt).toContain('不得谎报代码 BUG');
     expect(systemPrompt).toContain('不要求最低字数');
     expect(systemPrompt).toContain(

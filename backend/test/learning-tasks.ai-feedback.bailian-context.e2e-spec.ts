@@ -926,6 +926,19 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         const ownedSubmissions = owned(submissionIds);
         const ownedClassrooms = owned(classroomIds);
         const ownedUsers = { $in: users.map((user) => user._id) };
+        // Recover submissions whose creation response never reached the agent.
+        const unrecorded = await database
+          .collection(submissionModel.collection.name)
+          .find(
+            {
+              studentId: ownedUsers,
+              classroomTaskId: owned(instanceIds),
+              _id: { $nin: ownedSubmissions.$in },
+            },
+            { projection: { _id: 1 }, signal: AbortSignal.timeout(5000) },
+          )
+          .toArray();
+        ownedSubmissions.$in.push(...unrecorded.map((row) => row._id));
         const scopes: Array<[string, Record<string, unknown>]> = [
           [Feedback.name, { submissionId: ownedSubmissions }],
           [AiFeedbackJob.name, { submissionId: ownedSubmissions }],
@@ -1204,6 +1217,70 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         failed: 0,
         dead: abort ? 1 : 0,
       });
+    },
+  );
+
+  it.each([
+    {
+      severity: FeedbackSeverity.Info,
+      code: 'function first(xs) { return xs.length ? xs[0] : null; }',
+      message: '空列表时显式返回 null，已处理该边界。',
+      expectedTags: [],
+    },
+    {
+      severity: FeedbackSeverity.Warn,
+      code: 'function first(xs) { return xs[0]; }',
+      message: '空列表时直接读取首项，未明确处理空输入的返回值。',
+      expectedTags: ['edge-cases'],
+    },
+  ])(
+    'persists and returns one $severity item with only applicable problem tags',
+    async ({ severity, code, message, expectedTags }) => {
+      clearCapturedPayloads();
+      const item = { type: FeedbackType.Other, severity, message };
+      setResponses([
+        {
+          content: JSON.stringify({
+            items: [{ ...item, tags: ['edge-cases'] }],
+          }),
+        },
+      ]);
+      const id = await submitAndRequest(code);
+      expect(await processOwned(1)).toEqual({
+        processed: 1,
+        succeeded: 1,
+        failed: 0,
+        dead: 0,
+      });
+      expect(getCapturedPayloads()).toHaveLength(1);
+      expect(await readNativeJob(id)).toMatchObject({
+        status: AiFeedbackJobStatus.Succeeded,
+        attempts: 1,
+        requests: [{ claimNo: 1, usage: expectedValidRequestUsage }],
+      });
+
+      const database = independentConnection.db;
+      if (!database) throw new Error('Independent test database unavailable');
+      const stored = await database
+        .collection<Feedback>(feedbackModel.collection.name)
+        .find(
+          { submissionId: new Types.ObjectId(id) },
+          { signal: AbortSignal.timeout(5000) },
+        )
+        .toArray();
+      expect(stored).toHaveLength(1);
+      const response = await studentAgent
+        .get(`/api/learning-tasks/submissions/${id}/feedback`)
+        .timeout({ deadline: 15000 })
+        .expect(200);
+      const received = response.body as FeedbackResponseDto[];
+      expect(received).toMatchObject([
+        { id: stored[0]._id.toHexString(), submissionId: id },
+      ]);
+      for (const row of [stored[0], received[0]]) {
+        expect(row).toMatchObject({ ...item, source: FeedbackSource.AI });
+        expect(row.tags === undefined ? [] : row.tags).toEqual(expectedTags);
+      }
     },
   );
 

@@ -569,7 +569,10 @@ describe('Classroom Learning Loop (e2e)', () => {
         readOptions(),
       )
       .toArray();
-    expect(aiFeedback.length).toBeGreaterThan(0);
+    expect(aiFeedback).toMatchObject([
+      { severity: 'INFO', message: 'AI stub: no obvious issues detected.' },
+    ]);
+    expect([undefined, []]).toContainEqual(aiFeedback[0].tags);
     console.info('27 learning loop isolated queue evidence', {
       foreignJob: foreignId.toHexString(),
       foreignState: AiFeedbackJobStatus.Pending,
@@ -601,9 +604,6 @@ describe('Classroom Learning Loop (e2e)', () => {
     const reportBody = report.body as CommonIssuesReport;
     expect(
       reportBody.topTags.map(({ tag, count }) => ({ tag, count })),
-    ).toEqual([
-      { tag: 'other', count: 1 },
-      { tag: 'readability', count: 1 },
-    ]);
+    ).toEqual([{ tag: 'readability', count: 1 }]);
   });
 });

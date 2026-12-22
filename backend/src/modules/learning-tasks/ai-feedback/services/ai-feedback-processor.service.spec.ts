@@ -256,6 +256,39 @@ async function removeOwnedDiagnosticDirectory(
 }
 describe('claim and paid request persistence gates (no database)', () => {
   afterEach(() => jest.restoreAllMocks());
+  it('passes only the problem tags to the result transaction for a mixed response', async () => {
+    const h = await harness();
+    const info = {
+      type: FeedbackType.Other,
+      severity: FeedbackSeverity.Info,
+      message: '空列表有独立返回分支。',
+    };
+    const warning = {
+      ...feedbackItem,
+      message: '变量名未体现用途。',
+      tags: ['naming'],
+    };
+    const fetch = mockModelHttp([{ ...info, tags: ['edge-cases'] }, warning]);
+    try {
+      expect(await h.processor.processOnce(1)).toMatchObject({ succeeded: 1 });
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(h.feedback.insertMany).toHaveBeenCalledTimes(1);
+      const scope = {
+        source: FeedbackSource.AI,
+        submissionId: h.job.submissionId,
+      };
+      expect(h.feedback.insertMany).toHaveBeenCalledWith(
+        [
+          { ...scope, ...warning },
+          { ...scope, ...info },
+        ],
+        expect.objectContaining({ session: h.session }),
+      );
+    } finally {
+      await h.module.close();
+    }
+  });
+
   it.each([
     ['description', { description: ' ' }],
     [

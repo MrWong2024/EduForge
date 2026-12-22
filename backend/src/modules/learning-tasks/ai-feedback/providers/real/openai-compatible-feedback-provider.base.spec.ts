@@ -27,6 +27,11 @@ const item = {
   severity: 'WARN',
   message: 'Use a descriptive name.',
 };
+const infoItem = {
+  type: 'OTHER',
+  severity: 'INFO',
+  message: '源码为空输入返回空结果，符合任务要求。',
+};
 const missingUsageDetails = {
   inputTextTokens: null,
   cachedInputTokens: null,
@@ -427,15 +432,21 @@ describe('AI Feedback providers (fake fetch only)', () => {
 
   it('retains raw response text and distinct validation, normalization and cap stages', async () => {
     const { provider, directory, handles, hooks } = await diagnosticProvider();
+    const info = {
+      ...infoItem,
+      message: '结论：空集合返回空结果。\n\n依据：保留首次出现次序。',
+      suggestion: '可选拓展：对比两种保序去重方式。',
+      scoreHint: 90,
+    };
+    const error = {
+      type: 'BUG',
+      severity: 'ERROR',
+      message: '输入为 null 时直接访问其属性会抛出异常。',
+    };
     const upstreamItems = [
-      {
-        type: 'OTHER',
-        severity: 'INFO',
-        message: '结论：空集合返回空结果。\n\n依据：保留首次出现次序。',
-        tags: ['correctness', 'correctness'],
-      },
-      { ...item, message: '第二条合成反馈。' },
-      { ...item, message: '第三条合成反馈。' },
+      { ...info, tags: ['correctness', 'correctness', 'algorithm'] },
+      { ...item, tags: ['naming', 'naming'] },
+      { ...error, tags: ['null-safety', 'null-safety'] },
     ];
     const rawResponseBody =
       ' \n' +
@@ -452,9 +463,9 @@ describe('AI Feedback providers (fake fetch only)', () => {
     const handle = handles[0];
     const saved = await readResponseDiagnostic(directory, handle);
     const normalized = [
-      { ...upstreamItems[0], tags: ['correctness'] },
-      upstreamItems[1],
-      upstreamItems[2],
+      info,
+      { ...item, tags: ['naming'] },
+      { ...error, tags: ['null-safety'] },
     ];
     expect(saved).toMatchObject({
       traceId: handle.traceId,
@@ -464,17 +475,18 @@ describe('AI Feedback providers (fake fetch only)', () => {
       createdAt: handle.createdAt,
       httpStatus: 200,
       rawResponseBody,
-      validatedItemsBeforeNormalize: upstreamItems,
-      normalizedItemsBeforeCap: normalized,
-      providerItemsAfterCap: normalized.slice(0, 2),
       reachedStage: 'provider_capped',
       failureCode: null,
     });
+    expect(saved.validatedItemsBeforeNormalize).toEqual(upstreamItems);
+    expect(saved.normalizedItemsBeforeCap).toEqual(normalized);
+    expect(saved.providerItemsAfterCap).toEqual(normalized.slice(0, 2));
     expect(typeof saved.recordedAt).toBe('string');
-    expect(result).toMatchObject(normalized.slice(0, 2));
+    expect(result).toEqual(normalized.slice(0, 2));
     expect(result).toHaveLength(2);
     expect(readText).toHaveBeenCalledTimes(1);
     expect(readJson).not.toHaveBeenCalled();
+    expect(hooks.reserveRequest).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(hooks.reportUsage).toHaveBeenCalledTimes(1);
     expect(hooks.reportUsage).toHaveBeenCalledWith({
@@ -1045,12 +1057,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
 
   it('uses only final content while retaining raw reasoning and reported usage', async () => {
     const { provider, directory, handles, hooks } = await diagnosticProvider();
-    const finalItem = {
-      type: 'OTHER',
-      severity: 'INFO',
-      message: '源码为空输入返回空结果，符合任务要求。',
-      tags: ['correctness'],
-    };
+    const finalItem = { ...infoItem, tags: ['correctness'] };
     const reasoningItem = {
       type: 'BUG',
       severity: 'ERROR',
@@ -1082,7 +1089,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
     const result = await provider.analyzeSubmission(context, hooks);
 
     expect(result).toHaveLength(1);
-    expect(result[0]).toMatchObject(finalItem);
+    expect(result[0]).toEqual(infoItem);
     expect(result[0].message).toBe(finalItem.message);
     expect(result[0]).not.toHaveProperty('reasoning_content');
     expect(hooks.reportUsage).toHaveBeenCalledTimes(1);
@@ -1099,7 +1106,9 @@ describe('AI Feedback providers (fake fetch only)', () => {
     expect(handles).toHaveLength(1);
     const saved = await readResponseDiagnostic(directory, handles[0]);
     expect(saved.rawResponseBody).toBe(rawResponse);
-    expect(saved.providerItemsAfterCap).toEqual([finalItem]);
+    expect(saved.validatedItemsBeforeNormalize).toEqual([finalItem]);
+    expect(saved.normalizedItemsBeforeCap).toEqual([infoItem]);
+    expect(saved.providerItemsAfterCap).toEqual([infoItem]);
   });
 
   it.each([undefined, 'not valid feedback JSON'])(
@@ -1268,6 +1277,9 @@ describe('AI Feedback providers (fake fetch only)', () => {
     JSON.stringify({ items: [{ ...item, severity: 'INVALID' }] }),
     JSON.stringify({ items: [{ ...item, suggestion: {} }] }),
     JSON.stringify({ items: [{ ...item, tags: ['unsupported-tag'] }] }),
+    JSON.stringify({ items: [{ ...infoItem, tags: ['unsupported-tag'] }] }),
+    JSON.stringify({ items: [{ ...infoItem, tags: 'correctness' }] }),
+    JSON.stringify({ items: [{ ...infoItem, tags: [42] }] }),
     JSON.stringify({ items: [{ ...item, scoreHint: '99' }] }),
   ])(
     'rejects malformed structured responses without retry (%#)',

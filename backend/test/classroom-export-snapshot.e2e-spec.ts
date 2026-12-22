@@ -623,7 +623,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
         type: 'DESIGN',
         severity: 'INFO',
         source: 'AI',
-        tags: ['api-design'],
+        tags: [],
       },
       {
         submissionId: removedId,
@@ -720,7 +720,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
       expect(perTask.get(classroomTaskId)?.commonIssues).toEqual(
         lateCount
           ? {
-              topTags: [{ tag: 'api-design', count: 1 }],
+              topTags: [],
               topTypes: [{ type: 'DESIGN', count: 1 }],
               topSeverities: [{ severity: 'INFO', count: 1 }],
             }

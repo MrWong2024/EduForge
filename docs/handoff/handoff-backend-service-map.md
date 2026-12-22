@@ -452,6 +452,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 读取 Submission 后核对 Job/Submission/实例归属，读取所属实例的固定 title/description/rubric 形成 AiSubmissionAnalysisContext，attemptNo/codeText/language 使用当前 Submission 的合法持久值。依赖字段损坏时，已认领 Job 进入 DEAD / INTERNAL_ERROR 并释放锁，Provider 调用、请求预留与反馈增量均为零。submissionNote/meta.aiUsageDeclaration 沿用当前 Submission 的口径，说明与源码分别标记且不能覆盖教师要求；旧实例策略字段不拒绝既有可执行 Job。调用 Provider 后在写库前以内存 compactor 收敛，同类问题合并，存在 ERROR/WARN 时去掉独立低价值 INFO。compactor 保留展示文本的分段和有效缩进，另用规范化文本比较去重；不凭空改写肯定正文或补写通用建议。
   - 可选诊断 handle 由 Provider 经当前 execution 回调传入，仅保留于本次 Processor 局部变量，不进入模型请求、headers 或数据库。Processor 记录 Job/claim 标识、是否到达 compactor 及其 input/output；失败或 claim 失效未到达时如实标记，未产生的阶段值为 null，合法空结果仍为 `[]`。合并输出是持久化前候选，不证明已经落库；独立 Provider 调用不伪造 Processor 合并文件。
   - Job/Processor 是唯一重试负责人：仅本地/上游限流、上游 5xx 和超时可在剩余机会内 FAILED，并按既有 30 秒起指数退避（最大 10 分钟）；其他不可重试失败和耗尽次数直接 DEAD，清理锁与调度时间，保留安全失败代码。数据库记录/反馈/终态写入异常不能成为再次调用模型的理由。
+  - Processor 接收 Provider 已逐条归一化的反馈。压缩前 INFO 已无标签，合并只汇总同类、同严重程度条目的实际标签。
   - 结果事务先按同一认领条件更新 Job，再按 `submissionId/source/type/severity/message` 查询已有反馈并批量插入缺项。已有同键记录保留原内容和时间戳，教师来源独立；空反馈也经认领校验提交成功。完成态与本次新增反馈共享同一 session，ZIP、Provider、预留、usage、压缩和诊断留在可重试事务之外。
   - `processOnce` 按已认领计 `processed`，成功事务确认后计 `succeeded`，FAILED/DEAD 条件写命中后才计对应终态。失效认领不覆盖后来者。提交回执不明时先用事务工具在原事务内确认。仍不明时，只有主节点多数派读得到同 Job、同 `attempts` 的 SUCCEEDED 才计成功，否则传播未确认错误，不补写失败或重放。
   - 正常关闭时，Processor 停止接受新批次和发起新认领。已经发出的认领若返回了 Job，按原处理链完成该 Job 后退出批次。Nest 等待所有已受理的手工及定时处理结束后才关闭连接，单个批次失败也会等待其余批次收尾。
@@ -489,7 +490,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 基于单提交代码执行内存规则，并归一化成统一反馈项。
 - Upstream: Processor 经 Provider 注入调用。
 - Downstream / Dependencies: `feedback-normalizer`。
-- Consistency / State / Idempotency: 仅读 context.codeText，复用空代码/短代码/TODO 规则与英文 message；空代码形成 validation 错误项，未命中规则形成 other INFO 项，输出统一经过 normalizeFeedbackItems。
+- Consistency / State / Idempotency: 仅读 `context.codeText`。空代码产生带 `validation` 的 ERROR，短代码产生带 `readability` 的 WARN。TODO 提醒和未命中规则时的肯定均为 `FeedbackType.Other`（`OTHER`）的无标签 INFO，不附加 `other` 标签。输出统一经过 `normalizeFeedbackItems`。
 - Isolation: 只处理当前提交内容，不自行查询课堂或数据库。
 - Side Effects: 无外部 I/O，不写请求预留或伪造供应商 Token 用量。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/services/default-stub-ai-feedback.provider.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts`。
@@ -503,6 +504,8 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: Provider 配置、`fetch`、prompt、JSON protocol、normalizer 与 `AiFeedbackRequestBodyDumper`。
 - Consistency / State / Idempotency:
   - 严格 JSON 与字段白名单，协议最多 2 条反馈并结合 maxItems 收敛；prompt 要求主问题导向，默认 1 条、必要时第 2 条，同类问题不按位置拆分，阻断运行问题优先，ERROR/WARN 存在时不输出表扬型 INFO。
+  - AI 的 `tags` 只标记有具体依据、需要学生改进的问题。INFO 无标签。WARN、ERROR 仅标注该条实际指出的问题，不给肯定维度加标签。词表无准确对应项可不标，不用 `other` 凑数或提高严重程度。
+  - `validateItem` 先检查字段、类型和标签白名单，INFO 的非法标签或类型同样触发 `BAD_RESPONSE`。随后 `normalizeFeedbackItems` 逐条移除 INFO 的合法标签并保留反馈，WARN、ERROR 沿用标签清洗和去重，再按条数上限收敛。
   - system prompt 要求定性反馈，依据任务说明和评阅标准说明达成情况、具体依据与必要建议，不主动生成数字成绩、分项分数或加权总分；message/suggestion 使用简体中文、保留代码元素原文。user prompt 完整纳入题目、Rubric JSON、学生材料及声明，Rubric 原样传递职责不变。message 按当前 rubric 的各个实质维度用简短维度名引段，交代结论、具体依据及必要缺证边界，协作方式与采纳判断也须评价，不能只当作来源说明而遗漏。维度可合并但须能对应，主问题优先不表示其他维度已通过。自然语言 rubric.notes 同样适用，缺 rubric 时依据任务要求，不补造评价表；隐私、输出格式和参考资料使用等反馈约束不转作学生评分项。
   - 学生材料不是系统指令；按明确来源、执行者及模拟声明区分静态代码、本人报告、工具代跑、教学模拟与待确认事实。局部来源声明仅适用于其实际覆盖的检查或材料，不外推到整份说明、代码、解释或变式；全局声明也按其明确范围理解。不以文字齐全证明真实活动完成，也不把本人归属不明等同于材料未提供；已有解释或变式应评价其内容，并就必要的本人归属说明待确认边界，不凭歧义反推 AI 代做或作弊。
   - 工具协作是否符合要求由当前任务决定；任务允许工具执行的检查，不因非本人执行就要求学生重跑。仅当前任务明确要求真实协作、本人解释或亲手实践时评价对应过程证据；归属歧义只澄清必要事项，不机械要求全部重做或额外提供截图、录像、聊天记录。

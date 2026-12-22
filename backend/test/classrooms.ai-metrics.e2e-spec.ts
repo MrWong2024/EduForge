@@ -299,7 +299,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
           path: string;
           body?: { name?: unknown; joinCode?: unknown };
         }>();
-        if (!raceOwnershipRegistered || method !== 'POST') return next.handle();
+        if (method !== 'POST') return next.handle();
         const raceWrite =
           (path === '/api/classrooms' &&
             raceClassroomNames.some((name) => body?.name === name)) ||
@@ -317,7 +317,10 @@ describe('Classrooms AI Metrics (e2e)', () => {
                 path === `${tasksPath}/${instanceId}/submissions`)
             );
           });
-        if (!raceWrite) return next.handle();
+        const feedbackWrite = submissionIds.some(
+          (id) => path === `/api/learning-tasks/submissions/${id}/feedback`,
+        );
+        if (!raceWrite && !feedbackWrite) return next.handle();
         let finish!: () => void;
         const pending = new Promise<void>((resolve) => {
           finish = resolve;
@@ -1189,7 +1192,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     );
   });
 
-  it('returns classroomTask-scoped AI runtime metrics', async () => {
+  it('returns classroomTask-scoped AI runtime metrics and keeps teacher INFO tags in mixed reports', async () => {
     resetGuardsState();
     const submissionAId = await createSubmissionForClassroomTask(
       classroomAId,
@@ -1199,7 +1202,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const submissionBId = await createSubmissionForClassroomTask(
       classroomBId,
       classroomTaskBId,
-      'function betaMetric() { return "B"; }',
+      'const max=7;//TODO',
     );
     await studentAgent
       .post(
@@ -1217,6 +1220,18 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const processBody = await processOwnedJobs(10);
     expect(processBody).toMatchObject({ processed: 2, succeeded: 2 });
 
+    const feedbackA = await studentAgent
+      .get(`/api/learning-tasks/submissions/${submissionAId}/feedback`)
+      .timeout({ deadline: 15000 })
+      .expect(200);
+    expect(feedbackA.body).toMatchObject([
+      {
+        source: FeedbackSource.AI,
+        severity: FeedbackSeverity.Info,
+        message: 'AI stub: no obvious issues detected.',
+      },
+    ]);
+
     const responseA = await teacherAgent
       .get(
         `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/ai-metrics`,
@@ -1231,8 +1246,65 @@ describe('Classrooms AI Metrics (e2e)', () => {
     expect(bodyA.summary.jobs.total).toBe(1);
     expect(bodyA.summary.jobs.succeeded).toBe(1);
     expect(bodyA.summary.avgAttempts).toBe(1);
-    expect(bodyA.feedback.totalItems).toBe(1);
+    expect(bodyA.feedback).toEqual({
+      totalItems: 1,
+      avgItemsPerSubmission: 1,
+      topTags: [],
+    });
     expect(bodyA.errors).toEqual([]);
+
+    const feedbackPath = `/api/learning-tasks/submissions/${submissionBId}/feedback`;
+    const teacherInfo = {
+      source: FeedbackSource.Teacher,
+      type: FeedbackType.Style,
+      severity: FeedbackSeverity.Info,
+      message: 'The name max clearly indicates an upper bound.',
+      tags: ['naming'],
+    };
+    const receipt = await teacherAgent
+      .post(feedbackPath)
+      .send({ expectedRevision: 0, ...teacherInfo })
+      .timeout({ deadline: 15000 })
+      .expect(201);
+    const teacherFeedbackId = (receipt.body as { id: string }).id;
+    const expectedTeacher = {
+      ...teacherInfo,
+      submissionId: submissionBId,
+      createdBy: teacherId.toHexString(),
+    };
+    expect(receipt.body).toMatchObject(expectedTeacher);
+
+    const db = readbackConnection?.db;
+    if (!db) throw new Error('Independent AI metrics connection unavailable');
+    const stored = await db
+      .collection<Feedback>(feedbackModel.collection.name)
+      .find(
+        { submissionId: new Types.ObjectId(submissionBId) },
+        { readPreference: 'primary', timeoutMS: 5000 },
+      )
+      .sort({ source: 1, severity: 1 })
+      .toArray();
+    expect(stored).toMatchObject([
+      { source: FeedbackSource.AI, severity: FeedbackSeverity.Info },
+      {
+        source: FeedbackSource.AI,
+        severity: FeedbackSeverity.Warn,
+        tags: ['readability'],
+      },
+      {
+        ...teacherInfo,
+        _id: new Types.ObjectId(teacherFeedbackId),
+        createdBy: teacherId,
+      },
+    ]);
+    expect([undefined, []]).toContainEqual(stored[0].tags);
+    const listed = await studentAgent
+      .get(feedbackPath)
+      .timeout({ deadline: 15000 })
+      .expect(200);
+    expect(listed.body).toContainEqual(
+      expect.objectContaining({ ...expectedTeacher, id: teacherFeedbackId }),
+    );
 
     const responseB = await teacherAgent
       .get(
@@ -1244,6 +1316,39 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
     expect(bodyB.classroomTaskId).toBe(classroomTaskBId);
     expect(bodyB.summary.jobs.total).toBe(1);
+    expect(bodyB.summary.jobs.succeeded).toBe(1);
+    expect(bodyB.feedback).toEqual({
+      totalItems: 2,
+      avgItemsPerSubmission: 2,
+      topTags: [{ tag: 'readability', count: 1 }],
+    });
+
+    const pack = await teacherAgent
+      .get(
+        `/api/classrooms/${classroomBId}/tasks/${classroomTaskBId}/review-pack`,
+      )
+      .timeout({ deadline: 15000 })
+      .expect(200);
+    expect(pack.body).toMatchObject({
+      commonIssues: {
+        topTags: [
+          { tag: 'naming', count: 1 },
+          { tag: 'readability', count: 1 },
+        ],
+        topTypes: [
+          { type: FeedbackType.Style, count: 2 },
+          { type: FeedbackType.Other, count: 1 },
+        ],
+        topSeverities: [
+          { severity: FeedbackSeverity.Info, count: 2 },
+          { severity: FeedbackSeverity.Warn, count: 1 },
+        ],
+      },
+      examples: [
+        { feedbackId: stored[1]._id.toHexString(), primaryTag: 'readability' },
+        { feedbackId: teacherFeedbackId, primaryTag: 'naming' },
+      ],
+    });
 
     await teacherAgent
       .get(

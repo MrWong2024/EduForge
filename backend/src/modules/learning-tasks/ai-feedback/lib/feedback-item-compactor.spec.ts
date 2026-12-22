@@ -1,6 +1,7 @@
 import { FeedbackSeverity, FeedbackType } from '../../schemas/feedback.schema';
 import { AiFeedbackItem } from '../interfaces/ai-feedback-provider.interface';
 import { compactAiFeedbackItems } from './feedback-item-compactor';
+import { normalizeFeedbackItems } from './feedback-normalizer';
 
 const buildItem = (partial: Partial<AiFeedbackItem>): AiFeedbackItem => ({
   type: FeedbackType.Other,
@@ -18,6 +19,47 @@ const syntaxError = (message: string, suggestion?: string) =>
   });
 
 describe('compactAiFeedbackItems', () => {
+  it('removes INFO tags before deduplication and merging', () => {
+    const info = buildItem({ message: '空列表返回空结果。' });
+    const duplicates = normalizeFeedbackItems([
+      { ...info, tags: ['correctness'] },
+      { ...info, tags: ['edge-cases'] },
+    ]);
+    expect(compactAiFeedbackItems(duplicates)).toEqual([info]);
+
+    const merged = compactAiFeedbackItems(
+      normalizeFeedbackItems([
+        { ...info, tags: ['correctness'] },
+        {
+          ...info,
+          message: '空列表返回空结果。顺序符合要求。',
+          tags: ['style'],
+        },
+      ]),
+    );
+    expect(merged).toHaveLength(1);
+    expect(merged[0].message).toContain('同类问题共 2 处');
+    expect(merged[0].severity).toBe(FeedbackSeverity.Info);
+    expect(merged[0].tags).toBeUndefined();
+  });
+
+  it.each([FeedbackSeverity.Warn, FeedbackSeverity.Error])(
+    'keeps only issue tags when selecting %s over a related INFO',
+    (severity) => {
+      const issue = buildItem({
+        severity,
+        message: '空列表返回空结果，但未按要求校验重复项。',
+        tags: ['validation'],
+      });
+      const normalized = normalizeFeedbackItems([
+        buildItem({ message: '空列表返回空结果。', tags: ['edge-cases'] }),
+        issue,
+      ]);
+      expect(normalized[0].tags).toBeUndefined();
+      expect(compactAiFeedbackItems(normalized)).toEqual([issue]);
+    },
+  );
+
   it('merges repeated semicolon syntax issues into one primary feedback', () => {
     const items: AiFeedbackItem[] = [
       buildItem({

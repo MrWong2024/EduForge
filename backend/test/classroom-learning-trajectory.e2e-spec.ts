@@ -881,20 +881,19 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     const feedback = database().collection(feedbackModel.collection.name);
     const firstId = new Types.ObjectId(first.id);
     const secondId = new Types.ObjectId(second.id);
-    const feedbackRow = (
-      submissionId: Types.ObjectId,
-      severity: FeedbackSeverity,
-    ) => ({
-      submissionId,
+    const feedbackRow = {
       source: FeedbackSource.AI,
       type: FeedbackType.Bug,
-      severity,
-      message: 'Trajectory snapshot feedback',
-      tags: ['attempt-snapshot'],
-      createdAt: new Date(),
-    });
+    };
     await feedback.insertOne(
-      feedbackRow(firstId, FeedbackSeverity.Error),
+      {
+        ...feedbackRow,
+        submissionId: firstId,
+        severity: FeedbackSeverity.Error,
+        message: 'Expected 2 but the first attempt returns 1.',
+        tags: ['correctness'],
+        createdAt: new Date(),
+      },
       dbOptions,
     );
     const jobService = app.get<AiFeedbackJobService>(AiFeedbackJobService);
@@ -936,7 +935,13 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       third = await submit('return 3;');
       expect(third.attemptNo).toBe(3);
       const { insertedId } = await feedback.insertOne(
-        feedbackRow(secondId, FeedbackSeverity.Info),
+        {
+          ...feedbackRow,
+          submissionId: secondId,
+          severity: FeedbackSeverity.Info,
+          message: 'The second attempt returns the expected value 2.',
+          createdAt: new Date(),
+        },
         dbOptions,
       );
       expect(
@@ -975,7 +980,10 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         submissionId: second.id,
         attemptNo: 2,
         feedbackCount: 1,
-        feedbackSummary: { severityBreakdown: { ERROR: 0 } },
+        feedbackSummary: {
+          severityBreakdown: { INFO: 1, WARN: 0, ERROR: 0 },
+          topTags: [],
+        },
       },
       { submissionId: third.id, attemptNo: 3, feedbackCount: 0 },
     ]);

@@ -92,7 +92,10 @@ export const normalizeFeedbackItems = (
     severity: item.severity,
     message: item.message,
     suggestion: item.suggestion,
-    tags: normalizeFeedbackTags(item.tags),
+    tags:
+      item.severity === FeedbackSeverity.Info
+        ? undefined
+        : normalizeFeedbackTags(item.tags),
     scoreHint: item.scoreHint,
   }));
 

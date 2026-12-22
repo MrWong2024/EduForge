@@ -43,7 +43,6 @@ export class DefaultStubAiFeedbackProvider implements AiFeedbackProvider {
         type: FeedbackType.Other,
         severity: FeedbackSeverity.Info,
         message: 'Found TODO markers; remember to resolve them.',
-        tags: ['maintainability'],
       });
     }
 
@@ -52,7 +51,6 @@ export class DefaultStubAiFeedbackProvider implements AiFeedbackProvider {
         type: FeedbackType.Other,
         severity: FeedbackSeverity.Info,
         message: 'AI stub: no obvious issues detected.',
-        tags: ['other'],
       });
     }
 

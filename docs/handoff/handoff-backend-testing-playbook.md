@@ -159,7 +159,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 | `classroom-weekly-report`、`course-overview`、`classroom-review-pack` | 作品读空后经正式入口提交并申请评阅，回读唯一作品、待处理 Job 和空反馈。区分历史成员 Job、跨班排序分页、原子完成后的分组、跨标签样例排序、限额及去重。 |
 | `classroom-task-submissions` 的 `50` 组 | 旧 Job 读取后原子提交成功状态和首条反馈，核对作品列表、轨迹、学生详情、看板和组合详情的同一读取时点。成员移出前后的列表过滤、总数及仍在班对照见 `classroom-dashboard`。 |
 | `classroom-learning-trajectory`、`classroom-student-task-detail` | 最新尝试趋势、旧作迟到反馈归属、教师反馈优先及历史预览上限。模板统计与共性问题的读取交错用 `classroom-text-task-contract`。 |
-| `classroom-dashboard`、`classroom-dashboard-isolation`、`classrooms.ai-metrics` | 教师端发布、迟交、移出与归档建议，学生端最新尝试、历史过滤、同毫秒排序及可见班级分页，跨班隔离。指标用受控 Processor 结算，对照时间窗、均值、无标签和多标签计数。 |
+| `classroom-dashboard`、`classroom-dashboard-isolation`、`classrooms.ai-metrics` | 教师端发布、迟交、移出与归档建议，学生端最新尝试、历史过滤、同毫秒排序及可见班级分页，跨班隔离。指标用受控 Processor 结算，对照时间窗、均值、无标签和多标签计数，并与复盘包对照教师 INFO 标签的统计范围。 |
 | `classroom-ai-learning-analytics` | 正式提交、编辑与手动申请后的组合读取、授权、筛选分页和只读副作用。自有 Job/反馈完成夹具只证明读取计算。`ai-learning-analytics.service.spec.ts` 用手算时间线核对[配对、缺证及空值聚合](./handoff-backend-service-map.md#service-card-08i)。 |
 
 ### 5.6 AI Job、Worker 与 Provider
@@ -186,7 +186,7 @@ Guards 和百炼上下文在首次加载 AppModule 前设置本地 Provider 及�
 
 #### AI 反馈指令、文本收敛与本地诊断
 
-`ai-feedback.prompt.spec.ts` 通过合成任务及字符串断言核对量规、来源声明、参考材料与作品分区和不可执行指令。`openai-compatible-feedback-provider.base.spec.ts` 用 fake fetch 验协议、规范化和条数收敛，`feedback-item-compactor.spec.ts` 验维度原文、建议、分段、合并与严重度。真实 Provider 调用须有实际请求和响应证据，质量判断还需人工结合最终反馈复核。上述替身均不能证明真实模型表现。
+`ai-feedback.prompt.spec.ts` 核对合成示例的问题标签、量规、来源声明、参考材料与作品分区和不可执行指令。`openai-compatible-feedback-provider.base.spec.ts` 用 fake fetch 验协议、归一化和条数收敛。`feedback-normalizer.spec.ts` 和 `default-stub-ai-feedback.provider.spec.ts` 核对各严重程度的标签处理，`feedback-item-compactor.spec.ts` 验维度原文、建议、分段、合并与严重度。真实 Provider 调用须有实际请求和响应证据，质量判断还需人工结合最终反馈复核。上述替身均不能证明真实模型表现。
 
 `ai-feedback-request-body-dumper.spec.ts`、Provider 与 Processor 单测按同一文件名前缀关联请求、响应和合并诊断。逐字节比对发送 body，不保存凭据头。响应对照 `response.text()`，合并结果仅为持久化前候选。区分合法空结果与未到达阶段，核对环境门禁、预检或预留拒绝不落盘、并发不覆盖、诊断失败不改变请求次数和业务结果。只写并清理仓库 `.local/deliverables/` 下本轮创建的 `.tmp-ai-request-tests-` 或 `.tmp-ai-processor-diagnostics-` 前缀目录，不读取或删除已有真实留存。见[实际发送边界请求体留存](./handoff-backend-config-matrix.md#实际发送边界请求体留存)。
 
