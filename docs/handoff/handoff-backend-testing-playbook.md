@@ -18,8 +18,8 @@
 | 局部规则、Service、Controller 或脚本 | Jest + ts-jest 运行 `src/`、`scripts/` 单测，覆盖纯函数、调用参数、业务分支及受控失败。 |
 | 正式 HTTP API | `test/` 中使用 Supertest 经过实际 Nest 入口的套件，可验证路由、会话、Guard、Pipe、DTO、资源权限、回执与独立 MongoDB 回读。以[实际执行的机制](../e2e-testing.md#1-适用范围与证据边界)为限。 |
 | 真实数据库集成 | `test/sync-indexes.e2e-spec.ts` 用 MongoDB 和正式 CLI，不启动 HTTP 应用。`test/` 路径、`*.e2e-spec.ts` 文件名和 `test:e2e` runner 均不能单独证明 HTTP 链路。 |
-| 确定性非 UI Browser | 前端 [FT-02](./handoff-frontend-testing-playbook.md#73-current-micro-profile) 用真实 Next、BrowserContext 和内存合成上游验证 BFF、Cookie 与浏览器隔离，不启动后端、不连库。 |
-| 页面操作与人工判断 | [Agent-assisted Browser smoke](./handoff-frontend-testing-playbook.md#8-agent-assisted-browser-smoke) 验证实际页面操作和跨层接入，教学质量等主观结论由人工判断。脚本准入见 [Browser 验收方式与证据要求](../codex-rules.md#browser-验收方式与证据要求)。 |
+| 确定性非 UI Browser | 前端 [FT-02](./handoff-frontend-testing-playbook.md#5-非-ui-浏览器脚本验收) 用真实 Next、BrowserContext 和内存合成上游验证 BFF、Cookie 与浏览器隔离，不启动后端、不连库。 |
+| 页面操作与人工判断 | [Agent-assisted Browser smoke](./handoff-frontend-testing-playbook.md#6-真实页面与人工验收) 验证实际页面操作和跨层接入，教学质量等主观结论由人工判断。脚本准入见 [Browser 验收方式与证据要求](../codex-rules.md#browser-验收方式与证据要求)。 |
 
 ## 3. 运行环境与数据库隔离
 
