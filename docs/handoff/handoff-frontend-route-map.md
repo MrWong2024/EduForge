@@ -65,7 +65,7 @@
 | `/student/submissions/[submissionId]` | 学生提交详情与反馈 | 正式 submission detail / feedback（[调用链](./handoff-frontend-api-map.md)） | 查看完整源码、独立说明、已有声明、首次提交与最近修改的迟交事实及 AI 摘要；符合资格时修改本次提交，取消不写，冲突保留草稿并显式核对；仅按后端资格请求 AI，进入评阅后作品不可修改；可返回来源任务，导航上下文不作为主体数据 SoT；状态刷新职责见 Component Map | Done |
 | `/student/help/ai` | AI 状态帮助 | 静态帮助内容 | 说明学生或教师可在提交详情主动申请 AI，解释有限重试、作品保存与 AI 失败的区别、模拟/覆盖/未知用量及教师判断边界 | Done |
 
-## 4) 辅助路由（非主交付链）
+## 4) BFF 代理路由
 
 | Route | 页面用途 | 主要数据 / 依赖 | 核心交互 / 边界 | 当前实现 |
 |---|---|---|---|---|
@@ -78,4 +78,4 @@
 - route 新增/删除、角色、页面用途、主要用户交互或 implementation state 变化时更新本文；以源码确认 Done/Partial，不复制 Roadmap 阶段状态。
 - API helper、BFF、backend endpoint 或数据适配变化更新 Frontend API Map；本文仅同步受影响的高层依赖与页面语义。
 - component responsibility、composition/state owner 变化更新 Component Map；稳定 UX/视觉原则更新 Design Baseline；testing evidence 更新 Testing Playbook。
-- 跨层事实采用最低充分引用；submission detail 的主体读源、纯导航 query 与调用链统一回到 Frontend API Map，不在本文恢复独立数据源合同。
+- 跨层事实采用最低充分引用。师生提交详情主体均来自 `with-feedback`。学生端 query 仅用于返回导航，教师端还可用其中的 `classroomId` 与正式详情的 `classroomTaskId` 辅助读取实例评阅标准。辅助读取须核对实例身份和模板关联，失败不影响作品主体。URL 参数不能替代正式详情、业务事实或身份与权限判定。调用链见 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)。

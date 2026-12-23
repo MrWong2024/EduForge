@@ -13,6 +13,8 @@
 ```text
 frontend/
 ├─ app/
+│  ├─ page.tsx                 # 公开首页
+│  ├─ cases/                   # 静态协作案例页面族
 │  ├─ (auth)/                  # 登录与密码恢复页面族
 │  ├─ teacher/                 # 教师角色入口与教学页面
 │  ├─ student/                 # 学生角色入口与学习页面
@@ -25,6 +27,10 @@ frontend/
 Server 侧负责会话读取、页面数据加载与组合，Client 侧承载表单和交互请求；二者共用 BFF 架构，服务端转发入站会话 Cookie，浏览器携带同域 Cookie。具体代理实现、配置与 helper 定位见 [Frontend API Map](./handoff-frontend-api-map.md)。
 
 ## 2) 路由分区摘要
+
+Public：
+
+- EduForge · 智炼公开首页提供平台介绍、案例预览与登录入口。现有 OrbitPass、FramePilot、PatchDock 三个静态协作案例。首页和案例页均不依赖登录会话、业务数据或真实模型调用。路由与访问边界、组件职责及视觉交互分别见 [Route Map](./handoff-frontend-route-map.md#1-auth-与入口)、[Component Map](./handoff-frontend-component-map.md#41-public-entry) 和 [Design Baseline](./handoff-frontend-design-baseline.md#62-公开入口与演示材料)。
 
 Auth：
 
@@ -95,9 +101,9 @@ Teacher / Student 主链路已接真实后端：账户、教学容器、模板�
 
 当前实现边界：
 
-- 部分页面仍有低权重 raw JSON 调试块；正式运维页面、模板删除/复制/批量操作及资料编辑 UI 尚未提供。
+- 部分页面仍有低权重 raw JSON 调试块；正式运维页面、模板删除/复制/批量操作及个人账户资料编辑 UI 尚未提供。
 - 文本教学原有工程验收已闭合：隔离数据库、合成师生与真实前后端的历史 Agent-assisted Browser smoke 验证了当时的保存回读、策略流程、人工反馈/修订、只读与失败恢复、草稿保护及代表性响应式操作，使用现有 stub。该历史证据不表示取消策略后已重做页面验收。第14章任务已有真实模型质量人工签收，证据边界见 [Backend Testing Playbook](./handoff-backend-testing-playbook.md#ai-反馈指令文本收敛与本地诊断)；不扩展为真实课堂效果结论。
-- 已有 non-UI scripted Browser evidence / micro-profile，不等于产品 UI 已验收；实际证据边界由 [Frontend Testing Playbook](./handoff-frontend-testing-playbook.md) 维护。
+- 已有非 UI 浏览器脚本验证 BFF 的 HttpOnly Cookie 往返及独立浏览器上下文间的 Cookie 和存储隔离，证据不覆盖产品 UI、真实业务登录或完整业务流程。详见 [Frontend Testing Playbook](./handoff-frontend-testing-playbook.md#5-非-ui-浏览器脚本验收)。
 - 当前页面族与真实主链路不代表未来学习证据产品形态已经实现；阶段见 [Roadmap](./handoff-roadmap.md)，稳定产品与交互原则见 [Design Baseline](./handoff-frontend-design-baseline.md)。
 
 ## 7) 细节文档索引
