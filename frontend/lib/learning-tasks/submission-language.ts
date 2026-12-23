@@ -8,3 +8,7 @@ export const SUBMISSION_LANGUAGE_OPTIONS = [
   { value: "cpp", label: "C++" },
   { value: "other", label: "Other" },
 ] as const;
+
+export function getSubmissionLanguageLabel(language: string): string {
+  return SUBMISSION_LANGUAGE_OPTIONS.find((option) => option.value === language)?.label ?? language;
+}

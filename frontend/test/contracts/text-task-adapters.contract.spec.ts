@@ -51,7 +51,10 @@ import {
   getTaskHistoryConfirmation,
   readTaskSubmissionHistoryForViewer,
 } from "../../lib/learning-tasks/read-task-submission-history";
-import { SUBMISSION_LANGUAGE_OPTIONS } from "../../lib/learning-tasks/submission-language";
+import {
+  getSubmissionLanguageLabel,
+  SUBMISSION_LANGUAGE_OPTIONS,
+} from "../../lib/learning-tasks/submission-language";
 import { toDisplayLateDuration } from "../../lib/ui/format";
 import {
   mergePublishableTemplates,
@@ -2127,6 +2130,17 @@ test("submission language labels share the unchanged option values and order", (
     { value: "other", label: "Other" },
   ];
   expect(SUBMISSION_LANGUAGE_OPTIONS).toEqual(options);
+  for (const { value, label } of options) {
+    expect(getSubmissionLanguageLabel(value)).toBe(label);
+  }
+});
+
+const customLanguages = ["CuStOm-Lang", "AUTO", " auto ", " \t\r\n "];
+
+test("submission language labels preserve unmatched values exactly", () => {
+  for (const language of customLanguages) {
+    expect(getSubmissionLanguageLabel(language)).toBe(language);
+  }
 });
 
 test("language labels do not replace raw request or student and teacher response values", () => {
@@ -2140,7 +2154,7 @@ test("language labels do not replace raw request or student and teacher response
     "cpp",
     "other",
     "unknown",
-    "CuStOm-Lang",
+    ...customLanguages,
   ]) {
     expect(buildTextSubmissionRequest("code", language, "").content.language).toBe(
       language,

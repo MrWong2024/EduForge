@@ -36,7 +36,10 @@ import {
   selectSubmissionDisplayDetail,
   type SubmissionEditingReadState,
 } from "@/lib/learning-tasks/text-submission";
-import { SUBMISSION_LANGUAGE_OPTIONS } from "@/lib/learning-tasks/submission-language";
+import {
+  getSubmissionLanguageLabel,
+  SUBMISSION_LANGUAGE_OPTIONS,
+} from "@/lib/learning-tasks/submission-language";
 import { paths } from "@/lib/routes/paths";
 import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
@@ -623,7 +626,7 @@ function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
     <section className="break-words rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
       <div className="grid gap-2 md:grid-cols-2">
         <p>任务标题：{toDisplayText(detail.taskTitle)}</p>
-        <p>语言：<span className="whitespace-pre-wrap">{detail.language}</span></p>
+        <p>语言：<span className="whitespace-pre-wrap">{getSubmissionLanguageLabel(detail.language)}</span></p>
         <p>首次提交时间：{toDisplayDate(detail.submittedAt)}</p>
         <p>
           最近修改时间：

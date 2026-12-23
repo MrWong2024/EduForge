@@ -23,6 +23,7 @@ import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { isTeacherFeedbackByViewer, type TeacherFeedbackItem } from "@/lib/api/types-teacher";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { readSubmissionForViewer, type SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
+import { getSubmissionLanguageLabel } from "@/lib/learning-tasks/submission-language";
 import {
   applyTeacherFeedbackSavedRow,
   captureTeacherFeedbackHistoryRead,
@@ -393,7 +394,7 @@ function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
         <div>
           <p className="text-zinc-500">语言</p>
           <p className="whitespace-pre-wrap font-medium text-zinc-900">
-            {detail.language}
+            {getSubmissionLanguageLabel(detail.language)}
           </p>
         </div>
         <div>
