@@ -150,6 +150,21 @@ test("snapshot preview displays the nested progress, AI, issues and late summari
   });
 });
 
+test("snapshot preview keeps INFO and feedback type counts when there are no problem tags", () => {
+  const summary = {
+    commonIssues: {
+      topTags: [],
+      topTypes: [{ type: "OTHER", count: 2 }],
+      topSeverities: [{ severity: "INFO", count: 2 }],
+    },
+  };
+  expect(buildClassroomExportSnapshotSummary(summary).commonIssues).toEqual({
+    topTags: "暂无统计条目",
+    topTypes: "OTHER - 其他（2 次）",
+    topSeverities: "INFO - 提示（2 次）",
+  });
+});
+
 test("snapshot preview displays numeric zeros and describes explicitly empty issue lists", () => {
   expect(buildClassroomExportSnapshotSummary(zeroSummary)).toEqual({
     progress: { studentsCount: "0", distinctStudentsSubmitted: "0", submissionRate: "0%" },

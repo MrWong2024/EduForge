@@ -732,6 +732,7 @@ test("full feedback preserves original text, optional facts and epoch timestamps
   const epochTime = "1970-01-01T00:00:00.000Z";
   const teacher = {
     ...teacherFeedback,
+    severity: "WARN",
     message: "   ",
     suggestion: "  第一行\n第二行  ",
     scoreHint: 0,
@@ -827,12 +828,12 @@ test("history ordering preserves frozen records, feedback, raw facts and server 
       severity: "WARN",
       message: "  保留反馈原文\n ",
       suggestion: "  核对修改  ",
-      tags: Object.freeze(["synthetic"]),
+      tags: Object.freeze(["naming"]),
     }),
   ]);
   const feedbackSummary = Object.freeze({
     totalItems: 1,
-    topTags: Object.freeze([Object.freeze({ tag: "synthetic", count: 1 })]),
+    topTags: Object.freeze([Object.freeze({ tag: "naming", count: 1 })]),
     severityBreakdown: Object.freeze({ INFO: 0, WARN: 1, ERROR: 0 }),
   });
   const older = Object.freeze({

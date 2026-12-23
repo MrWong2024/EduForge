@@ -95,11 +95,15 @@ test("keeps original preview text, optional tags and teacher body isolation", ()
     feedbackItems: [
       { source: "TEACHER", type: "OTHER", severity: "INFO", message: "不可展示的教师正文" },
       { source: "AI", type: "OTHER", severity: "INFO", message: "无标签反馈", tags: [] },
-      { source: "AI", type: "STYLE", severity: "INFO", message: "正文\n  后续", suggestion: "第一步\n  第二步", tags: ["security", "correctness"] },
+      { source: "AI", type: "STYLE", severity: "WARN", message: "正文\n  后续", suggestion: "第一步\n  第二步", tags: ["security", "correctness"] },
+      { source: "AI", type: "BUG", severity: "WARN", message: "未标注的警告" },
+      { source: "AI", type: "BUG", severity: "ERROR", message: "未标注的错误", tags: [] },
     ],
   }] }, true);
   expect(entry).not.toContain("不可展示的教师正文");
   expect(entry).toContain(">无标签反馈</p>");
+  expect(entry).toContain(">未标注的警告</p>");
+  expect(entry).toContain(">未标注的错误</p>");
   expect(entry).toContain("正文\n  后续");
   expect(entry).toContain("建议：第一步\n  第二步");
   expect(entry?.match(/标签：/g)).toEqual(["标签："]);

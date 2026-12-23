@@ -197,7 +197,6 @@ test("all preset tags retain their original value order and use readable labels"
     ["modularity", "modularity - 模块化"],
     ["dead-code", "dead-code - 无效代码"],
     ["unused", "unused - 未使用内容"],
-    ["other", "other - 其他"],
   ] as const;
   expect(
     FEEDBACK_TAG_OPTIONS.map(({ value, label }) => [value, label]),

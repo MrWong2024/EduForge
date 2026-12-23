@@ -14,6 +14,9 @@ import {
 } from "@/lib/api/types-teacher";
 import {
   buildTeacherFeedbackEditPatch,
+  changeTeacherFeedbackSeverity,
+  isTeacherFeedbackTagConflict,
+  type TeacherFeedbackTagChoice,
   rebaseTeacherFeedbackDraft,
   type PendingTeacherFeedbackSave,
   type TeacherFeedbackEditSession,
@@ -27,10 +30,8 @@ import {
   type FeedbackSeverityValue,
   type FeedbackTypeValue,
 } from "@/lib/ui/feedback-options";
-import {
-  FEEDBACK_TAG_OPTIONS,
-  type FeedbackTagValue,
-} from "@/lib/ui/feedback-tags";
+import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
+import { TeacherFeedbackTagPicker } from "./TeacherFeedbackTagPicker";
 import { safeGet } from "@/lib/ui/format";
 
 type TeacherFeedbackEditFormProps = {
@@ -73,9 +74,6 @@ const getUpdateFeedbackErrorSummary = (
   if (status === 404) {
     return "反馈不存在，可能已被更新或当前提交不匹配，请刷新页面后重试。";
   }
-  if (status >= 500) {
-    return "保存失败，请稍后重试。";
-  }
   return "保存反馈修改失败，请稍后重试。";
 };
 
@@ -109,18 +107,6 @@ export function TeacherFeedbackEditForm({
     }));
   };
 
-  const toggleTag = (tagValue: FeedbackTagValue) => {
-    onChange((current) => ({
-      ...current,
-      draft: {
-        ...current.draft,
-        tags: current.draft.tags.includes(tagValue)
-          ? current.draft.tags.filter((tag) => tag !== tagValue)
-          : [...current.draft.tags, tagValue],
-      },
-    }));
-  };
-
   const setErrors = (
     validationError: string | null,
     errorState: TeacherFeedbackEditSession["errorState"] = null,
@@ -149,19 +135,20 @@ export function TeacherFeedbackEditForm({
     }
   };
 
-  const confirmLatest = () => {
+  const needsTagChoice = conflict?.state === "read" &&
+    rebaseTeacherFeedbackDraft(original, draft, conflict.latest) === null;
+
+  const confirmLatest = (choice?: TeacherFeedbackTagChoice) => {
     if (isBusy) return;
     onChange((current) => {
       if (current.conflict?.state !== "read") return current;
       const { latest } = current.conflict;
+      const rebased = rebaseTeacherFeedbackDraft(current.original, current.draft, latest, choice);
+      if (!rebased) return current;
       return {
         ...current,
         original: latest,
-        draft: rebaseTeacherFeedbackDraft(
-          current.original,
-          current.draft,
-          latest,
-        ),
+        draft: rebased,
         errorState: null,
         conflict: null,
       };
@@ -225,7 +212,19 @@ export function TeacherFeedbackEditForm({
           "TEACHER_FEEDBACK_TEXT_CONFLICT"
       ) {
         onChange((current) => ({ ...current, conflict: { state: "required" } }));
-      } else if (error instanceof BrowserFetchJsonError) {
+      } else if (
+        error instanceof BrowserFetchJsonError &&
+        isTeacherFeedbackTagConflict(error.status, error.data)
+      ) {
+        onChange((current) => ({
+          ...current,
+          conflict: { state: "required" },
+          errorState: {
+            status: 409,
+            summary: "问题标签与当前严重级别冲突，请核对最新已保存反馈。",
+          },
+        }));
+      } else if (error instanceof BrowserFetchJsonError && error.status < 500) {
         setErrors(null, {
           status: error.status,
           summary: getUpdateFeedbackErrorSummary(error.status, error.data),
@@ -269,9 +268,10 @@ export function TeacherFeedbackEditForm({
             disabled={isBusy}
             value={severity}
             onChange={(event) =>
-              changeDraft({
-                severity: event.target.value as FeedbackSeverityValue,
-              })
+              changeDraft(changeTeacherFeedbackSeverity(
+                draft,
+                event.target.value as FeedbackSeverityValue,
+              ))
             }
             className="w-full rounded-md border border-zinc-300 px-3 py-2"
           >
@@ -283,6 +283,9 @@ export function TeacherFeedbackEditForm({
           </select>
         </label>
       </div>
+      {severity === "INFO" && original.tags.length > 0 ? (
+        <p className="mt-1 text-sm text-amber-900">保存后将清空原有问题标签。</p>
+      ) : null}
 
       <label className="mt-3 block text-sm">
         <span className="mb-1 block text-zinc-700">反馈内容</span>
@@ -308,32 +311,13 @@ export function TeacherFeedbackEditForm({
         />
       </label>
 
-      <fieldset disabled={isBusy} className="mt-3 block text-sm">
-        <legend className="mb-2 block text-zinc-700">
-          标签（可选，多选；不选将归为“其他”）
-        </legend>
-        <div className="max-h-44 overflow-auto rounded-md border border-zinc-300 p-2">
-          <div className="grid gap-2 sm:grid-cols-2">
-            {FEEDBACK_TAG_OPTIONS.map((option) => (
-              <label
-                key={option.value}
-                className="flex items-center gap-2 text-xs text-zinc-700"
-              >
-                <input
-                  type="checkbox"
-                  checked={tags.includes(option.value)}
-                  onChange={() => toggleTag(option.value)}
-                  className="h-4 w-4 rounded border-zinc-300"
-                />
-                <span>{option.label}</span>
-              </label>
-            ))}
-          </div>
-        </div>
-        <span className="mt-1 block text-xs text-zinc-500">
-          用于归类常见问题；不选择时将归为“其他”。
-        </span>
-      </fieldset>
+      {severity !== "INFO" ? (
+        <TeacherFeedbackTagPicker
+          tags={tags}
+          disabled={isBusy}
+          onChange={(tags) => changeDraft({ tags })}
+        />
+      ) : null}
 
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button
@@ -366,6 +350,7 @@ export function TeacherFeedbackEditForm({
           aria-label="先核对已保存反馈"
         >
           <h4 className="font-medium">先核对已保存反馈</h4>
+          {errorState ? <p role="alert">{errorState.summary}</p> : null}
           <p>你的草稿仍保留，请核对最新保存的内容后再继续。</p>
           {conflict.state === "failed" ? (
             <p role="alert">读取最新反馈失败。请重试，暂不能保存。</p>
@@ -374,7 +359,7 @@ export function TeacherFeedbackEditForm({
             <p role="alert">读取期间反馈已更新。请重新读取后再确认。</p>
           ) : null}
           {conflict.state === "read" ? (
-            <FeedbackTextComparison latest={conflict.latest} draft={draft} />
+            <FeedbackComparison latest={conflict.latest} draft={draft} />
           ) : null}
           <div className="flex flex-wrap items-center gap-3">
             <button
@@ -389,11 +374,31 @@ export function TeacherFeedbackEditForm({
                   ? "重试读取已保存反馈"
                   : "查看最新已保存反馈"}
             </button>
-            {conflict.state === "read" ? (
+            {needsTagChoice ? (
+              <>
+                <p className="w-full">最新反馈为 INFO，不能保留问题标签。请选择如何继续修改，确认后仍需手动保存。</p>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => confirmLatest("accept-info")}
+                  className="text-blue-700 underline disabled:text-zinc-500"
+                >
+                  采用最新 INFO，清空草稿问题标签
+                </button>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => confirmLatest("keep-draft")}
+                  className="text-blue-700 underline disabled:text-zinc-500"
+                >
+                  保留草稿的 {getFeedbackSeverityLabel(severity)} 和问题标签
+                </button>
+              </>
+            ) : conflict.state === "read" ? (
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={confirmLatest}
+                onClick={() => confirmLatest()}
                 className="text-blue-700 underline disabled:text-zinc-500"
               >
                 已核对，继续修改
@@ -403,7 +408,7 @@ export function TeacherFeedbackEditForm({
         </section>
       ) : null}
 
-      {errorState ? (
+      {errorState && !conflict ? (
         <div className="mt-4">
           <ErrorState
             status={errorState.status}
@@ -419,7 +424,7 @@ export function TeacherFeedbackEditForm({
   );
 }
 
-function FeedbackTextComparison({
+function FeedbackComparison({
   latest,
   draft,
 }: {
@@ -428,12 +433,8 @@ function FeedbackTextComparison({
 }) {
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const versions = [
-    {
-      title: "最新已保存反馈",
-      message: latest.message,
-      suggestion: latest.suggestion,
-    },
-    { title: "我的草稿", message: draft.message, suggestion: draft.suggestion },
+    { title: "最新已保存反馈", value: latest },
+    { title: "我的草稿", value: draft },
   ];
 
   const copy = async (text: string, label: string) => {
@@ -448,13 +449,17 @@ function FeedbackTextComparison({
   return (
     <>
       <div className="grid gap-3 md:grid-cols-2">
-        {versions.map(({ title, message, suggestion }) => (
+        {versions.map(({ title, value: { severity, tags, message, suggestion } }) => (
           <section
             key={title}
             aria-label={title}
             className="min-w-0 rounded border border-zinc-200 bg-white p-3"
           >
             <h5 className="font-medium">{title}</h5>
+            <p className="mt-2">严重级别：{getFeedbackSeverityLabel(severity)}</p>
+            <p className="break-words">
+              问题标签：{tags.length ? tags.map(getFeedbackTagLabel).join("，") : "无"}
+            </p>
             {[
               { label: "正文", text: message },
               { label: "建议", text: suggestion },

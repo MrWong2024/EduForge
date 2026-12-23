@@ -138,8 +138,11 @@
   - Server 首开与错误页重试在数据读取后核对页面角色。页内组合读取在数据读取后核对 `users/me` 返回的账号与角色，核对成功才交付结果。教师返回课堂任务、返回作品列表及量规辅助读取均使用 URL query 的 `classroomId` 与已确认的详情 `classroomTaskId`。学生返回导航沿用 URL query 上下文。
   - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`，与 PATCH 成功回执均从响应根对象读取完整详情。组合接口读取顶层 `detail` 和 `feedback`，并校验 `detail` 自身。额外的 `data` 或 `submission` 不参与取值。
   - 完整反馈在独立 `GET /api/learning-tasks/submissions/:id/feedback` 中读取裸数组，在组合响应中读取 `feedback` 数组。逐行校验正式 ID、作品关联、来源、类型、严重级别、作者以及两项时间。教师作者必有，AI 作者可省略。正文和字符串建议均保留原文，建议允许缺省及空串，显式 `null` 属于坏行。空数组按暂无反馈展示，任一坏行使本次读取失败。历史编辑以正式 `updatedAt` 核对新旧，保留同毫秒时已确认回执及显式复读的优先级。字段定义见 [Backend DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)。
-  - 新增教师反馈发送撰写时绑定的 `expectedRevision`。POST 与 PATCH 均以完整教师反馈确认成功，核对本页作品、当前教师及本次实际发送的字段，PATCH 另核对目标反馈 ID。POST 可确认同内容的既有反馈，标签比较使用服务端写入口径，包括空选择回为 `["other"]`。即时和延迟取得的 POST 回执均核对实际发送的建议和分数，包含空字符串和零。之后的独立读取可反映未提交字段的并发修改。无法确认的 2xx 保留草稿并进入显式核对，读取和确认过程不重发写请求。固定版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
-  - 历史反馈 PATCH 只发送净变化。真正编辑正文或建议时，`expected` 携带该字段服务端原文，原建议缺省时用 `expected.suggestion: null` 表示匹配缺省。只改建议或标签时省略未改的正文，包括已保存的纯空白正文。服务端变更未提交字段可与本次保存并存。遇 `409 TEACHER_FEEDBACK_TEXT_CONFLICT` 时独立读取同一作品的反馈列表，保留草稿供核对，教师确认后再主动保存。
+  - 新增教师反馈 POST 发送撰写时绑定的 `expectedRevision`，INFO 或未选问题标签时省略 `tags`，WARN、ERROR 可提交选中的具体标签。成功返回 `201`，可确认同内容的既有反馈。固定版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
+  - 历史反馈 PATCH 只发送净变化，成功返回 `200` 和本次原子更新后的完整反馈。问题标签按集合比较，主动清空发送 `tags: []`，改为 INFO 时省略 `tags`，由服务端同次清空。只改标签不附带原严重级别。真正编辑正文或建议时，`expected` 携带该字段服务端原文，原建议缺省时用 `expected.suggestion: null` 表示匹配缺省。只改建议或标签时省略未改的正文，包括已保存的纯空白正文。
+  - 即时与延迟交付的写入回执均按完整反馈核对本页作品、教师来源、当前作者、实际发送的字段（含空建议和零分）及正式时间，PATCH 另核对目标反馈 ID。POST 省略标签、显式空数组或创建 INFO 时，PATCH 显式清空或改为 INFO 时，回执均须无标签（缺省或空数组）。其余显式提交的标签按集合核对，其他 PATCH 省略标签时允许服务端保留并发修改。标签字段结构非法时无法确认回执。
+  - 随后的独立 GET 可反映未提交字段的并发修改，包括创建无标签 WARN 后新增的标签。确认原操作仍须有可信写入回执，并匹配同一作品、作者、反馈和实际提交字段。无法确认的 2xx 或结果未知时保留草稿，提供显式核对，不凭相似正文推断成功。
+  - PATCH 的标签冲突按 HTTP `409` 和正文根 `message`「反馈状态与本次标签修改冲突，请核对严重级别后再保存。」精确识别，无专属 code。遇到标签冲突、`409 TEACHER_FEEDBACK_TEXT_CONFLICT` 或结果未确认时，保留编辑起点与草稿，暂停保存。独立读取同一作品的反馈列表并核对账号、作者及反馈身份，教师明确确认后以最新反馈为基准保留合法净修改。读取和确认均不重发写请求。重复反馈等其他 `409` 单独处理。
   - 新增反馈的非法标签提示只匹配 HTTP 400 的正文根 `message`，要求与后端公开文案完整相同。
 
 - 教师提交页的可选评阅标准：在权威 detail/feedback 成功后，使用上下文 classroomId 与 detail 的权威 classroomTaskId 经 BFF 读取 `GET /api/classrooms/:classroomId/tasks/:classroomTaskId`，复用 `toClassroomTask`。响应班级、实例和模板身份均核对通过后展示实例投影 rubric。无上下文、读失败或不匹配时提示从任务详情核对，保留已保存作品和反馈表单。

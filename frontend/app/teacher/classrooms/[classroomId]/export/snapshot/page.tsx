@@ -109,10 +109,10 @@ export default async function SnapshotExportPage({
       ],
     },
     {
-      title: "常见问题",
+      title: "反馈与问题概览",
       metrics: [
-        ["标签", commonIssues.topTags],
-        ["类型", commonIssues.topTypes],
+        ["问题标签", commonIssues.topTags],
+        ["反馈类型", commonIssues.topTypes],
         ["严重程度", commonIssues.topSeverities],
       ],
     },

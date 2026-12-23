@@ -8,24 +8,28 @@ import {
   type CreateTeacherFeedbackRequest,
 } from "../../lib/api/types-teacher";
 import { toSubmissionDetailResponse } from "../../lib/api/types-student";
-import { BrowserFetchJsonError } from "../../lib/api/browser-client";
+import { BrowserFetchJsonError, createPageFetch } from "../../lib/api/browser-client";
 import {
   applyAutomaticTeacherFeedbackRead,
   applyTeacherFeedbackDraftPage,
   applyTeacherFeedbackConflictRead,
   applyTeacherFeedbackSavedRow,
+  buildTeacherFeedbackCreateRequest,
   buildTeacherFeedbackEditPatch,
   captureTeacherFeedbackHistoryRead,
+  changeTeacherFeedbackSeverity,
   findPersistedTeacherFeedback,
   findTeacherFeedbackForReview,
   getCheckedFeedbackRevision,
   getCreateTeacherFeedbackErrorSummary,
+  isTeacherFeedbackTagConflict,
   readTeacherFeedbackForViewer,
   rebaseTeacherFeedbackDraft,
   resolveTeacherFeedbackHistoryItem,
   toTeacherFeedbackEditValues,
   type TeacherFeedbackHistoryState,
   type TeacherFeedbackDraftCheck,
+  type TeacherFeedbackEditValues,
 } from "../../lib/learning-tasks/teacher-feedback-edit";
 import { SubmissionViewerUnavailableError } from "../../lib/learning-tasks/read-submission-with-feedback";
 import { SubmissionAiOperations } from "../../lib/learning-tasks/submission-ai-operations";
@@ -45,6 +49,25 @@ test("teacher feedback creation recognizes only the exact root tag message with 
   }
   expect(getCreateTeacherFeedbackErrorSummary(404, { message })).toBe("功能未启用、不可用或资源不存在。");
   expect(getCreateTeacherFeedbackErrorSummary(500, { message })).toContain("反馈提交结果待核对");
+});
+
+test("tag conflicts require 409 and the complete public message at the root", () => {
+  const message = "反馈状态与本次标签修改冲突，请核对严重级别后再保存。";
+  expect(isTeacherFeedbackTagConflict(409, { statusCode: 409, message })).toBe(true);
+  expect(isTeacherFeedbackTagConflict(400, { message })).toBe(false);
+  for (const body of [
+    { message: "该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。" },
+    { code: "TEACHER_FEEDBACK_TEXT_CONFLICT", message: "这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。" },
+    { code: "PAGE_ACCOUNT_MISMATCH" },
+    { message: "反馈状态与本次标签修改冲突" },
+    { message: message + " " },
+    { data: { message } },
+    { message: [message] },
+    message,
+    null,
+  ]) {
+    expect(isTeacherFeedbackTagConflict(409, body)).toBe(false);
+  }
 });
 
 const feedbackId = "65aa0011bb22cc33dd44ee71";
@@ -78,6 +101,28 @@ const createRequest: CreateTeacherFeedbackRequest = {
 
 const [openingItem] = toTeacherFeedbackListResponse([feedback]).items;
 const openingValues = toTeacherFeedbackEditValues(openingItem);
+
+test("creation binds the revision and sends only selected problem tags on WARN and ERROR", () => {
+  const draft: TeacherFeedbackEditValues = {
+    type: "OTHER", severity: "INFO", message: "  反馈\n第二行  ", suggestion: " \n ", tags: [],
+  };
+  const expected = { expectedRevision: 7, source: "TEACHER", type: "OTHER", message: "反馈\n第二行" };
+  expect(buildTeacherFeedbackCreateRequest(7, draft)).toStrictEqual({ ...expected, severity: "INFO" });
+  for (const severity of ["WARN", "ERROR"] as const) {
+    const empty = changeTeacherFeedbackSeverity(draft, severity);
+    expect(buildTeacherFeedbackCreateRequest(7, empty)).toStrictEqual({ ...expected, severity });
+    const tagged: TeacherFeedbackEditValues = { ...empty, suggestion: "  建议  ", tags: ["style", "naming"] };
+    expect(buildTeacherFeedbackCreateRequest(7, tagged)).toStrictEqual({
+      ...expected, severity, suggestion: "建议", tags: ["style", "naming"],
+    });
+    const info = changeTeacherFeedbackSeverity(tagged, "INFO");
+    expect(info).toStrictEqual({ ...tagged, severity: "INFO", tags: [] });
+    expect(buildTeacherFeedbackCreateRequest(7, info)).toStrictEqual({
+      ...expected, severity: "INFO", suggestion: "建议",
+    });
+    expect(changeTeacherFeedbackSeverity(info, severity).tags).toStrictEqual([]);
+  }
+});
 
 test("only the page teacher's own feedback can open an editor or confirm a write", () => {
   expect(isTeacherFeedbackByViewer(openingItem, submissionId, viewerId)).toBe(true);
@@ -349,27 +394,43 @@ test("tag ordering omits the PATCH while selection changes include the selected 
       tags: ["style", "correctness"],
     }),
   ).toStrictEqual({ tags: ["style", "correctness"] });
+  // A nonempty retired value must not act as a sentinel for an empty set.
+  expect(buildTeacherFeedbackEditPatch(
+    { ...openingItem, tags: ["other"] }, { ...openingValues, tags: [] },
+  )).toStrictEqual({ tags: [] });
 });
 
-test("clearing naming sends an empty array while empty and other alone are equivalent", () => {
-  const draft = { ...openingValues, tags: [] };
+test("severity changes clear only INFO tags and PATCH compares the final set with the original", () => {
+  for (const severity of ["WARN", "ERROR"] as const) {
+    const [original] = toTeacherFeedbackListResponse([{ ...feedback, severity, tags: ["naming"] }]).items;
+    const initial = toTeacherFeedbackEditValues(original);
+    const otherSeverity = severity === "WARN" ? "ERROR" : "WARN";
+    const switched = changeTeacherFeedbackSeverity(initial, otherSeverity);
+    expect(switched).toStrictEqual({ ...openingValues, severity: otherSeverity, tags: ["naming"] });
+    expect(buildTeacherFeedbackEditPatch(original, switched)).toStrictEqual({ severity: otherSeverity });
 
-  expect(
-    buildTeacherFeedbackEditPatch({ ...openingItem, tags: ["naming"] }, draft),
-  ).toStrictEqual({ tags: [] });
-  expect(
-    buildTeacherFeedbackEditPatch({ ...openingItem, tags: ["other"] }, draft),
-  ).toStrictEqual({});
-  expect(
-    buildTeacherFeedbackEditPatch({ ...openingItem, tags: [] }, { ...openingValues, tags: ["other"] }),
-  ).toStrictEqual({});
+    const info = changeTeacherFeedbackSeverity(initial, "INFO");
+    expect(info).toStrictEqual({ ...openingValues, severity: "INFO", tags: [] });
+    expect(buildTeacherFeedbackEditPatch(original, info)).toStrictEqual({ severity: "INFO" });
+    expect(toTeacherFeedbackEditValues(original)).toStrictEqual({ ...openingValues, severity, tags: ["naming"] });
+    const back = changeTeacherFeedbackSeverity(info, severity);
+    expect(buildTeacherFeedbackEditPatch(original, back)).toStrictEqual({ tags: [] });
+    expect(buildTeacherFeedbackEditPatch(original, { ...initial, tags: [] })).toStrictEqual({ tags: [] });
+    expect(buildTeacherFeedbackEditPatch(original, { ...back, tags: ["naming"] })).toStrictEqual({});
+
+    const [untagged] = toTeacherFeedbackListResponse([{ ...feedback, severity: "INFO", tags: [] }]).items;
+    expect(buildTeacherFeedbackEditPatch(untagged, info)).toStrictEqual({});
+    expect(buildTeacherFeedbackEditPatch(untagged, back)).toStrictEqual({ severity });
+    expect(buildTeacherFeedbackEditPatch(untagged, { ...back, tags: ["style"] }))
+      .toStrictEqual({ severity, tags: ["style"] });
+  }
 });
 
 const savedFeedback = {
   ...feedback,
   message: "  正文 B\n\n",
   suggestion: "",
-  tags: ["other"],
+  tags: [],
   updatedAt: "2026-11-25T08:02:00.000Z",
 };
 const savedChanges = { message: savedFeedback.message, suggestion: "", tags: [] };
@@ -378,27 +439,65 @@ test("POST confirms only a complete matching teacher receipt, including an exist
   const receipt = { ...feedback, tags: ["style", "naming"] };
   expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, createRequest))
     .toMatchObject({ id: feedbackId, tags: ["style", "naming"] });
-  expect(toTeacherFeedbackWriteReceipt(
-    { ...feedback, tags: ["other"] }, submissionId, viewerId, { ...createRequest, tags: undefined },
-  )).not.toBeNull();
-  expect(toTeacherFeedbackWriteReceipt(
-    { ...feedback, tags: ["other"] }, submissionId, viewerId, { ...createRequest, tags: [] },
-  )).toMatchObject({ tags: ["other"] });
   for (const changed of [
     { type: undefined },
     { severity: undefined },
     { createdAt: undefined },
     { updatedAt: undefined },
     { type: "OTHER" },
-    { severity: "INFO" },
+    { severity: "ERROR" },
     { message: "Different message" },
     { suggestion: "" },
-    { tags: ["other"] },
+    { tags: ["style"] },
+    { tags: ["naming", "correctness"] },
+    { tags: ["style", "naming", "correctness"] },
   ]) {
     expect(toTeacherFeedbackWriteReceipt(
       { ...receipt, ...changed }, submissionId, viewerId, createRequest,
     )).toBeNull();
   }
+});
+
+test("POST defaults and explicit clears require an empty tag set, with only an optional array accepted", () => {
+  for (const severity of ["INFO", "WARN", "ERROR"]) {
+    const row = { ...feedback, severity };
+    for (const tags of [undefined, []]) {
+      const request = { ...createRequest, severity, tags };
+      for (const empty of [undefined, []]) {
+        expect(toTeacherFeedbackWriteReceipt({ ...row, tags: empty }, submissionId, viewerId, request))
+          .toMatchObject({ severity, tags: [] });
+      }
+      for (const invalid of [["style"], ["other"], null, "style", [null], {}]) {
+        expect(toTeacherFeedbackWriteReceipt({ ...row, tags: invalid }, submissionId, viewerId, request))
+          .toBeNull();
+      }
+    }
+  }
+  // The service also normalizes valid concrete tags on explicit INFO to the empty set.
+  expect(toTeacherFeedbackWriteReceipt(
+    { ...feedback, severity: "INFO", tags: [] }, submissionId, viewerId, { ...createRequest, severity: "INFO" },
+  )).toMatchObject({ severity: "INFO", tags: [] });
+});
+
+test("PATCH verifies only its tag effects, including the implicit clear on INFO", () => {
+  const confirm = (responseTags: unknown, patch: { severity?: string; tags?: string[] }) =>
+    toTeacherFeedbackWriteReceipt(
+      { ...feedback, severity: patch.severity ?? "WARN", tags: responseTags },
+      submissionId, viewerId, patch, feedbackId,
+    );
+  for (const request of [{ tags: [] }, { severity: "INFO" }]) {
+    expect(confirm([], request)).toMatchObject({ tags: [] });
+    expect(confirm(undefined, request)).toMatchObject({ tags: [] });
+    for (const invalid of [["naming"], ["other"], null, "style", [null], {}]) {
+      expect(confirm(invalid, request)).toBeNull();
+    }
+  }
+  expect(confirm(["naming", "style"], { tags: ["style", "naming"] })).toMatchObject({ tags: ["naming", "style"] });
+  expect(confirm(["naming"], { tags: ["style", "naming"] })).toBeNull();
+  expect(confirm(["correctness"], { severity: "ERROR" })).toMatchObject({ tags: ["correctness"] });
+  expect(toTeacherFeedbackWriteReceipt(
+    { ...feedback, tags: [] }, submissionId, viewerId, { severity: "INFO" }, feedbackId,
+  )).toBeNull();
 });
 
 test("POST confirms sent suggestion and score, including an empty string and zero", () => {
@@ -424,7 +523,7 @@ test("POST confirms sent suggestion and score, including an empty string and zer
 test("POST recovery accepts an independent later read with edits to omitted fields", () => {
   const request = { ...createRequest, suggestion: undefined, tags: undefined };
   const receipt = toTeacherFeedbackWriteReceipt(
-    { ...feedback, suggestion: undefined, tags: ["other"] }, submissionId, viewerId, request,
+    { ...feedback, suggestion: undefined, tags: [] }, submissionId, viewerId, request,
   );
   if (!receipt) throw new Error("Expected a confirmed create receipt");
 
@@ -432,6 +531,66 @@ test("POST recovery accepts an independent later read with edits to omitted fiel
   const currentPage = reviewedPage([changed]);
   const [current] = currentPage.feedback.items;
   expect(findPersistedTeacherFeedback(currentPage, receipt, viewerId, request)).toBe(current);
+  // A later row with those tags could not itself have confirmed the original write.
+  expect(toTeacherFeedbackWriteReceipt(changed, submissionId, viewerId, request)).toBeNull();
+  expect(findPersistedTeacherFeedback(currentPage, current, viewerId, request)).toBeUndefined();
+  for (const change of [
+    { id: otherFeedbackId }, { createdBy: otherTeacherId }, { message: "其他正文" }, { severity: "ERROR" },
+  ]) {
+    expect(findPersistedTeacherFeedback(reviewedPage([{ ...changed, ...change }]), receipt, viewerId, request))
+      .toBeUndefined();
+  }
+});
+
+test("delayed write recovery checks the original receipt before any subsequent read", async () => {
+  const originalFetch = globalThis.fetch;
+  const base = `learning-tasks/submissions/${submissionId}/feedback`;
+  const post = { ...createRequest, tags: undefined };
+  const untagged = { ...feedback, tags: [] };
+  try {
+    for (const { request, response, expectedTags } of [
+      { request: post, response: untagged, expectedTags: [] },
+      { request: post, response: feedback, expectedTags: null },
+      { request: { tags: [] }, response: untagged, expectedTags: [] },
+      { request: { severity: "INFO" }, response: { ...untagged, severity: "INFO" }, expectedTags: [] },
+      { request: { severity: "INFO" }, response: { ...feedback, severity: "INFO" }, expectedTags: null },
+      { request: { tags: ["style", "naming"] }, response: feedback, expectedTags: ["naming", "style"] },
+      { request: { tags: [] }, response: { ...untagged, createdBy: otherTeacherId }, expectedTags: null },
+      { request: { tags: [] }, response: { ...untagged, id: otherFeedbackId }, expectedTags: null },
+      { request: { tags: [] }, response: { ...untagged, submissionId: otherSubmissionId }, expectedTags: null },
+    ]) {
+      const create = "expectedRevision" in request;
+      const path = create ? base : `${base}/${feedbackId}`;
+      const method = create ? "POST" : "PATCH";
+      const pending = Promise.withResolvers<Response>();
+      const calls: string[] = [];
+      globalThis.fetch = async (url, options) => {
+        calls.push(`${options?.method ?? "GET"} ${url}`);
+        if (url === "/api/proxy/users/me") return new Response(null, { status: 503 });
+        return pending.promise;
+      };
+      const client = createPageFetch({
+        expectedUserId: viewerId,
+        capture: () => () => true,
+        capturePage: () => () => true,
+        canWrite: () => true,
+        onMismatch: () => { throw new Error("Unexpected mismatch"); },
+        onUnconfirmedSuccess: () => () => true,
+      });
+      const registered: (string[] | null)[] = [];
+      const write = client(path, { method, body: JSON.stringify(request) }, (body) => {
+        const receipt = toTeacherFeedbackWriteReceipt(body, submissionId, viewerId, request, create ? undefined : feedbackId);
+        return () => { registered.push(receipt?.tags ?? null); };
+      });
+      expect(registered).toStrictEqual([]);
+      pending.resolve(Response.json(response, { status: create ? 201 : 200 }));
+      await expect(write).rejects.toThrow("暂时无法确认当前账号");
+      expect(registered).toStrictEqual([expectedTags]);
+      expect(calls).toStrictEqual([`${method} /api/proxy/${path}`, "GET /api/proxy/users/me"]);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("a body-only PATCH confirms the sent body even when unsent fields change", () => {
@@ -574,7 +733,7 @@ test("a matching PATCH receipt preserves the confirmed fields and starts the nex
     id: feedbackId,
     message: "  正文 B\n\n",
     suggestion: "",
-    tags: ["other"],
+    tags: [],
   });
 
   const latestItem = resolveTeacherFeedbackItem(openingItem, confirmed ?? undefined);
@@ -582,7 +741,7 @@ test("a matching PATCH receipt preserves the confirmed fields and starts the nex
   expect(reopened).toMatchObject({
     message: "  正文 B\n\n",
     suggestion: "",
-    tags: ["other"],
+    tags: [],
   });
   expect(
     buildTeacherFeedbackEditPatch(latestItem, { ...reopened, severity: "INFO" }),
@@ -725,6 +884,7 @@ test("explicit conflict review takes the matching formal read independently of a
   expect(accepted.editing?.draft).toBe(draft);
 
   const confirmedDraft = rebaseTeacherFeedbackDraft(openingItem, draft, latest);
+  if (!confirmedDraft) throw new Error("A body-only edit needs no tag choice");
   expect(confirmedDraft).toMatchObject({
     message: draft.message,
     suggestion: latestSuggestion,
@@ -734,6 +894,78 @@ test("explicit conflict review takes the matching formal read independently of a
   expect(buildTeacherFeedbackEditPatch(latest, confirmedDraft)).toStrictEqual({
     message: draft.message,
     expected: { message: latestMessage },
+  });
+});
+
+test("a reviewed INFO needs a choice only for pending tags, and keeps local text against the latest originals", async () => {
+  const calls: string[] = [];
+  const latest = {
+    ...feedback, severity: "INFO", type: "OTHER", tags: [],
+    message: "服务器正文\r\n第二行", suggestion: "", updatedAt: "2026-11-25T08:02:00.000Z",
+  };
+  const rows = await readTeacherFeedbackForViewer(submissionId, viewerId, async (path, options) => {
+    calls.push(`${"method" in options ? options.method : "GET"} ${path}`);
+    if (path === "users/me") return { id: viewerId, roles: ["teacher"] };
+    return [latest];
+  });
+  for (const severity of ["WARN", "ERROR"] as const) {
+    const [original] = toTeacherFeedbackListResponse([{ ...feedback, severity }]).items;
+    const draft: TeacherFeedbackEditValues = {
+      ...openingValues, severity, tags: ["correctness"], message: "  我的正文\n", suggestion: "  我的建议  ",
+    };
+    const items = [original];
+    const reviewed = applyTeacherFeedbackConflictRead({
+      items, confirmed: new Map(), readChanges: new Map(),
+      editing: {
+        feedbackId, original, draft, validationError: null, errorState: null, conflict: { state: "required" },
+      },
+    }, original, items, rows, viewerId);
+    expect(reviewed.editing?.original).toBe(original);
+    expect(reviewed.editing?.draft).toBe(draft);
+    const checked = reviewed.editing?.conflict;
+    if (checked?.state !== "read") throw new Error("Expected the new INFO for review");
+    expect(checked.latest).toMatchObject({ severity: "INFO", tags: [], type: "OTHER" });
+    expect(rebaseTeacherFeedbackDraft(original, draft, checked.latest)).toBeNull();
+    const accept = rebaseTeacherFeedbackDraft(original, draft, checked.latest, "accept-info");
+    const keep = rebaseTeacherFeedbackDraft(original, draft, checked.latest, "keep-draft");
+    if (!accept || !keep) throw new Error("Both choices must produce a draft");
+    expect(accept).toStrictEqual({ ...draft, type: "OTHER", severity: "INFO", tags: [] });
+    expect(keep).toStrictEqual({ ...draft, type: "OTHER" });
+    const text = {
+      message: draft.message, suggestion: draft.suggestion,
+      expected: { message: "服务器正文\r\n第二行", suggestion: "" },
+    };
+    expect(buildTeacherFeedbackEditPatch(checked.latest, accept)).toStrictEqual(text);
+    expect(buildTeacherFeedbackEditPatch(checked.latest, keep))
+      .toStrictEqual({ ...text, severity, tags: ["correctness"] });
+    expect(checked.latest.tags).toStrictEqual([]);
+    expect(draft.tags).toStrictEqual(["correctness"]);
+  }
+  expect(calls).toStrictEqual([`GET learning-tasks/submissions/${submissionId}/feedback`, "GET users/me"]);
+});
+
+test("conflict recovery accepts untouched fields and never carries problem tags into an explicit INFO", () => {
+  const [info] = toTeacherFeedbackListResponse([
+    { ...feedback, severity: "INFO", tags: [], suggestion: "新的建议" },
+  ]).items;
+  const [tagged] = toTeacherFeedbackListResponse([
+    { ...feedback, severity: "ERROR", tags: ["correctness"], suggestion: "新的建议" },
+  ]).items;
+  const local = { ...openingValues, message: "本地正文" };
+  for (const tags of [openingValues.tags, []]) {
+    expect(rebaseTeacherFeedbackDraft(openingItem, { ...local, tags }, info)).toStrictEqual({
+      ...local, severity: "INFO", tags: [], suggestion: "新的建议",
+    });
+  }
+  const explicitError: TeacherFeedbackEditValues = { ...local, severity: "ERROR", tags: ["style"] };
+  expect(rebaseTeacherFeedbackDraft(openingItem, explicitError, info))
+    .toStrictEqual({ ...explicitError, suggestion: "新的建议" });
+  const toInfo = changeTeacherFeedbackSeverity(local, "INFO");
+  const rebased = rebaseTeacherFeedbackDraft(openingItem, toInfo, tagged);
+  if (!rebased) throw new Error("An explicit INFO needs no tag choice");
+  expect(rebased).toStrictEqual({ ...local, severity: "INFO", tags: [], suggestion: "新的建议" });
+  expect(buildTeacherFeedbackEditPatch(tagged, rebased)).toStrictEqual({
+    severity: "INFO", message: "本地正文", expected: { message: feedback.message },
   });
 });
 

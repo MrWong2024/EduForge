@@ -5,6 +5,7 @@ import {
   resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
   type AuthoredTeacherFeedbackItem,
+  type CreateTeacherFeedbackRequest,
   type TeacherFeedbackItem,
   type TeacherFeedbackWriteRequest,
   type UpdateTeacherFeedbackRequest,
@@ -49,6 +50,35 @@ export type TeacherFeedbackEditValues = {
   suggestion: string;
   tags: FeedbackTagValue[];
 };
+
+export function changeTeacherFeedbackSeverity(
+  draft: TeacherFeedbackEditValues,
+  severity: FeedbackSeverityValue,
+): TeacherFeedbackEditValues {
+  return { ...draft, severity, tags: severity === "INFO" ? [] : draft.tags };
+}
+
+export function buildTeacherFeedbackCreateRequest(
+  expectedRevision: number,
+  draft: TeacherFeedbackEditValues,
+): CreateTeacherFeedbackRequest {
+  const { type, severity, message, suggestion, tags } = draft;
+  return {
+    expectedRevision,
+    source: "TEACHER",
+    type,
+    severity,
+    message: message.trim(),
+    ...(suggestion.trim() ? { suggestion: suggestion.trim() } : {}),
+    ...(severity !== "INFO" && tags.length ? { tags } : {}),
+  };
+}
+
+export function isTeacherFeedbackTagConflict(status: number, body: unknown): boolean {
+  return status === 409 &&
+    safeGet<unknown>(body, "message", undefined) ===
+      "反馈状态与本次标签修改冲突，请核对严重级别后再保存。";
+}
 
 export type TeacherFeedbackEditSession = {
   feedbackId: string;
@@ -121,9 +151,8 @@ export function findPersistedTeacherFeedback(
     !matchesTeacherFeedbackWrite(receipt, request)) return;
   const saved = work.feedback.items.find((item) => isSameObjectId(item.id, receipt.id));
   return saved &&
-    saved.source === "TEACHER" &&
-    isSameObjectId(saved.createdBy, viewerId) &&
-    matchesTeacherFeedbackWrite(saved, request)
+    isTeacherFeedbackByViewer(saved, submissionId, viewerId) &&
+    matchesTeacherFeedbackWrite(saved, request, "later-read")
     ? saved
     : undefined;
 }
@@ -331,9 +360,10 @@ export function toTeacherFeedbackEditValues(
 }
 
 function getTeacherFeedbackEdits(
-  baseline: TeacherFeedbackEditValues,
+  original: TeacherFeedbackItem,
   draft: TeacherFeedbackEditValues,
 ): Partial<TeacherFeedbackEditValues> {
+  const baseline = toTeacherFeedbackEditValues(original);
   const patch: Partial<TeacherFeedbackEditValues> = {};
   if (draft.type !== baseline.type) {
     patch.type = draft.type;
@@ -348,9 +378,10 @@ function getTeacherFeedbackEdits(
     patch.suggestion = draft.suggestion;
   }
 
-  // The API stores an empty selection as the single tag "other".
-  const originalTags = new Set(baseline.tags.length ? baseline.tags : ["other"]);
-  const editedTags = new Set(draft.tags.length ? draft.tags : ["other"]);
+  // An explicit INFO transition clears tags atomically on the server.
+  if (draft.severity === "INFO") return patch;
+  const originalTags = new Set(original.tags);
+  const editedTags = new Set(draft.tags);
   if (
     editedTags.size !== originalTags.size ||
     [...editedTags].some((tag) => !originalTags.has(tag))
@@ -364,10 +395,7 @@ export function buildTeacherFeedbackEditPatch(
   original: TeacherFeedbackItem,
   draft: TeacherFeedbackEditValues,
 ): UpdateTeacherFeedbackRequest {
-  const patch = getTeacherFeedbackEdits(
-    toTeacherFeedbackEditValues(original),
-    draft,
-  );
+  const patch = getTeacherFeedbackEdits(original, draft);
   const expected: NonNullable<UpdateTeacherFeedbackRequest["expected"]> = {};
   if (patch.message !== undefined) expected.message = original.message;
   if (patch.suggestion !== undefined) {
@@ -390,13 +418,24 @@ export function findTeacherFeedbackForReview(
   );
 }
 
+export type TeacherFeedbackTagChoice = "accept-info" | "keep-draft";
+
 export function rebaseTeacherFeedbackDraft(
   original: TeacherFeedbackItem,
   draft: TeacherFeedbackEditValues,
   latest: TeacherFeedbackItem,
-): TeacherFeedbackEditValues {
-  return {
+  choice?: TeacherFeedbackTagChoice,
+): TeacherFeedbackEditValues | null {
+  const edits = getTeacherFeedbackEdits(original, draft);
+  const merged = {
     ...toTeacherFeedbackEditValues(latest),
-    ...getTeacherFeedbackEdits(toTeacherFeedbackEditValues(original), draft),
+    ...edits,
   };
+  if (merged.severity !== "INFO") return merged;
+  if (edits.tags?.length) {
+    // Accepting a concurrent INFO would discard intentional local tag edits.
+    if (!choice) return null;
+    if (choice === "keep-draft") return { ...merged, severity: draft.severity };
+  }
+  return { ...merged, tags: [] };
 }

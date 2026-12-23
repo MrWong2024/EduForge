@@ -8,10 +8,7 @@ import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
-import {
-  toTeacherFeedbackWriteReceipt,
-  type CreateTeacherFeedbackRequest,
-} from "@/lib/api/types-teacher";
+import { toTeacherFeedbackWriteReceipt } from "@/lib/api/types-teacher";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import {
   readSubmissionForViewer,
@@ -20,6 +17,9 @@ import {
 } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
   applyTeacherFeedbackDraftPage,
+  buildTeacherFeedbackCreateRequest,
+  changeTeacherFeedbackSeverity,
+  type TeacherFeedbackEditValues,
   FEEDBACK_RECEIPT_UNCONFIRMED,
   getCheckedFeedbackRevision,
   getCreateTeacherFeedbackErrorSummary,
@@ -40,10 +40,15 @@ import {
   type FeedbackSeverityValue,
   type FeedbackTypeValue,
 } from "@/lib/ui/feedback-options";
-import {
-  FEEDBACK_TAG_OPTIONS,
-  type FeedbackTagValue,
-} from "@/lib/ui/feedback-tags";
+import { TeacherFeedbackTagPicker } from "./TeacherFeedbackTagPicker";
+
+const emptyDraft: TeacherFeedbackEditValues = {
+  type: "OTHER",
+  severity: "INFO",
+  message: "",
+  suggestion: "",
+  tags: [],
+};
 
 type TeacherFeedbackFormProps = {
   submissionId: string;
@@ -88,11 +93,8 @@ export function TeacherFeedbackForm({
   const [checking, setChecking] = useState(false);
   const [refreshingAfterCheck, startTransition] = useTransition();
   const inFlight = useRef(false);
-  const [type, setType] = useState<FeedbackTypeValue>("OTHER");
-  const [message, setMessage] = useState("");
-  const [suggestion, setSuggestion] = useState("");
-  const [severity, setSeverity] = useState<FeedbackSeverityValue>("INFO");
-  const [selectedTags, setSelectedTags] = useState<FeedbackTagValue[]>([]);
+  const [draft, setDraft] = useState(emptyDraft);
+  const { type, severity, message, suggestion, tags } = draft;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successText, setSuccessText] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -110,14 +112,6 @@ export function TeacherFeedbackForm({
   const checkedRevision = getCheckedFeedbackRevision(currentCheck, current);
   const isRefreshing = refreshing || refreshingAfterCheck;
 
-  const toggleTag = (tagValue: FeedbackTagValue) => {
-    setSelectedTags((prev) =>
-      prev.includes(tagValue)
-        ? prev.filter((item) => item !== tagValue)
-        : [...prev, tagValue],
-    );
-  };
-
   const markReceiptUnconfirmed = () => {
     setNeedsReview(true);
     setChecked(null);
@@ -130,11 +124,7 @@ export function TeacherFeedbackForm({
     setCheckOutdated(false);
     setErrorState(null);
     setSuccessText("已添加教师反馈。");
-    setType("OTHER");
-    setMessage("");
-    setSuggestion("");
-    setSeverity("INFO");
-    setSelectedTags([]);
+    setDraft(emptyDraft);
   };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
@@ -149,8 +139,8 @@ export function TeacherFeedbackForm({
     )
       return;
 
-    const normalizedMessage = message.trim();
-    if (!normalizedMessage) {
+    const payload = buildTeacherFeedbackCreateRequest(baseRevision, draft);
+    if (!payload.message) {
       setValidationError("反馈内容不能为空。");
       return;
     }
@@ -163,20 +153,6 @@ export function TeacherFeedbackForm({
 
     let waitingForReceiptReview = false;
     try {
-      const payload: CreateTeacherFeedbackRequest = {
-        expectedRevision: baseRevision,
-        source: "TEACHER",
-        type,
-        severity,
-        message: normalizedMessage,
-      };
-      if (suggestion.trim()) {
-        payload.suggestion = suggestion.trim();
-      }
-      if (selectedTags.length > 0) {
-        payload.tags = selectedTags;
-      }
-
       const readReceipt = (response: unknown) =>
         toTeacherFeedbackWriteReceipt(response, submissionId, viewerId, payload);
       const response = await fetchJson<unknown>(
@@ -338,7 +314,7 @@ export function TeacherFeedbackForm({
           <textarea
             value={message}
             disabled={isSubmitting}
-            onChange={(event) => setMessage(event.target.value)}
+            onChange={(event) => setDraft({ ...draft, message: event.target.value })}
             rows={4}
             className="w-full rounded-md border border-zinc-300 px-3 py-2"
             placeholder="请输入本次批阅反馈"
@@ -350,7 +326,7 @@ export function TeacherFeedbackForm({
           <textarea
             value={suggestion}
             disabled={isSubmitting}
-            onChange={(event) => setSuggestion(event.target.value)}
+            onChange={(event) => setDraft({ ...draft, suggestion: event.target.value })}
             rows={3}
             className="w-full rounded-md border border-zinc-300 px-3 py-2"
             placeholder="可选：给学生的改进建议"
@@ -364,7 +340,7 @@ export function TeacherFeedbackForm({
               value={type}
               disabled={isSubmitting}
               onChange={(event) =>
-                setType(event.target.value as FeedbackTypeValue)
+                setDraft({ ...draft, type: event.target.value as FeedbackTypeValue })
               }
               className="w-full rounded-md border border-zinc-300 px-3 py-2"
             >
@@ -382,7 +358,10 @@ export function TeacherFeedbackForm({
               value={severity}
               disabled={isSubmitting}
               onChange={(event) =>
-                setSeverity(event.target.value as FeedbackSeverityValue)
+                setDraft(changeTeacherFeedbackSeverity(
+                  draft,
+                  event.target.value as FeedbackSeverityValue,
+                ))
               }
               className="w-full rounded-md border border-zinc-300 px-3 py-2"
             >
@@ -395,32 +374,13 @@ export function TeacherFeedbackForm({
           </label>
         </div>
 
-        <fieldset disabled={isSubmitting} className="block text-sm">
-          <legend className="mb-2 block text-zinc-700">
-            标签（可选，多选；不选将归为“其他”）
-          </legend>
-          <div className="max-h-44 overflow-auto rounded-md border border-zinc-300 p-2">
-            <div className="grid gap-2 sm:grid-cols-2">
-              {FEEDBACK_TAG_OPTIONS.map((option) => (
-                <label
-                  key={option.value}
-                  className="flex items-center gap-2 text-xs text-zinc-700"
-                >
-                  <input
-                    type="checkbox"
-                    checked={selectedTags.includes(option.value)}
-                    onChange={() => toggleTag(option.value)}
-                    className="h-4 w-4 rounded border-zinc-300"
-                  />
-                  <span>{option.label}</span>
-                </label>
-              ))}
-            </div>
-          </div>
-          <span className="mt-1 block text-xs text-zinc-500">
-            用于归类常见问题；不选择时将归为“其他”。
-          </span>
-        </fieldset>
+        {severity !== "INFO" ? (
+          <TeacherFeedbackTagPicker
+            tags={tags}
+            disabled={isSubmitting}
+            onChange={(tags) => setDraft({ ...draft, tags })}
+          />
+        ) : null}
 
         <button
           type="submit"

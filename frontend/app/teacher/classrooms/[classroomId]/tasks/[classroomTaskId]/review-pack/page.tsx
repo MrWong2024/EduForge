@@ -197,7 +197,7 @@ const buildSummaryHighlights = (
     ? `当前最值得优先讲评的方向是「${getFeedbackTagLabel(topTag.label)}」（${topTag.count} 次），可直接结合 ${examplesCount} 条去重样例展开。`
     : examplesCount > 0
       ? `当前未形成明显的单一高频标签，可从 ${examplesCount} 条去重样例中挑选共性问题组织讲评。`
-      : "当前未返回高频标签与典型样例，建议先结合提交管理页核查主要问题。";
+      : "当前没有高频问题标签和典型样例，可到提交管理查看具体反馈。";
 
   return [
     `${coverageBase}${repeatedSubmissions}`,
@@ -288,7 +288,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
     <section className="mt-4 space-y-4">
       <PageHeader
         title="课堂复盘包"
-        description="先看课堂总览，再按高频问题、典型样例与学生分层完成课堂复盘判断。"
+        description="先看课堂总览，再结合反馈分布、问题标签、典型样例与学生分层进行复盘。"
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <Link
@@ -331,7 +331,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
           </div>
 
           <div className="flex items-center gap-2">
-            <span>问题榜单条数:</span>
+            <span>每项统计展示条数:</span>
             {[5, 10, 20, 30].map((value) => {
               const active = value === viewModel.query.topK;
               return (
@@ -427,7 +427,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
       ) : (
         <>
           <section className="rounded-lg border border-zinc-200 bg-white p-4">
-            <h2 className="text-sm font-semibold text-zinc-900">高频问题概览</h2>
+            <h2 className="text-sm font-semibold text-zinc-900">反馈与问题概览</h2>
             <div className="mt-3 grid gap-4 md:grid-cols-3">
               <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
                 <p className="text-xs font-medium text-zinc-600">高频问题标签</p>
@@ -441,12 +441,12 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                     ))}
                   </ul>
                 ) : (
-                  <p className="mt-2 text-sm text-zinc-600">暂无标签数据。</p>
+                  <p className="mt-2 text-sm text-zinc-600">暂无问题标签数据。</p>
                 )}
               </div>
 
               <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
-                <p className="text-xs font-medium text-zinc-600">高频问题类型</p>
+                <p className="text-xs font-medium text-zinc-600">反馈类型分布</p>
                 {topTypeItems.length > 0 ? (
                   <ul className="mt-2 space-y-1 text-sm text-zinc-700">
                     {topTypeItems.slice(0, viewModel.query.topK).map((item) => (
@@ -457,7 +457,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                     ))}
                   </ul>
                 ) : (
-                  <p className="mt-2 text-sm text-zinc-600">暂无类型数据。</p>
+                  <p className="mt-2 text-sm text-zinc-600">暂无反馈类型数据。</p>
                 )}
               </div>
 

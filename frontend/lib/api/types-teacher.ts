@@ -2455,21 +2455,27 @@ export const isTeacherFeedbackByViewer = (
   isSameObjectId(item.createdBy, viewerId);
 
 const matchesTeacherFeedbackTags = (actual: string[], requested: string[]): boolean => {
-  // The write API stores an empty selection as "other".
-  const expected = new Set(requested.length === 0 ? ["other"] : requested);
+  const expected = new Set(requested);
   return actual.length === expected.size && [...expected].every((tag) => actual.includes(tag));
 };
 
 export const matchesTeacherFeedbackWrite = (
   item: AuthoredTeacherFeedbackItem,
   request: TeacherFeedbackWriteRequest,
-): boolean =>
-  (request.type === undefined || item.type === request.type) &&
-  (request.severity === undefined || item.severity === request.severity) &&
-  (request.message === undefined || item.message === request.message) &&
-  (request.suggestion === undefined || item.suggestion === request.suggestion) &&
-  (request.scoreHint === undefined || item.scoreHint === request.scoreHint) &&
-  (request.tags === undefined || matchesTeacherFeedbackTags(item.tags, request.tags));
+  evidence: "receipt" | "later-read" = "receipt",
+): boolean => {
+  // Only the original POST receipt proves the default for omitted tags.
+  const tags = request.severity === "INFO" ? [] :
+    request.tags ?? (evidence === "receipt" && "expectedRevision" in request ? [] : undefined);
+  return (
+    (request.type === undefined || item.type === request.type) &&
+    (request.severity === undefined || item.severity === request.severity) &&
+    (request.message === undefined || item.message === request.message) &&
+    (request.suggestion === undefined || item.suggestion === request.suggestion) &&
+    (request.scoreHint === undefined || item.scoreHint === request.scoreHint) &&
+    (tags === undefined || matchesTeacherFeedbackTags(item.tags, tags))
+  );
+};
 
 export const toTeacherFeedbackWriteReceipt = (
   payload: unknown,

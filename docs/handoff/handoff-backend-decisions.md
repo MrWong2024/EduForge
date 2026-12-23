@@ -46,7 +46,7 @@ tags 词表只在 `feedback-normalizer.ts` 维护，协议层通过 `getFeedback
 
 **Consequences**  
 新增/调整 tags 只改一处，协议和归一化自动同步。  
-百炼正式响应的非法标签在协议校验阶段触发 `BAD_RESPONSE`，INFO 也不例外。归一化时，AI INFO 去除标签并保留正文，WARN、ERROR 沿用标签归一化规则。处理顺序见 [Provider Card B](./handoff-backend-service-map.md#provider-card-b)。教师反馈不受 AI INFO 去标签规则影响。
+百炼正式响应的非法标签在协议校验阶段触发 `BAD_RESPONSE`，INFO 也不例外。归一化时，AI INFO 去除标签并保留正文，WARN、ERROR 沿用标签归一化规则。教师反馈与 AI 反馈分别通过独立的写入链路归一化，均遵守 INFO 无问题标签的合同。具体机制见 [Service Card 08](./handoff-backend-service-map.md#service-card-08) 和 [Provider Card B](./handoff-backend-service-map.md#provider-card-b)。
 
 ## 4) 严格 JSON 协议 + prompt 资产化 + 解析收敛（可回归）
 

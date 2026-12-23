@@ -36,7 +36,6 @@ export const FEEDBACK_TAG_OPTIONS = [
   { value: "modularity", label: "modularity - 模块化" },
   { value: "dead-code", label: "dead-code - 无效代码" },
   { value: "unused", label: "unused - 未使用内容" },
-  { value: "other", label: "other - 其他" },
 ] as const;
 
 export type FeedbackTagOption = (typeof FEEDBACK_TAG_OPTIONS)[number];
