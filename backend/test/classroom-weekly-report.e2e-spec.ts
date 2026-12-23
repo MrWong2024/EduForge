@@ -818,14 +818,11 @@ describe('Classroom Weekly Report (e2e)', () => {
     };
     const selectedSubmissionId = await submit(fixture.classroomTaskId);
     const olderTaskSubmissionId = await submit(older.classroomTaskId);
-    const feedbackShape = {
-      type: FeedbackType.Style,
-      severity: FeedbackSeverity.Info,
-    };
     type DatedFeedbackFixture = Feedback & { createdAt: Date };
     const uncountedFeedback: DatedFeedbackFixture[] = [
       {
-        ...feedbackShape,
+        type: FeedbackType.Style,
+        severity: FeedbackSeverity.Info,
         submissionId: selectedSubmissionId,
         source: FeedbackSource.AI,
         message: 'Empty tags fixture',
@@ -833,7 +830,8 @@ describe('Classroom Weekly Report (e2e)', () => {
         createdAt: now,
       },
       {
-        ...feedbackShape,
+        type: FeedbackType.Style,
+        severity: FeedbackSeverity.Warn,
         submissionId: selectedSubmissionId,
         source: FeedbackSource.Teacher,
         createdBy: new Types.ObjectId(teacherId),

@@ -478,7 +478,7 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 | `message` | 创建必填字符串，更新可选字符串。两者提供时均要求 `MinLength(1)`。 |
 | `suggestion` | 可选字符串，创建与更新均保留空字符串。创建显式 null 视为省略。 |
 | `expected` | 仅更新可选对象，允许 `message?: string`、`suggestion?: string \| null`。使用服务端原文，保留换行和首尾空白。只用于同次提交更新的对应字段。`expected.suggestion: null` 表示原建议缺省，现有 MongoDB 条件也匹配存储中的显式 null。空字符串精确匹配空字符串。省略整个对象保持旧合同。 |
-| `tags` | 可选字符串数组，IsArray + IsString(each)。取值限于 [FEEDBACK_TAGS_LIST](../../backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts) 中的 37 个具体问题标签。教师创建时省略或传 `null`，保存并返回 `[]`。编辑时省略保留原值，传 `null` 拒绝。创建或编辑时传 `[]` 或清洗后全空，保存并返回 `[]`。教师各严重程度均可带具体标签，改为 INFO 时仍保留。清洗后含非法标签（包括 `other`）整笔返回 400。AI INFO 无标签，WARN、ERROR 可无标签或标注实际问题。无标签可缺省或为 `[]`。 |
+| `tags` | 可选字符串数组，IsArray + IsString(each)。取值限于 [FEEDBACK_TAGS_LIST](../../backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts) 中的 37 个具体问题标签。所有来源的 INFO 均无问题标签，WARN、ERROR 可无标签或标注具体问题。无标签可缺省或为 `[]`。教师创建时省略或传 `null`，保存并返回 `[]`。编辑时拒绝 `null`。教师提交的标签先校验，清洗后含非法标签（包括 `other`）整笔返回 400。教师创建 INFO、编辑时显式指定 INFO、提交空数组或清洗后全空均保存并返回 `[]`。其余编辑省略标签则保留原值。省略严重级别且提交非空具体标签时，写入目标须为 WARN 或 ERROR，冲突语义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。 |
 | `scoreHint` | 可选 number，`IsNumber`，0..100，保留零分。创建显式 null 视为省略。 |
 
 更新至少一个可写字段，`expected` 只提供前置条件。更新字段和整个 `expected` 对象都拒绝显式 null，只有 `expected.suggestion` 接受 null。更新白名单不含 `source/submissionId/createdBy/createdAt/updatedAt` 或任何任务、学生、课堂归属字段。

@@ -65,7 +65,11 @@ import {
   requireSubmissionText,
   submissionTextProjection,
 } from '../submission-persisted-fields';
-import { Feedback, FeedbackSource } from '../schemas/feedback.schema';
+import {
+  Feedback,
+  FeedbackSeverity,
+  FeedbackSource,
+} from '../schemas/feedback.schema';
 import { ClassroomTask } from '../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import {
   Classroom,
@@ -1048,7 +1052,10 @@ export class LearningTasksService {
     if (typeof dto.message !== 'string' || dto.message.length === 0) {
       throw new BadRequestException('message should not be empty');
     }
-    const normalizedTags = this.normalizeTeacherFeedbackTags(dto.tags);
+    const normalizedTags = this.normalizeTeacherFeedbackTags(
+      dto.severity,
+      dto.tags,
+    );
     const payload = {
       submissionId: new Types.ObjectId(submissionId),
       source: FeedbackSource.Teacher,
@@ -1211,8 +1218,8 @@ export class LearningTasksService {
         expectedText.suggestion = dto.expected.suggestion;
       }
     }
-    if (dto.tags !== undefined) {
-      fields.tags = this.normalizeTeacherFeedbackTags(dto.tags);
+    if (dto.tags !== undefined || dto.severity === FeedbackSeverity.Info) {
+      fields.tags = this.normalizeTeacherFeedbackTags(dto.severity, dto.tags);
     }
     if (dto.scoreHint !== undefined) {
       fields.scoreHint = dto.scoreHint;
@@ -1223,11 +1230,19 @@ export class LearningTasksService {
       source: FeedbackSource.Teacher,
       createdBy: { $eq: authorId, $not: { $type: 'array' } },
     };
+    const requiresProblemSeverity =
+      dto.severity === undefined && (fields.tags?.length ?? 0) > 0;
+    const filter: QueryFilter<Feedback> = { ...feedbackScope, ...expectedText };
+    if (requiresProblemSeverity) {
+      filter.severity = {
+        $in: [FeedbackSeverity.Warn, FeedbackSeverity.Error],
+      };
+    }
     let updated: (FeedbackWithMeta & { createdAt: Date }) | null;
     try {
       updated = await this.feedbackModel
         .findOneAndUpdate(
-          { ...feedbackScope, ...expectedText },
+          filter,
           { $set: fields },
           { returnDocument: 'after', runValidators: true },
         )
@@ -1246,10 +1261,22 @@ export class LearningTasksService {
       const current = await this.feedbackModel
         .findOne(feedbackScope)
         .read('primary')
-        .lean<FeedbackWithMeta>()
+        .select({ _id: 1, message: 1, suggestion: 1 })
+        .lean<Pick<FeedbackWithMeta, '_id' | 'message' | 'suggestion'>>()
         .exec();
       if (!current) {
         throw new NotFoundException('Feedback not found');
+      }
+      if (
+        requiresProblemSeverity &&
+        (expectedText.message === undefined ||
+          expectedText.message === current.message) &&
+        (expectedText.suggestion === undefined ||
+          expectedText.suggestion === (current.suggestion ?? null))
+      ) {
+        throw new ConflictException(
+          '反馈状态与本次标签修改冲突，请核对严重级别后再保存。',
+        );
       }
       if (
         expectedText.message !== undefined ||
@@ -2327,7 +2354,10 @@ export class LearningTasksService {
     return { canEdit: true, reason: null, message: null };
   }
 
-  private normalizeTeacherFeedbackTags(tags?: string[]) {
+  private normalizeTeacherFeedbackTags(
+    severity: FeedbackSeverity | undefined,
+    tags?: string[],
+  ) {
     const normalized = new Set<string>();
     for (const tag of tags ?? []) {
       const cleaned = cleanFeedbackTag(tag);
@@ -2342,7 +2372,7 @@ export class LearningTasksService {
       normalized.add(cleaned);
     }
 
-    return Array.from(normalized);
+    return severity === FeedbackSeverity.Info ? [] : Array.from(normalized);
   }
 
   private getSubmissionCooldownMs() {

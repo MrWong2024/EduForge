@@ -1742,6 +1742,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       {
         message: 'New performance sample',
         tags: ['performance'],
+        severity: FeedbackSeverity.Warn,
+      },
+      {
+        message: 'The scan now visits each item only once.',
+        tags: ['performance'],
         severity: FeedbackSeverity.Info,
       },
       {
@@ -1768,11 +1773,14 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         .query({ limit: 2 })
         .expect(200)
     ).body as TemplateIssues;
+    expect(limitedReport.topTypes).toEqual([
+      { type: FeedbackType.Other, count: 6 },
+    ]);
     expect(limitedReport.topTags).toEqual([
       {
         tag: 'performance',
         count: 4,
-        severityBreakdown: { ERROR: 1, WARN: 2, INFO: 1 },
+        severityBreakdown: { ERROR: 1, WARN: 3, INFO: 0 },
       },
       {
         tag: 'security',

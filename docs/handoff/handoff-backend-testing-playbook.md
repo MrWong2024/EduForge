@@ -142,7 +142,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 
 ### 5.4 作品提交、编辑与反馈
 
-`submission-edit` 核对同次保存保留首次提交事实和尝试编号、版本竞争与部分失败续行。交错截止、教师延期和评阅受理，覆盖亚秒迟交。对照相邻版本的两次 PATCH 回执、再次 GET 和独立 Mongo 回读。回执依赖异常或读取超时须核实事务回滚和在途请求收尾。教师反馈覆盖无标签创建与等价重试、非法标签在受理前拒绝、INFO 保留具体标签、编辑省略与显式清空，以及正文与建议的合并、冲突及整笔拒绝。重复反馈冲突依赖已有 `(submissionId, source, type, severity, message)` 唯一索引。
+`submission-edit` 核对同次保存保留首次提交事实和尝试编号、版本竞争与部分失败续行。交错截止、教师延期和评阅受理，覆盖亚秒迟交。对照相邻版本的两次 PATCH 回执、再次 GET 和独立 Mongo 回读。回执依赖异常或读取超时须核实事务回滚和在途请求收尾。教师反馈覆盖无标签创建与等价重试、非法标签在受理前拒绝、INFO 校验后清空与重复创建、带标签写入和严重级别切换的真实交错、文本与标签冲突区分、编辑省略与显式清空，以及正文与建议的合并、冲突及整笔拒绝。重复反馈冲突依赖已有 `(submissionId, source, type, severity, message)` 唯一索引。
 
 `classroom-task-submission-cooldown` 查同一学生与实例下正冷却并发单次受理及等待字段、零冷却独立编号、跨作用域隔离、窗口后重投及归档交错。区分 `submittedAt` 与 `createdAt`，查时间异常拒写、禁止迟交 403、非空删除 409，以及课堂实例删除或撤回与提交竞争的回执和终态。事务提交前注入回执读取失败时核对 HTTP 500、仅尝试一次、作品零新增及父实例不变。按学生与课堂实例找回无回执的提交。`learning-tasks.service.spec.ts` 补充目标编号冲突、三轮耗尽和无关 E11000 分流。
 
@@ -159,7 +159,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 | `classroom-weekly-report`、`course-overview`、`classroom-review-pack` | 作品读空后经正式入口提交并申请评阅，回读唯一作品、待处理 Job 和空反馈。区分历史成员 Job、跨班排序分页、原子完成后的分组、跨标签样例排序、限额及去重。 |
 | `classroom-task-submissions` 的 `50` 组 | 旧 Job 读取后原子提交成功状态和首条反馈，核对作品列表、轨迹、学生详情、看板和组合详情的同一读取时点。成员移出前后的列表过滤、总数及仍在班对照见 `classroom-dashboard`。 |
 | `classroom-learning-trajectory`、`classroom-student-task-detail` | 最新尝试趋势、旧作迟到反馈归属、教师反馈优先及历史预览上限。模板统计与共性问题的读取交错用 `classroom-text-task-contract`。 |
-| `classroom-dashboard`、`classroom-dashboard-isolation`、`classrooms.ai-metrics` | 教师端发布、迟交、移出与归档建议，学生端最新尝试、历史过滤、同毫秒排序及可见班级分页，跨班隔离。指标用受控 Processor 结算，对照时间窗、均值、无标签和多标签计数，并与复盘包对照教师 INFO 标签的统计范围。核对无标签 AI ERROR 参与类型、严重程度及学生分组，且不进入标签样例。 |
+| `classroom-dashboard`、`classroom-dashboard-isolation`、`classrooms.ai-metrics` | 教师端发布、迟交、移出与归档建议，学生端最新尝试、历史过滤、同毫秒排序及可见班级分页，跨班隔离。指标用受控 Processor 结算，对照时间窗、均值、无标签和多标签计数，并与复盘包对照来源范围。教师 INFO 计入混合反馈总量、类型和严重程度，不进入问题标签或典型样例。带标签教师问题反馈进入混合统计，排除在 AI 专属指标之外。核对无标签 AI ERROR 参与类型、严重程度及学生分组，且不进入标签样例。 |
 | `classroom-ai-learning-analytics` | 正式提交、编辑与手动申请后的组合读取、授权、筛选分页和只读副作用。自有 Job/反馈完成夹具只证明读取计算。`ai-learning-analytics.service.spec.ts` 用手算时间线核对[配对、缺证及空值聚合](./handoff-backend-service-map.md#service-card-08i)。 |
 
 ### 5.6 AI Job、Worker 与 Provider

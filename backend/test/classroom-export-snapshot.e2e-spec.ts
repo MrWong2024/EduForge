@@ -628,7 +628,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
       {
         submissionId: removedId,
         type: 'OTHER',
-        severity: 'INFO',
+        severity: 'WARN',
         source: 'TEACHER',
         createdBy: teacherId,
         tags: ['algorithm'],

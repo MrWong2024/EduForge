@@ -1234,7 +1234,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     );
   });
 
-  it('returns classroomTask-scoped AI runtime metrics and keeps teacher INFO tags in mixed reports', async () => {
+  it('counts teacher INFO without tags and includes teacher issues only in mixed reports', async () => {
     resetGuardsState();
     const submissionAId = await createSubmissionForClassroomTask(
       classroomAId,
@@ -1311,10 +1311,29 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const teacherFeedbackId = (receipt.body as { id: string }).id;
     const expectedTeacher = {
       ...teacherInfo,
+      tags: [],
       submissionId: submissionBId,
       createdBy: teacherId.toHexString(),
     };
     expect(receipt.body).toMatchObject(expectedTeacher);
+
+    const teacherIssue = {
+      source: FeedbackSource.Teacher,
+      type: FeedbackType.Bug,
+      severity: FeedbackSeverity.Error,
+      message: 'A fixed maximum of seven fails for larger inputs.',
+      tags: ['correctness'],
+    };
+    const issueReceipt = await teacherAgent
+      .post(feedbackPath)
+      .send({ expectedRevision: 0, ...teacherIssue })
+      .timeout({ deadline: 15000 })
+      .expect(201);
+    expect(issueReceipt.body).toMatchObject({
+      ...teacherIssue,
+      submissionId: submissionBId,
+      createdBy: teacherId.toHexString(),
+    });
 
     const db = readbackConnection?.db;
     if (!db) throw new Error('Independent AI metrics connection unavailable');
@@ -1334,19 +1353,39 @@ describe('Classrooms AI Metrics (e2e)', () => {
         tags: ['readability'],
       },
       {
-        ...teacherInfo,
+        ...teacherIssue,
+        createdBy: teacherId,
+      },
+      {
+        ...expectedTeacher,
+        submissionId: new Types.ObjectId(submissionBId),
         _id: new Types.ObjectId(teacherFeedbackId),
         createdBy: teacherId,
       },
     ]);
     expect([undefined, []]).toContainEqual(stored[0].tags);
+    const issueId = stored[2]._id.toHexString();
+    expect(issueReceipt.body).toHaveProperty('id', issueId);
     const listed = await studentAgent
       .get(feedbackPath)
       .timeout({ deadline: 15000 })
       .expect(200);
+    expect(listed.body).toHaveLength(4);
     expect(listed.body).toContainEqual(
       expect.objectContaining({ ...expectedTeacher, id: teacherFeedbackId }),
     );
+    expect(listed.body).toContainEqual(issueReceipt.body);
+
+    const detail = await studentAgent
+      .get(
+        `/api/classrooms/${classroomBId}/tasks/${classroomTaskBId}/my-task-detail`,
+      )
+      .timeout({ deadline: 15000 })
+      .expect(200);
+    expect(detail.body).toMatchObject({
+      latest: { submissionId: submissionBId },
+      completionStatus: { teacherFeedbackCount: 2, aiFeedbackCount: 2 },
+    });
 
     const responseB = await teacherAgent
       .get(
@@ -1374,21 +1413,31 @@ describe('Classrooms AI Metrics (e2e)', () => {
     expect(pack.body).toMatchObject({
       commonIssues: {
         topTags: [
-          { tag: 'naming', count: 1 },
+          { tag: 'correctness', count: 1 },
           { tag: 'readability', count: 1 },
         ],
         topTypes: [
           { type: FeedbackType.Style, count: 2 },
+          { type: FeedbackType.Bug, count: 1 },
           { type: FeedbackType.Other, count: 1 },
         ],
         topSeverities: [
           { severity: FeedbackSeverity.Info, count: 2 },
+          { severity: FeedbackSeverity.Error, count: 1 },
           { severity: FeedbackSeverity.Warn, count: 1 },
         ],
       },
       examples: [
-        { feedbackId: stored[1]._id.toHexString(), primaryTag: 'readability' },
-        { feedbackId: teacherFeedbackId, primaryTag: 'naming' },
+        {
+          feedbackId: issueId,
+          source: FeedbackSource.Teacher,
+          primaryTag: 'correctness',
+        },
+        {
+          feedbackId: stored[1]._id.toHexString(),
+          source: FeedbackSource.AI,
+          primaryTag: 'readability',
+        },
       ],
     });
 

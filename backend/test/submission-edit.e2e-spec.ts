@@ -860,6 +860,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     await noReviewRecords(created.id);
   });
 
+  function expectTagConflict(response: request.Response) {
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({
+      statusCode: 409,
+      message: '反馈状态与本次标签修改冲突，请核对严重级别后再保存。',
+    });
+    expect(response.body).not.toHaveProperty('code');
+  }
+
   describe('teacher feedback tags', () => {
     const readFeedback = (submissionId: string) =>
       independentDatabase()
@@ -877,6 +886,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect(stored).toMatchObject({
         source: FeedbackSource.Teacher,
         createdBy: userIds[0],
+        submissionId: new Types.ObjectId(submissionId),
         tags,
       });
       const id = stored._id.toHexString();
@@ -885,6 +895,12 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         submissionId,
         source: FeedbackSource.Teacher,
         createdBy: userIds[0].toHexString(),
+        type: stored.type,
+        severity: stored.severity,
+        message: stored.message,
+        suggestion: stored.suggestion,
+        scoreHint: stored.scoreHint,
+        createdAt: stored.createdAt.toISOString(),
         tags,
         updatedAt: stored.updatedAt.toISOString(),
       });
@@ -940,95 +956,309 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       },
     );
 
-    it('keeps concrete INFO tags through severity edits and supports clearing and restoring them', async () => {
+    it.each([
+      {},
+      { tags: [] },
+      { tags: ['naming'] },
+      { tags: ['naming', 'style'] },
+      { tags: [' Naming ', 'naming'] },
+    ])(
+      'stores INFO without tags and reconciles different valid labels (%#)',
+      async (initial) => {
+        const created = await submit(await publish());
+        const url = submissionUrl(created.id) + '/feedback';
+        const { source, type, message, suggestion, scoreHint } = reviewPayload;
+        const payload = {
+          source,
+          type,
+          message,
+          suggestion,
+          scoreHint,
+          severity: FeedbackSeverity.Info,
+          expectedRevision: created.contentRevision,
+        };
+        const first = await teacher
+          .post(url)
+          .send({ ...payload, ...initial })
+          .expect(201);
+        expect(first.body).toMatchObject({
+          ...reviewPayload,
+          severity: FeedbackSeverity.Info,
+          tags: [],
+        });
+        await checkTags(created.id, first, []);
+        const before = await readFeedback(created.id);
+        const repeated = await teacher
+          .post(url)
+          .send({ ...payload, tags: ['correctness'] })
+          .expect(201);
+        expect(repeated.body).toEqual(first.body);
+        await teacher
+          .post(url)
+          .send({ ...payload, scoreHint: 0 })
+          .expect(409);
+        expect(await readFeedback(created.id)).toEqual(before);
+      },
+    );
+
+    it('retains problem tags across WARN and ERROR but clears them on every explicit INFO edit', async () => {
       const created = await submit(await publish());
       const first = await giveFeedback(created.id, created.contentRevision, {
         ...reviewPayload,
-        severity: FeedbackSeverity.Info,
+        severity: FeedbackSeverity.Error,
         tags: [' Naming ', 'naming'],
       }).expect(201);
-      expect(first.body).toMatchObject({ severity: FeedbackSeverity.Info });
+      expect(first.body).toMatchObject({ severity: FeedbackSeverity.Error });
       const id = await checkTags(created.id, first, ['naming']);
       const target = submissionUrl(created.id) + '/feedback/' + id;
-      for (const severity of [FeedbackSeverity.Error, FeedbackSeverity.Info]) {
-        const edited = await teacher
-          .patch(target)
-          .send({ severity })
-          .expect(200);
-        expect(edited.body).toMatchObject({ id, severity });
-        await checkTags(created.id, edited, ['naming']);
-      }
+      const retry = await giveFeedback(created.id, created.contentRevision, {
+        ...reviewPayload,
+        severity: FeedbackSeverity.Error,
+      }).expect(201);
+      expect(retry.body).toEqual(first.body);
+      await giveFeedback(created.id, created.contentRevision, {
+        ...reviewPayload,
+        severity: FeedbackSeverity.Error,
+        tags: [],
+      }).expect(409);
+      const { Info: info, Warn: warn, Error: error } = FeedbackSeverity;
+      const patch = async (
+        input: object,
+        severity: FeedbackSeverity,
+        tags: string[],
+      ) => {
+        const edited = await teacher.patch(target).send(input).expect(200);
+        expect(edited.body).toMatchObject({
+          ...reviewPayload,
+          id,
+          severity,
+          tags,
+        });
+        await checkTags(created.id, edited, tags);
+      };
+      await patch({ severity: warn }, warn, ['naming']);
+      await patch({ severity: error }, error, ['naming']);
+      await patch({ severity: info, tags: ['style'] }, info, []);
+      await patch({ severity: info, tags: ['naming'] }, info, []);
+      await patch({ tags: [] }, info, []);
+      await patch({ tags: [' '] }, info, []);
+      await patch({ severity: warn }, warn, []);
+      await patch({ tags: ['style'] }, warn, ['style']);
+      await patch({ severity: info }, info, []);
+      await patch({ severity: error, tags: [' Naming '] }, error, ['naming']);
       for (const { tags, expected } of [
         { tags: [], expected: [] },
         { tags: [' STYLE ', 'naming', 'style'], expected: ['style', 'naming'] },
         { tags: [' ', '\t'], expected: [] },
       ]) {
-        const edited = await teacher.patch(target).send({ tags }).expect(200);
-        expect(edited.body).toMatchObject({
-          id,
-          severity: FeedbackSeverity.Info,
-        });
-        await checkTags(created.id, edited, expected);
+        await patch({ tags }, error, expected);
       }
     });
 
-    it('rejects invalid labels and structures before review and without partial edits', async () => {
-      const unreviewed = await submit(await publish());
-      const before = await readStoredSubmission(unreviewed.id);
-      expect(before).toMatchObject({
-        contentRevision: unreviewed.contentRevision,
+    it('distinguishes label conflicts from mismatched text and rejects the whole INFO edit', async () => {
+      const created = await submit(await publish());
+      const first = await giveFeedback(created.id, created.contentRevision, {
+        ...reviewPayload,
+        severity: FeedbackSeverity.Info,
+      }).expect(201);
+      const id = await checkTags(created.id, first, []);
+      const target = submissionUrl(created.id) + '/feedback/' + id;
+      const before = await readFeedback(created.id);
+      const expected = {
+        message: reviewPayload.message,
+        suggestion: reviewPayload.suggestion,
+      };
+      const changes = {
+        tags: ['style'],
+        message: 'New message',
+        suggestion: 'New suggestion',
+        scoreHint: 0,
+        type: FeedbackType.Design,
+      };
+      expectTagConflict(
+        await teacher.patch(target).send({ tags: changes.tags }),
+      );
+      expectTagConflict(
+        await teacher.patch(target).send({ ...changes, expected }),
+      );
+      await teacher
+        .patch(target)
+        .send({ tags: ['other'] })
+        .expect(400);
+      for (const stale of [{ message: 'Stale' }, { suggestion: 'Stale' }]) {
+        const conflict = await teacher
+          .patch(target)
+          .send({ ...changes, expected: { ...expected, ...stale } })
+          .expect(409);
+        expect(conflict.body).toMatchObject({
+          code: 'TEACHER_FEEDBACK_TEXT_CONFLICT',
+          message: '这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。',
+        });
+      }
+      expect(await readFeedback(created.id)).toEqual(before);
+      await checkTags(created.id, first, []);
+    });
+
+    it('keeps both records intact when clearing tags and switching to INFO would collide', async () => {
+      const created = await submit(await publish());
+      const url = submissionUrl(created.id) + '/feedback';
+      const first = await giveFeedback(created.id).expect(201);
+      const id = await checkTags(created.id, first, ['naming']);
+      const second = await giveFeedback(created.id, created.contentRevision, {
+        ...reviewPayload,
+        severity: FeedbackSeverity.Info,
+      }).expect(201);
+      expect(second.body).toMatchObject({
+        severity: FeedbackSeverity.Info,
+        tags: [],
       });
-      expect(before).not.toHaveProperty('reviewStartedAt');
-      const edited = await submit(await publish());
-      const first = await giveFeedback(
-        edited.id,
-        edited.contentRevision,
-      ).expect(201);
-      const id = await checkTags(edited.id, first, ['naming']);
-      const target = submissionUrl(edited.id) + '/feedback/' + id;
-      const originalFeedback = await readFeedback(edited.id);
-      const invalid = 'Invalid tag(s), please select from predefined tags';
-      for (const { tags, reason } of [
-        { tags: ['other'], reason: invalid },
-        { tags: [' OtHeR '], reason: invalid },
-        { tags: ['naming', 'other'], reason: invalid },
-        { tags: 'naming', reason: /tags must be an array/ },
-        { tags: ['naming', 1], reason: /each value in tags must be a string/ },
-        { tags: null, reason: /tags must be an array/ },
-      ]) {
-        const checkError = (response: request.Response) =>
-          expect(response.body).toHaveProperty(
-            'message',
-            typeof reason === 'string' ? reason : expect.stringMatching(reason),
-          );
-        if (tags !== null) {
+      const before = await readFeedback(created.id);
+      expect(before).toHaveLength(2);
+      const conflict = await teacher
+        .patch(url + '/' + id)
+        .send({ severity: FeedbackSeverity.Info, suggestion: 'Unsaved' })
+        .expect(409);
+      expect(conflict.body).toMatchObject({
+        message:
+          '该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。',
+      });
+      expect(conflict.body).not.toHaveProperty('code');
+      expect(await readFeedback(created.id)).toEqual(before);
+      const list = await student.get(url).expect(200);
+      expect(list.body).toHaveLength(2);
+      expect(list.body).toEqual(
+        expect.arrayContaining([first.body, second.body]),
+      );
+    });
+
+    const labels = { tags: ['style'] };
+    const toInfo = { severity: FeedbackSeverity.Info };
+    const toError = { severity: FeedbackSeverity.Error };
+    it.each([
+      {
+        label: 'tags then INFO',
+        first: labels,
+        second: toInfo,
+        final: { ...toInfo, tags: [] },
+      },
+      { label: 'INFO then tags', first: toInfo, second: labels, final: null },
+      {
+        label: 'ERROR then tags',
+        first: toError,
+        second: labels,
+        final: { ...toError, ...labels },
+      },
+      {
+        label: 'INFO then tags with matching expected message',
+        first: toInfo,
+        second: {
+          ...labels,
+          message: 'Not saved',
+          expected: { message: reviewPayload.message },
+        },
+        final: null,
+      },
+    ])(
+      'checks severity at write time for overlapping PATCH requests ($label)',
+      async ({ first, second, final }) => {
+        const created = await submit(await publish());
+        const initialResponse = await giveFeedback(created.id).expect(201);
+        const initial = initialResponse.body as FeedbackReceipt;
+        expect(initial).toMatchObject(reviewPayload);
+        await checkTags(created.id, initialResponse, ['naming']);
+        const [a, b] = await overlapFeedbackEdits(initial, first, second);
+        expect(a.status).toBe(200);
+        expect(a.body).toMatchObject({
+          ...reviewPayload,
+          id: initial.id,
+          ...first,
+          ...(first === toInfo ? { tags: [] } : {}),
+        });
+        if (!final) {
+          expectTagConflict(b);
+          await checkTags(created.id, a, []);
+        } else {
+          expect(b.status).toBe(200);
+          expect(b.body).toMatchObject({
+            ...reviewPayload,
+            id: initial.id,
+            ...final,
+          });
+          await checkTags(created.id, b, final.tags);
+        }
+      },
+    );
+
+    it.each([
+      { post: FeedbackSeverity.Warn, patch: FeedbackSeverity.Error },
+      { post: FeedbackSeverity.Info, patch: FeedbackSeverity.Info },
+    ])(
+      'rejects invalid labels and structures before $post review and without partial $patch edits',
+      async ({ post, patch }) => {
+        const unreviewed = await submit(await publish());
+        const before = await readStoredSubmission(unreviewed.id);
+        expect(before).toMatchObject({
+          contentRevision: unreviewed.contentRevision,
+        });
+        expect(before).not.toHaveProperty('reviewStartedAt');
+        const edited = await submit(await publish());
+        const first = await giveFeedback(
+          edited.id,
+          edited.contentRevision,
+        ).expect(201);
+        const id = await checkTags(edited.id, first, ['naming']);
+        const target = submissionUrl(edited.id) + '/feedback/' + id;
+        const originalFeedback = await readFeedback(edited.id);
+        const invalid = 'Invalid tag(s), please select from predefined tags';
+        for (const { tags, reason } of [
+          { tags: ['other'], reason: invalid },
+          { tags: [' OtHeR '], reason: invalid },
+          { tags: ['unknown'], reason: invalid },
+          { tags: ['naming', 'other'], reason: invalid },
+          { tags: 'naming', reason: /tags must be an array/ },
+          {
+            tags: ['naming', 1],
+            reason: /each value in tags must be a string/,
+          },
+          { tags: null, reason: /tags must be an array/ },
+        ]) {
+          const checkError = (response: request.Response) =>
+            expect(response.body).toHaveProperty(
+              'message',
+              typeof reason === 'string'
+                ? reason
+                : expect.stringMatching(reason),
+            );
+          if (tags !== null) {
+            const rejected = await teacher
+              .post(submissionUrl(unreviewed.id) + '/feedback')
+              .send({
+                ...reviewPayload,
+                expectedRevision: unreviewed.contentRevision,
+                severity: post,
+                tags,
+              })
+              .expect(400);
+            checkError(rejected);
+            expect(await readStoredSubmission(unreviewed.id)).toEqual(before);
+            await noReviewRecords(unreviewed.id);
+          }
           const rejected = await teacher
-            .post(submissionUrl(unreviewed.id) + '/feedback')
+            .patch(target)
             .send({
-              ...reviewPayload,
-              expectedRevision: unreviewed.contentRevision,
+              message: 'Changed message',
+              suggestion: 'Changed suggestion',
+              severity: patch,
+              type: FeedbackType.Design,
+              scoreHint: 0,
               tags,
             })
             .expect(400);
           checkError(rejected);
-          expect(await readStoredSubmission(unreviewed.id)).toEqual(before);
-          await noReviewRecords(unreviewed.id);
+          expect(await readFeedback(edited.id)).toEqual(originalFeedback);
         }
-        const rejected = await teacher
-          .patch(target)
-          .send({
-            message: 'Changed message',
-            suggestion: 'Changed suggestion',
-            severity: FeedbackSeverity.Error,
-            type: FeedbackType.Design,
-            scoreHint: 0,
-            tags,
-          })
-          .expect(400);
-        checkError(rejected);
-        expect(await readFeedback(edited.id)).toEqual(originalFeedback);
-      }
-    });
+      },
+    );
   });
 
   it('uses current deadlines and preserves first submission lateness when a later edit is allowed', async () => {
@@ -2399,20 +2629,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect((await detail(student, created.id)).reviewStartedAt).toBe(firstPin);
   });
 
-  it('returns each teacher feedback PATCH from its own write with overlapping disjoint edits', async () => {
-    const created = await submit(await publish());
-    const url = submissionUrl(created.id) + '/feedback';
-    const initial = (
-      await giveFeedback(created.id, 0, {
-        ...reviewPayload,
-        message: '旧正文',
-        severity: FeedbackSeverity.Info,
-      }).expect(201)
-    ).body as FeedbackReceipt;
-    const target = `${url}/${initial.id}`;
+  async function overlapFeedbackEdits(
+    initial: FeedbackReceipt,
+    payloadA: object,
+    payloadB: object,
+  ) {
+    const target =
+      submissionUrl(initial.submissionId) + '/feedback/' + initial.id;
     const id = new Types.ObjectId(initial.id);
-    const payloadA = { message: '新正文' };
-    const payloadB = { severity: FeedbackSeverity.Warn };
     const timeout = { response: 15000, deadline: 20000 };
 
     // Pause both real reads before either request can reach its write.
@@ -2444,8 +2668,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         return record;
       });
     const pending: Promise<request.Response>[] = [];
-    let receiptA: FeedbackReceipt;
-    let receiptB: FeedbackReceipt;
     try {
       const requestA = teacher
         .patch(target)
@@ -2470,18 +2692,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         'Feedback read B',
       );
       expect(readSnapshots).toEqual([
-        { message: '旧正文', severity: FeedbackSeverity.Info },
-        { message: '旧正文', severity: FeedbackSeverity.Info },
+        { message: initial.message, severity: initial.severity },
+        { message: initial.message, severity: initial.severity },
       ]);
 
       released[0].resolve();
       const a = await requestA;
-      expect(a.status).toBe(200);
-      receiptA = a.body as FeedbackReceipt;
       released[1].resolve();
       const b = await requestB;
-      expect(b.status).toBe(200);
-      receiptB = b.body as FeedbackReceipt;
+      return [a, b] as const;
     } finally {
       for (const pause of released) pause.resolve();
       try {
@@ -2490,6 +2709,31 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         spy.mockRestore();
       }
     }
+  }
+
+  it('returns each teacher feedback PATCH from its own write with overlapping disjoint edits', async () => {
+    const created = await submit(await publish());
+    const url = submissionUrl(created.id) + '/feedback';
+    const initial = (
+      await giveFeedback(created.id, 0, {
+        ...reviewPayload,
+        message: '旧正文',
+        severity: FeedbackSeverity.Info,
+      }).expect(201)
+    ).body as FeedbackReceipt;
+    expect(initial).toMatchObject({
+      message: '旧正文',
+      severity: FeedbackSeverity.Info,
+      tags: [],
+    });
+    const id = new Types.ObjectId(initial.id);
+    const payloadA = { message: '新正文' };
+    const payloadB = { severity: FeedbackSeverity.Warn };
+    const [a, b] = await overlapFeedbackEdits(initial, payloadA, payloadB);
+    expect(a.status).toBe(200);
+    expect(b.status).toBe(200);
+    const receiptA = a.body as FeedbackReceipt;
+    const receiptB = b.body as FeedbackReceipt;
     const { updatedAt: updatedAtA, ...bodyA } = receiptA;
     const { updatedAt: updatedAtB, ...bodyB } = receiptB;
     const { updatedAt: initialUpdatedAt, ...initialBody } = initial;
@@ -2500,6 +2744,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       createdBy: userIds[0].toHexString(),
       message: '旧正文',
       severity: FeedbackSeverity.Info,
+      tags: [],
       createdAt: initial.createdAt,
     });
     expect(bodyA).toEqual({ ...initialBody, ...payloadA });
@@ -2520,6 +2765,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       createdBy: userIds[0],
       ...payloadA,
       ...payloadB,
+      tags: [],
       createdAt: new Date(initial.createdAt),
       updatedAt: new Date(updatedAtB),
     });
@@ -2740,8 +2986,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         },
       })
       .expect(200);
-    expect(saved.body).toMatchObject({ id, ...draft });
-    expect(await readStored()).toMatchObject(draft);
+    expect(saved.body).toMatchObject({ id, ...draft, tags: [] });
+    expect(await readStored()).toMatchObject({ ...draft, tags: [] });
   });
 
   it.each(['missing', 'null', 'empty'] as const)(
@@ -2769,6 +3015,25 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       }
       const patchUrl = listUrl + '/' + id;
       const draft = '  新建议\r\n\t细节\r\n  ';
+      const info = await teacher
+        .patch(patchUrl)
+        .send({ severity: FeedbackSeverity.Info })
+        .expect(200);
+      expect(info.body).toMatchObject({ tags: [] });
+      const expectedSuggestion = kind === 'empty' ? '' : null;
+      const withTag = (suggestion: string | null) =>
+        teacher
+          .patch(patchUrl)
+          .send({
+            suggestion: draft,
+            tags: ['style'],
+            expected: { suggestion },
+          })
+          .expect(409);
+      expectTagConflict(await withTag(expectedSuggestion));
+      expect((await withTag(kind === 'empty' ? null : '')).body).toMatchObject({
+        code: 'TEACHER_FEEDBACK_TEXT_CONFLICT',
+      });
       if (kind === 'empty') {
         expect(await collection.findOne(selector)).toMatchObject({
           suggestion: '',

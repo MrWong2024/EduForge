@@ -219,11 +219,12 @@ Notes:
 - ZIP 读取不进入同步 request：申请仍先检查权限并幂等返回真实 Job 状态。Processor 每次执行重读实例指定资料；不可用或资源超限在 Provider 前直接 DEAD，零模型请求、零伪反馈，分别返回 AI_CONTEXT_UNAVAILABLE / AI_CONTEXT_LIMIT_EXCEEDED 的安全中文摘要，明确作业已保存、未生成反馈并联系教师。完整 messages 超限仍为 INPUT_BUDGET_EXCEEDED。手动申请后的资料/预算失败不回滚作品，无自动换版本、重放或 retry/reset 产品入口。
 - 提交详情在原有读取授权之后增加安全 aiReview，师生获得相同的失败、用量和覆盖事实，当前用户动作资格可不同；轻量列表不扩展摘要。已授权读取实际依赖的 Job 字段不合规时返回通用 `500`。AI 申请在固定评阅前校验已存在 Job 的状态。字段与 null/0 语义见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)，页面不依赖 debug/ops。
 - 已授权操作实际依赖的发布快照违反存储契约时，返回通用 `500`。课堂列表、详情、设置和生命周期回执以及作品详情使用发布时保存的教学内容。损坏快照不得导致设置、状态、提交内容或 AI 评阅锁先行写入。独立新增和修改教师反馈仍按作品、权限和版本合同处理。
-- 公开教师创建反馈只接受 source=TEACHER；非 TEACHER 值返回 400，不写反馈或 AI Job。内部 Processor 仍保存 AI 来源。
-- 教师反馈 PATCH 仅更新显式提供的可编辑字段，省略字段保留数据库当前值。成功返回 `200` 和路径指定的完整 `FeedbackResponseDto`，内容以本次原子写入完成时为准。命中既有反馈复合唯一键时返回 `409`，公开 message 为「该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。」。
+- 公开教师创建反馈只接受 source=TEACHER，非 TEACHER 值返回 400，不写反馈或 AI Job。内部 Processor 仍保存 AI 来源。所有来源的 INFO 均无问题标签，WARN、ERROR 可带具体标签或无标签。教师 POST 和 PATCH 先校验所提交的标签，非法标签整笔返回 `400`。创建 INFO 保存并返回 `tags: []`，不同合法标签不影响同一 INFO 的等价重试。
+- 教师反馈 PATCH 省略字段保留数据库当前值，但显式提交 `severity=INFO` 时同次清空 `tags`，即使省略标签也返回 `[]`。改为 WARN 或 ERROR 不恢复曾经清除的标签。成功返回 `200` 和路径指定的完整 `FeedbackResponseDto`，内容以本次原子写入完成时为准。命中既有反馈复合唯一键时返回 `409`，公开 message 为「该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。」。
 - 教师反馈 PATCH 可携带 `expected.message`、`expected.suggestion` 表示编辑起始的服务端原文，只校验同次实际提交更新的长字段。`expected.suggestion: null` 匹配缺省或 null，空字符串按原值比较。任一预期不符时整笔不写，返回 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`。省略整个 `expected` 的旧调用兼容，单独提供 `expected` 仍是空 PATCH。
+- PATCH 省略 `severity` 且提交归一化后非空的标签时，只能写入当前为 WARN 或 ERROR 的反馈。有效文本预期已失效时优先返回文本冲突。没有文本冲突且写入时为 INFO，整笔返回 `409`，无专属业务 code，公开消息为「反馈状态与本次标签修改冲突，请核对严重级别后再保存。」清空标签不受严重级别限制。
 - 作品详情、提交列表及编辑回执使用实际保存的字段。已授权操作发现其依赖的作品字段异常时返回通用 `500`。Submission PATCH 只允许具备学生角色的提交本人；校验有效课堂关联、发布快照、ACTIVE Enrollment 与班级/课堂任务运行态及保存时截止规则，不以是否最新 attempt 代替资格。已进入评阅或已有任何 Feedback/Job 均禁止修改；请求及详情字段见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
-- 新增教师反馈与产品 AI request 均要求必填 `expectedRevision`，先完成权限、关联和输入校验，AI request 还需校验实际依赖的发布快照，再正式受理评阅；已有 Job 也不能跳过本次版本和权限校验。竞争失败明确返回 409；查看详情、反馈列表及轮询不固定作品，不回填、清理历史字段或改写时间戳。既有冻结及 Job/反馈/用量事实保留；符合既有执行条件的 Job 继续处理，不补建或重置。版本竞争、固定成功后关联写失败的续行与幂等由 [Service Card 08](./handoff-backend-service-map.md#service-card-08) 维护；教师反馈 PATCH 保留原合同。
+- 新增教师反馈与产品 AI request 均要求必填 `expectedRevision`，先完成权限、关联和输入校验，AI request 还需校验实际依赖的发布快照，再正式受理评阅；已有 Job 也不能跳过本次版本和权限校验。竞争失败明确返回 409；查看详情、反馈列表及轮询不固定作品，不回填、清理历史字段或改写时间戳。既有冻结及 Job/反馈/用量事实保留；符合既有执行条件的 Job 继续处理，不补建或重置。版本竞争、固定成功后关联写失败的续行与幂等由 [Service Card 08](./handoff-backend-service-map.md#service-card-08) 维护。教师反馈 PATCH 不要求 `expectedRevision`。
 - 教师反馈更新要求有效课堂关联、所属班级 owner 管理权及已记录作者为当前教师。反馈不存在或不属于该作品时返回 `404`。非 TEACHER 来源返回 `403 Only teacher feedback can be updated`。合法作者不匹配返回 `403 Not allowed to update feedback`。已授权读取到缺失或非法的教师作者时，沿用通用 500。
 - 新建 TEACHER 反馈由后端记录当前教师为作者。PATCH 保留原作者与创建时间。字段合同见 [DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)，内部协作见 [Service Card 08](./handoff-backend-service-map.md#service-card-08)。
 

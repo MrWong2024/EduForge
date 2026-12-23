@@ -2249,18 +2249,22 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
     );
   };
 
-  it.each([
-    { input: {}, expected: [] },
-    { input: { tags: [] }, expected: [] },
-    { input: { tags: null }, expected: [] },
-    { input: { tags: ['', '  ', '\t'] }, expected: [] },
-    {
-      input: { tags: [' Naming ', '', 'EDGE_cases', 'naming', 'style'] },
-      expected: ['naming', 'edge-cases', 'style'],
-    },
+  const concrete = [' Naming ', '', 'EDGE_cases', 'naming', 'style'];
+  const normalized = ['naming', 'edge-cases', 'style'];
+  it.each<[FeedbackSeverity, object, string[]]>([
+    [FeedbackSeverity.Info, {}, []],
+    [FeedbackSeverity.Info, { tags: [] }, []],
+    [FeedbackSeverity.Info, { tags: null }, []],
+    [FeedbackSeverity.Info, { tags: ['', '  ', '\t'] }, []],
+    [FeedbackSeverity.Info, { tags: ['naming'] }, []],
+    [FeedbackSeverity.Info, { tags: concrete }, []],
+    [FeedbackSeverity.Warn, {}, []],
+    [FeedbackSeverity.Error, { tags: [] }, []],
+    [FeedbackSeverity.Warn, { tags: concrete }, normalized],
+    [FeedbackSeverity.Error, { tags: concrete }, normalized],
   ])(
-    'persists and returns normalized teacher INFO tags for $input',
-    async ({ input, expected }) => {
+    'persists and returns normalized teacher %s tags for %j',
+    async (severity, input, expected) => {
       const h = createHarness();
       h.feedbackModel.create.mockImplementation(([payload]) =>
         Promise.resolve([
@@ -2272,8 +2276,9 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
           },
         ]),
       );
-      await expect(create(h, input)).resolves.toMatchObject({
+      await expect(create(h, { severity, ...input })).resolves.toMatchObject({
         ...base,
+        severity,
         tags: expected,
       });
       expect(h.feedbackModel.create.mock.calls[0][0][0].tags).toEqual(expected);
@@ -2304,10 +2309,14 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
         createdBy: h.ids.teacherId,
         createdAt: new Date(),
         updatedAt: new Date(),
-        tags: ['style'],
+        tags: [],
       }),
     );
-    const patch = plainToInstance(UpdateFeedbackDto, { message: 'Edit', tags });
+    const patch = plainToInstance(UpdateFeedbackDto, {
+      message: 'Edit',
+      severity: FeedbackSeverity.Info,
+      tags,
+    });
     expect(validateSync(patch)).toEqual([]);
     await expect(
       h.service.updateFeedback(
@@ -2320,19 +2329,24 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
     expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { existing: [], retry: { tags: [] }, same: true },
-    { existing: [], retry: {}, same: true },
-    {
-      existing: ['style', 'naming'],
-      retry: { tags: ['naming', ' STYLE ', 'style'] },
-      same: true,
-    },
-    { existing: [], retry: { tags: ['style'] }, same: false },
-    { existing: ['naming'], retry: {}, same: false },
+  it.each<[FeedbackSeverity, string[], object, boolean]>([
+    [FeedbackSeverity.Info, [], { tags: [] }, true],
+    [FeedbackSeverity.Info, [], {}, true],
+    [FeedbackSeverity.Info, [], { tags: concrete }, true],
+    [FeedbackSeverity.Info, [], { tags: concrete, scoreHint: 0 }, false],
+    [FeedbackSeverity.Info, [], { suggestion: 'Changed' }, false],
+    [
+      FeedbackSeverity.Warn,
+      ['style', 'naming'],
+      { tags: ['naming', ' STYLE ', 'style'] },
+      true,
+    ],
+    [FeedbackSeverity.Error, ['naming'], { tags: [' NAMING '] }, true],
+    [FeedbackSeverity.Warn, [], { tags: ['style'] }, false],
+    [FeedbackSeverity.Error, ['naming'], {}, false],
   ])(
-    'compares stored $existing with $retry on the feedback unique key',
-    async ({ existing, retry, same }) => {
+    'compares stored %s %j with %j on the feedback unique key',
+    async (severity, existing, retry, same) => {
       const h = createHarness();
       const id = objectId();
       h.feedbackModel.create.mockRejectedValueOnce({
@@ -2342,6 +2356,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
       h.feedbackModel.findOne.mockReturnValueOnce(
         makeQuery({
           ...base,
+          severity,
           _id: id,
           submissionId: h.ids.submissionId,
           createdBy: h.ids.teacherId,
@@ -2350,7 +2365,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
           tags: existing,
         }),
       );
-      const result = create(h, retry);
+      const result = create(h, { severity, ...retry });
       if (same) {
         await expect(result).resolves.toMatchObject({
           id: id.toString(),
@@ -2420,7 +2435,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
       expectedRevision: 0,
       source: FeedbackSource.Teacher,
       type: FeedbackType.Style,
-      severity: FeedbackSeverity.Info,
+      severity: FeedbackSeverity.Warn,
       message: 'Existing feedback',
       tags: ['style'],
     };
@@ -2459,7 +2474,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
 });
 
 describe('Teacher feedback atomic edit (no database)', () => {
-  const setup = () => {
+  const setup = (severity = FeedbackSeverity.Error) => {
     const h = createHarness();
     const feedback = {
       _id: objectId(),
@@ -2467,10 +2482,10 @@ describe('Teacher feedback atomic edit (no database)', () => {
       source: FeedbackSource.Teacher,
       createdBy: h.ids.teacherId,
       type: FeedbackType.Style,
-      severity: FeedbackSeverity.Info,
+      severity,
       message: 'Original feedback',
       suggestion: 'Original suggestion',
-      tags: ['style'],
+      tags: severity === FeedbackSeverity.Info ? [] : ['style'],
       scoreHint: 50,
       createdAt: new Date('2026-01-01T00:00:00.000Z'),
       updatedAt: new Date('2026-01-01T01:00:00.000Z'),
@@ -2483,7 +2498,13 @@ describe('Teacher feedback atomic edit (no database)', () => {
         dto,
         h.ids.teacherId.toString(),
       );
-    return { ...h, feedback, update };
+    const scope = {
+      _id: feedback._id,
+      submissionId: h.ids.submissionId,
+      source: FeedbackSource.Teacher,
+      createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
+    };
+    return { ...h, feedback, update, scope };
   };
 
   it('does not overwrite a concurrent tag replacement when only severity is supplied', async () => {
@@ -2504,8 +2525,55 @@ describe('Teacher feedback atomic edit (no database)', () => {
     expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][1]).toEqual({
       $set: { severity: FeedbackSeverity.Warn },
     });
+    expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][0]).toEqual(h.scope);
   });
 
+  it.each([
+    { initial: FeedbackSeverity.Warn, input: {} },
+    { initial: FeedbackSeverity.Error, input: { tags: ['style'] } },
+    { initial: FeedbackSeverity.Info, input: { tags: ['naming'] } },
+  ])(
+    'sets INFO and clears tags in one write from $initial',
+    async ({ initial, input }) => {
+      const h = setup(initial);
+      const patch = plainToInstance(UpdateFeedbackDto, {
+        severity: FeedbackSeverity.Info,
+        ...input,
+      });
+      expect(validateSync(patch)).toEqual([]);
+      const fields = { severity: FeedbackSeverity.Info, tags: [] };
+      h.feedbackModel.findOneAndUpdate.mockReturnValue(
+        makeQuery({ ...h.feedback, ...fields }),
+      );
+      await expect(h.update(patch)).resolves.toMatchObject(fields);
+      expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
+        h.scope,
+        { $set: fields },
+        { returnDocument: 'after', runValidators: true },
+      );
+    },
+  );
+
+  it('allows an explicit WARN with tags even when the previous severity is INFO', async () => {
+    const h = setup(FeedbackSeverity.Info);
+    const fields = { severity: FeedbackSeverity.Warn, tags: ['naming'] };
+    h.feedbackModel.findOneAndUpdate.mockReturnValue(
+      makeQuery({ ...h.feedback, ...fields }),
+    );
+    await expect(
+      h.update({ severity: FeedbackSeverity.Warn, tags: ['naming'] }),
+    ).resolves.toMatchObject(fields);
+    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
+      h.scope,
+      { $set: fields },
+      { returnDocument: 'after', runValidators: true },
+    );
+  });
+
+  const problemSeverity = {
+    $in: [FeedbackSeverity.Warn, FeedbackSeverity.Error],
+  };
   it.each([
     { tags: [], expected: [] },
     { tags: [' ', '\t'], expected: [] },
@@ -2518,10 +2586,90 @@ describe('Teacher feedback atomic edit (no database)', () => {
       makeQuery({ ...h.feedback, tags: expected }),
     );
     await expect(h.update(patch)).resolves.toMatchObject({ tags: expected });
+    expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][0]).toEqual(
+      expected.length ? { ...h.scope, severity: problemSeverity } : h.scope,
+    );
     expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][1]).toEqual({
       $set: { tags: expected },
     });
   });
+
+  it('accepts tags after a concurrent switch from INFO to WARN', async () => {
+    const h = setup(FeedbackSeverity.Info);
+    const changed = { severity: FeedbackSeverity.Warn, tags: ['naming'] };
+    h.feedbackModel.findOneAndUpdate.mockReturnValue(
+      makeQuery({ ...h.feedback, ...changed }),
+    );
+    await expect(h.update({ tags: ['naming'] })).resolves.toMatchObject(
+      changed,
+    );
+    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
+      { ...h.scope, severity: problemSeverity },
+      { $set: { tags: ['naming'] } },
+      { returnDocument: 'after', runValidators: true },
+    );
+  });
+
+  it.each([
+    { expected: null, current: {}, textConflict: false },
+    { expected: null, current: { suggestion: null }, textConflict: false },
+    { expected: '', current: { suggestion: '' }, textConflict: false },
+    { expected: null, current: { suggestion: '' }, textConflict: true },
+    { expected: '', current: {}, textConflict: true },
+    {
+      expected: '',
+      current: { message: 'Edited', suggestion: '' },
+      textConflict: true,
+    },
+  ])(
+    'classifies a tag write miss for expected suggestion $expected and $current',
+    async ({ expected, current, textConflict }) => {
+      const h = setup(FeedbackSeverity.Warn);
+      const reread = makeQuery({
+        _id: h.feedback._id,
+        message: h.feedback.message,
+        ...current,
+      });
+      h.feedbackModel.findOne.mockReturnValueOnce(reread);
+      h.feedbackModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(null));
+      const expectedText = {
+        message: h.feedback.message,
+        suggestion: expected,
+      };
+      const result = h.update({
+        message: 'New text',
+        suggestion: 'New suggestion',
+        tags: ['naming'],
+        expected: expectedText,
+      });
+      if (textConflict) {
+        await expect(result).rejects.toMatchObject({
+          status: 409,
+          response: { code: 'TEACHER_FEEDBACK_TEXT_CONFLICT' },
+        });
+      } else {
+        await expect(result).rejects.toMatchObject({
+          status: 409,
+          message: '反馈状态与本次标签修改冲突，请核对严重级别后再保存。',
+        });
+        await expect(result).rejects.not.toHaveProperty('response.code');
+      }
+      expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][0]).toEqual({
+        ...h.scope,
+        ...expectedText,
+        severity: problemSeverity,
+      });
+      expect(h.feedbackModel.findOne).toHaveBeenCalledTimes(1);
+      expect(h.feedbackModel.findOne).toHaveBeenCalledWith(h.scope);
+      expect(reread.read).toHaveBeenCalledWith('primary');
+      expect(reread.select).toHaveBeenCalledWith({
+        _id: 1,
+        message: 1,
+        suggestion: 1,
+      });
+    },
+  );
 
   it('updates only supplied fields and serializes the record returned by the write', async () => {
     const h = setup();
@@ -2658,24 +2806,28 @@ describe('Teacher feedback atomic edit (no database)', () => {
     expect(reread.exec).toHaveBeenCalledTimes(1);
   });
 
-  it('classifies a missed write when the record is gone', async () => {
-    const h = setup();
-    h.feedbackModel.findOne.mockReturnValueOnce(makeQuery(null));
-    h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
+  it.each<UpdateFeedbackDto>([{}, { tags: ['naming'] }])(
+    'classifies a missed write with %j when the record is gone',
+    async (fields) => {
+      const h = setup();
+      h.feedbackModel.findOne.mockReturnValueOnce(makeQuery(null));
+      h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
 
-    await expect(
-      h.update({
-        message: 'Updated feedback',
-        expected: { message: h.feedback.message },
-      }),
-    ).rejects.toMatchObject({
-      status: 404,
-      message: 'Feedback not found',
-    });
-    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(1);
-    expect(h.feedbackModel.findOne).toHaveBeenCalledTimes(1);
-  });
+      await expect(
+        h.update({
+          ...fields,
+          message: 'Updated feedback',
+          expected: { message: h.feedback.message },
+        }),
+      ).rejects.toMatchObject({
+        status: 404,
+        message: 'Feedback not found',
+      });
+      expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(h.feedbackModel.findById).toHaveBeenCalledTimes(1);
+      expect(h.feedbackModel.findOne).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it.each([
     ['another unique index', { code: 11000, keyPattern: { _id: 1 } }],
