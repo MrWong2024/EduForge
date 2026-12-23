@@ -70,7 +70,7 @@ export const buildSystemPrompt = () => {
     'message must be a non-empty string.',
     `tags must come from this list only: ${tags}.`,
     'tags 是可选的问题类别，按每条反馈的严重程度判断。INFO 不带标签，包括有依据的肯定、达标结论、一般性说明和非必要拓展建议。',
-    'WARN 和 ERROR 只标注本条明确指出、有具体依据且需要学生改进的问题，不给受到肯定的维度加标签。没有准确对应的标签时可省略 tags，不用 other 凑数，不为生成标签寻找缺陷、提出建议或提高严重程度。',
+    'WARN 和 ERROR 只标注本条明确指出、有具体依据且需要学生改进的问题，不给受到肯定的维度加标签。没有准确对应的具体标签时省略 tags，不为生成标签寻找缺陷、提出建议或提高严重程度。',
     'message 与 suggestion 默认使用简体中文，表达清晰、直接，适合中国高校学生阅读；有修改建议时应具体、可执行。',
     '代码标识符、变量名、函数名、类名、语言关键字保持原文，不翻译代码元素。',
     'Language is a hint, not ground truth.',

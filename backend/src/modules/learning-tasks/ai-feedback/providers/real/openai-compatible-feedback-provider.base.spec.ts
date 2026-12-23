@@ -1269,6 +1269,20 @@ describe('AI Feedback providers (fake fetch only)', () => {
     ).resolves.toMatchObject([item, { ...item, message: 'Second issue.' }]);
   });
 
+  it.each(['WARN', 'ERROR'])(
+    'accepts type OTHER with omitted and empty tags for %s',
+    async (severity) => {
+      const provider = new BailianFeedbackProvider(configService());
+      const first = { type: 'OTHER', severity, message: '缺少要求的说明。' };
+      const second = { ...item, severity };
+      const items = [first, { ...second, tags: [] }];
+      fetchMock.mockResolvedValue(chatResponse(JSON.stringify({ items })));
+      await expect(
+        provider.analyzeSubmission(context, execution()),
+      ).resolves.toEqual([first, second]);
+    },
+  );
+
   it.each([
     'not-json',
     JSON.stringify({ items: [{ ...item, unexpected: true }] }),
@@ -1277,6 +1291,17 @@ describe('AI Feedback providers (fake fetch only)', () => {
     JSON.stringify({ items: [{ ...item, severity: 'INVALID' }] }),
     JSON.stringify({ items: [{ ...item, suggestion: {} }] }),
     JSON.stringify({ items: [{ ...item, tags: ['unsupported-tag'] }] }),
+    JSON.stringify({ items: [{ ...infoItem, tags: ['other'] }] }),
+    JSON.stringify({ items: [{ ...item, tags: ['other'] }] }),
+    JSON.stringify({
+      items: [{ ...item, severity: 'ERROR', tags: ['other'] }],
+    }),
+    JSON.stringify({
+      items: [infoItem, { ...item, tags: ['naming', 'other'] }],
+    }),
+    JSON.stringify({
+      items: [item, infoItem, { ...item, message: 'Third.', tags: ['other'] }],
+    }),
     JSON.stringify({ items: [{ ...infoItem, tags: ['unsupported-tag'] }] }),
     JSON.stringify({ items: [{ ...infoItem, tags: 'correctness' }] }),
     JSON.stringify({ items: [{ ...infoItem, tags: [42] }] }),

@@ -2328,12 +2328,8 @@ export class LearningTasksService {
   }
 
   private normalizeTeacherFeedbackTags(tags?: string[]) {
-    if (!tags || tags.length === 0) {
-      return ['other'];
-    }
-
     const normalized = new Set<string>();
-    for (const tag of tags) {
+    for (const tag of tags ?? []) {
       const cleaned = cleanFeedbackTag(tag);
       if (!cleaned) {
         continue;
@@ -2346,7 +2342,7 @@ export class LearningTasksService {
       normalized.add(cleaned);
     }
 
-    return normalized.size > 0 ? Array.from(normalized) : ['other'];
+    return Array.from(normalized);
   }
 
   private getSubmissionCooldownMs() {

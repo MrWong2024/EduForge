@@ -48,7 +48,6 @@ export const FEEDBACK_TAGS_LIST = [
   'modularity',
   'dead-code',
   'unused',
-  'other',
 ] as const;
 
 export type FeedbackTag = (typeof FEEDBACK_TAGS_LIST)[number];
@@ -76,8 +75,6 @@ export const normalizeFeedbackTags = (tags?: string[]) => {
     }
     if (FEEDBACK_TAGS.has(cleaned)) {
       normalized.add(cleaned);
-    } else {
-      normalized.add('other');
     }
   }
 

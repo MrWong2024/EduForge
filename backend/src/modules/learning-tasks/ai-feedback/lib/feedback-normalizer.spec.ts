@@ -1,5 +1,23 @@
 import { FeedbackSeverity, FeedbackType } from '../../schemas/feedback.schema';
-import { normalizeFeedbackItems } from './feedback-normalizer';
+import {
+  normalizeFeedbackItems,
+  normalizeFeedbackTags,
+} from './feedback-normalizer';
+
+describe('normalizeFeedbackTags', () => {
+  it('keeps only concrete tags in first-seen order without a fallback', () => {
+    expect(
+      normalizeFeedbackTags([
+        ' Edge_Cases ',
+        'unknown',
+        'other',
+        'correctness',
+        'edge cases',
+      ]),
+    ).toEqual(['edge-cases', 'correctness']);
+    expect(normalizeFeedbackTags(['unknown', ' OTHER ', ' '])).toBeUndefined();
+  });
+});
 
 describe('normalizeFeedbackItems', () => {
   const info = {
@@ -15,6 +33,8 @@ describe('normalizeFeedbackItems', () => {
       type: FeedbackType.Style,
       severity: FeedbackSeverity.Warn,
       message: '变量名未体现用途。',
+      suggestion: '用变量所代表的业务对象命名。',
+      scoreHint: 80,
     };
     const error = {
       type: FeedbackType.Bug,
@@ -27,9 +47,11 @@ describe('normalizeFeedbackItems', () => {
         info,
         { ...info, tags: [] },
         taggedInfo,
-        { ...warning, tags: ['naming', 'naming'] },
-        { ...error, tags: ['edge-cases', 'correctness', 'edge-cases'] },
+        { ...warning, tags: [' Naming ', 'naming'] },
+        { ...error, tags: ['Edge_Cases', 'correctness', 'edge-cases'] },
         warning,
+        { ...warning, tags: [] },
+        error,
         { ...error, tags: [] },
       ]),
     ).toEqual([
@@ -39,6 +61,8 @@ describe('normalizeFeedbackItems', () => {
       { ...warning, tags: ['naming'] },
       { ...error, tags: ['edge-cases', 'correctness'] },
       warning,
+      warning,
+      error,
       error,
     ]);
     expect(taggedInfo.tags).toEqual(['correctness', 'style', 'style']);

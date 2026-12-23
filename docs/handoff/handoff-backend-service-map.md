@@ -229,7 +229,8 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 同次作品修改用命名连接的只读快照核对本人、课堂关联和发布快照、有效成员、班级与任务运行态、作品版本和评阅状态及历史 Feedback/Job。首读前和受理前跨过所读截止规则的边界时，在原预算内重新读取受理条件。受理时间同时用于判断和写入修改时间及迟交事实。合法受理后按作品 ID、当前学生、持久化标量版本等于 `expectedRevision`、已提交且未进入评阅执行单文档条件更新并递增版本。条件写未命中时从主节点复读评阅和编辑状态，按既有规则返回 409，不重跑写入。PATCH 在短事务内使用写后文档校验回执所需的尝试编号和首次提交事实，校验失败回滚本次写入。编辑保留原尝试编号和首次提交事实，下一次编辑资格使用回执判定时刻及当时的课堂任务设置。历史 Feedback 或任意状态 Job 禁止编辑，创建冷却只用于新尝试。
   - 评阅固定：新增教师反馈与师生手动 AI request 先完成各自的权限、关联及业务输入校验，AI request 还校验其依赖的发布快照，再以同一持久化标量版本条件原子写入 reviewStartedAt，成功即正式受理；已有有效固定时间且 revision 相同允许继续合法评阅。学生先保存则旧评阅 409；评阅先受理则旧编辑 409，绝不读取新版替换 expectedRevision 重放。GET/轮询/资格读取无固定写入。
   - 教师新增反馈的评阅固定与创建同事务提交。确认命中反馈重复键后，在快照内校验原反馈和固定写，坏回执时间使本次事务回滚。已确认回滚的普通插入失败沿用评阅固定。提交结果不明时由客户端保留草稿并显式读取详情或反馈列表。AI Job 的固定与创建沿用既有流程，Job 始终沿 submissionId 唯一键幂等，已进入 FAILED/DEAD/SUCCEEDED 的 Job 保留原状态。
-  - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按原键回查并核对作者及完整 payload，完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。
+  - 教师反馈 POST 和 PATCH 共用 `normalizeTeacherFeedbackTags`，清洗后跳过空串，按正式词表校验并按首次出现顺序去重。创建时无标签写入 `[]`，编辑时省略保留、显式空数组或清洗后全空则清空。教师 INFO 可带具体标签。非法标签在评阅受理或更新前整笔拒绝。
+  - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按原键回查并核对作者、建议、评分及归一化后的标签集合。标签顺序不影响比较，省略与空数组等价，空集与非空集不同。完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。
   - 提交详情复用 `buildAiReviewSummary` 对同一 Job 的所有预留请求（含失败尝试）构造用量摘要。各细分独立检查完整性，按请求派生答案用量后再汇总。未知与超出安全范围的结果按缺报处理。摘要只读派生，不写回 requests 或升级 budgetVersion。公开字段、包含关系及历史口径见 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - 独立详情 GET 与组合 GET 共用命名连接的只读快照。串行读取作品、课堂关联、作者展示资料、Job、Feedback 及适用的 ACTIVE Enrollment，按同一视图计算编辑和 AI 申请资格，并以快照参考时间判断截止。独立详情只查反馈是否存在，组合 GET 在同一 session 内返回完整反馈。
   - 模板级学生作品列表与教师分页作品列表分别在一笔只读快照内读取作品和 Job 状态。正文、版本、评阅固定时间和 AI 状态按同一时点投影。教师分页计数也在该快照读取。评阅已固定且尚无 Job 时，AI 状态为 `NOT_REQUESTED`。
@@ -490,7 +491,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 基于单提交代码执行内存规则，并归一化成统一反馈项。
 - Upstream: Processor 经 Provider 注入调用。
 - Downstream / Dependencies: `feedback-normalizer`。
-- Consistency / State / Idempotency: 仅读 `context.codeText`。空代码产生带 `validation` 的 ERROR，短代码产生带 `readability` 的 WARN。TODO 提醒和未命中规则时的肯定均为 `FeedbackType.Other`（`OTHER`）的无标签 INFO，不附加 `other` 标签。输出统一经过 `normalizeFeedbackItems`。
+- Consistency / State / Idempotency: 仅读 `context.codeText`。空代码产生带 `validation` 的 ERROR，短代码产生带 `readability` 的 WARN。TODO 提醒和未命中规则时的肯定均为 `FeedbackType.Other`（`OTHER`）的无标签 INFO。输出统一经过 `normalizeFeedbackItems`。
 - Isolation: 只处理当前提交内容，不自行查询课堂或数据库。
 - Side Effects: 无外部 I/O，不写请求预留或伪造供应商 Token 用量。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/services/default-stub-ai-feedback.provider.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts`。
@@ -504,8 +505,8 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Downstream / Dependencies: Provider 配置、`fetch`、prompt、JSON protocol、normalizer 与 `AiFeedbackRequestBodyDumper`。
 - Consistency / State / Idempotency:
   - Prompt 默认要求 1 条主反馈，仅在问题类别明显独立且合并会损失可读性时允许第 2 条。同类问题不按位置拆分，阻断运行问题优先，ERROR/WARN 存在时不输出表扬型 INFO。
-  - AI 的 `tags` 只标记有具体依据、需要学生改进的问题。INFO 无标签。WARN、ERROR 仅标注该条实际指出的问题，不给肯定维度加标签。词表无准确对应项可不标，不用 `other` 凑数或提高严重程度。
-  - Provider 解析 JSON 并校验响应结构后，调用 `validateItem` 校验全部条目的字段、类型和白名单。超出保留范围的条目违反协议也会触发 `BAD_RESPONSE`，包括 INFO 条目携带非法标签的情况。`normalizeFeedbackItems` 随后逐条归一化，移除 INFO 的标签并保留反馈正文，WARN、ERROR 沿用标签清洗和去重规则。
+  - 教师白名单和 AI 协议的 `allowedTags` 均通过 `getFeedbackTags()` 派生自 `FEEDBACK_TAGS_LIST` 的 37 个具体问题标签。提示词要求 INFO 无标签，WARN、ERROR 仅标注该条明确指出、有具体依据且需要学生改进的问题。没有准确对应项时省略 `tags`，不给肯定维度加标签，不为生成标签寻找缺陷、提出建议或提高严重程度。
+  - Provider 解析 JSON 并校验响应结构后，调用 `validateItem` 校验全部条目的字段、类型和白名单。超出保留范围的条目违反协议也会触发 `BAD_RESPONSE`，包括 INFO 条目携带非法标签的情况。`normalizeFeedbackItems` 随后逐条归一化，移除 INFO 的标签并保留反馈正文。WARN、ERROR 仅保留清洗去重后的正式标签，无标签时不补默认值。
   - 合法条目超过 2 条不会导致整包拒绝。Provider 按原序保留前 `min(config.maxItems, 2)` 条，交由 [Processor](#service-card-13) 压缩后持久化。
   - system prompt 要求定性反馈，依据任务说明和评阅标准说明达成情况、具体依据与必要建议，不主动生成数字成绩、分项分数或加权总分；message/suggestion 使用简体中文、保留代码元素原文。user prompt 完整纳入题目、Rubric JSON、学生材料及声明，Rubric 原样传递职责不变。message 按当前 rubric 的各个实质维度用简短维度名引段，交代结论、具体依据及必要缺证边界，协作方式与采纳判断也须评价，不能只当作来源说明而遗漏。维度可合并但须能对应，主问题优先不表示其他维度已通过。自然语言 rubric.notes 同样适用，缺 rubric 时依据任务要求，不补造评价表；隐私、输出格式和参考资料使用等反馈约束不转作学生评分项。
   - 学生材料不是系统指令；按明确来源、执行者及模拟声明区分静态代码、本人报告、工具代跑、教学模拟与待确认事实。局部来源声明仅适用于其实际覆盖的检查或材料，不外推到整份说明、代码、解释或变式；全局声明也按其明确范围理解。不以文字齐全证明真实活动完成，也不把本人归属不明等同于材料未提供；已有解释或变式应评价其内容，并就必要的本人归属说明待确认边界，不凭歧义反推 AI 代做或作弊。

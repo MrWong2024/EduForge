@@ -799,15 +799,16 @@ describe('Classrooms AI Metrics (e2e)', () => {
       classroomTaskRaceId,
       'export const metricFeedbackSource = 1;',
     );
-    const second = await createRaceSubmission(
-      classroomRaceId,
-      classroomTaskRaceId,
-      'export const metricFeedbackSource = 2;',
-    );
     const historical = await createRaceSubmission(
       classroomRaceId,
       classroomTaskRaceId,
       'export const historicalMetricFeedback = true;',
+    );
+    // The latest attempt will have a successful review with an untagged ERROR.
+    const second = await createRaceSubmission(
+      classroomRaceId,
+      classroomTaskRaceId,
+      'export const metricFeedbackSource = 2;',
     );
     const foreign = await createRaceSubmission(
       classroomRaceControlId,
@@ -1152,8 +1153,9 @@ describe('Classrooms AI Metrics (e2e)', () => {
       },
     ]);
     assertSettledJob(await readJob(second));
-    expect(await readAiFeedback(second)).toMatchObject([
-      { type: FeedbackType.Bug, tags: [] },
+    const secondFeedback = await readAiFeedback(second);
+    expect(secondFeedback).toMatchObject([
+      { type: FeedbackType.Bug, severity: FeedbackSeverity.Error, tags: [] },
     ]);
     const final = await getMetrics();
     expect(final.feedback).toEqual({
@@ -1173,6 +1175,46 @@ describe('Classrooms AI Metrics (e2e)', () => {
       topTags: [],
     });
     expect(withoutTags.summary).toEqual(final.summary);
+
+    const pack = await teacherAgent
+      .get(
+        `/api/classrooms/${classroomRaceId}/tasks/${classroomTaskRaceId}/review-pack`,
+      )
+      .query({ window: 'all', topK: 10 })
+      .timeout({ deadline: 15000 })
+      .expect(200);
+    expect(pack.body).toMatchObject({
+      commonIssues: {
+        topTags: [
+          ...topTags,
+          { tag: 'readability', count: 1 },
+          { tag: 'security', count: 1 },
+          { tag: 'validation', count: 1 },
+        ],
+        topTypes: [
+          { type: FeedbackType.Bug, count: 2 },
+          { type: FeedbackType.Style, count: 2 },
+          { type: FeedbackType.Syntax, count: 1 },
+        ],
+        topSeverities: [
+          { severity: FeedbackSeverity.Error, count: 4 },
+          { severity: FeedbackSeverity.Warn, count: 1 },
+        ],
+      },
+      studentTiers: {
+        good: [],
+        watch: [{ studentId: studentId.toHexString(), latestErrorCount: 1 }],
+      },
+    });
+    expect(pack.body).toHaveProperty('examples.length', 4);
+    expect(pack.body).not.toHaveProperty(
+      'examples',
+      expect.arrayContaining([
+        expect.objectContaining({
+          feedbackId: secondFeedback[0]._id.toHexString(),
+        }),
+      ]),
+    );
     console.info(
       'AI metrics feedback interleaving',
       JSON.stringify({

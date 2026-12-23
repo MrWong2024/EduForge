@@ -958,6 +958,7 @@ describe('LearningTasks (e2e)', () => {
 
     expect(typeof feedbackBody.id).toBe('string');
     expect(feedbackBody.message).toBe(feedbackPayload.message);
+    expect(feedbackBody.tags).toEqual([]);
     expect(feedbackBody.createdBy).toBe(teacherId);
     expect(typeof feedbackBody.createdAt).toBe('string');
     expect(typeof feedbackBody.updatedAt).toBe('string');
@@ -976,7 +977,7 @@ describe('LearningTasks (e2e)', () => {
     }
     expect(persistedFeedback).toBeTruthy();
     expect(persistedFeedback?.message).toBe(feedbackPayload.message);
-    expect(persistedFeedback?.tags).toEqual(['other']);
+    expect(persistedFeedback?.tags).toEqual([]);
     expect(persistedFeedback?.createdBy?.toString()).toBe(teacherId);
 
     await studentAgent
@@ -1025,7 +1026,7 @@ describe('LearningTasks (e2e)', () => {
       type: FeedbackType.Style,
       severity: FeedbackSeverity.Warn,
       message: `Mismatched feedback ${Date.now()}`,
-      tags: ['other'],
+      tags: [],
     });
     if (exerciseCleanupFault) {
       await independentDatabase()
@@ -1039,7 +1040,7 @@ describe('LearningTasks (e2e)', () => {
             type: FeedbackType.Style,
             severity: FeedbackSeverity.Warn,
             message: 'Independent LearningTasks E2E cleanup control',
-            tags: ['other'],
+            tags: [],
           },
           { timeoutMS: 5000 },
         );
@@ -1065,7 +1066,7 @@ describe('LearningTasks (e2e)', () => {
       type: FeedbackType.Bug,
       severity: FeedbackSeverity.Error,
       message: `AI readonly feedback ${Date.now()}`,
-      tags: ['logic'],
+      tags: ['bug-risk'],
     });
     aiFeedbackId = aiFeedback._id.toString();
 

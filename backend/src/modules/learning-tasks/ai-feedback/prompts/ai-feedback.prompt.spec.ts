@@ -1,9 +1,62 @@
 import { buildSystemPrompt, buildUserPrompt } from './ai-feedback.prompt';
 import type { AiFeedbackItem } from '../interfaces/ai-feedback-provider.interface';
+import {
+  FEEDBACK_TAGS_LIST,
+  getFeedbackTags,
+} from '../lib/feedback-normalizer';
+import { AI_FEEDBACK_JSON_PROTOCOL } from '../protocol/ai-feedback-json.protocol';
 
 const classroomTaskId = '64b000000000000000000003';
 
 describe('AI feedback prompt constraints', () => {
+  it('publishes the exact ordered problem vocabulary in the protocol and prompt', () => {
+    const expected = [
+      'readability',
+      'naming',
+      'style',
+      'formatting',
+      'complexity',
+      'duplication',
+      'edge-cases',
+      'null-safety',
+      'exception-safety',
+      'performance',
+      'memory',
+      'security',
+      'correctness',
+      'bug-risk',
+      'maintainability',
+      'testability',
+      'api-design',
+      'abstraction',
+      'encapsulation',
+      'coupling',
+      'cohesion',
+      'concurrency',
+      'io',
+      'algorithm',
+      'data-structure',
+      'documentation',
+      'logging',
+      'error-handling',
+      'validation',
+      'input-sanitization',
+      'resource-management',
+      'time-complexity',
+      'space-complexity',
+      'readability-comments',
+      'modularity',
+      'dead-code',
+      'unused',
+    ];
+    expect(FEEDBACK_TAGS_LIST).toEqual(expected);
+    expect(getFeedbackTags()).toEqual(expected);
+    expect(AI_FEEDBACK_JSON_PROTOCOL.allowedTags).toEqual(expected);
+    expect(buildSystemPrompt().split('\n')).toContain(
+      `tags must come from this list only: ${expected.join(', ')}.`,
+    );
+  });
+
   it('includes hard cardinality, merge and anti-noise constraints in system prompt', () => {
     const systemPrompt = buildSystemPrompt();
 
@@ -22,10 +75,13 @@ describe('AI feedback prompt constraints', () => {
       '若存在 ERROR/WARN，不要输出独立的表扬型 INFO 噪音条目',
     );
     expect(systemPrompt).toContain('返回 1 条 INFO，suggestion 可以省略');
+    expect(systemPrompt).toContain('tags 是可选的问题类别');
     expect(systemPrompt).toContain('INFO 不带标签');
-    expect(systemPrompt).toContain('WARN 和 ERROR 只标注本条明确指出');
+    expect(systemPrompt).toContain(
+      'WARN 和 ERROR 只标注本条明确指出、有具体依据且需要学生改进的问题',
+    );
     expect(systemPrompt).toContain('不给受到肯定的维度加标签');
-    expect(systemPrompt).toContain('可省略 tags，不用 other 凑数');
+    expect(systemPrompt).toContain('没有准确对应的具体标签时省略 tags');
     expect(systemPrompt).toContain(
       '不为生成标签寻找缺陷、提出建议或提高严重程度',
     );
