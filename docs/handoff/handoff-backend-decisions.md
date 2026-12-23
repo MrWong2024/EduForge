@@ -46,7 +46,7 @@ tags 词表只在 `feedback-normalizer.ts` 维护，协议层通过 `getFeedback
 
 **Consequences**  
 新增/调整 tags 只改一处，协议和归一化自动同步。  
-内部归一化将词表外 tag 映射为 `other`。百炼正式响应含词表外 tag 时，协议校验在归一化前返回 `BAD_RESPONSE`。
+百炼正式响应的非法标签在协议校验阶段触发 `BAD_RESPONSE`，INFO 也不例外。归一化时，AI INFO 去除标签并保留正文，WARN、ERROR 沿用标签归一化规则。处理顺序见 [Provider Card B](./handoff-backend-service-map.md#provider-card-b)。教师反馈不受 AI INFO 去标签规则影响。
 
 ## 4) 严格 JSON 协议 + prompt 资产化 + 解析收敛（可回归）
 
@@ -77,11 +77,12 @@ Bailian provider 只接受严格 JSON 对象，字段白名单、值域白名单
 ## 6) 会话模型采用服务端 Session + HttpOnly Cookie，并限制会话上限
 
 **Decision**  
-认证采用 `sessions` 集合 + Cookie `ef_session`，并保留每用户最多 5 个会话。  
+认证采用服务端 Session（`sessions` 集合）与 HttpOnly Cookie `ef_session`。同一用户在同一凭据版本下最多保留 5 个未过期会话。
+登录创建会话和改密后迁入当前会话时，`SessionService` 在各自事务内写入或迁入候选会话并裁剪超额会话。登录事务确认提交后才下发 Cookie，详见 [Service Card 01A](./handoff-backend-service-map.md#service-card-01a)。
 
 **Rationale**  
 `docs/auth-baseline.md` 明确要求可控失效、TTL 回收与会话上限治理。  
-`AuthService.login` 在成功登录后会清理超额历史会话。  
+并发登录与改密迁入也须遵守同一会话上限。
 
 **Consequences**  
 支持多端登录但避免会话无限增长。  
@@ -212,8 +213,8 @@ AI 闭环验收默认应在 `Stub + worker` 下进行。
 ## 15) 真实 AI feedback 主控前移到 Prompt / 协议层，compactor 保持轻量兜底
 
 **Decision**  
-Bailian prompt / 输出协议明确要求：默认 1 条主反馈，仅在问题类别明显独立且不可合并时允许第 2 条；同类问题禁止按行号/位置拆条。
-provider 在协议层增加 `items<=2` 的硬闸门；`AiFeedbackProcessor` compactor 继续保留但定位为轻量兜底。  
+百炼 Prompt 默认要求 1 条主反馈，仅当问题类别明显独立且合并会损失可读性时才允许第 2 条。同类问题禁止按行号或位置拆条。
+Provider 对全部条目完成协议校验和归一化后，按配置上限与固定上限 2 的较小值保留前若干条。合法反馈超过 2 条不会导致整包拒绝，保留范围外的条目也须通过校验。`AiFeedbackProcessor` 的 compactor 继续在落库前做轻量收敛。
 条数控制不等于省略任务或 rubric 的实质评价维度；允许在一条综合反馈中分段交代结论、依据和判断边界。有依据的肯定无需附带修改建议，compactor 不凭空补写问题或通用建议。
 
 **Rationale**  
@@ -223,7 +224,7 @@ provider 在协议层增加 `items<=2` 的硬闸门；`AiFeedbackProcessor` comp
 **Consequences**  
 `Feedback` schema 与 API 路径保持不变，兼容现有前端读取。  
 主策略由“模型自由输出 + compactor善后”调整为“prompt/协议先约束 + compactor轻量兜底”。  
-`AI_FEEDBACK_MAX_ITEMS` 仍保留兼容语义，但真实 Bailian 输出链路默认目标为 1 条、必要时最多 2 条。
+`AI_FEEDBACK_MAX_ITEMS` 实际限制保留条数。默认值与取值范围见 [Config Matrix](./handoff-backend-config-matrix.md#4-核心-env-列表与默认值)，处理顺序见 [Provider Card B](./handoff-backend-service-map.md#provider-card-b) 和 [Service Card 13](./handoff-backend-service-map.md#service-card-13)。
 
 ## 16) EduForge 项目专属事实从旧宪法文档迁移到 handoff
 

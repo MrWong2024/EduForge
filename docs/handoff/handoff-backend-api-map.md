@@ -36,7 +36,7 @@
 | ------ | --------------------------- | ---------------------------------------------------------- |
 | POST   | `/api/auth/login`           | 登录并写入 `ef_session` Cookie（HttpOnly）。               |
 | POST   | `/api/auth/logout`          | 注销并清除 `ef_session` Cookie。                           |
-| POST   | `/api/auth/forgot-password` | 提交邮箱并触发一次性密码重置邮件（固定返回通用成功提示）。 |
+| POST   | `/api/auth/forgot-password` | 提交邮箱申请一次性密码重置邮件（固定返回通用成功提示）。 |
 | POST   | `/api/auth/reset-password`  | 使用一次性 token 设置新密码，使修改前的会话与重置凭据失效。 |
 
 Notes:
@@ -44,7 +44,7 @@ Notes:
 - login/logout 成功均为 HTTP 201；forgot-password/reset-password 成功均为 HTTP 200。
 - 师生顶栏退出发送 `X-Expected-User-Id`，由认证 Guard 比对本次请求的有效会话。账号不一致返回 `409 PAGE_ACCOUNT_MISMATCH`，原会话继续有效且响应不清 Cookie。未认证仍为 `401`。匹配时撤销当前会话并按原属性清除 `ef_session`，省略请求头的后端直连调用兼容。已受理退出的响应可能先于或晚于另一标签的新登录响应。
 - 忘记密码与重置密码是公开入口。忘记密码对邮箱不存在、不可登录用户及正常请求统一返回通用成功提示，避免枚举；只有允许登录的用户才创建 token 并触发邮件。
-- 同一用户 60 秒冷却内只有占位成功者签发；占位失败者不创建 token、不清理其它 token、不发邮件，对外响应不变。邮件发送失败也维持相同通用提示；新的成功请求会取代旧请求。
+- 新申请在 User 上成功占位时即取代旧重置凭据。60 秒冷却期内占位未命中，不创建 token、不影响已有凭据，也不发邮件。新邮件发送失败不恢复旧凭据，不回退本次占位。通用 HTTP `200` 无法证明占位或发信成功。
 - 重置使用一次性 token；无效、已消费、过期、被新请求替代、旧凭据版本或用户不可登录时统一返回 400，公开 message/code 见 [DTO 密码与错误](./handoff-backend-dto-cheatsheet.md#密码与公开错误合同)。正常成功使修改前的全部会话与重置凭据失效，不会自动登录或写入登录 Cookie。竞争失败不恢复已消费 token，应重新申请重置链接；密码已写入后发生后续故障不自动回滚或重放。
 - 请求校验、公开 message 及凭据省略见 [DTO Auth](./handoff-backend-dto-cheatsheet.md#auth)；token 领取、失效与恢复策略见 [Service Card 01C](./handoff-backend-service-map.md#service-card-01c)。
 
@@ -114,12 +114,12 @@ Notes:
 - 建班允许本人 `ACTIVE` 或 `ARCHIVED` 课程。课程不存在或不属于当前教师时返回 `404`，本人课程状态损坏时返回通用 `500`。移出学生时，授权后若回执所需的班级状态或已存在的关联课程状态损坏，返回通用 `500`，成员关系保持原样。
 - 编辑与归档交错时，归档先写入则含名称的 PATCH 整笔返回 `400 Archived classrooms cannot be updated`。编辑先写入时两项均可成功，归档回执包含已保存名称。DELETE 先删除空班级时，在途的资料更新或归档返回 `404 Classroom not found`。PATCH 条件写未命中后，若复读确认班级仍允许本次修改且目标值已满足，返回 200 并沿用当前 `updatedAt`。若仍允许修改但目标值未满足，返回通用 `409 Conflict`，保留其他写入方已保存的值。PATCH 成功返回 200，兼容 POST archive 成功返回 201。
 - 正式成员列表仅 owner teacher 可读，非 owner 返回 `404`；默认 ACTIVE，显式包含移除成员时返回 ACTIVE + REMOVED 历史。数据及选项解析见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)，默认成员排序和读取策略见 [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
-- 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED 实例不返回。既有实例不因关联模板非 PUBLISHED 而消失。统计范围与返回任务集合一致，默认排除 REMOVED 学生历史提交贡献；归档建议只作提示，不自动改变班级状态。
+- 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED 实例不返回。既有实例不因关联模板非 PUBLISHED 而消失。各任务行的提交、迟交、AI 状态和标签按返回的任务范围及当前有效学生名单统计。归档建议中的 `lastSubmissionAt` 取本班全部课堂任务实例的最近提交时间，覆盖不可见实例、缺少关联模板的实例及已移出学生的历史提交。归档建议只作提示，不自动改变班级状态。
 - 学生看板要求当前 Enrollment ACTIVE，默认只展示 ACTIVE 班级内 ACTIVE 课堂任务。模板变为 ARCHIVED/DRAFT 不影响既有实例可见性。有截止时间的任务在截止后 30 天内仍显示为近期过期，更早的归为历史；无截止时间的任务在发布后 90 天内显示，更早的归为历史。includeHistorical 仅放开时间窗口，不放开班级或课堂任务状态边界。
 - 学生看板用截止时间决定任务的时间可见性，无截止时使用发布时间。当前页返回各任务的发布时间。
 - 学生看板的 `myLatestSubmission.aiFeedbackStatus` 和 `completionStatus` 使用同一读取时点的最新作品 Job 与反馈。完成态优先采用教师反馈，见 [Service Card 06](./handoff-backend-service-map.md#service-card-06)。
 - 看板的状态字段、公开摘要及缺失关联兼容见 [DTO Dashboard / Student state](./handoff-backend-dto-cheatsheet.md#teacher--student-dashboard-response-family)；归档建议与任务筛选计算分别见 [Service Card 05](./handoff-backend-service-map.md#service-card-05) / [06](./handoff-backend-service-map.md#service-card-06)。
-- Weekly report 是 teacher owner 的班级进度/风险/AI 概览，学生范围为当前 Enrollment ACTIVE；窗口与公开数据见 [DTO Weekly report](./handoff-backend-dto-cheatsheet.md#weekly-report)，内部计算见 [Service Card 08B](./handoff-backend-service-map.md#service-card-08b)。
+- Weekly report 是 teacher owner 的班级进度/风险/AI 概览。提交、迟交、提交覆盖率和未提交风险按当前有效学生名单统计。AI Job 和 AI 热门标签按本班纳入查询的课堂任务实例及各自时间窗口统计，符合条件的已移出学生历史 Job 和 AI 反馈仍可计入。窗口与公开数据见 [DTO Weekly report](./handoff-backend-dto-cheatsheet.md#weekly-report)，内部计算见 [Service Card 08B](./handoff-backend-service-map.md#service-card-08b)。
 - Process Assessment JSON / CSV 均为 teacher owner 的过程性指标，不能作为正式成绩仲裁。二者使用同一窗口内状态明确为 `ACTIVE` 或 `CLOSED` 的课堂任务和相同临时排除口径。JSON 分页返回，CSV 默认分页并可显式导出全班，媒体类型为 `text/csv; charset=utf-8`。临时任务排除只改变本次分析，不修改教学数据；零提交及排除全部任务时仍返回当前 ACTIVE 学生。
 - PA 的合法窗口、term 旧链接兼容、零值、rubric 及 CSV 数据合同见 [DTO Process Assessment](./handoff-backend-dto-cheatsheet.md#process-assessment)；评分、risk 与排除重算见 [Service Card 08G](./handoff-backend-service-map.md#service-card-08g)。
 - AI Learning Analytics 的独立总览、组合报表、学生列表和学生详情四个入口均要求 `TEACHER_ROLES` 并校验班级所有者身份；课堂不存在或非 owner 返回 `404 Classroom not found`。学生详情仅允许当前课堂 ACTIVE Enrollment 学生，REMOVED、外班及非法学生 id 均安全返回 `404`。
@@ -193,7 +193,7 @@ Notes:
 | PATCH  | `/api/learning-tasks/submissions/:id`                                | 学生本人在进入评阅前修改同一次提交。                    |
 | POST   | `/api/learning-tasks/submissions/:id/feedback`                       | 教师新增 TEACHER 来源文字反馈。      |
 | PATCH  | `/api/learning-tasks/submissions/:submissionId/feedback/:feedbackId` | 教师修改有权管理的 TEACHER 来源反馈，返回本次写入后的完整反馈。 |
-| GET    | `/api/learning-tasks/submissions/:id/feedback`                       | 提交反馈列表（学生本人或任务教师可见）。          |
+| GET    | `/api/learning-tasks/submissions/:id/feedback`                       | 提交反馈列表（仅提交作品的学生本人或作品所属班级的所有者教师可见）。 |
 | POST   | `/api/learning-tasks/submissions/:submissionId/ai-feedback/request`  | 手工触发 AI 入队请求（幂等）。                    |
 | GET    | `/api/learning-tasks/tasks/:id/stats`                                | 任务统计（提交数、去重学生数、top tags）。        |
 | GET    | `/api/learning-tasks/tasks/:id/reports/common-issues`                | common-issues 报表（topTags/topTypes/examples）。 |
