@@ -211,7 +211,7 @@ export default async function TeacherSubmissionDetailPage({
   const rubricOverview = rubricAvailable ? (
     <TaskRubric rubric={rubric} />
   ) : (
-    <p className="text-sm text-zinc-600">
+    <p key="rubric-unavailable" className="text-sm text-zinc-600">
       评阅标准暂不可用，请从任务详情核对。
     </p>
   );
