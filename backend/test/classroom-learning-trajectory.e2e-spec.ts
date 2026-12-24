@@ -23,7 +23,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
@@ -302,7 +301,6 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       .send({
         expectedRevision: submission.contentRevision,
         source: FeedbackSource.Teacher,
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Error,
         message,
       })
@@ -603,19 +601,16 @@ describe('Classroom Learning Trajectory (e2e)', () => {
 
     await settleReview(studentAAgent, firstSubmissionBody, [
       {
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Error,
         message: 'First attempt AI error one',
       },
       {
-        type: FeedbackType.Security,
         severity: FeedbackSeverity.Error,
         message: 'Do not expose credentials in a response.',
       },
     ]);
     await settleReview(studentAAgent, secondSubmissionBody, [
       {
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Warn,
         message: 'Second attempt AI warning',
       },
@@ -759,7 +754,6 @@ describe('Classroom Learning Trajectory (e2e)', () => {
 
     await settleReview(studentBAgent, studentBSubmissionBody, [
       {
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Info,
         message: 'Student B has AI feedback without errors',
       },
@@ -786,7 +780,6 @@ describe('Classroom Learning Trajectory (e2e)', () => {
 
     await settleReview(studentAAgent, thirdSubmissionBody, [
       {
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Info,
         message: 'Third attempt AI info',
       },
@@ -883,7 +876,6 @@ describe('Classroom Learning Trajectory (e2e)', () => {
     const secondId = new Types.ObjectId(second.id);
     const feedbackRow = {
       source: FeedbackSource.AI,
-      type: FeedbackType.Bug,
     };
     await feedback.insertOne(
       {
@@ -1114,7 +1106,6 @@ describe('Classroom Learning Trajectory (e2e)', () => {
           _id: feedbackId,
           submissionId,
           source: FeedbackSource.AI,
-          type: FeedbackType.Style,
           severity: FeedbackSeverity.Error,
           message: 'First AI feedback for trajectory consistency',
           tags,

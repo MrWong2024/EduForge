@@ -39,7 +39,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
@@ -821,7 +820,6 @@ describe('Classroom Weekly Report (e2e)', () => {
     type DatedFeedbackFixture = Feedback & { createdAt: Date };
     const uncountedFeedback: DatedFeedbackFixture[] = [
       {
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Info,
         submissionId: selectedSubmissionId,
         source: FeedbackSource.AI,
@@ -830,7 +828,6 @@ describe('Classroom Weekly Report (e2e)', () => {
         createdAt: now,
       },
       {
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Warn,
         submissionId: selectedSubmissionId,
         source: FeedbackSource.Teacher,
@@ -873,7 +870,6 @@ describe('Classroom Weekly Report (e2e)', () => {
       });
 
       const problem = {
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Warn,
         source: FeedbackSource.AI,
       };
@@ -889,7 +885,6 @@ describe('Classroom Weekly Report (e2e)', () => {
         {
           ...problem,
           submissionId: selectedSubmissionId,
-          type: FeedbackType.Bug,
           message: 'Ambiguous grouping hides an incorrect boundary comparison.',
           tags: ['correctness', 'readability'],
           createdAt: lowerBound,
@@ -904,7 +899,6 @@ describe('Classroom Weekly Report (e2e)', () => {
         {
           ...problem,
           submissionId: olderTaskSubmissionId,
-          type: FeedbackType.Bug,
           message: 'The required input validation is missing.',
           tags: ['validation'],
           createdAt: now,

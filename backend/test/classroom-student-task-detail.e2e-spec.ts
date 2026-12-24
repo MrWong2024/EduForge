@@ -28,7 +28,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
@@ -91,7 +90,6 @@ type SubmissionDetailItem = {
   };
   feedbackItems?: Array<{
     source: string;
-    type: string;
     severity: string;
     message: string;
   }>;
@@ -114,7 +112,6 @@ type MyTaskDetailResponse = {
     };
     feedbackItems?: Array<{
       source: string;
-      type: string;
       severity: string;
       message: string;
     }>;
@@ -596,7 +593,6 @@ describe('Classroom Student Task Detail (e2e)', () => {
     const firstFeedback = {
       ...historicalFilter,
       source: FeedbackSource.AI,
-      type: FeedbackType.Design,
       severity: FeedbackSeverity.Error,
       message: 'Check the historical attempt input',
       tags: ['correctness'],
@@ -666,7 +662,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
           source: FeedbackSource.Teacher,
           createdBy: teacherId,
           message: 'Teacher feedback is not historical AI feedback',
-          tags: ['teacher-only'],
+          tags: ['readability'],
           createdAt: new Date('2024-01-03T00:00:00.000Z'),
         },
       ],
@@ -681,7 +677,6 @@ describe('Classroom Student Task Detail (e2e)', () => {
     expect(limited.feedbackItems).toEqual([
       {
         source: FeedbackSource.AI,
-        type: FeedbackType.Design,
         severity: FeedbackSeverity.Info,
         message: 'A newer historical AI remark',
         suggestion: 'Keep the historical input check',
@@ -741,7 +736,6 @@ describe('Classroom Student Task Detail (e2e)', () => {
     const feedback = {
       submissionId,
       source: FeedbackSource.AI,
-      type: FeedbackType.Design,
       severity: FeedbackSeverity.Error,
       message: 'Handle invalid input before rendering',
       tags: ['correctness'],
@@ -963,7 +957,6 @@ describe('Classroom Student Task Detail (e2e)', () => {
       submissionId,
       source: FeedbackSource.Teacher,
       createdBy: teacherId,
-      type: FeedbackType.Other,
       severity: FeedbackSeverity.Info,
       message: 'The submission is sufficient',
     });
@@ -989,7 +982,6 @@ describe('Classroom Student Task Detail (e2e)', () => {
     expect(limited.latest?.feedbackItems).toEqual([
       {
         source: FeedbackSource.AI,
-        type: FeedbackType.Design,
         severity: FeedbackSeverity.Info,
         message: 'A newer AI observation',
         suggestion: 'Retain the input validation',

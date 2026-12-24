@@ -603,7 +603,6 @@ describe('Classroom Export Snapshot (e2e)', () => {
     const fixtureFeedback = [
       {
         submissionId: normalId,
-        type: 'BUG',
         severity: 'ERROR',
         source: 'AI',
         tags: ['validation', ...[...topTagOrder].reverse()],
@@ -612,7 +611,6 @@ describe('Classroom Export Snapshot (e2e)', () => {
       },
       {
         submissionId: normalId,
-        type: 'STYLE',
         severity: 'WARN',
         source: 'TEACHER',
         createdBy: teacherId,
@@ -620,14 +618,12 @@ describe('Classroom Export Snapshot (e2e)', () => {
       },
       {
         submissionId: lateId,
-        type: 'DESIGN',
         severity: 'INFO',
         source: 'AI',
         tags: [],
       },
       {
         submissionId: removedId,
-        type: 'OTHER',
         severity: 'WARN',
         source: 'TEACHER',
         createdBy: teacherId,
@@ -708,10 +704,6 @@ describe('Classroom Export Snapshot (e2e)', () => {
       });
       expect(perTask.get(normalTaskId)?.commonIssues).toEqual({
         topTags: topTagOrder.map((tag) => ({ tag, count: 1 })),
-        topTypes: [
-          { type: 'BUG', count: 1 },
-          { type: 'STYLE', count: 1 },
-        ],
         topSeverities: [
           { severity: 'ERROR', count: 1 },
           { severity: 'WARN', count: 1 },
@@ -721,16 +713,23 @@ describe('Classroom Export Snapshot (e2e)', () => {
         lateCount
           ? {
               topTags: [],
-              topTypes: [{ type: 'DESIGN', count: 1 }],
               topSeverities: [{ severity: 'INFO', count: 1 }],
             }
-          : { topTags: [], topTypes: [], topSeverities: [] },
+          : { topTags: [], topSeverities: [] },
       );
       expect(body.summary.late.lateSubmissionsCount).toBe(lateCount);
       expect(body.processAssessment.items[0]).toMatchObject({
         studentId: studentId.toHexString(),
         submissionsCount: 1 + lateCount,
         lateSubmissionsCount: lateCount,
+      });
+      expect(body.summary.commonIssues).toEqual({
+        topTags: topTagOrder.map((tag) => ({ tag, count: 1 })),
+        topSeverities: [
+          { severity: 'ERROR', count: 1 },
+          ...(lateCount ? [{ severity: 'INFO', count: 1 }] : []),
+          { severity: 'WARN', count: 1 },
+        ],
       });
       return body.summary.commonIssues;
     };

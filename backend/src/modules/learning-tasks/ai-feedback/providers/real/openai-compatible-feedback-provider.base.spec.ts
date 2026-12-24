@@ -23,12 +23,10 @@ const context: AiSubmissionAnalysisContext = {
 };
 
 const item = {
-  type: 'STYLE',
   severity: 'WARN',
   message: 'Use a descriptive name.',
 };
 const infoItem = {
-  type: 'OTHER',
   severity: 'INFO',
   message: '源码为空输入返回空结果，符合任务要求。',
 };
@@ -430,7 +428,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('retains raw response text and distinct validation, normalization and cap stages', async () => {
+  it('retains raw response text, validation and full normalization stages', async () => {
     const { provider, directory, handles, hooks } = await diagnosticProvider();
     const info = {
       ...infoItem,
@@ -439,7 +437,6 @@ describe('AI Feedback providers (fake fetch only)', () => {
       scoreHint: 90,
     };
     const error = {
-      type: 'BUG',
       severity: 'ERROR',
       message: '输入为 null 时直接访问其属性会抛出异常。',
     };
@@ -475,15 +472,15 @@ describe('AI Feedback providers (fake fetch only)', () => {
       createdAt: handle.createdAt,
       httpStatus: 200,
       rawResponseBody,
-      reachedStage: 'provider_capped',
+      reachedStage: 'items_normalized',
       failureCode: null,
     });
     expect(saved.validatedItemsBeforeNormalize).toEqual(upstreamItems);
-    expect(saved.normalizedItemsBeforeCap).toEqual(normalized);
-    expect(saved.providerItemsAfterCap).toEqual(normalized.slice(0, 2));
+    expect(saved.normalizedItems).toEqual(normalized);
+
     expect(typeof saved.recordedAt).toBe('string');
-    expect(result).toEqual(normalized.slice(0, 2));
-    expect(result).toHaveLength(2);
+    expect(result).toEqual(normalized);
+    expect(result).toHaveLength(3);
     expect(readText).toHaveBeenCalledTimes(1);
     expect(readJson).not.toHaveBeenCalled();
     expect(hooks.reserveRequest).toHaveBeenCalledTimes(1);
@@ -593,8 +590,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
         httpStatus: status,
         rawResponseBody: body,
         validatedItemsBeforeNormalize: null,
-        normalizedItemsBeforeCap: null,
-        providerItemsAfterCap: null,
+        normalizedItems: null,
         reachedStage: stage,
         failureCode: code,
       });
@@ -625,9 +621,8 @@ describe('AI Feedback providers (fake fetch only)', () => {
     expect(await readResponseDiagnostic(directory, handles[0])).toMatchObject({
       rawResponseBody,
       validatedItemsBeforeNormalize: [],
-      normalizedItemsBeforeCap: [],
-      providerItemsAfterCap: [],
-      reachedStage: 'provider_capped',
+      normalizedItems: [],
+      reachedStage: 'items_normalized',
       failureCode: null,
     });
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -645,8 +640,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
       httpStatus: null,
       rawResponseBody: null,
       validatedItemsBeforeNormalize: null,
-      normalizedItemsBeforeCap: null,
-      providerItemsAfterCap: null,
+      normalizedItems: null,
       reachedStage: 'request_ready',
       failureCode: 'TIMEOUT',
     });
@@ -701,7 +695,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
         traceId: handles[index].traceId,
         requestFileName: handles[index].requestFileName,
         rawResponseBody: rawBodies[index],
-        providerItemsAfterCap: [{ ...item, message: messages[index] }],
+        normalizedItems: [{ ...item, message: messages[index] }],
       });
       expect(hooks[index].reportUsage).toHaveBeenCalledTimes(1);
     }
@@ -740,7 +734,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
       requestFileName: handles[0].requestFileName,
       requestSaved: false,
       rawResponseBody,
-      reachedStage: 'provider_capped',
+      reachedStage: 'items_normalized',
       failureCode: null,
     });
     expect(
@@ -842,9 +836,8 @@ describe('AI Feedback providers (fake fetch only)', () => {
         expect(saved).toMatchObject({
           captureFailed: true,
           validatedItemsBeforeNormalize: null,
-          normalizedItemsBeforeCap: [item],
-          providerItemsAfterCap: [item],
-          reachedStage: 'provider_capped',
+          normalizedItems: [item],
+          reachedStage: 'items_normalized',
           failureCode: null,
         });
       }
@@ -912,8 +905,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
       rawResponseBody,
       reachedStage: 'response_parsed',
       validatedItemsBeforeNormalize: null,
-      normalizedItemsBeforeCap: null,
-      providerItemsAfterCap: null,
+      normalizedItems: null,
     });
   });
 
@@ -989,8 +981,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
       rawResponseBody: null,
       reachedStage: 'http_response',
       validatedItemsBeforeNormalize: null,
-      normalizedItemsBeforeCap: null,
-      providerItemsAfterCap: null,
+      normalizedItems: null,
       failureCode: 'TIMEOUT',
     });
     expect(hooks.reportUsage).toHaveBeenCalledTimes(1);
@@ -1059,7 +1050,6 @@ describe('AI Feedback providers (fake fetch only)', () => {
     const { provider, directory, handles, hooks } = await diagnosticProvider();
     const finalItem = { ...infoItem, tags: ['correctness'] };
     const reasoningItem = {
-      type: 'BUG',
       severity: 'ERROR',
       message: '合成思考内容，不得作为最终反馈。',
     };
@@ -1107,8 +1097,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
     const saved = await readResponseDiagnostic(directory, handles[0]);
     expect(saved.rawResponseBody).toBe(rawResponse);
     expect(saved.validatedItemsBeforeNormalize).toEqual([finalItem]);
-    expect(saved.normalizedItemsBeforeCap).toEqual([infoItem]);
-    expect(saved.providerItemsAfterCap).toEqual([infoItem]);
+    expect(saved.normalizedItems).toEqual([infoItem]);
   });
 
   it.each([undefined, 'not valid feedback JSON'])(
@@ -1166,7 +1155,6 @@ describe('AI Feedback providers (fake fetch only)', () => {
     '本人解释与变式：你解释了集合判重与保序追加，并明确记载本人在 Python 3.12 执行 python variant.py，将 A、a、B 转为 a、b；代码、命令、预期及报告结果相符。按提交记录，这些要求已有具体依据。',
   ].join('\n\n');
   const simpleAffirmation = {
-    type: 'OTHER',
     severity: 'INFO',
     message: '源码为空列表设置了独立返回分支，符合空列表返回空列表的任务要求。',
     suggestion: undefined,
@@ -1177,7 +1165,6 @@ describe('AI Feedback providers (fake fetch only)', () => {
       prefix: 'Valid shape example A',
       count: 1,
       expected: {
-        type: 'OTHER',
         severity: 'WARN',
         message: mixedSourceMessage,
         suggestion:
@@ -1194,7 +1181,6 @@ describe('AI Feedback providers (fake fetch only)', () => {
       prefix: 'Valid boundary example E',
       count: 1,
       expected: {
-        type: 'OTHER',
         severity: 'INFO',
         message: supportedCollaborationMessage,
         suggestion: undefined,
@@ -1245,7 +1231,7 @@ describe('AI Feedback providers (fake fetch only)', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('parses fenced structured JSON and preserves the two-item protocol cap', async () => {
+  it('passes through every validated item from fenced JSON', async () => {
     const provider = new BailianFeedbackProvider(configService());
     const fence = String.fromCharCode(96).repeat(3);
     fetchMock.mockResolvedValue(
@@ -1266,14 +1252,18 @@ describe('AI Feedback providers (fake fetch only)', () => {
 
     await expect(
       provider.analyzeSubmission(context, execution()),
-    ).resolves.toMatchObject([item, { ...item, message: 'Second issue.' }]);
+    ).resolves.toEqual([
+      item,
+      { ...item, message: 'Second issue.' },
+      { ...item, message: 'Third issue.' },
+    ]);
   });
 
   it.each(['WARN', 'ERROR'])(
-    'accepts type OTHER with omitted and empty tags for %s',
+    'accepts omitted and empty tags for %s',
     async (severity) => {
       const provider = new BailianFeedbackProvider(configService());
-      const first = { type: 'OTHER', severity, message: '缺少要求的说明。' };
+      const first = { severity, message: '缺少要求的说明。' };
       const second = { ...item, severity };
       const items = [first, { ...second, tags: [] }];
       fetchMock.mockResolvedValue(chatResponse(JSON.stringify({ items })));
@@ -1287,7 +1277,13 @@ describe('AI Feedback providers (fake fetch only)', () => {
     'not-json',
     JSON.stringify({ items: [{ ...item, unexpected: true }] }),
     JSON.stringify({ items: 'invalid' }),
-    JSON.stringify({ items: [{ ...item, type: 'INVALID' }] }),
+    JSON.stringify({ items: [{ ...item, type: 'BUG' }] }),
+    JSON.stringify({ items: [item, infoItem, { ...item, type: 'OTHER' }] }),
+    JSON.stringify({ items: [{ ...item, message: '  ' }] }),
+    JSON.stringify({ items: [{ ...item, message: 42 }] }),
+    JSON.stringify({ items: [{ ...item, scoreHint: -1 }] }),
+    JSON.stringify({ items: [{ ...item, scoreHint: 101 }] }),
+    '',
     JSON.stringify({ items: [{ ...item, severity: 'INVALID' }] }),
     JSON.stringify({ items: [{ ...item, suggestion: {} }] }),
     JSON.stringify({ items: [{ ...item, tags: ['unsupported-tag'] }] }),

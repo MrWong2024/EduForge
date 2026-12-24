@@ -1,10 +1,9 @@
-import { FeedbackSeverity, FeedbackType } from '../../schemas/feedback.schema';
+import { FeedbackSeverity } from '../../schemas/feedback.schema';
 import { AiSubmissionAnalysisContext } from './ai-submission-analysis-context.interface';
 
 export const AI_FEEDBACK_PROVIDER_TOKEN = 'AI_FEEDBACK_PROVIDER_TOKEN';
 
 export type AiFeedbackItem = {
-  type: FeedbackType;
   severity: FeedbackSeverity;
   message: string;
   suggestion?: string;
@@ -41,16 +40,14 @@ export type AiFeedbackResponseDiagnostic = {
   httpStatus: number | null;
   rawResponseBody: string | null;
   validatedItemsBeforeNormalize: AiFeedbackItem[] | null;
-  normalizedItemsBeforeCap: AiFeedbackItem[] | null;
-  providerItemsAfterCap: AiFeedbackItem[] | null;
+  normalizedItems: AiFeedbackItem[] | null;
   reachedStage:
     | 'request_ready'
     | 'http_response'
     | 'response_body_read'
     | 'response_parsed'
     | 'items_validated'
-    | 'items_normalized'
-    | 'provider_capped';
+    | 'items_normalized';
   failureCode: string | null;
   captureFailed?: boolean;
 };

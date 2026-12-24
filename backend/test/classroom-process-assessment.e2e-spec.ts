@@ -55,7 +55,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
@@ -1051,7 +1050,7 @@ describe('Classroom Process Assessment (e2e)', () => {
       requests: [],
     });
     const feedbackFilter = { submissionId, source: FeedbackSource.AI };
-    const tag = 'process-read-point';
+    const tag = 'correctness';
     const readStored = async () => {
       const primary = {
         ...readFixtureOptions(),
@@ -1257,7 +1256,6 @@ describe('Classroom Process Assessment (e2e)', () => {
               [
                 {
                   ...feedbackFilter,
-                  type: FeedbackType.Bug,
                   severity: FeedbackSeverity.Error,
                   message: 'First independently committed AI feedback',
                   tags: [tag],

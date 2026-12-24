@@ -22,7 +22,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../../../learning-tasks/schemas/feedback.schema';
 import { Submission } from '../../../learning-tasks/schemas/submission.schema';
 import { User } from '../../../users/schemas/user.schema';
@@ -36,13 +35,11 @@ type ReviewSubmission = Pick<Submission, 'studentId' | 'isLate' | 'attemptNo'> &
   WithId & { createdAt: Date };
 type ReviewClassroomTaskLean = Pick<ClassroomTask, 'classroomId'> & WithId;
 type IssueTagAgg = { tag: string; count: number };
-type IssueTypeAgg = { type: FeedbackType; count: number };
 type IssueSeverityAgg = { severity: FeedbackSeverity; count: number };
 type ExampleSampleAgg = {
   feedbackId: Types.ObjectId;
   submissionId: Types.ObjectId;
   severity: FeedbackSeverity;
-  type: FeedbackType;
   message: string;
   suggestion?: string;
   source: FeedbackSource;
@@ -60,7 +57,6 @@ type SubmissionErrorCountAgg = {
 };
 type ReviewFeedbackFacetResult = {
   topTags: IssueTagAgg[];
-  topTypes: IssueTypeAgg[];
   topSeverities: IssueSeverityAgg[];
   examplesByTag?: ExamplesByTagAgg[];
   latestErrorCountsBySubmission: SubmissionErrorCountAgg[];
@@ -70,7 +66,6 @@ type ReviewPackExampleItem = {
   submissionId: string;
   attemptNo: number;
   severity: FeedbackSeverity;
-  type: FeedbackType;
   message: string;
   suggestion?: string;
   source: FeedbackSource;
@@ -100,10 +95,6 @@ type CommonIssuesByClassroomTaskFacetResult = {
     _id: Types.ObjectId;
     rows: Array<{ tag: string; count: number }>;
   }>;
-  types: Array<{
-    _id: Types.ObjectId;
-    rows: Array<{ type: FeedbackType; count: number }>;
-  }>;
   severities: Array<{
     _id: Types.ObjectId;
     rows: Array<{ severity: FeedbackSeverity; count: number }>;
@@ -111,7 +102,6 @@ type CommonIssuesByClassroomTaskFacetResult = {
 };
 export type ReviewPackCommonIssues = {
   topTags: Array<{ tag: string; count: number }>;
-  topTypes: Array<{ type: FeedbackType; count: number }>;
   topSeverities: Array<{ severity: FeedbackSeverity; count: number }>;
 };
 
@@ -336,7 +326,6 @@ export class ClassReviewPackService {
     );
     const feedbackFacet = feedbackFacets[0] ?? {
       topTags: [],
-      topTypes: [],
       topSeverities: [],
       examplesByTag: [],
       latestErrorCountsBySubmission: [],
@@ -381,7 +370,6 @@ export class ClassReviewPackService {
       },
       commonIssues: {
         topTags: feedbackFacet.topTags,
-        topTypes: feedbackFacet.topTypes,
         topSeverities: feedbackFacet.topSeverities,
       },
       examples,
@@ -403,12 +391,10 @@ export class ClassReviewPackService {
     );
     const commonIssues = rows[0] ?? {
       topTags: [],
-      topTypes: [],
       topSeverities: [],
     };
     return {
       topTags: commonIssues.topTags,
-      topTypes: commonIssues.topTypes,
       topSeverities: commonIssues.topSeverities,
     };
   }
@@ -424,7 +410,6 @@ export class ClassReviewPackService {
     for (const classroomTaskId of classroomTaskIds) {
       result.set(classroomTaskId.toString(), {
         topTags: [],
-        topTypes: [],
         topSeverities: [],
       });
     }
@@ -502,36 +487,6 @@ export class ClassReviewPackService {
               },
               { $project: { _id: 1, rows: { $slice: ['$rows', topK] } } },
             ],
-            types: [
-              {
-                $group: {
-                  _id: {
-                    classroomTaskId: '$submission.classroomTaskId',
-                    type: '$type',
-                  },
-                  count: { $sum: 1 },
-                },
-              },
-              {
-                $sort: {
-                  '_id.classroomTaskId': 1,
-                  count: -1,
-                  '_id.type': 1,
-                },
-              },
-              {
-                $group: {
-                  _id: '$_id.classroomTaskId',
-                  rows: {
-                    $push: {
-                      type: '$_id.type',
-                      count: '$count',
-                    },
-                  },
-                },
-              },
-              { $project: { _id: 1, rows: { $slice: ['$rows', topK] } } },
-            ],
             severities: [
               {
                 $group: {
@@ -572,7 +527,6 @@ export class ClassReviewPackService {
     const rows = await aggregation.exec();
     const facet = rows[0] ?? {
       tags: [],
-      types: [],
       severities: [],
     };
 
@@ -582,14 +536,6 @@ export class ClassReviewPackService {
         continue;
       }
       current.topTags = row.rows;
-      result.set(row._id.toString(), current);
-    }
-    for (const row of facet.types) {
-      const current = result.get(row._id.toString());
-      if (!current) {
-        continue;
-      }
-      current.topTypes = row.rows;
       result.set(row._id.toString(), current);
     }
     for (const row of facet.severities) {
@@ -630,12 +576,6 @@ export class ClassReviewPackService {
             { $sort: { count: -1, _id: 1 } },
             { $limit: topK },
             { $project: { _id: 0, tag: '$_id', count: 1 } },
-          ],
-          topTypes: [
-            { $group: { _id: '$type', count: { $sum: 1 } } },
-            { $sort: { count: -1, _id: 1 } },
-            { $limit: topK },
-            { $project: { _id: 0, type: '$_id', count: 1 } },
           ],
           topSeverities: [
             { $group: { _id: '$severity', count: { $sum: 1 } } },
@@ -691,7 +631,6 @@ export class ClassReviewPackService {
                           feedbackId: '$_id',
                           submissionId: '$submissionId',
                           severity: '$severity',
-                          type: '$type',
                           message: '$message',
                           suggestion: '$suggestion',
                           source: '$source',
@@ -768,7 +707,6 @@ export class ClassReviewPackService {
             submissionId,
             attemptNo,
             severity: sample.severity,
-            type: sample.type,
             message: sample.message,
             suggestion: sample.suggestion,
             source: sample.source,

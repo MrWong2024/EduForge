@@ -125,7 +125,7 @@ Notes:
 - AI Learning Analytics 的独立总览、组合报表、学生列表和学生详情四个入口均要求 `TEACHER_ROLES` 并校验班级所有者身份；课堂不存在或非 owner 返回 `404 Classroom not found`。学生详情仅允许当前课堂 ACTIVE Enrollment 学生，REMOVED、外班及非法学生 id 均安全返回 `404`。
 - Analytics 以课堂任务发布时间界定范围，各入口统一保留有效 ACTIVE/CLOSED 任务的完整提交链，并支持当前查询临时排除。总览和学生详情的任务标题取实例发布时保存的标题。每次读取使用独立只读快照。组合入口接受学生列表 Query，其窗口和任务排除作用于两区，搜索、指标筛选和分页只作用于学生表。学生列表的 q 只匹配姓名或学号，使用不区分大小写的子串匹配，并与 overallOutcome、engagementStatus 采用 AND 组合。非法 Query 按 DTO 校验拒绝（`400`）。V1.2 区分新增提交与作品更新，公开响应见 [DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)，读取、配对和分页见 [Service Card 08I](./handoff-backend-service-map.md#service-card-08i)。
 - Analytics 为只读记录对照，不回填、重评、解锁或改写历史业务事实。可用反馈交付排除已知模拟评阅与成功空反馈，历史来源未知不认证为真实模型；不同来源/模型、未比较较新版本及证据不足均提供安全提示。分析仅反映现存作品更新与反馈条目负荷，不覆盖全部 AI 使用，不是缺陷数、正确率、正式成绩、学习能力或因果贡献结论，也不能证明已阅读、理解或采纳。净结果可能相互抵消，不代表时间序列趋势；反馈阶段不表示态度、AI 依赖、能力或风险。
-- Snapshot 是 teacher owner 的体积受控教学数据快照导出，超量数据附带截断提示；Query、meta/notes、公开投影与敏感省略见 [DTO Snapshot](./handoff-backend-dto-cheatsheet.md#classroom-export-snapshot)，组合与截断策略见 [Service Card 08H](./handoff-backend-service-map.md#service-card-08h)。
+- Snapshot 是 teacher owner 的体积受控教学数据快照导出，整体与逐任务共性问题仅按问题标签和严重程度汇总。超量数据附带截断提示；Query、meta/notes、公开投影与敏感省略见 [DTO Snapshot](./handoff-backend-dto-cheatsheet.md#classroom-export-snapshot)，组合与截断策略见 [Service Card 08H](./handoff-backend-service-map.md#service-card-08h)。
 - 班级状态为 `ACTIVE | ARCHIVED`，PATCH 支持归档/恢复，保留 POST archive。省略状态或重复提交已满足的合法状态分别保留原状态或原 `updatedAt`。入班和发布要求班级为 `ACTIVE`。仅无 ClassroomTask 且无 Enrollment 记录（包含 REMOVED 历史）的空班级可删除；只有旧 studentIds 残留不再阻止删除。非空时返回 `409 Conflict`，`code=CLASSROOM_NOT_EMPTY`，message=`该班级已有成员或任务记录，不能删除，只能归档`。
 
 对同一初始为空的 ACTIVE 班级，合法删班请求分别与入班或发布请求并发时，结果如下。删班成功不级联删除关联资源。
@@ -173,7 +173,7 @@ Notes:
 - 实例提交列表非 owner 返回 `404`；严格按 classroomTaskId 读取，默认只包含当前 ACTIVE 学生的 submissions，total 与 items 的成员范围一致。默认提交时间倒序及实现见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)；公开列表、全来源 feedbackCount 与详情内容暴露区别见 DTO Submission。
 - 实例提交列表、学习轨迹和学生任务详情的作品 AI 状态与反馈派生字段使用同一批次的读取时点。实例提交列表和学习轨迹尝试明细的 `feedbackCount` 计入所有来源。学习轨迹的严重度、标签及趋势来自 AI 反馈，关闭尝试明细仍返回最新状态和趋势。学生任务详情的摘要与预览来自 AI 反馈，最新作品的完成态优先采用教师反馈。
 - my-task-detail 为 student only，仍要求 Enrollment ACTIVE。participationStatus 只提供状态层只读信号，原因优先级为 `CLASSROOM_NOT_ACTIVE > CLASSROOM_TASK_NOT_ACTIVE > ACTIVE`；模板状态只供展示，不决定学生运行态。该信号不计算截止、迟交或冷却；不能替代动作入口的最终校验；字段及反馈预览合同见 [DTO My-task-detail](./handoff-backend-dto-cheatsheet.md#my-task-detail--ai-feedback-summary-family)。
-- Learning trajectory 覆盖当前 ACTIVE 学生，包括未提交学生；Review pack 提供该实例的典型问题样例与完整学生分层。两者均支持资源范围内无时间下界的读取，兼容窗口、返回形状和安全暴露分别见 [DTO Trajectory](./handoff-backend-dto-cheatsheet.md#learning-trajectory) / [Review pack](./handoff-backend-dto-cheatsheet.md#review-pack)；内部聚合/样例选择见 [Service Card 08E](./handoff-backend-service-map.md#service-card-08efeature-learning-trajectory-z4) / [08F](./handoff-backend-service-map.md#service-card-08f)。
+- Learning trajectory 覆盖当前 ACTIVE 学生，包括未提交学生；Review pack 提供该实例的问题标签和严重程度分布、典型问题样例与完整学生分层。两者均支持资源范围内无时间下界的读取，兼容窗口、返回形状和安全暴露分别见 [DTO Trajectory](./handoff-backend-dto-cheatsheet.md#learning-trajectory) / [Review pack](./handoff-backend-dto-cheatsheet.md#review-pack)；内部聚合/样例选择见 [Service Card 08E](./handoff-backend-service-map.md#service-card-08efeature-learning-trajectory-z4) / [08F](./handoff-backend-service-map.md#service-card-08f)。
 - AI metrics 的 jobs 与 feedback 均严格按 classroomTaskId 隔离，不跨班；独立窗口集合与 nullable 延迟等公开数据见 [DTO AI Metrics](./handoff-backend-dto-cheatsheet.md#ai-metrics)，内部指标实现见 [Service Card 11](./handoff-backend-service-map.md#service-card-11)。
 
 ## Learning Tasks
@@ -196,7 +196,7 @@ Notes:
 | GET    | `/api/learning-tasks/submissions/:id/feedback`                       | 提交反馈列表（仅提交作品的学生本人或作品所属班级的所有者教师可见）。 |
 | POST   | `/api/learning-tasks/submissions/:submissionId/ai-feedback/request`  | 手工触发 AI 入队请求（幂等）。                    |
 | GET    | `/api/learning-tasks/tasks/:id/stats`                                | 任务统计（提交数、去重学生数、top tags）。        |
-| GET    | `/api/learning-tasks/tasks/:id/reports/common-issues`                | common-issues 报表（topTags/topTypes/examples）。 |
+| GET    | `/api/learning-tasks/tasks/:id/reports/common-issues`                | common-issues 报表（topTags/examples）。 |
 
 Notes:
 
@@ -219,8 +219,9 @@ Notes:
 - ZIP 读取不进入同步 request：申请仍先检查权限并幂等返回真实 Job 状态。Processor 每次执行重读实例指定资料；不可用或资源超限在 Provider 前直接 DEAD，零模型请求、零伪反馈，分别返回 AI_CONTEXT_UNAVAILABLE / AI_CONTEXT_LIMIT_EXCEEDED 的安全中文摘要，明确作业已保存、未生成反馈并联系教师。完整 messages 超限仍为 INPUT_BUDGET_EXCEEDED。手动申请后的资料/预算失败不回滚作品，无自动换版本、重放或 retry/reset 产品入口。
 - 提交详情在原有读取授权之后增加安全 aiReview，师生获得相同的失败、用量和覆盖事实，当前用户动作资格可不同；轻量列表不扩展摘要。已授权读取实际依赖的 Job 字段不合规时返回通用 `500`。AI 申请在固定评阅前校验已存在 Job 的状态。字段与 null/0 语义见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)，页面不依赖 debug/ops。
 - 已授权操作实际依赖的发布快照违反存储契约时，返回通用 `500`。课堂列表、详情、设置和生命周期回执以及作品详情使用发布时保存的教学内容。损坏快照不得导致设置、状态、提交内容或 AI 评阅锁先行写入。独立新增和修改教师反馈仍按作品、权限和版本合同处理。
-- 公开教师创建反馈只接受 source=TEACHER，非 TEACHER 值返回 400，不写反馈或 AI Job。内部 Processor 仍保存 AI 来源。所有来源的 INFO 均无问题标签，WARN、ERROR 可带具体标签或无标签。教师 POST 和 PATCH 先校验所提交的标签，非法标签整笔返回 `400`。创建 INFO 保存并返回 `tags: []`，不同合法标签不影响同一 INFO 的等价重试。
-- 教师反馈 PATCH 省略字段保留数据库当前值，但显式提交 `severity=INFO` 时同次清空 `tags`，即使省略标签也返回 `[]`。改为 WARN 或 ERROR 不恢复曾经清除的标签。成功返回 `200` 和路径指定的完整 `FeedbackResponseDto`，内容以本次原子写入完成时为准。命中既有反馈复合唯一键时返回 `409`，公开 message 为「该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。」。
+- 公开教师创建反馈只接受 source=TEACHER，非 TEACHER 值返回 400，不写反馈或 AI Job。教师 POST、PATCH 携带 `type` 一律整笔返回 `400`，反馈读取和写入回执均不含该字段。内部 Processor 仍保存 AI 来源。所有来源的 INFO 均无问题标签，WARN、ERROR 可带具体标签或无标签。教师 POST 和 PATCH 先校验所提交的标签，非法标签整笔返回 `400`。创建 INFO 保存并返回 `tags: []`，不同合法标签不影响同一 INFO 的等价重试。
+- 同一作品、来源、严重程度和正文的教师反馈重复创建时，受理条件有效且作者、建议、评分提示和最终标签集合一致则返回已有反馈及 `201`。内容冲突返回 `409`，公开消息为「已有反馈与本次内容不同，请核对反馈列表后再继续。」重复创建和编辑撞键均无专属公开 code。
+- 教师反馈 PATCH 省略字段保留数据库当前值，但显式提交 `severity=INFO` 时同次清空 `tags`，即使省略标签也返回 `[]`。改为 WARN 或 ERROR 不恢复曾经清除的标签。成功返回 `200` 和路径指定的完整 `FeedbackResponseDto`，内容以本次原子写入完成时为准。命中既有反馈复合唯一键时返回 `409`，公开 message 为「该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。」。
 - 教师反馈 PATCH 可携带 `expected.message`、`expected.suggestion` 表示编辑起始的服务端原文，只校验同次实际提交更新的长字段。`expected.suggestion: null` 匹配缺省或 null，空字符串按原值比较。任一预期不符时整笔不写，返回 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`。省略整个 `expected` 的旧调用兼容，单独提供 `expected` 仍是空 PATCH。
 - PATCH 省略 `severity` 且提交归一化后非空的标签时，只能写入当前为 WARN 或 ERROR 的反馈。有效文本预期已失效时优先返回文本冲突。没有文本冲突且写入时为 INFO，整笔返回 `409`，无专属业务 code，公开消息为「反馈状态与本次标签修改冲突，请核对严重级别后再保存。」清空标签不受严重级别限制。
 - 作品详情、提交列表及编辑回执使用实际保存的字段。已授权操作发现其依赖的作品字段异常时返回通用 `500`。Submission PATCH 只允许具备学生角色的提交本人；校验有效课堂关联、发布快照、ACTIVE Enrollment 与班级/课堂任务运行态及保存时截止规则，不以是否最新 attempt 代替资格。已进入评阅或已有任何 Feedback/Job 均禁止修改；请求及详情字段见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。

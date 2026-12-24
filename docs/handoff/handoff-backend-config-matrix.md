@@ -131,7 +131,7 @@ Mock Bailian 等测试组合的执行方案见 [Backend Testing Playbook](./hand
 
 `AI_FEEDBACK_DUMP_REQUEST_BODY` 经 Joi 校验后以布尔值读取，默认值见第 4 节。只有 `NODE_ENV === "development"` 且该值严格为 `true` 时启用；`test`（含 `browser_acceptance`）和 `production` 即使配置为 true 也不留存。关闭或运行环境不允许时，不访问文件系统、不创建目录。
 
-固定输出目录为 `<仓库根目录>/.local/deliverables/ai-feedback-requests/`；原请求仍写 `<stem>.json`，同次调用的响应与合并诊断分别写 `diagnostics/<stem>.response.json`、`diagnostics/<stem>.compaction.json`。三者共享由安全化 submissionId、Windows 合法时间戳及 UUID 组成的 stem，以独占创建（`wx`）防止覆盖；各文件独立保存，不能因缺少某一文件推定其余阶段未执行。
+固定输出目录为 `<仓库根目录>/.local/deliverables/ai-feedback-requests/`；原请求仍写 `<stem>.json`，同次调用的响应与候选选择诊断分别写 `diagnostics/<stem>.response.json`、`diagnostics/<stem>.compaction.json`。三者共享由安全化 submissionId、Windows 合法时间戳及 UUID 组成的 stem，以独占创建（`wx`）防止覆盖；各文件独立保存，不能因缺少某一文件推定其余阶段未执行。
 
 根定位兼容源码和正常 `backend/dist/src` 布局，不依赖启动 cwd，也不增加路径配置项。目录沿用根 `.gitignore` 的 `/.local/deliverables/` 忽略规则；诊断可含完整学生材料和供应商响应，不作为 Git 跟踪资产。
 
@@ -161,10 +161,10 @@ Mock Bailian 等测试组合的执行方案见 [Backend Testing Playbook](./hand
 | `AI_FEEDBACK_MAX_OUTPUT_TOKENS` | `2048` | Joi / Provider fallback | 上游 max_tokens；整数 `256..4096`。 |
 | `AI_FEEDBACK_MAX_CONCURRENCY`                  | `2`                                                 | Joi                                                  | 进程级并发上限；整数，范围 `1..20`。                                                              |
 | `AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE` | `30`                                                | Joi                                                  | 每 `classroomTaskId` 的本地软限流；整数，范围 `1..600`。                                             |
-| `AI_FEEDBACK_MAX_ITEMS`                        | `2`                                                 | Joi                                                  | 每次保存反馈条目上限；允许整数范围 `1..2`。                                        |
+| `AI_FEEDBACK_MAX_ITEMS`                        | `2`                                                 | Joi                                                  | Processor 统一选择后的条目上限，允许整数 `1..2`。                                        |
 | `LEARNING_TASK_SUBMISSION_COOLDOWN_MS`         | `300000`                                            | Joi                                                  | 学生提交冷却窗口（ms）；按同一 student + classroomTask 判定，`0` 表示关闭冷却。 |
 | `AI_FEEDBACK_DEBUG_ENABLED`                    | `false`                                             | Joi                                                  | debug/ops 配置开关；职责见第 3 节。                                                            |
-| `AI_FEEDBACK_DUMP_REQUEST_BODY` | `false` | Joi → ConfigService | 布尔值；仅显式 true 且 development 启用本地请求/响应/合并诊断，环境、目录和启停方式见第 3 节。 |
+| `AI_FEEDBACK_DUMP_REQUEST_BODY` | `false` | Joi → ConfigService | 布尔值；仅显式 true 且 development 启用本地请求/响应/候选选择诊断，环境、目录和启停方式见第 3 节。 |
 | `BAILIAN_API_KEY` | 无 | Joi | 真实 Provider Key；必填条件见下文。 |
 | `BAILIAN_BASE_URL`                             | `https://dashscope.aliyuncs.com/compatible-mode/v1` | Joi                                                  | 阿里云百炼大陆站 OpenAI-compatible 基础地址。                                   |
 | `BAILIAN_MODEL`                                | `qwen-plus`                                         | Joi                                                  | 百炼模型名。省略时使用默认值。显式值须含非空白字符并按原样使用。环境配置见第 3 节。 |
@@ -201,12 +201,12 @@ AI Job 统一由有权师生正式手动申请，提交本身不触发入队。`
 |---|---|---|
 | 并发上限 | `AI_FEEDBACK_MAX_CONCURRENCY` | `2..6` |
 | 软限流（按 classroomTask） | `AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE` | `20..120` |
-| 单次落库上限 | `AI_FEEDBACK_MAX_ITEMS` | `1..2` |
+| 最终候选条数上限 | `AI_FEEDBACK_MAX_ITEMS` | `1..2` |
 | 百炼上游超时 | `BAILIAN_TIMEOUT_MS` | `60000..120000` |
 | 完整输入字节限额 | `AI_FEEDBACK_MAX_INPUT_BYTES` | 根据课堂材料体积在静态边界内配置 |
 | 上游输出上限 | `AI_FEEDBACK_MAX_OUTPUT_TOKENS` | 根据反馈长度在静态边界内配置 |
 
-选择百炼 Provider 后，并发与软限流影响调用节奏和上游压力。收到响应后，`AI_FEEDBACK_MAX_ITEMS` 限制保留的反馈条数。上游请求的 `max_tokens` 由 `AI_FEEDBACK_MAX_OUTPUT_TOKENS` 控制。
+选择百炼 Provider 后，并发与软限流影响调用节奏和上游压力。Provider 返回全量合法候选，`AI_FEEDBACK_MAX_ITEMS` 在 Processor 去重和按严重程度选择后生效。上游请求的 `max_tokens` 由 `AI_FEEDBACK_MAX_OUTPUT_TOKENS` 控制。
 
 
 ## 7) ZIP 资料资源

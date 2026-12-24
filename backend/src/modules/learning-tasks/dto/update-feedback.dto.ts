@@ -11,7 +11,7 @@ import {
   ValidateIf,
   ValidateNested,
 } from 'class-validator';
-import { FeedbackSeverity, FeedbackType } from '../schemas/feedback.schema';
+import { FeedbackSeverity } from '../schemas/feedback.schema';
 import { FeedbackTag } from '../ai-feedback/lib/feedback-normalizer';
 
 class ExpectedFeedbackTextDto {
@@ -25,10 +25,6 @@ class ExpectedFeedbackTextDto {
 }
 
 export class UpdateFeedbackDto {
-  @ValidateIf((_, value) => value !== undefined)
-  @IsEnum(FeedbackType)
-  type?: FeedbackType;
-
   @ValidateIf((_, value) => value !== undefined)
   @IsEnum(FeedbackSeverity)
   severity?: FeedbackSeverity;

@@ -18,7 +18,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../../schemas/feedback.schema';
 import { ClassroomTask } from '../../../classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { AI_FEEDBACK_PROVIDER_TOKEN } from '../interfaces/ai-feedback-provider.interface';
@@ -236,7 +235,6 @@ function mockModelHttp(items: AiFeedbackItem[]) {
 }
 
 const feedbackItem = {
-  type: FeedbackType.Style,
   severity: FeedbackSeverity.Warn,
   message: 'fixture',
 };
@@ -256,10 +254,9 @@ async function removeOwnedDiagnosticDirectory(
 }
 describe('claim and paid request persistence gates (no database)', () => {
   afterEach(() => jest.restoreAllMocks());
-  it('passes only the problem tags to the result transaction for a mixed response', async () => {
+  it('passes only the problem item to the result transaction for a mixed response', async () => {
     const h = await harness();
     const info = {
-      type: FeedbackType.Other,
       severity: FeedbackSeverity.Info,
       message: '空列表有独立返回分支。',
     };
@@ -278,10 +275,7 @@ describe('claim and paid request persistence gates (no database)', () => {
         submissionId: h.job.submissionId,
       };
       expect(h.feedback.insertMany).toHaveBeenCalledWith(
-        [
-          { ...scope, ...warning },
-          { ...scope, ...info },
-        ],
+        [{ ...scope, ...warning }],
         expect.objectContaining({ session: h.session }),
       );
     } finally {
@@ -903,7 +897,7 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
 
   afterEach(() => jest.restoreAllMocks());
 
-  it('correlates real request, response and compaction files for a merged fake-fetch result', async () => {
+  it('correlates real request, response and compaction files for a full fake-fetch result', async () => {
     const h = await harness();
     let ownedDirectory: string | undefined;
     try {
@@ -928,13 +922,16 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
               content: JSON.stringify({
                 items: [
                   {
-                    type: 'SYNTAX',
+                    severity: 'INFO',
+                    message: '有证据的肯定。',
+                    tags: ['style'],
+                  },
+                  {
                     severity: 'ERROR',
                     message: '第 12 行缺少分号',
                     suggestion: '在 `foo()` 后补齐分号。',
                   },
                   {
-                    type: 'SYNTAX',
                     severity: 'ERROR',
                     message: '第 26 行缺少分号',
                     suggestion: '在 `Foo()` 后补齐分号。',
@@ -986,7 +983,7 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
       }
       expect(response).toMatchObject({
         rawResponseBody: rawResponse,
-        reachedStage: 'provider_capped',
+        reachedStage: 'items_normalized',
       });
       expect(compaction).toMatchObject({
         jobId: h.job._id.toString(),
@@ -994,14 +991,18 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
         resultMeaning: 'pre_persistence_candidates',
         compactionReached: true,
         compactorInput: [
+          { severity: 'INFO', message: '有证据的肯定。' },
           { message: '第 12 行缺少分号' },
           { message: '第 26 行缺少分号' },
         ],
         compactorOutput: [
           {
-            message:
-              '存在多处语句末尾缺少分号的问题，导致代码无法稳定编译或运行。',
-            suggestion: '在 `foo()` 后补齐分号。；在 `Foo()` 后补齐分号。',
+            message: '第 12 行缺少分号',
+            suggestion: '在 `foo()` 后补齐分号。',
+          },
+          {
+            message: '第 26 行缺少分号',
+            suggestion: '在 `Foo()` 后补齐分号。',
           },
         ],
         reason: null,
@@ -1022,13 +1023,11 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
     const diagnostic = diagnosticFor(h.job.submissionId.toString());
     const items: AiFeedbackItem[] = [
       {
-        type: FeedbackType.Syntax,
         severity: FeedbackSeverity.Error,
         message: '第 12 行缺少分号',
         suggestion: '在 `foo()` 后补齐分号。',
       },
       {
-        type: FeedbackType.Syntax,
         severity: FeedbackSeverity.Error,
         message: '第 26 行缺少分号',
         suggestion: '在 `Foo()` 后补齐分号。',
@@ -1055,15 +1054,7 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
         claimNo: 1,
         compactionReached: true,
         compactorInput: originalItems,
-        compactorOutput: [
-          expect.objectContaining({
-            type: FeedbackType.Syntax,
-            severity: FeedbackSeverity.Error,
-            message:
-              '存在多处语句末尾缺少分号的问题，导致代码无法稳定编译或运行。',
-            suggestion: '在 `foo()` 后补齐分号。；在 `Foo()` 后补齐分号。',
-          }),
-        ],
+        compactorOutput: originalItems,
         reason: null,
         captureFailed: false,
       });
@@ -1080,7 +1071,6 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
       const diagnostic = diagnosticFor(h.job.submissionId.toString());
       const items: AiFeedbackItem[] = [
         {
-          type: FeedbackType.Other,
           severity: FeedbackSeverity.Warn,
           message: '合成问题',
         },
@@ -1240,7 +1230,6 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
     const diagnostic = diagnosticFor(h.job.submissionId.toString());
     const items: AiFeedbackItem[] = [
       {
-        type: FeedbackType.Other,
         severity: FeedbackSeverity.Info,
         message: '有具体依据的肯定',
       },

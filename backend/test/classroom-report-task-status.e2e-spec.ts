@@ -1267,7 +1267,6 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       const feedback = await post(teacher, `${submissionUrl}/feedback`, {
         expectedRevision: work.contentRevision,
         source: 'TEACHER',
-        type: 'STYLE',
         severity: 'WARN',
         message: 'Use clearer naming.',
         tags: ['readability'],

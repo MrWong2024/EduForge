@@ -11,11 +11,7 @@ import {
   Min,
   MinLength,
 } from 'class-validator';
-import {
-  FeedbackSeverity,
-  FeedbackSource,
-  FeedbackType,
-} from '../schemas/feedback.schema';
+import { FeedbackSeverity, FeedbackSource } from '../schemas/feedback.schema';
 import { FeedbackTag } from '../ai-feedback/lib/feedback-normalizer';
 
 export class CreateFeedbackDto {
@@ -27,9 +23,6 @@ export class CreateFeedbackDto {
 
   @Equals(FeedbackSource.Teacher)
   source!: FeedbackSource;
-
-  @IsEnum(FeedbackType)
-  type!: FeedbackType;
 
   @IsEnum(FeedbackSeverity)
   severity!: FeedbackSeverity;

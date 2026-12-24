@@ -207,7 +207,7 @@ type RequestAiFeedbackResponse = {
 
 type CommonIssuesReport = {
   topTags: Array<{ tag: string; count: number }>;
-  examples: Array<{ tag: string; count: number }>;
+  examples: Array<{ tag: string; count: number; samples: unknown[] }>;
 };
 
 describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () => {
@@ -521,7 +521,6 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
 
     const teacherFeedbackPayload = {
       source: 'TEACHER',
-      type: 'STYLE',
       severity: 'WARN',
       message: 'Readability can be improved.',
       tags: ['readability'],
@@ -560,21 +559,19 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
 
     const feedbackItems = feedbackList.body as unknown[];
     expect(Array.isArray(feedbackItems)).toBe(true);
-    expect(feedbackItems.length).toBeGreaterThanOrEqual(1);
-
-    const hasValidFeedback = feedbackItems.some((item) => {
-      if (!item || typeof item !== 'object') {
-        return false;
-      }
-      const feedback = item as Record<string, unknown>;
-      return (
-        typeof feedback.source === 'string' &&
-        typeof feedback.type === 'string' &&
-        typeof feedback.severity === 'string' &&
-        typeof feedback.message === 'string'
-      );
-    });
-    expect(hasValidFeedback).toBe(true);
+    expect(feedbackItems).toHaveLength(2);
+    for (const row of feedbackItems) expect(row).not.toHaveProperty('type');
+    expect(feedbackItems).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          source: 'AI',
+          severity: 'WARN',
+          message: 'Code is very short; consider adding more detail.',
+          tags: ['readability'],
+        }),
+        expect.objectContaining(teacherFeedbackPayload),
+      ]),
+    );
 
     const commonIssues = await teacherAgent
       .get(`/api/learning-tasks/tasks/${taskId}/reports/common-issues`)
@@ -582,10 +579,23 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
       .expect(200);
 
     const commonIssuesBody = commonIssues.body as CommonIssuesReport;
-    const tags = commonIssuesBody.topTags.map((item) => item.tag);
-    expect(tags).toContain('readability');
-    expect(commonIssuesBody.examples.length).toBeGreaterThanOrEqual(1);
-    expect(typeof commonIssuesBody.examples[0].count).toBe('number');
+    expect(commonIssuesBody).not.toHaveProperty('topTypes');
+    for (const group of commonIssuesBody.examples) {
+      for (const sample of group.samples) {
+        expect(sample).not.toHaveProperty('type');
+      }
+    }
+    expect(commonIssuesBody.topTags).toEqual([
+      {
+        tag: 'readability',
+        count: 2,
+        severityBreakdown: { INFO: 0, WARN: 2, ERROR: 0 },
+      },
+    ]);
+    expect(commonIssuesBody.examples).toMatchObject([
+      { tag: 'readability', count: 2 },
+    ]);
+    expect(commonIssuesBody.examples[0].samples).toHaveLength(2);
   });
 
   it('enforces role checks for debug ops when debug gate is ON', async () => {

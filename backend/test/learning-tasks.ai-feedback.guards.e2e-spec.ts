@@ -70,7 +70,6 @@ type ProcessOnceResponse = {
 
 const buildMockItems = (count: number) =>
   Array.from({ length: count }, (_, index) => ({
-    type: index === 0 ? 'BUG' : 'STYLE',
     severity: 'WARN',
     message:
       index === 0

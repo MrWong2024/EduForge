@@ -1059,7 +1059,6 @@ export class LearningTasksService {
     const payload = {
       submissionId: new Types.ObjectId(submissionId),
       source: FeedbackSource.Teacher,
-      type: dto.type,
       severity: dto.severity,
       message: dto.message,
       suggestion: dto.suggestion ?? undefined,
@@ -1110,7 +1109,6 @@ export class LearningTasksService {
             .findOne({
               submissionId: payload.submissionId,
               source: payload.source,
-              type: payload.type,
               severity: payload.severity,
               message: payload.message,
             })
@@ -1200,9 +1198,6 @@ export class LearningTasksService {
 
     const expectedText: NonNullable<UpdateFeedbackDto['expected']> = {};
     const fields: Partial<Feedback> = {};
-    if (dto.type !== undefined) {
-      fields.type = dto.type;
-    }
     if (dto.severity !== undefined) {
       fields.severity = dto.severity;
     }
@@ -1251,7 +1246,7 @@ export class LearningTasksService {
     } catch (error) {
       if (this.isFeedbackUniqueKeyViolation(error)) {
         throw new ConflictException(
-          '该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。',
+          '该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。',
         );
       }
       throw error;
@@ -2764,7 +2759,6 @@ export class LearningTasksService {
 
   private hasFeedbackUpdateFields(dto: UpdateFeedbackDto) {
     return (
-      dto.type !== undefined ||
       dto.severity !== undefined ||
       dto.message !== undefined ||
       dto.suggestion !== undefined ||
@@ -2788,10 +2782,12 @@ export class LearningTasksService {
     return (
       typeof keyPattern === 'object' &&
       keyPattern !== null &&
-      isDeepStrictEqual(
-        { ...keyPattern },
-        { submissionId: 1, source: 1, type: 1, severity: 1, message: 1 },
-      )
+      isDeepStrictEqual(Object.entries(keyPattern), [
+        ['submissionId', 1],
+        ['source', 1],
+        ['severity', 1],
+        ['message', 1],
+      ])
     );
   }
 
@@ -2822,7 +2818,6 @@ export class LearningTasksService {
     return {
       id: feedback._id.toString(),
       submissionId: feedback.submissionId.toString(),
-      type: feedback.type,
       severity: feedback.severity,
       message: feedback.message,
       suggestion: feedback.suggestion,

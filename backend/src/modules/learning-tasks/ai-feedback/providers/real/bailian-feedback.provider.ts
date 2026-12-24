@@ -8,7 +8,6 @@ import {
 const DEFAULT_BASE_URL = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
 const DEFAULT_MODEL = 'qwen-plus';
 const DEFAULT_TIMEOUT_MS = 90000;
-const DEFAULT_MAX_ITEMS = 2;
 
 @Injectable()
 export class BailianFeedbackProvider extends OpenAiCompatibleFeedbackProviderBase {
@@ -39,7 +38,6 @@ export class BailianFeedbackProvider extends OpenAiCompatibleFeedbackProviderBas
         256,
         4096,
       ),
-      maxItems: this.readInt('AI_FEEDBACK_MAX_ITEMS', DEFAULT_MAX_ITEMS),
     };
   }
 }

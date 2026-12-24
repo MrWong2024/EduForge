@@ -26,7 +26,6 @@ export type CommonIssuesReportAggregation = {
     count: number;
     severityBreakdown: { INFO: number; WARN: number; ERROR: number };
   }>;
-  topTypes: Array<{ type: string; count: number }>;
   examples: Array<{
     tag: string;
     count: number;
@@ -177,17 +176,6 @@ export class LearningTasksReportsService {
                 },
               },
             ],
-            topTypes: [
-              {
-                $group: {
-                  _id: '$type',
-                  count: { $sum: 1 },
-                },
-              },
-              { $sort: { count: -1, _id: 1 } },
-              { $limit: safeLimit },
-              { $project: { _id: 0, type: '$_id', count: 1 } },
-            ],
             examples: [
               { $match: { tags: { $exists: true, $ne: [] } } },
               { $unwind: '$tags' },
@@ -226,7 +214,6 @@ export class LearningTasksReportsService {
 
     const reportPayload: CommonIssuesReportAggregation = report ?? {
       topTags: [],
-      topTypes: [],
       examples: [],
     };
 
@@ -235,7 +222,6 @@ export class LearningTasksReportsService {
       generatedAt: new Date(),
       summary,
       topTags: reportPayload.topTags,
-      topTypes: reportPayload.topTypes,
       examples: reportPayload.examples,
     };
   }

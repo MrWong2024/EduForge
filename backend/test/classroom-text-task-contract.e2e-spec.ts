@@ -37,7 +37,6 @@ import {
 import {
   Feedback,
   FeedbackSource,
-  FeedbackType,
   FeedbackSeverity,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
@@ -65,7 +64,6 @@ type TemplateStats = TemplateSummary & { topTags: string[] };
 type TemplateIssues = {
   summary: TemplateSummary;
   topTags: unknown[];
-  topTypes: unknown[];
   examples: Array<{
     tag: string;
     count: number;
@@ -1672,7 +1670,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       .send({
         expectedRevision: 0,
         source: 'TEACHER',
-        type: 'OTHER',
         severity: 'ERROR',
         message: 'foreign',
       })
@@ -1682,7 +1679,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       .send({
         expectedRevision: 0,
         source: 'TEACHER',
-        type: 'OTHER',
         severity: 'ERROR',
         message: 'foreign issue',
         tags: ['naming'],
@@ -1720,7 +1716,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       distinctStudentsCount: 1,
     });
     expect(report.topTags).toEqual([]);
-    expect(report.topTypes).toEqual([]);
+    expect(report).not.toHaveProperty('topTypes');
     expect(report.examples).toEqual([]);
 
     const reportSamples = [
@@ -1762,7 +1758,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           ...sample,
           expectedRevision: 0,
           source: FeedbackSource.Teacher,
-          type: FeedbackType.Other,
         })
         .timeout({ response: 5000, deadline: 10000 })
         .expect(201);
@@ -1773,9 +1768,12 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         .query({ limit: 2 })
         .expect(200)
     ).body as TemplateIssues;
-    expect(limitedReport.topTypes).toEqual([
-      { type: FeedbackType.Other, count: 6 },
-    ]);
+    expect(limitedReport).not.toHaveProperty('topTypes');
+    for (const group of limitedReport.examples) {
+      for (const sample of group.samples) {
+        expect(sample).not.toHaveProperty('type');
+      }
+    }
     expect(limitedReport.topTags).toEqual([
       {
         tag: 'performance',
@@ -2083,14 +2081,15 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         const response = await teacherA.get(path).expect(200);
         const body: unknown = response.body;
         if (endpoint === 'stats') return body as TemplateStats;
-        const { summary, topTags, topTypes, examples } = body as TemplateIssues;
-        return { summary, topTags, topTypes, examples };
+        expect(body).not.toHaveProperty('topTypes');
+        const { summary, topTags, examples } = body as TemplateIssues;
+        return { summary, topTags, examples };
       };
       const emptyCounts = { submissionsCount: 0, distinctStudentsCount: 0 };
       const emptyReport =
         endpoint === 'stats'
           ? { ...emptyCounts, topTags: [] }
-          : { summary: emptyCounts, topTags: [], topTypes: [], examples: [] };
+          : { summary: emptyCounts, topTags: [], examples: [] };
       expect(await readReport()).toEqual(emptyReport);
 
       let reach = () => {};
@@ -2208,7 +2207,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           .send({
             expectedRevision: 0,
             source: FeedbackSource.Teacher,
-            type: FeedbackType.Other,
             severity: FeedbackSeverity.Warn,
             message,
             suggestion,
@@ -2252,7 +2250,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
                   severityBreakdown: { INFO: 0, WARN: 1, ERROR: 0 },
                 },
               ],
-              topTypes: [{ type: FeedbackType.Other, count: 1 }],
               examples: [
                 {
                   tag,
@@ -2329,7 +2326,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         submissionId: _id,
         createdBy: userIds[0],
         source: FeedbackSource.Teacher,
-        type: FeedbackType.Other,
         severity: FeedbackSeverity.Warn,
         message: 'Native unbound feedback fixture',
         tags: ['naming'],
@@ -2393,7 +2389,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       distinctStudentsCount: 1,
     });
     expect(report.topTags).toEqual([]);
-    expect(report.topTypes).toEqual([]);
+    expect(report).not.toHaveProperty('topTypes');
     expect(report.examples).toEqual([]);
 
     const url = '/api/learning-tasks/submissions/' + invalid[0]._id.toString();
@@ -2414,7 +2410,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       .send({
         expectedRevision: 0,
         source: 'TEACHER',
-        type: 'OTHER',
         severity: 'INFO',
         message: 'Must not persist',
       })
@@ -2742,7 +2737,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         .send({
           expectedRevision: 0,
           source,
-          type: 'OTHER',
           severity: 'WARN',
           message: 'forged',
         })
@@ -3092,7 +3086,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         .send({
           expectedRevision: 0,
           source: 'TEACHER',
-          type: 'OTHER',
           severity: 'INFO',
           message: 'Teacher feedback remains available',
         })

@@ -30,7 +30,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 
@@ -926,7 +925,6 @@ describe('LearningTasks (e2e)', () => {
 
     const invalidFeedbackPayload = {
       source: 'TEACHER',
-      type: 'STYLE',
       severity: 'WARN',
       message: 'Naming could be clearer.',
       tags: ['clarity'],
@@ -944,18 +942,43 @@ describe('LearningTasks (e2e)', () => {
 
     const feedbackPayload = {
       source: 'TEACHER',
-      type: 'STYLE',
       severity: 'WARN',
       message: 'Naming could be clearer.',
     };
 
+    const feedbackPath = `/api/learning-tasks/submissions/${submissionId}/feedback`;
+    for (const denied of [studentAgent, otherTeacherAgent]) {
+      await denied
+        .post(feedbackPath)
+        .timeout(httpBudget)
+        .send({ expectedRevision: 0, ...feedbackPayload })
+        .expect(403);
+    }
+    await teacherAgent
+      .post(feedbackPath)
+      .timeout(httpBudget)
+      .send({ expectedRevision: 0, ...feedbackPayload, source: 'AI' })
+      .expect(400);
+    const scope = { submissionId: new Types.ObjectId(submissionId) };
+    expect(
+      await independent
+        .collection(feedbackModel.collection.name)
+        .countDocuments(scope, { signal: AbortSignal.timeout(5000) }),
+    ).toBe(0);
+    expect(
+      await persistedSubmissions.findOne(
+        { _id: scope.submissionId },
+        { signal: AbortSignal.timeout(5000) },
+      ),
+    ).not.toHaveProperty('reviewStartedAt');
     const createdFeedback = await teacherAgent
-      .post(`/api/learning-tasks/submissions/${submissionId}/feedback`)
+      .post(feedbackPath)
       .send({ expectedRevision: 0, ...feedbackPayload })
       .expect(201);
 
     const feedbackBody = createdFeedback.body as CreatedFeedbackResponse;
 
+    expect(feedbackBody).not.toHaveProperty('type');
     expect(typeof feedbackBody.id).toBe('string');
     expect(feedbackBody.message).toBe(feedbackPayload.message);
     expect(feedbackBody.tags).toEqual([]);
@@ -964,10 +987,12 @@ describe('LearningTasks (e2e)', () => {
     expect(typeof feedbackBody.updatedAt).toBe('string');
     feedbackId = feedbackBody.id;
 
-    const persistedFeedback = await feedbackModel
-      .findById(feedbackId)
-      .lean()
-      .exec();
+    const persistedFeedback = await independent
+      .collection<Feedback>(feedbackModel.collection.name)
+      .findOne(
+        { _id: new Types.ObjectId(feedbackId) },
+        { signal: AbortSignal.timeout(5000) },
+      );
     if (!persistedFeedback) {
       console.log('[e2e] feedback not persisted', {
         id: feedbackId,
@@ -976,6 +1001,7 @@ describe('LearningTasks (e2e)', () => {
       });
     }
     expect(persistedFeedback).toBeTruthy();
+    expect(persistedFeedback).not.toHaveProperty('type');
     expect(persistedFeedback?.message).toBe(feedbackPayload.message);
     expect(persistedFeedback?.tags).toEqual([]);
     expect(persistedFeedback?.createdBy?.toString()).toBe(teacherId);
@@ -1023,7 +1049,6 @@ describe('LearningTasks (e2e)', () => {
       submissionId: new Types.ObjectId(),
       source: FeedbackSource.Teacher,
       createdBy: new Types.ObjectId(teacherId),
-      type: FeedbackType.Style,
       severity: FeedbackSeverity.Warn,
       message: `Mismatched feedback ${Date.now()}`,
       tags: [],
@@ -1037,7 +1062,6 @@ describe('LearningTasks (e2e)', () => {
             submissionId: new Types.ObjectId(),
             source: FeedbackSource.Teacher,
             createdBy: new Types.ObjectId(teacherId),
-            type: FeedbackType.Style,
             severity: FeedbackSeverity.Warn,
             message: 'Independent LearningTasks E2E cleanup control',
             tags: [],
@@ -1060,12 +1084,12 @@ describe('LearningTasks (e2e)', () => {
       .send({ message: 'Should not reveal cross-submission feedback.' })
       .expect(404);
 
+    const sharedMessage = 'Naming and decomposition should be improved.';
     const aiFeedback = await feedbackModel.create({
       submissionId: new Types.ObjectId(submissionId),
       source: FeedbackSource.AI,
-      type: FeedbackType.Bug,
       severity: FeedbackSeverity.Error,
-      message: `AI readonly feedback ${Date.now()}`,
+      message: sharedMessage,
       tags: ['bug-risk'],
     });
     aiFeedbackId = aiFeedback._id.toString();
@@ -1085,7 +1109,7 @@ describe('LearningTasks (e2e)', () => {
         `/api/learning-tasks/submissions/${submissionId}/feedback/${feedbackId}`,
       )
       .send({
-        message: 'Naming and decomposition should be improved.',
+        message: sharedMessage,
         severity: 'ERROR',
         tags: ['readability', 'naming'],
         scoreHint: 72,
@@ -1093,6 +1117,7 @@ describe('LearningTasks (e2e)', () => {
       })
       .expect(200);
     const updatedFeedbackBody = updatedFeedback.body as CreatedFeedbackResponse;
+    expect(updatedFeedbackBody).not.toHaveProperty('type');
     expect(updatedFeedbackBody.id).toBe(feedbackId);
     expect(updatedFeedbackBody.createdBy).toBe(teacherId);
     expect(updatedFeedbackBody.message).toBe(
@@ -1103,15 +1128,41 @@ describe('LearningTasks (e2e)', () => {
     expect(updatedFeedbackBody.scoreHint).toBe(72);
     expect(typeof updatedFeedbackBody.updatedAt).toBe('string');
 
-    const feedbackList = await teacherAgent
-      .get(`/api/learning-tasks/submissions/${submissionId}/feedback`)
-      .expect(200);
+    const feedbackList = await teacherAgent.get(feedbackPath).expect(200);
 
     const list = feedbackList.body as unknown;
     expect(Array.isArray(list)).toBe(true);
 
     const listArr = list as unknown[];
-    expect(listArr.length).toBeGreaterThanOrEqual(1);
+    expect(listArr).toHaveLength(2);
+    expect(listArr).toContainEqual(updatedFeedbackBody);
+    expect(listArr).toContainEqual(
+      expect.objectContaining({
+        id: aiFeedbackId,
+        source: 'AI',
+        message: sharedMessage,
+        severity: 'ERROR',
+        tags: ['bug-risk'],
+      }),
+    );
+    for (const item of listArr) expect(item).not.toHaveProperty('type');
+    for (const viewer of [studentAgent, teacherAgent]) {
+      const combined = await viewer
+        .get(`/api/learning-tasks/submissions/${submissionId}/with-feedback`)
+        .timeout(httpBudget)
+        .expect(200);
+      expect(combined.body).toHaveProperty('feedback', listArr);
+    }
+    const saved = await independent
+      .collection<Feedback>(feedbackModel.collection.name)
+      .find(scope, { signal: AbortSignal.timeout(5000) })
+      .toArray();
+    expect(saved).toHaveLength(2);
+    expect(saved.map((item) => item.source).sort()).toEqual(['AI', 'TEACHER']);
+    for (const item of saved) {
+      expect(item).toMatchObject({ message: sharedMessage, severity: 'ERROR' });
+      expect(item).not.toHaveProperty('type');
+    }
     const updatedListItem = listArr.find((item) => {
       const feedback = item as Record<string, unknown>;
       return feedback.id === feedbackId;
@@ -1129,6 +1180,20 @@ describe('LearningTasks (e2e)', () => {
     const statsBody = stats.body as TaskStatsResponse;
     expect(statsBody.submissionsCount).toBe(1);
     expect(statsBody.distinctStudentsCount).toBe(1);
+
+    const report = await teacherAgent
+      .get(`${templatePath}/reports/common-issues`)
+      .timeout(httpBudget)
+      .expect(200);
+    expect(report.body).not.toHaveProperty('topTypes');
+    expect(report.body).toHaveProperty(
+      'topTags',
+      ['bug-risk', 'naming', 'readability'].map((tag) => ({
+        tag,
+        count: 1,
+        severityBreakdown: { INFO: 0, WARN: 0, ERROR: 1 },
+      })),
+    );
 
     const archivedTask = await teacherAgent
       .post(`${templatePath}/archive`)

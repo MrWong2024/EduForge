@@ -19,14 +19,12 @@ describe('DefaultStubAiFeedbackProvider', () => {
       analyze('function add(a, b) { return a + b; }'),
     ).resolves.toEqual([
       {
-        type: 'OTHER',
         severity: 'INFO',
         message: 'AI stub: no obvious issues detected.',
       },
     ]);
     await expect(analyze('// TODO: finish addition')).resolves.toEqual([
       {
-        type: 'OTHER',
         severity: 'INFO',
         message: 'Found TODO markers; remember to resolve them.',
       },
@@ -36,20 +34,17 @@ describe('DefaultStubAiFeedbackProvider', () => {
   it('keeps short and empty code tags separate from TODO reminders', async () => {
     await expect(analyze('// TODO')).resolves.toEqual([
       {
-        type: 'STYLE',
         severity: 'WARN',
         message: 'Code is very short; consider adding more detail.',
         tags: ['readability'],
       },
       {
-        type: 'OTHER',
         severity: 'INFO',
         message: 'Found TODO markers; remember to resolve them.',
       },
     ]);
     await expect(analyze('')).resolves.toEqual([
       {
-        type: 'SYNTAX',
         severity: 'ERROR',
         message: 'Code is empty.',
         tags: ['validation'],

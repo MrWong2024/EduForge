@@ -28,7 +28,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AI_FEEDBACK_PROVIDER_TOKEN,
@@ -147,7 +146,6 @@ const expectedValidRequestUsage = {
 const validContent = JSON.stringify({
   items: [
     {
-      type: 'BUG',
       severity: 'WARN',
       message: 'Mock feedback',
       tags: ['correctness'],
@@ -1020,12 +1018,10 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     async (_outcome, abort) => {
       clearCapturedPayloads();
       const duplicate = {
-        type: FeedbackType.Bug,
         severity: FeedbackSeverity.Warn,
         message: 'Existing boundary case message',
       };
       const novel = {
-        type: FeedbackType.Design,
         severity: FeedbackSeverity.Error,
         message: 'Separate the parser from the renderer',
         tags: ['api-design'],
@@ -1141,6 +1137,9 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         expect(rows.find((row) => row._id.equals(teacher._id))).toEqual(
           teacherHistory,
         );
+        for (const row of [...rows, ...publicRows]) {
+          expect(row).not.toHaveProperty('type');
+        }
         expect(publicRows.map((row) => row.id).sort()).toEqual(
           rows.map((row) => row._id.toString()).sort(),
         );
@@ -1297,6 +1296,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       'If language hint is auto/unknown/empty, infer language mainly from code content.',
     );
     expect(systemPrompt).toContain('默认只输出 1 条主反馈');
+    expect(systemPrompt).toContain('存在 ERROR 或 WARN 时，不生成独立 INFO');
+    expect(systemPrompt).not.toMatch(/\btype\b/);
     expect(systemPrompt).toContain('Never output more than 2 items');
     expect(systemPrompt).toContain('禁止把同类问题按出现位置拆成多条');
     expect(systemPrompt).toContain(
@@ -1334,7 +1335,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       '必须区分“未实现功能”与“已写出逻辑但因语法/编译错误无法运行”',
     );
     expect(userPrompt).toContain(
-      'Prefer exactly one item. Output two items only when the second category is clearly independent and improves student understanding.',
+      'Prefer one integrated item. Use two only for independently meaningful issues that would be less clear together.',
     );
     expect(userPrompt).toContain(
       'Treat language as a weak hint. Infer language primarily from code features when needed.',
@@ -1534,7 +1535,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     'persists and returns one $severity item with only applicable problem tags ($#)',
     async ({ severity, code, message, tags, expectedTags }) => {
       clearCapturedPayloads();
-      const item = { type: FeedbackType.Other, severity, message };
+      const item = { severity, message };
       setResponses([
         {
           content: JSON.stringify({
@@ -1579,8 +1580,114 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         { id: stored[0]._id.toHexString(), submissionId: id },
       ]);
       for (const row of [stored[0], received[0]]) {
+        expect(row).not.toHaveProperty('type');
         expect(row).toMatchObject({ ...item, source: FeedbackSource.AI });
         expect(row.tags === undefined ? [] : row.tags).toEqual(expectedTags);
+      }
+    },
+  );
+
+  const warning = {
+    severity: 'WARN',
+    message: '未说明复杂度。',
+    tags: ['complexity'],
+    scoreHint: 0,
+  };
+  const secondWarning = {
+    severity: 'WARN',
+    message: '未给出边界测试。',
+    tags: ['testability'],
+  };
+  const blocking = {
+    severity: 'ERROR',
+    message: '空输入时抛出异常。',
+    tags: ['correctness', 'edge-cases'],
+  };
+  it.each([
+    {
+      name: 'late error and first warning',
+      max: 2,
+      items: [warning, secondWarning, blocking],
+      expected: [blocking, warning],
+    },
+    {
+      name: 'late error with a single slot',
+      max: 1,
+      items: [warning, secondWarning, blocking],
+      expected: [blocking],
+    },
+    {
+      name: 'two distinct warnings despite an earlier duplicate',
+      max: 2,
+      items: [warning, { ...warning, scoreHint: 90 }, secondWarning],
+      expected: [warning, secondWarning],
+    },
+    {
+      name: 'empty result',
+      max: 2,
+      items: [],
+      expected: [],
+    },
+  ])(
+    'selects $name from the full validated response before commit',
+    async ({ name, max, items, expected }) => {
+      clearCapturedPayloads();
+      setResponses([{ content: JSON.stringify({ items }) }]);
+      const config = app.get(ConfigService);
+      const key = 'AI_FEEDBACK_MAX_ITEMS';
+      const previous = config.get<number>(key);
+      const previousEnv = process.env[key];
+      try {
+        config.set(key, max);
+        expect(Number(config.get(key))).toBe(max);
+        const id = await submitAndRequest('const list = [];', name, {
+          classroomId: classroomIds[1],
+          classroomTaskId: classroomTaskBId,
+        });
+        expect(await processOwned(1)).toEqual({
+          processed: 1,
+          succeeded: 1,
+          failed: 0,
+          dead: 0,
+        });
+        expect(getCapturedPayloads()).toHaveLength(1);
+        expect(await readNativeJob(id)).toMatchObject({
+          status: AiFeedbackJobStatus.Succeeded,
+          attempts: 1,
+          requests: [{ claimNo: 1, usage: expectedValidRequestUsage }],
+        });
+
+        const database = independentConnection.db;
+        if (!database) throw new Error('Independent test database unavailable');
+        const stored = await database
+          .collection<Feedback>(feedbackModel.collection.name)
+          .find(
+            { submissionId: new Types.ObjectId(id) },
+            { signal: AbortSignal.timeout(5000) },
+          )
+          .toArray();
+        const response = await studentAgent
+          .get('/api/learning-tasks/submissions/' + id + '/feedback')
+          .timeout({ deadline: 15000 })
+          .expect(200);
+        const received = response.body as FeedbackResponseDto[];
+        expect(stored).toHaveLength(expected.length);
+        expect(received).toHaveLength(expected.length);
+        for (const entry of expected) {
+          const persisted = stored.find((row) => row.message === entry.message);
+          if (!persisted) throw new Error('Missing selected AI feedback');
+          const feedbackId = persisted._id.toHexString();
+          const actual = received.find((row) => row.id === feedbackId);
+          expect(actual).toMatchObject({ submissionId: id });
+          for (const row of [persisted, actual]) {
+            expect(row).toMatchObject({ ...entry, source: FeedbackSource.AI });
+            expect(row).not.toHaveProperty('type');
+          }
+        }
+      } finally {
+        config.set(key, previous);
+        if (previousEnv === undefined) delete process.env[key];
+        else process.env[key] = previousEnv;
       }
     },
   );

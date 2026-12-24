@@ -1,4 +1,4 @@
-import { FeedbackSeverity, FeedbackType } from '../../schemas/feedback.schema';
+import { FeedbackSeverity } from '../../schemas/feedback.schema';
 import {
   normalizeFeedbackItems,
   normalizeFeedbackTags,
@@ -21,7 +21,6 @@ describe('normalizeFeedbackTags', () => {
 
 describe('normalizeFeedbackItems', () => {
   const info = {
-    type: FeedbackType.Other,
     severity: FeedbackSeverity.Info,
     message: '空列表会返回空结果。',
     suggestion: '还可以尝试比较两种实现。',
@@ -30,14 +29,12 @@ describe('normalizeFeedbackItems', () => {
 
   it('preserves INFO fields without carrying problem tags into other items', () => {
     const warning = {
-      type: FeedbackType.Style,
       severity: FeedbackSeverity.Warn,
       message: '变量名未体现用途。',
       suggestion: '用变量所代表的业务对象命名。',
       scoreHint: 80,
     };
     const error = {
-      type: FeedbackType.Bug,
       severity: FeedbackSeverity.Error,
       message: '访问了越界元素。',
     };

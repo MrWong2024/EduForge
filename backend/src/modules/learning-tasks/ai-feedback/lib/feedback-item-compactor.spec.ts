@@ -1,390 +1,145 @@
-import { FeedbackSeverity, FeedbackType } from '../../schemas/feedback.schema';
+import { FeedbackSeverity } from '../../schemas/feedback.schema';
 import { AiFeedbackItem } from '../interfaces/ai-feedback-provider.interface';
 import { compactAiFeedbackItems } from './feedback-item-compactor';
 import { normalizeFeedbackItems } from './feedback-normalizer';
 
-const buildItem = (partial: Partial<AiFeedbackItem>): AiFeedbackItem => ({
-  type: FeedbackType.Other,
+const info = (message: string): AiFeedbackItem => ({
   severity: FeedbackSeverity.Info,
-  message: 'default message',
-  ...partial,
+  message,
+});
+const warn = (message: string): AiFeedbackItem => ({
+  severity: FeedbackSeverity.Warn,
+  message,
+});
+const error = (message: string): AiFeedbackItem => ({
+  severity: FeedbackSeverity.Error,
+  message,
 });
 
-const syntaxError = (message: string, suggestion?: string) =>
-  buildItem({
-    type: FeedbackType.Syntax,
-    severity: FeedbackSeverity.Error,
-    message,
-    suggestion,
-  });
-
 describe('compactAiFeedbackItems', () => {
-  it('removes INFO tags before deduplication and merging', () => {
-    const info = buildItem({ message: '空列表返回空结果。' });
-    const duplicates = normalizeFeedbackItems([
-      { ...info, tags: ['correctness'] },
-      { ...info, tags: ['edge-cases'] },
-    ]);
-    expect(compactAiFeedbackItems(duplicates)).toEqual([info]);
+  const i = info('A');
+  const w = warn('A');
+  const e = error('A');
+  const wB = warn('B');
+  const eB = error('B');
+  const eC = error('C');
 
-    const merged = compactAiFeedbackItems(
-      normalizeFeedbackItems([
-        { ...info, tags: ['correctness'] },
-        {
-          ...info,
-          message: '空列表返回空结果。顺序符合要求。',
-          tags: ['style'],
-        },
-      ]),
-    );
-    expect(merged).toHaveLength(1);
-    expect(merged[0].message).toContain('同类问题共 2 处');
-    expect(merged[0].severity).toBe(FeedbackSeverity.Info);
-    expect(merged[0].tags).toBeUndefined();
+  it.each<[string, AiFeedbackItem[], AiFeedbackItem[], number?]>([
+    ['empty', [], []],
+    ['one INFO', [i], [i]],
+    ['first INFO only', [i, info('B')], [i]],
+    ['WARN excludes INFO', [w, info('B')], [w]],
+    ['ERROR excludes INFO', [i, eB], [eB]],
+    ['ERROR before WARN', [e, wB], [e, wB]],
+    ['later ERROR before WARN', [w, eB], [eB, w]],
+    ['two untagged warnings', [w, wB], [w, wB]],
+    ['two untagged errors', [e, eB], [e, eB]],
+    ['duplicate', [w, w], [w]],
+    ['same message upgraded', [w, e], [e]],
+    ['same message upgraded twice', [i, w, e], [e]],
+    ['order of winning items', [w, eB, e], [eB, e]],
+    ['third candidate first', [i, wB, eC], [eC, wB]],
+    ['duplicate takes one slot', [w, w, wB], [w, wB]],
+    ['one slot for ERROR', [w, eB], [eB], 1],
+    ['one slot for WARN', [i, wB], [wB], 1],
+    ['stable ties before limit', [w, eB, eC, e, wB], [eB, eC]],
+    ['hard upper limit', [e, eB, eC], [e, eB], 3],
+  ])('selects %s', (_name, input, expected, maxItems = 2) => {
+    expect(compactAiFeedbackItems(input, { maxItems })).toEqual(expected);
   });
 
-  it.each([FeedbackSeverity.Warn, FeedbackSeverity.Error])(
-    'keeps only issue tags when selecting %s over a related INFO',
-    (severity) => {
-      const issue = buildItem({
-        severity,
-        message: '空列表返回空结果，但未按要求校验重复项。',
-        tags: ['validation'],
-      });
-      const normalized = normalizeFeedbackItems([
-        buildItem({ message: '空列表返回空结果。', tags: ['edge-cases'] }),
-        issue,
-      ]);
-      expect(normalized[0].tags).toBeUndefined();
-      expect(compactAiFeedbackItems(normalized)).toEqual([issue]);
-    },
-  );
-
-  it('merges repeated semicolon syntax issues into one primary feedback', () => {
-    const items: AiFeedbackItem[] = [
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '第 12 行缺少分号',
-        suggestion: '补全分号',
-      }),
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '第 26 行缺少分号',
-        suggestion: '修复分号后再运行',
-      }),
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '第 40 行也漏写分号',
-      }),
-    ];
-
-    const compacted = compactAiFeedbackItems(items);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].type).toBe(FeedbackType.Syntax);
-    expect(compacted[0].severity).toBe(FeedbackSeverity.Error);
-    expect(compacted[0].message).toContain('多处');
-    expect(compacted[0].message).toContain('分号');
-  });
-
-  it('uses the missing-semicolon fallback suggestion only for explicit diagnoses', () => {
-    const compacted = compactAiFeedbackItems([
-      syntaxError('第 12 行缺少分号'),
-      syntaxError('Line 26 is missing a semicolon.'),
-    ]);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].message).toContain('多处语句末尾缺少分号');
-    expect(compacted[0].suggestion).toContain('补齐语句末尾分号');
-  });
-
-  it.each(['多写分号', '多余的分号', 'extra semicolon'])(
-    'preserves the removal direction of repeated %s diagnoses',
-    (diagnosis) => {
-      const firstMessage = `Syntax error ${diagnosis} after the return expression at line 12.`;
-      const secondMessage = `Syntax error ${diagnosis} after the return expression at line 26.`;
-      const compacted = compactAiFeedbackItems([
-        syntaxError(firstMessage, '删除第 12 行多余的分号。'),
-        syntaxError(secondMessage, '删除第 26 行多余的分号。'),
-      ]);
-
-      expect(compacted).toHaveLength(1);
-      expect(compacted[0].message).toBe(
-        `${firstMessage}（同类问题共 2 处，已合并提示）`,
-      );
-      expect(compacted[0].suggestion).toBe(
-        '删除第 12 行多余的分号。；删除第 26 行多余的分号。',
-      );
-    },
-  );
-
-  it.each([false, true])(
-    'keeps opposite diagnoses separate even when their text is similar (extra first: %s)',
-    (extraFirst) => {
-      const missing = syntaxError(
-        'Parser fails at the end of the return expression because of a missing semicolon.',
-        'Add the missing semicolon.',
-      );
-      const extra = syntaxError(
-        'Parser fails at the end of the return expression because of an extra semicolon.',
-        'Remove the extra semicolon.',
-      );
-      const items = extraFirst ? [extra, missing] : [missing, extra];
-      const compacted = compactAiFeedbackItems(items);
-
-      expect(compacted).toHaveLength(1);
-      expect(compacted[0].message).toBe(items[0].message);
-      expect(compacted[0].suggestion).toBe(items[0].suggestion);
-    },
-  );
-
-  it('keeps the original diagnostic direction when only advice mentions semicolons', () => {
-    const firstMessage =
-      'Compiler cannot parse the return expression at line 12.';
-    const secondMessage =
-      'Compiler cannot parse the return expression at line 26.';
-    const suggestion = '检查括号和分号是否位于正确位置。';
-    const compacted = compactAiFeedbackItems([
-      syntaxError(firstMessage, suggestion),
-      syntaxError(secondMessage, suggestion),
-    ]);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].message).toBe(
-      `${firstMessage}（同类问题共 2 处，已合并提示）`,
-    );
-    expect(compacted[0].suggestion).toBe(suggestion);
-  });
-
-  it('never treats a negated missing-semicolon diagnosis as affirmative', () => {
-    const message = '第 12 行不是缺少分号，而是括号不匹配。';
-    const suggestion = '检查 return 表达式的括号配对。';
-    const compacted = compactAiFeedbackItems([
-      syntaxError(message, suggestion),
-      syntaxError('第 26 行不是缺少分号，而是括号不匹配。', suggestion),
-    ]);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].message).toContain(message);
-    expect(compacted[0].suggestion).toBe(suggestion);
-  });
-
-  it('preserves a missing-semicolon diagnosis that was ruled out', () => {
-    const message = '第 12 行缺少分号的可能性已排除，应检查括号配对。';
-    const compacted = compactAiFeedbackItems([
-      syntaxError(message),
-      syntaxError('第 26 行缺少分号的可能性已排除，应检查括号配对。'),
-    ]);
-
+  it('keeps the first highest-severity item intact without mixing fields', () => {
+    const first = {
+      ...e,
+      suggestion: '检查输入',
+      tags: ['validation'],
+      scoreHint: 0,
+    };
+    const second = {
+      ...e,
+      suggestion: '检查内存',
+      tags: ['memory'],
+      scoreHint: 90,
+    };
+    expect(compactAiFeedbackItems([w, first, second])).toEqual([first]);
     expect(
-      compacted.map(({ message, suggestion }) => ({ message, suggestion })),
-    ).toEqual([{ message, suggestion: undefined }]);
-  });
-
-  it('preserves a question about a missing semicolon', () => {
-    const message = 'Is line 12 missing a semicolon?';
-    const compacted = compactAiFeedbackItems([
-      syntaxError(message),
-      syntaxError('Is line 26 missing a semicolon?'),
-    ]);
-
+      compactAiFeedbackItems([first, { ...first, scoreHint: 20 }]),
+    ).toEqual([first]);
+    expect(compactAiFeedbackItems([e, second])).toEqual([e]);
     expect(
-      compacted.map(({ message, suggestion }) => ({ message, suggestion })),
-    ).toEqual([
-      {
-        message: `${message}（同类问题共 2 处，已合并提示）`,
-        suggestion: undefined,
-      },
-    ]);
+      compactAiFeedbackItems([first, { ...first, tags: ['naming'] }]),
+    ).toEqual([first]);
+    expect(
+      compactAiFeedbackItems([first, { ...first, suggestion: '其他建议' }]),
+    ).toEqual([first]);
   });
 
   it.each([
-    {
-      difference: 'case',
-      firstSuggestion: '在 `foo()` 后补齐分号。',
-      nextSuggestion: '在 `Foo()` 后补齐分号。',
-    },
-    {
-      difference: 'operator',
-      firstSuggestion: '将条件改为 `ready`。',
-      nextSuggestion: '将条件改为 `!ready`。',
-    },
-  ])(
-    'preserves $difference differences when merging suggestions',
-    ({ firstSuggestion, nextSuggestion }) => {
-      const compacted = compactAiFeedbackItems([
-        buildItem({
-          type: FeedbackType.Syntax,
-          severity: FeedbackSeverity.Error,
-          message: '第 12 行缺少分号',
-          suggestion: firstSuggestion,
-        }),
-        buildItem({
-          type: FeedbackType.Syntax,
-          severity: FeedbackSeverity.Error,
-          message: '第 26 行缺少分号',
-          suggestion: nextSuggestion,
-        }),
-      ]);
+    ['similar', '空输入时访问越界', '空输入时访问越界，第二个函数同样如此'],
+    ['case', 'foo()', 'Foo()'],
+    ['negation', 'ready', '!ready'],
+    ['operator', 'n > 0', 'n >= 0'],
+    ['punctuation', 'foo()', 'foo();'],
+    ['whitespace', 'foo bar', 'foo  bar'],
+    ['line break', 'foo bar', 'foo\nbar'],
+    ['positions', '第 12 行缺少分号', '第 26 行缺少分号'],
+    ['opposite fixes', '缺少分号', '多余的分号'],
+    ['uncertainty', '不是缺少分号', '可能缺少分号'],
+  ])('preserves distinct messages and suggestions (%s)', (_, a, b) => {
+    const first = { ...error(a), suggestion: '检查 foo() 的 ready。' };
+    const second = { ...error(b), suggestion: '检查 Foo() 的 !ready。' };
+    expect(compactAiFeedbackItems([first, second])).toEqual([first, second]);
+  });
 
-      expect(compacted).toHaveLength(1);
-      expect(compacted[0].suggestion).toBe(
-        `${firstSuggestion}；${nextSuggestion}`,
-      );
-    },
-  );
+  it('keeps supported INFO with no invented advice or keyword filtering', () => {
+    const first = info('检查结果不错，报告显示运行过程中没有错误。');
+    expect(compactAiFeedbackItems([first, i])).toEqual([first]);
+    expect(compactAiFeedbackItems([first])[0].suggestion).toBeUndefined();
+  });
 
-  it('drops low-value praise INFO when actionable error exists', () => {
-    const items: AiFeedbackItem[] = [
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '存在语法错误，代码无法运行',
-      }),
-      buildItem({
-        type: FeedbackType.Other,
-        severity: FeedbackSeverity.Info,
-        message: '整体写得很好，继续保持',
-      }),
-      buildItem({
-        type: FeedbackType.Style,
-        severity: FeedbackSeverity.Info,
-        message: 'Good job, clean code!',
-      }),
+  it('preserves paragraphs and indentation through display cleanup and deduplication', () => {
+    const first = {
+      ...w,
+      message:
+        '\r\n结论：输入判断符合要求。\r\n\r\n  依据：空集合有独立分支。\r\n',
+      suggestion:
+        '\r\n核对重复键：\r  - 输入两个相同键。\r\n  - 比较输出顺序。\r\n',
+    };
+    const message = '结论：输入判断符合要求。\n\n  依据：空集合有独立分支。';
+    const suggestion = '核对重复键：\n  - 输入两个相同键。\n  - 比较输出顺序。';
+    expect(compactAiFeedbackItems([first, warn(message)])).toEqual([
+      { ...w, message, suggestion },
+    ]);
+  });
+
+  it('keeps problem tags in first-seen order without using them for selection', () => {
+    const tagged = { ...i, tags: ['style'] };
+    const a = { ...w, tags: ['validation'] };
+    const b = { ...wB, tags: ['validation'] };
+    const c = { ...eC, tags: ['correctness', 'memory'] };
+    expect(compactAiFeedbackItems(normalizeFeedbackItems([tagged]))).toEqual([
+      i,
+    ]);
+    expect(
+      compactAiFeedbackItems(normalizeFeedbackItems([tagged, a, b])),
+    ).toEqual([a, b]);
+    expect(
+      compactAiFeedbackItems(normalizeFeedbackItems([tagged, a, c])),
+    ).toEqual([c, a]);
+  });
+
+  it('caps tags at six after deduplication even for a single item', () => {
+    const tags = [
+      'validation',
+      'style',
+      'naming',
+      'correctness',
+      'security',
+      'memory',
     ];
-
-    const compacted = compactAiFeedbackItems(items);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].severity).toBe(FeedbackSeverity.Error);
-    expect(compacted[0].message).toContain('语法错误');
-  });
-
-  it('keeps up to two independent issue categories', () => {
-    const items: AiFeedbackItem[] = [
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: 'main 方法中存在括号不匹配，导致编译失败',
-      }),
-      buildItem({
-        type: FeedbackType.Performance,
-        severity: FeedbackSeverity.Warn,
-        message: '排序逻辑使用了三层循环，时间复杂度偏高',
-      }),
-      buildItem({
-        type: FeedbackType.Style,
-        severity: FeedbackSeverity.Info,
-        message: '代码写得不错',
-      }),
-    ];
-
-    const compacted = compactAiFeedbackItems(items);
-
-    expect(compacted).toHaveLength(2);
-    expect(compacted[0].type).toBe(FeedbackType.Syntax);
-    expect(compacted[1].type).toBe(FeedbackType.Performance);
-  });
-
-  it('preserves a supported affirmation without inventing a suggestion', () => {
-    const message =
-      '做得很好。空输入返回空结果；相同键按任务要求保留首次出现顺序。';
-    const compacted = compactAiFeedbackItems([buildItem({ message })]);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].severity).toBe(FeedbackSeverity.Info);
-    expect(compacted[0].message).toBe(message);
-    expect(compacted[0].suggestion).toBeUndefined();
-  });
-
-  it('preserves paragraphs and internal indentation while normalizing line endings', () => {
-    const compacted = compactAiFeedbackItems([
-      buildItem({
-        message:
-          '\r\n结论：输入判断符合要求。\r\n\r\n  依据：空集合有独立分支。\r\n',
-        suggestion:
-          '\r\n核对重复键：\r\n  - 输入两个相同键。\r\n  - 比较输出顺序。\r\n',
-      }),
+    const input = normalizeFeedbackItems([
+      { ...e, tags: ['validation', ...tags, 'algorithm'] },
     ]);
-
-    expect(compacted[0].message).toBe(
-      '结论：输入判断符合要求。\n\n  依据：空集合有独立分支。',
-    );
-    expect(compacted[0].suggestion).toBe(
-      '核对重复键：\n  - 输入两个相同键。\n  - 比较输出顺序。',
-    );
-  });
-
-  it('deduplicates whitespace variants without flattening the retained display text', () => {
-    const first = buildItem({
-      type: FeedbackType.Bug,
-      severity: FeedbackSeverity.Warn,
-      message: 'Check empty input.\n\n  Preserve record order.',
-      suggestion: 'Add an empty input case.\n  Compare record order.',
-    });
-    const compacted = compactAiFeedbackItems([
-      first,
-      {
-        ...first,
-        message: 'Check empty input. Preserve record order.',
-        suggestion: 'Add an empty input case. Compare record order.',
-      },
-    ]);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].message).toBe(first.message);
-    expect(compacted[0].suggestion).toBe(first.suggestion);
-  });
-
-  it('keeps the first display form of merged suggestions with the same comparison key', () => {
-    const firstSuggestion = '补齐分号。\n  保留其他语句。';
-    const compacted = compactAiFeedbackItems([
-      syntaxError('第 12 行缺少分号', firstSuggestion),
-      syntaxError('第 26 行缺少分号', '补齐分号。 保留其他语句。'),
-    ]);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].suggestion).toBe(firstSuggestion);
-  });
-
-  it('joins distinct merged suggestions in order with their line breaks and indentation', () => {
-    const firstSuggestion = '补齐分号。\n  保留其他语句。';
-    const nextSuggestion = '修复后编译。\n\n  核对原有输出。';
-    const compacted = compactAiFeedbackItems([
-      syntaxError('第 12 行缺少分号', firstSuggestion),
-      syntaxError('第 26 行缺少分号', nextSuggestion),
-    ]);
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].suggestion).toBe(
-      `${firstSuggestion}；${nextSuggestion}`,
-    );
-  });
-
-  it('keeps empty-array compatibility', () => {
-    expect(compactAiFeedbackItems([])).toEqual([]);
-  });
-
-  it('respects maxItems=1 while preserving primary severity', () => {
-    const items: AiFeedbackItem[] = [
-      buildItem({
-        type: FeedbackType.Syntax,
-        severity: FeedbackSeverity.Error,
-        message: '存在语法错误，无法编译',
-      }),
-      buildItem({
-        type: FeedbackType.Design,
-        severity: FeedbackSeverity.Warn,
-        message: '职责拆分不清晰',
-      }),
-    ];
-
-    const compacted = compactAiFeedbackItems(items, { maxItems: 1 });
-
-    expect(compacted).toHaveLength(1);
-    expect(compacted[0].severity).toBe(FeedbackSeverity.Error);
+    expect(compactAiFeedbackItems(input)).toEqual([{ ...e, tags }]);
   });
 });

@@ -64,16 +64,24 @@ describe('AI feedback prompt constraints', () => {
       '本次评阅提供定性反馈。依据任务说明和评阅标准，说明达成情况、具体依据及必要的改进建议，不主动生成数字成绩、分项分数或加权总分。',
     );
     expect(systemPrompt).toContain(
-      'items length must be 1; only when a second issue category is clearly independent and cannot be merged may items length be 2',
+      'use one integrated item by default. Only two independently meaningful issues may justify a second item',
     );
     expect(systemPrompt).toContain('Never output more than 2 items');
+    expect(systemPrompt).toContain('允许具有相同严重程度和相同问题标签');
+    expect(systemPrompt).toContain(
+      '多处同类语法问题（如多处缺少分号）必须合并',
+    );
+    expect(systemPrompt).toContain('ERROR 优先，其次 WARN，最后 INFO');
+    expect(systemPrompt).toContain('必要的肯定、已完成事项和判断边界');
+    expect(systemPrompt).toContain('只生成一条综合 INFO');
+    expect(systemPrompt).not.toMatch(
+      /\b(?:SYNTAX|STYLE|DESIGN|BUG|PERFORMANCE|SECURITY|OTHER)\b|\btype\b/,
+    );
     expect(systemPrompt).toContain('同类问题必须聚合为综合反馈');
     expect(systemPrompt).toContain(
       '若存在语法/编译/运行阻断问题，必须优先作为主反馈',
     );
-    expect(systemPrompt).toContain(
-      '若存在 ERROR/WARN，不要输出独立的表扬型 INFO 噪音条目',
-    );
+    expect(systemPrompt).toContain('存在 ERROR 或 WARN 时，不生成独立 INFO');
     expect(systemPrompt).toContain('返回 1 条 INFO，suggestion 可以省略');
     expect(systemPrompt).toContain('tags 是可选的问题类别');
     expect(systemPrompt).toContain('INFO 不带标签');
@@ -142,12 +150,24 @@ describe('AI feedback prompt constraints', () => {
       );
 
     expect(examples).toHaveLength(5);
+    expect(AI_FEEDBACK_JSON_PROTOCOL.allowedItemKeys).toEqual([
+      'severity',
+      'message',
+      'suggestion',
+      'tags',
+      'scoreHint',
+    ]);
+    for (const { items } of examples) {
+      for (const item of items) {
+        expect(item).not.toHaveProperty('type');
+        expect(item.message.trim()).not.toBe('');
+      }
+    }
     const [multidimension, collaboration, issues, affirmation, schema] =
       examples;
     expect(issues.items).toMatchObject([
-      { type: 'SYNTAX', severity: 'ERROR', tags: ['correctness'] },
+      { severity: 'ERROR', tags: ['correctness'] },
       {
-        type: 'SECURITY',
         severity: 'WARN',
         tags: ['security', 'input-sanitization'],
       },
@@ -175,7 +195,6 @@ describe('AI feedback prompt constraints', () => {
     expect(systemPrompt).toContain('其他材料不受此局部标注影响');
     expect(multidimension.items).toHaveLength(1);
     expect(multidimension.items[0]).toMatchObject({
-      type: 'OTHER',
       severity: 'WARN',
     });
     expect(
@@ -203,7 +222,6 @@ describe('AI feedback prompt constraints', () => {
     expect(systemPrompt).toContain('所需内容齐全且无矛盾，无模拟或归属歧义');
     expect(collaboration.items).toHaveLength(1);
     expect(collaboration.items[0]).toMatchObject({
-      type: 'OTHER',
       severity: 'INFO',
     });
     expect(collaboration.items[0].message).toContain('正式检查报告符合要求');
@@ -217,7 +235,6 @@ describe('AI feedback prompt constraints', () => {
     for (const example of [affirmation, schema]) {
       expect(example.items).toHaveLength(1);
       expect(example.items[0]).toMatchObject({
-        type: 'OTHER',
         severity: 'INFO',
         message:
           '源码为空列表设置了独立返回分支，符合空列表返回空列表的任务要求。',
@@ -380,8 +397,8 @@ describe('AI feedback prompt constraints', () => {
     expect(systemPrompt).toContain('不因平台未复现或未独立认证就机械判 WARN');
     expect(systemPrompt).toContain('WARN 必须对应具体任务要求及实际缺项');
     expect(systemPrompt).toContain('肯定成果和已有材料，并说明具体判断边界');
-    expect(systemPrompt).toContain('可使用 OTHER/WARN');
-    expect(systemPrompt).toContain('不得谎报代码 BUG');
+    expect(systemPrompt).toContain('可使用 WARN');
+    expect(systemPrompt).toContain('不得谎报代码缺陷');
     expect(systemPrompt).toContain('不要求最低字数');
     expect(systemPrompt).toContain(
       '已真实完成的材料可直接使用，不要求全部重做',
@@ -469,7 +486,7 @@ describe('AI feedback prompt constraints', () => {
       'Treat language as a weak hint. Infer language primarily from code features when needed.',
     );
     expect(userPrompt).toContain(
-      'Prefer exactly one item. Output two items only when the second category is clearly independent and improves student understanding.',
+      'Prefer one integrated item. Use two only for independently meaningful issues that would be less clear together.',
     );
     expect(userPrompt).toContain('Language hint: typescript');
     expect(userPrompt).toContain(

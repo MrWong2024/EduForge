@@ -269,7 +269,6 @@ export class ClassroomExportSnapshotService {
           };
           const commonIssues = perTaskCommonIssuesMap.get(taskId) ?? {
             topTags: [],
-            topTypes: [],
             topSeverities: [],
           };
           return {

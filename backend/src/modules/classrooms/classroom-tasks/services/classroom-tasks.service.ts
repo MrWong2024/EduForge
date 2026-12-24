@@ -238,7 +238,6 @@ type SubmissionDetailItem = {
   feedbackSummary: SubmissionFeedbackSummary;
   feedbackItems?: Array<{
     source: FeedbackSource;
-    type: string;
     severity: FeedbackSeverity;
     message: string;
     suggestion?: string;
@@ -246,7 +245,7 @@ type SubmissionDetailItem = {
   }>;
 };
 type LatestSubmissionFeedback = CompletionFeedback &
-  Pick<Feedback, 'type' | 'message' | 'suggestion' | 'tags'>;
+  Pick<Feedback, 'message' | 'suggestion' | 'tags'>;
 const classroomTaskReceiptProjection = {
   _id: 1,
   classroomId: 1,
@@ -1777,9 +1776,8 @@ export class ClassroomTasksService {
         base.feedbackItems = isLatest
           ? latestAiFeedbacks
               .slice(0, feedbackLimit)
-              .map(({ source, type, severity, message, suggestion, tags }) => ({
+              .map(({ source, severity, message, suggestion, tags }) => ({
                 source,
-                type,
                 severity,
                 message,
                 suggestion,
@@ -2299,7 +2297,7 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1 })
-      .select('-_id submissionId source severity type message suggestion tags')
+      .select('-_id submissionId source severity message suggestion tags')
       .lean<LatestSubmissionFeedback[]>()
       .exec();
   }
@@ -2334,7 +2332,7 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .sort({ createdAt: -1 })
-      .select('-_id submissionId source severity type message suggestion tags')
+      .select('-_id submissionId source severity message suggestion tags')
       .lean<LatestSubmissionFeedback[]>()
       .cursor();
     try {

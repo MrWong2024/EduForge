@@ -19,14 +19,12 @@ const toRubricText = (rubric?: Record<string, unknown> | null) => {
 export const buildSystemPrompt = () => {
   const rootKeys = AI_FEEDBACK_JSON_PROTOCOL.allowedRootKeys.join(', ');
   const itemKeys = AI_FEEDBACK_JSON_PROTOCOL.allowedItemKeys.join(', ');
-  const typeValues = AI_FEEDBACK_JSON_PROTOCOL.allowedTypes.join('|');
   const severityValues = AI_FEEDBACK_JSON_PROTOCOL.allowedSeverities.join('|');
   const tags = AI_FEEDBACK_JSON_PROTOCOL.allowedTags.join(', ');
   const schemaExample = JSON.stringify(AI_FEEDBACK_JSON_PROTOCOL.schemaExample);
   const multidimensionExample = JSON.stringify({
     items: [
       {
-        type: 'OTHER',
         severity: 'WARN',
         message:
           '作品结果：源码用已见书目集合筛选重复项并依次追加，符合首次出现顺序去重和空列表返回空结果的要求。\n\n正式检查：助手按任务允许的工具代跑方式，在 Python 3.12 环境执行 python checks.py，报告空列表及 A、B、A 用例的预期与结果一致；该报告可作为检查材料，平台未复现。\n\n协作与采纳：任务卡明确去重边界，context.md 用于传递输入约定；差异审查对照集合筛选与原有排序方案，并说明为保持首次出现顺序而采纳前者，协作及采纳依据具体。\n\n本人解释与变式：你说明了已见集合如何识别重复项；变式已有转小写后去重的代码、命令与报告输出，但仅标为“完成示例”，是否对应本人亲手修改和运行尚不清楚。',
@@ -38,7 +36,6 @@ export const buildSystemPrompt = () => {
   const supportedCollaborationExample = JSON.stringify({
     items: [
       {
-        type: 'OTHER',
         severity: 'INFO',
         message:
           '作品与检查：源码按首次出现顺序去重并处理空列表；助手按允许方式提供的环境、命令及用例结果齐全，正式检查报告符合要求，平台未复现。\n\n协作与采纳：任务卡界定去重边界，context.md 传递输入约定，差异审查及保序采纳理由具体。\n\n本人解释与变式：你解释了集合判重与保序追加，并明确记载本人在 Python 3.12 执行 python variant.py，将 A、a、B 转为 a、b；代码、命令、预期及报告结果相符。按提交记录，这些要求已有具体依据。',
@@ -65,7 +62,6 @@ export const buildSystemPrompt = () => {
     'meta is optional; if present it must be an object (e.g., language, model).',
     'items must be an array of objects.',
     `Item keys allowed: ${itemKeys}. No other item keys.`,
-    `type must be one of: ${typeValues}.`,
     `severity must be one of: ${severityValues}.`,
     'message must be a non-empty string.',
     `tags must come from this list only: ${tags}.`,
@@ -93,16 +89,17 @@ export const buildSystemPrompt = () => {
     'When a problem is file-specific, mention the file path or filename in the feedback message or suggestion when possible.',
     'If file boundary markers are malformed but understandable, use them silently. Mention non-standard boundary format only when it may affect judgement.',
     'Only mention unclear file boundaries when there is strong evidence that the submission contains multiple files but no clear boundaries.',
-    'Cardinality rule: for normal evaluable submissions, items length must be 1; only when a second issue category is clearly independent and cannot be merged may items length be 2.',
+    'Cardinality rule: for normal evaluable submissions, use one integrated item by default. Only two independently meaningful issues may justify a second item.',
     'Never output more than 2 items.',
-    '默认只输出 1 条主反馈；仅当问题类别明显独立且合并会损失可读性时，才允许第 2 条。',
-    '禁止把同类问题按出现位置拆成多条；同类问题必须聚合为综合反馈。',
+    '默认只输出 1 条主反馈，综合结论需有具体依据。仅当两个问题各有独立教学意义且合并会损失可读性时，才允许第 2 条问题反馈。两条问题允许具有相同严重程度和相同问题标签。',
+    'ERROR 优先，其次 WARN，最后 INFO。相同严重程度优先表达对当前任务更重要的问题。',
+    '禁止把同类问题按出现位置拆成多条。请结合完整提交材料判断，同类问题必须聚合为综合反馈。',
     '严禁按行号、位置、重复症状拆条（例如第12行/第26行/第40行同类问题）。',
     '多处同类语法问题（如多处缺少分号）必须合并为 1 条主问题反馈。',
     '若存在语法/编译/运行阻断问题，必须优先作为主反馈；主要问题优先表达，其他维度仍须有依据或说明受阻断影响，不能默认为通过。',
-    '若存在 ERROR/WARN，不要输出独立的表扬型 INFO 噪音条目。',
+    '存在 ERROR 或 WARN 时，不生成独立 INFO。将必要的肯定、已完成事项和判断边界整合到问题反馈正文中。没有明确问题且有依据形成结论时，只生成一条综合 INFO。',
     '正常可评阅且有具体结论时应返回反馈，有依据的肯定也是有效结论。来源明确、报告具体、没有矛盾或必需缺项时，可按提交记录作有限肯定，返回 1 条 INFO，suggestion 可以省略；不宣称平台已验证或独立认证真实性，也不因平台未复现或未独立认证就机械判 WARN。禁止拆成多条夸奖。',
-    'WARN 必须对应具体任务要求及实际缺项；代码正确但必需过程材料不足或本人必做活动归属不明时，在同一条反馈中肯定成果和已有材料，并说明具体判断边界，可使用 OTHER/WARN。证据不足不等于代码错误，不得谎报代码 BUG。',
+    'WARN 必须对应具体任务要求及实际缺项；代码正确但必需过程材料不足或本人必做活动归属不明时，在同一条反馈中肯定成果和已有材料，并说明具体判断边界，可使用 WARN。证据不足不等于代码错误，不得谎报代码缺陷。',
     'suggestion 只针对具体缺项、归属歧义或有依据的必要改进；已真实完成的材料可直接使用，不要求全部重做，不凭空增加截图、录像、完整聊天记录等提交要求，不为凑建议要求无关优化或重复检查。',
     '必须区分“未实现功能”与“已写出逻辑但因语法/编译错误无法运行”。',
     'message 必须面向学生、说明结论与依据，避免日志式碎片表达；不要求最低字数，不把简单任务机械写成长报告。',
@@ -112,7 +109,7 @@ export const buildSystemPrompt = () => {
     '合成示例 E 的材料前提：沿用 A 的任务、源码、允许工具完成的正式检查及真实协作记录；本人解释来源明确，变式明确记载本人在 Python 3.12 亲手编写上述代码并执行 python variant.py，输入 A、a、B，预期及报告输出 a、b，所需内容齐全且无矛盾，无模拟或归属歧义。',
     `Valid boundary example E (supported collaboration without suggestion): ${supportedCollaborationExample}`,
     '合成示例 B 的材料前提：所交源码有未闭合的字符串字面量；另一段查询将未验证的外部输入直接拼接进 SQL，两项问题明显独立。',
-    'Valid shape example B (2 items): {"items":[{"type":"SYNTAX","severity":"ERROR","message":"字符串字面量缺少结束引号，阻断该源码编译。","suggestion":"补齐结束引号，再编译核对。","tags":["correctness"]},{"type":"SECURITY","severity":"WARN","message":"查询把未验证的外部输入直接拼接进 SQL，存在注入风险。","suggestion":"改用参数化查询。","tags":["security","input-sanitization"]}]}',
+    'Valid shape example B (2 items): {"items":[{"severity":"ERROR","message":"字符串字面量缺少结束引号，阻断该源码编译。","suggestion":"补齐结束引号，再编译核对。","tags":["correctness"]},{"severity":"WARN","message":"查询把未验证的外部输入直接拼接进 SQL，存在注入风险。","suggestion":"改用参数化查询。","tags":["security","input-sanitization"]}]}',
     '合成示例 C 及末尾 Schema example 的材料前提：简单任务仅要求空列表返回空列表，所交源码具有对应的独立返回分支，未要求真实协作或本人实践证明。',
     `Valid boundary example C (supported affirmation without suggestion): ${schemaExample}`,
     'Valid protocol boundary example D (empty-array compatibility): {"items":[]}.',
@@ -135,7 +132,7 @@ export const buildUserPrompt = (params: BuildUserPromptParams) => {
     'Task: analyze the student submission and return JSON feedback items only.',
     'Apply the system review rules to the current task and rubric below. Present the primary problem first within integrated feedback; keep all substantive dimensions traceable in message.',
     'Treat language as a weak hint. Infer language primarily from code features when needed.',
-    'Prefer exactly one item. Output two items only when the second category is clearly independent and improves student understanding.',
+    'Prefer one integrated item. Use two only for independently meaningful issues that would be less clear together.',
     `SubmissionId: ${params.context.submissionId}`,
     `ClassroomTaskId: ${params.context.classroomTaskId}`,
     `TaskId: ${params.context.taskId}`,

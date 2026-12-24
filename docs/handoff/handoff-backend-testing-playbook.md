@@ -142,7 +142,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 
 ### 5.4 作品提交、编辑与反馈
 
-`submission-edit` 核对同次保存保留首次提交事实和尝试编号、版本竞争与部分失败续行。交错截止、教师延期和评阅受理，覆盖亚秒迟交。对照相邻版本的两次 PATCH 回执、再次 GET 和独立 Mongo 回读。回执依赖异常或读取超时须核实事务回滚和在途请求收尾。教师反馈覆盖无标签创建与等价重试、非法标签在受理前拒绝、INFO 校验后清空与重复创建、带标签写入和严重级别切换的真实交错、文本与标签冲突区分、编辑省略与显式清空，以及正文与建议的合并、冲突及整笔拒绝。重复反馈冲突依赖已有 `(submissionId, source, type, severity, message)` 唯一索引。
+`submission-edit` 核对同次保存保留首次提交事实和尝试编号、版本竞争与部分失败续行。交错截止、教师延期和评阅受理，覆盖亚秒迟交。对照相邻版本的两次 PATCH 回执、再次 GET 和独立 Mongo 回读。回执依赖异常或读取超时须核实事务回滚和在途请求收尾。教师反馈覆盖无标签创建与等价重试、非法标签在受理前拒绝、INFO 校验后清空与重复创建、带标签写入和严重级别切换的真实交错、文本与标签冲突区分、编辑省略与显式清空，以及正文与建议的合并、冲突及整笔拒绝。运行前须有 `(submissionId, source, severity, message)` 有序升序唯一索引，且旧五字段索引已退役。核对真实 E11000 键、同键并发创建、不同反馈编辑撞键及旧字段整笔拒绝。
 
 `classroom-task-submission-cooldown` 查同一学生与实例下正冷却并发单次受理及等待字段、零冷却独立编号、跨作用域隔离、窗口后重投及归档交错。区分 `submittedAt` 与 `createdAt`，查时间异常拒写、禁止迟交 403、非空删除 409，以及课堂实例删除或撤回与提交竞争的回执和终态。事务提交前注入回执读取失败时核对 HTTP 500、仅尝试一次、作品零新增及父实例不变。按学生与课堂实例找回无回执的提交。`learning-tasks.service.spec.ts` 补充目标编号冲突、三轮耗尽和无关 E11000 分流。
 
@@ -159,8 +159,8 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 | `classroom-weekly-report`、`course-overview`、`classroom-review-pack` | 作品读空后经正式入口提交并申请评阅，回读唯一作品、待处理 Job 和空反馈。区分历史成员 Job、跨班排序分页、原子完成后的分组、跨标签样例排序、限额及去重。 |
 | `classroom-task-submissions` 的 `50` 组 | 旧 Job 读取后原子提交成功状态和首条反馈，核对作品列表、轨迹、学生详情、看板和组合详情的同一读取时点。成员移出前后的列表过滤、总数及仍在班对照见 `classroom-dashboard`。 |
 | `classroom-learning-trajectory`、`classroom-student-task-detail` | 最新尝试趋势、旧作迟到反馈归属、教师反馈优先及历史预览上限。模板统计与共性问题的读取交错用 `classroom-text-task-contract`。 |
-| `classroom-dashboard`、`classroom-dashboard-isolation`、`classrooms.ai-metrics` | 教师端发布、迟交、移出与归档建议，学生端最新尝试、历史过滤、同毫秒排序及可见班级分页，跨班隔离。指标用受控 Processor 结算，对照时间窗、均值、无标签和多标签计数，并与复盘包对照来源范围。教师 INFO 计入混合反馈总量、类型和严重程度，不进入问题标签或典型样例。带标签教师问题反馈进入混合统计，排除在 AI 专属指标之外。核对无标签 AI ERROR 参与类型、严重程度及学生分组，且不进入标签样例。 |
-| `classroom-ai-learning-analytics` | 正式提交、编辑与手动申请后的组合读取、授权、筛选分页和只读副作用。自有 Job/反馈完成夹具只证明读取计算。`ai-learning-analytics.service.spec.ts` 用手算时间线核对[配对、缺证及空值聚合](./handoff-backend-service-map.md#service-card-08i)。 |
+| `classroom-dashboard`、`classroom-dashboard-isolation`、`classrooms.ai-metrics` | 教师端发布、迟交、移出与归档建议，学生端最新尝试、历史过滤、同毫秒排序及可见班级分页，跨班隔离。指标用受控 Processor 结算，对照时间窗、均值、无标签和多标签计数，并与复盘包对照来源范围。教师 INFO 计入混合反馈总量和严重程度，不进入问题标签或典型样例。带标签教师问题反馈进入混合统计，排除在 AI 专属指标之外。核对无标签 AI ERROR 参与严重程度及学生分组，且不进入标签样例。 |
+| `classroom-ai-learning-analytics` | 正式提交、编辑与手动申请后的组合读取、授权、筛选分页和只读副作用。用正式候选选择结果构造自有反馈，独立回读并对照问题负荷、过程性评价及风险等级。完成夹具不证明模型实际生成行为。`ai-learning-analytics.service.spec.ts` 用手算时间线核对[配对、缺证及空值聚合](./handoff-backend-service-map.md#service-card-08i)。 |
 
 ### 5.6 AI Job、Worker 与 Provider
 
@@ -173,7 +173,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 | `learning-tasks.ai-feedback.trigger-policy` | 提交和同次编辑不自动入队，师生手动申请后直接调用 Processor，核对关联和终态。 |
 | `learning-tasks.ai-feedback.ops`、`learning-tasks.ai-feedback.ops.debug-off` | 分组验证正式 Debug/Ops 路由开关、角色、关闭时 404 和手动 process-once。定时组验证 stub Worker 从 PENDING 到成功、详情与反馈，及 `app.close()` 等待已认领项、下一项仍待处理。不能外推为宿主强停结果。 |
 | `learning-tasks.ai-feedback.guards` | 本机 HTTP 替身和并发 `processOnce` 验证执行槽、条数上限及本地限流后的失败与延后。队列及在途数归零后再清除限流状态。 |
-| `learning-tasks.ai-feedback.bailian-context` | 正式提交后携实际 `expectedRevision` 手动申请。关闭定时 Worker，使用本地 HTTP 百炼替身，直接调用 Processor，另有用例手动触发一次 Worker 的 `tick(1)`。对照反馈 GET 和独立回读，核实 INFO 去标签、WARN 和 ERROR 保留具体标签或无标签。以事务外读取和独立 Mongo 回读验证反馈与 Job 原子提交或回滚、认领与账本失配零调用、重试、预留、usage 未知及历史终态不变。 |
+| `learning-tasks.ai-feedback.bailian-context` | 正式提交后携实际 `expectedRevision` 手动申请。关闭定时 Worker，使用本地 HTTP 百炼替身，直接调用 Processor，另有用例手动触发一次 Worker 的 `tick(1)`。对照反馈 GET 和独立回读，核实全量候选选择、同键保留、INFO 去标签、WARN 和 ERROR 保留具体标签或无标签。以事务外读取和独立 Mongo 回读验证反馈与 Job 原子提交或回滚、认领与账本失配零调用、重试、预留、usage 未知及历史终态不变。 |
 
 Guards 和百炼上下文在首次加载 AppModule 前设置本地 Provider 及专项开关。百炼上下文还设置 `AI_FEEDBACK_DEBUG_ENABLED=true` 并核对邮件使用 log。Ops 在编译后、`app.init()` 前通过 ConfigService 设置 Worker 布尔开关、间隔和批量，`onModuleInit()` 据此启动定时器。Debug Guard 在请求时读取字符串开关。详情组装会重新读取 Worker 配置，初始化后为摘要场景覆写该值不会启动定时器。主链路不依赖开启 Debug/Ops。
 
@@ -186,9 +186,9 @@ Guards 和百炼上下文在首次加载 AppModule 前设置本地 Provider 及�
 
 #### AI 反馈指令、文本收敛与本地诊断
 
-`ai-feedback.prompt.spec.ts` 核对合成示例的问题标签、量规、来源声明、参考材料与作品分区和不可执行指令。`openai-compatible-feedback-provider.base.spec.ts` 用 fake fetch 验协议、归一化和条数收敛。`feedback-normalizer.spec.ts` 和 `default-stub-ai-feedback.provider.spec.ts` 核对各严重程度的标签处理，`feedback-item-compactor.spec.ts` 验维度原文、建议、分段、合并与严重度。真实 Provider 调用须有实际请求和响应证据，质量判断还需人工结合最终反馈复核。上述替身均不能证明真实模型表现。
+`ai-feedback.prompt.spec.ts` 核对合成示例的问题标签、量规、来源声明、参考材料与作品分区和不可执行指令。`openai-compatible-feedback-provider.base.spec.ts` 用 fake fetch 验全部条目的协议校验、归一化和全量交付。`feedback-normalizer.spec.ts` 和 `default-stub-ai-feedback.provider.spec.ts` 核对各严重程度的标签处理，`feedback-item-compactor.spec.ts` 验原文及分段保护、同文胜出条目、同级稳定顺序、问题与 INFO 互斥、标签及最终条数上限。真实 Provider 调用须有实际请求和响应证据，质量判断还需人工结合最终反馈复核。上述替身均不能证明真实模型表现。
 
-`ai-feedback-request-body-dumper.spec.ts`、Provider 与 Processor 单测按同一文件名前缀关联请求、响应和合并诊断。逐字节比对发送 body，不保存凭据头。响应对照 `response.text()`，合并结果仅为持久化前候选。区分合法空结果与未到达阶段，核对环境门禁、预检或预留拒绝不落盘、并发不覆盖、诊断失败不改变请求次数和业务结果。只写并清理仓库 `.local/deliverables/` 下本轮创建的 `.tmp-ai-request-tests-` 或 `.tmp-ai-processor-diagnostics-` 前缀目录，不读取或删除已有真实留存。见[实际发送边界请求体留存](./handoff-backend-config-matrix.md#实际发送边界请求体留存)。
+`ai-feedback-request-body-dumper.spec.ts`、Provider 与 Processor 单测按同一文件名前缀关联请求、响应和候选选择诊断。逐字节比对发送 body，不保存凭据头。响应对照 `response.text()`，核对全量校验、归一化、认领复核后的选择输入及限量输出。输出仅为持久化前候选。区分合法空结果与未到达阶段，核对环境门禁、预检或预留拒绝不落盘、并发不覆盖、诊断失败不改变请求次数和业务结果。只写并清理仓库 `.local/deliverables/` 下本轮创建的 `.tmp-ai-request-tests-` 或 `.tmp-ai-processor-diagnostics-` 前缀目录，不读取或删除已有真实留存。见[实际发送边界请求体留存](./handoff-backend-config-matrix.md#实际发送边界请求体留存)。
 
 ### 5.8 用户导入与索引同步
 

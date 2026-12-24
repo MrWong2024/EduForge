@@ -41,7 +41,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
@@ -94,7 +93,6 @@ type ReviewPackResponse = {
     submissionId: string;
     attemptNo: number;
     severity: string;
-    type: string;
     message: string;
     suggestion?: string;
     source: string;
@@ -440,7 +438,6 @@ describe('Classroom Review Pack (e2e)', () => {
       _id: new Types.ObjectId(),
       createdAt: new Date('2026-01-01T09:00:00Z'),
       tags: ['performance'],
-      type: FeedbackType.Performance,
       severity: FeedbackSeverity.Warn,
       message: 'Older performance sample',
     };
@@ -448,7 +445,6 @@ describe('Classroom Review Pack (e2e)', () => {
       _id: new Types.ObjectId(),
       createdAt: new Date('2026-01-01T10:00:00Z'),
       tags: ['performance', 'security'],
-      type: FeedbackType.Performance,
       severity: FeedbackSeverity.Warn,
       message: 'Newer performance sample',
     };
@@ -456,7 +452,6 @@ describe('Classroom Review Pack (e2e)', () => {
       _id: new Types.ObjectId(),
       createdAt: new Date('2026-01-01T08:00:00Z'),
       tags: ['security'],
-      type: FeedbackType.Security,
       severity: FeedbackSeverity.Error,
       message: 'Security sample',
     };
@@ -464,7 +459,6 @@ describe('Classroom Review Pack (e2e)', () => {
       _id: new Types.ObjectId(),
       createdAt: new Date('2026-01-01T11:00:00Z'),
       tags: ['style'],
-      type: FeedbackType.Style,
       severity: FeedbackSeverity.Warn,
       message: 'Style sample',
     };
@@ -499,6 +493,7 @@ describe('Classroom Review Pack (e2e)', () => {
     ]);
 
     const full = (await readPack(2, 2)).body as ReviewPackResponse;
+    expect(full.commonIssues).not.toHaveProperty('topTypes');
     expect(full.commonIssues.topTags).toEqual([
       { tag: 'performance', count: 2 },
       { tag: 'security', count: 2 },
@@ -948,15 +943,13 @@ describe('Classroom Review Pack (e2e)', () => {
         {
           submissionId: studentAAttempt1._id,
           source: FeedbackSource.AI,
-          type: FeedbackType.Bug,
           severity: FeedbackSeverity.Error,
           message: 'A old attempt has an AI error',
-          tags: ['logic'],
+          tags: ['algorithm'],
         },
         {
           submissionId: studentDLatest._id,
           source: FeedbackSource.AI,
-          type: FeedbackType.Bug,
           severity: FeedbackSeverity.Error,
           message: 'D latest attempt has a multi-tag AI error',
           tags: ['correctness', 'bug-risk'],
@@ -965,7 +958,6 @@ describe('Classroom Review Pack (e2e)', () => {
           submissionId: studentCLatest._id,
           source: FeedbackSource.Teacher,
           createdBy: new Types.ObjectId(teacherId),
-          type: FeedbackType.Style,
           severity: FeedbackSeverity.Error,
           message: 'Teacher error feedback should not affect latestErrorCount',
           tags: ['readability'],
@@ -993,7 +985,8 @@ describe('Classroom Review Pack (e2e)', () => {
     expect(Array.isArray(body.commonIssues.topTags)).toBe(true);
     expect(Array.isArray(body.examples)).toBe(true);
     for (const sample of body.examples) {
-      expect((sample as Record<string, unknown>).codeText).toBeUndefined();
+      expect(sample).not.toHaveProperty('type');
+      expect(sample).not.toHaveProperty('codeText');
     }
     const topTagsCountByTag = new Map(
       body.commonIssues.topTags.map((item) => [item.tag, item.count]),
@@ -1296,9 +1289,8 @@ describe('Classroom Review Pack (e2e)', () => {
               [
                 {
                   ...errorFilter,
-                  type: FeedbackType.Bug,
                   message: 'AI review completes during the review-pack read',
-                  tags: ['logic', 'correctness'],
+                  tags: ['algorithm', 'correctness'],
                 },
               ],
               { session, ordered: true },

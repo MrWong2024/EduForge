@@ -48,8 +48,8 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
+import { compactAiFeedbackItems } from '../src/modules/learning-tasks/ai-feedback/lib/feedback-item-compactor';
 import {
   AiFeedbackJob,
   AiFeedbackJobStatus,
@@ -353,7 +353,10 @@ describe('Classroom AI learning analytics (e2e)', () => {
     submittedAt: Date;
     codeText: string;
   }) => {
-    const created = await submissionModel.create({
+    const id = new Types.ObjectId();
+    createdSubmissionIds.push(id);
+    return submissionModel.create({
+      _id: id,
       classroomTaskId: params.classroomTaskId,
       taskId: params.taskId,
       studentId: params.studentId,
@@ -368,8 +371,6 @@ describe('Classroom AI learning analytics (e2e)', () => {
       },
       status: SubmissionStatus.Submitted,
     });
-    createdSubmissionIds.push(created._id);
-    return created;
   };
 
   const insertJob = async (params: {
@@ -408,7 +409,6 @@ describe('Classroom AI learning analytics (e2e)', () => {
       ...(params.source === FeedbackSource.Teacher
         ? { createdBy: teacherId }
         : {}),
-      type: FeedbackType.Other,
       severity: params.severity,
       message: `Controlled analytics feedback ${new Types.ObjectId().toString()}`,
     });
@@ -550,7 +550,6 @@ describe('Classroom AI learning analytics (e2e)', () => {
             _id: feedbackId,
             submissionId,
             source: FeedbackSource.AI,
-            type: FeedbackType.Bug,
             severity: FeedbackSeverity.Error,
             message: 'First synthetic analytics AI ERROR',
             createdAt: completedAt,
@@ -3264,7 +3263,6 @@ describe('Classroom AI learning analytics (e2e)', () => {
             [
               {
                 ...feedbackFilter,
-                type: FeedbackType.Bug,
                 severity: FeedbackSeverity.Error,
                 message: 'First AI feedback committed with the Job',
               },
@@ -3313,5 +3311,139 @@ describe('Classroom AI learning analytics (e2e)', () => {
       deliveredTasks: 0,
       emptyFeedback: false,
     });
+  });
+
+  it('counts selected issues per attempt in both learning analytics and process assessment', async () => {
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent analytics read connection');
+    const fixture = await createReadRaceFixture('Candidate selection');
+    const { classroomTaskId, taskId } = fixture;
+    const classroomPath = `/api/classrooms/${fixture.classroomId.toString()}`;
+    const info = { severity: FeedbackSeverity.Info, message: 'Checks passed' };
+    const warn = { severity: FeedbackSeverity.Warn, message: 'Missing test' };
+    const warnB = { severity: FeedbackSeverity.Warn, message: 'Missing notes' };
+    const error = { severity: FeedbackSeverity.Error, message: 'Wrong result' };
+    const errorB = { severity: FeedbackSeverity.Error, message: 'Bad index' };
+    // Candidates, persisted items, WARN, ERROR, load, quality points, risk.
+    const cases = [
+      [[info], 1, 0, 0, 0, 20, 'LOW'],
+      [[warn, warn], 1, 1, 0, 0.5, 15, 'LOW'],
+      [[warn, warnB], 2, 2, 0, 1, 10, 'MEDIUM'],
+      [[error], 1, 0, 1, 1, 10, 'MEDIUM'],
+      [[error, warn], 2, 1, 1, 1.5, 5, 'MEDIUM'],
+      [[error, errorB], 2, 0, 2, 2, 0, 'HIGH'],
+      [[], 0, 0, 0, null, 20, 'LOW'],
+    ] as const;
+    const students = [
+      activeStudentId,
+      zeroSubmissionStudentId,
+      submittedWithoutAiStudentId,
+      requestedWithoutDeliveryStudentId,
+      deliveredWithoutResubmissionStudentId,
+      resubmittedWithoutComparableStudentId,
+      foreignStudentId,
+    ];
+    const start = Date.now() - 60000;
+    for (const [index, [candidates, count]] of cases.entries()) {
+      const studentId = students[index];
+      await enrollmentModel.create({
+        classroomId: fixture.classroomId,
+        userId: studentId,
+        role: EnrollmentRole.Student,
+        status: EnrollmentStatus.Active,
+      });
+      const scope = { classroomTaskId, taskId, studentId };
+      for (const attemptNo of [1, 2]) {
+        const at = start + attemptNo * 10000;
+        const submission = await createSubmission({
+          ...scope,
+          attemptNo,
+          submittedAt: new Date(at),
+          codeText: `const revision = ${attemptNo};`,
+        });
+        const submissionId = submission._id;
+        await insertJob({
+          ...scope,
+          submissionId,
+          status: AiFeedbackJobStatus.Succeeded,
+          updatedAt: new Date(at + 2000),
+        });
+        const input = attemptNo === 1 && count ? [info] : candidates;
+        for (const item of compactAiFeedbackItems(input)) {
+          await feedbackModel.create({
+            submissionId,
+            source: FeedbackSource.AI,
+            ...item,
+          });
+        }
+        const stored = await db
+          .collection(feedbackModel.collection.name)
+          .find(
+            { submissionId },
+            {
+              readPreference: 'primary',
+              maxTimeMS: 5000,
+              signal: AbortSignal.timeout(5000),
+            },
+          )
+          .toArray();
+        expect(stored).toHaveLength(attemptNo === 1 && count ? 1 : count);
+        for (const row of stored) expect(row).not.toHaveProperty('type');
+      }
+    }
+
+    const assessment = await teacherAgent
+      .get(`${classroomPath}/process-assessment`)
+      .query({ window: 'all' })
+      .timeout({ deadline: 15000 })
+      .expect(200);
+    expect(assessment.body).toMatchObject({
+      total: cases.length,
+      rubric: { codeQualityProxy: 0.2 },
+    });
+    for (const [index, expected] of cases.entries()) {
+      const [, count, warns, errors, load, points, risk] = expected;
+      const studentId = students[index].toString();
+      // One task, two attempts and successful AI requests earn 45 + 15 + 20.
+      expect(assessment.body).toHaveProperty(
+        'items',
+        expect.arrayContaining([
+          expect.objectContaining({
+            studentId,
+            publishedTasksCount: 1,
+            submittedTasksRate: 1,
+            iteratedTasksCount: 1,
+            aiSucceededTasksCount: 1,
+            avgFeedbackItems: count,
+            avgWarnItems: warns,
+            avgErrorItems: errors,
+            score: 80 + points,
+            riskLevel: risk,
+          }),
+        ]),
+      );
+      const detail = await teacherAgent
+        .get(`${fixture.base}/students/${studentId}`)
+        .timeout({ deadline: 15000 })
+        .expect(200);
+      expect(detail.body).toMatchObject({
+        taskPoints: [
+          {
+            classroomTaskId: classroomTaskId.toString(),
+            attemptsCount: 2,
+            aiDelivered: count > 0,
+            qualityComparable: count > 0,
+            issueLoadBefore: count ? 0 : null,
+            issueLoadAfter: load,
+          },
+        ],
+      });
+      if (!count) {
+        expect(detail.body).toHaveProperty(
+          'taskPoints.0.comparisonWarnings',
+          expect.arrayContaining(['EMPTY_FEEDBACK']),
+        );
+      }
+    }
   });
 });

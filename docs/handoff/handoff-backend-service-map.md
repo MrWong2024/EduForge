@@ -224,13 +224,13 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 每轮编号冲突重读启动的事务有独立的 10 秒预算，遵循 [Card 07](#service-card-07) 的共同事务规则。POST 和 PATCH 的成功回执在暂存写入后、提交前生成。每条回执查询在派发时取写入事务的剩余量与同一取消信号。需要当前状态时，从主节点在写入快照外读取。到期停止派发并按事务规则回滚及释放会话。
   - 编号分配最多 3 轮。每轮从主节点先读同作用域的最高编号记录，仅无记录时从 1 分配。若最高编号非法或加 1 超出安全整数范围，终止并回滚。开启冷却时再读取最近 submittedAt。命中记录须有实际保存的有效日期，空结果按首次提交处理。分别在首条事务操作前和业务受理前采样应用时间。若迟交或冷却判断跨过边界，回滚并在原事务预算内重取全部受理条件。禁止迟交且已过截止时优先拒绝，再判断冷却。放行判断、submittedAt、isLate 与 lateBySeconds 使用同一时间，窗口等值允许提交，冷却关闭时跳过历史窗口查询。仅本轮 insert 已确认未成功且 E11000 的 keyPattern 精确命中现行 `{classroomTaskId:1,studentId:1,attemptNo:1}` 唯一键时在新事务中重读重判。未知提交结果、其它唯一键冲突及回执生成失败均不重试创建。首次提交回执在插入后、事务提交前按判定时刻计算编辑资格，坏值使本轮插入及父实例协调写一起回滚。三轮耗尽后停止写入，开启冷却时仅读取最新提交，仍优先核对截止，再返回 429 或提示刷新记录的 409。
   - 首提与后续提交保存作品，不创建 AI Job、不写 reviewStartedAt；无 Job 时返回 NOT_REQUESTED。手工申请在同一只读快照核对提交、实例与班级关联和发布快照。学生同时核对本人归属、有效成员和班级/实例运行态，教师沿用班级 ownership。合法受理后继续按作品版本固定评阅，并由 `ensureJobForSubmission` 幂等创建或返回已有 Job。
-  - 教师反馈 PATCH 首读复用 submission 管理上下文，核对教师权限、反馈来源和作者。`findOneAndUpdate` 按反馈 ID、submissionId、TEACHER 来源、标量作者等于当前教师和有效文本预期匹配。显式指定 INFO 时同一次 `$set` 写入严重级别和 `tags: []`。仅省略严重级别且显式标签归一化后非空时，增加写入时严重级别属于 WARN、ERROR 的条件。其余省略字段保持数据库当前值。响应取该写操作直接返回的写后文档。仅命中既有反馈复合唯一键的 E11000 映射为重复反馈冲突，其余错误继续传播。
+  - 教师反馈 PATCH 首读复用 submission 管理上下文，核对教师权限、反馈来源和作者。`findOneAndUpdate` 按反馈 ID、submissionId、TEACHER 来源、标量作者等于当前教师和有效文本预期匹配。显式指定 INFO 时同一次 `$set` 写入严重级别和 `tags: []`。仅省略严重级别且显式标签归一化后非空时，增加写入时严重级别属于 WARN、ERROR 的条件。其余省略字段保持数据库当前值。响应取该写操作直接返回的写后文档。仅 `keyPattern` 精确匹配 `(submissionId, source, severity, message)` 有序升序唯一索引的 E11000 映射为重复反馈冲突，其余错误继续传播。
   - 仅本次更新的正文或建议可附带原文预期。未命中时在 primary 按同一身份范围复读，去掉严重级别和文本条件。查无记录返回 404。文本条件与标签条件并存时，核对回读的正文和建议，建议预期为 `null` 匹配缺省或 null，空字符串精确匹配。文本预期不符优先返回 `409 TEACHER_FEEDBACK_TEXT_CONFLICT`，标签条件不符返回无专属 code 的 `409`。两类冲突均整笔不写。
   - 同次作品修改用命名连接的只读快照核对本人、课堂关联和发布快照、有效成员、班级与任务运行态、作品版本和评阅状态及历史 Feedback/Job。首读前和受理前跨过所读截止规则的边界时，在原预算内重新读取受理条件。受理时间同时用于判断和写入修改时间及迟交事实。合法受理后按作品 ID、当前学生、持久化标量版本等于 `expectedRevision`、已提交且未进入评阅执行单文档条件更新并递增版本。条件写未命中时从主节点复读评阅和编辑状态，按既有规则返回 409，不重跑写入。PATCH 在短事务内使用写后文档校验回执所需的尝试编号和首次提交事实，校验失败回滚本次写入。编辑保留原尝试编号和首次提交事实，下一次编辑资格使用回执判定时刻及当时的课堂任务设置。历史 Feedback 或任意状态 Job 禁止编辑，创建冷却只用于新尝试。
   - 评阅固定：新增教师反馈与师生手动 AI request 先完成各自的权限、关联及业务输入校验，AI request 还校验其依赖的发布快照，再以同一持久化标量版本条件原子写入 reviewStartedAt，成功即正式受理；已有有效固定时间且 revision 相同允许继续合法评阅。学生先保存则旧评阅 409；评阅先受理则旧编辑 409，绝不读取新版替换 expectedRevision 重放。GET/轮询/资格读取无固定写入。
   - 教师新增反馈的评阅固定与创建同事务提交。确认命中反馈重复键后，在快照内校验原反馈和固定写，坏回执时间使本次事务回滚。已确认回滚的普通插入失败沿用评阅固定。提交结果不明时由客户端保留草稿并显式读取详情或反馈列表。AI Job 的固定与创建沿用既有流程，Job 始终沿 submissionId 唯一键幂等，已进入 FAILED/DEAD/SUCCEEDED 的 Job 保留原状态。
   - 教师反馈 POST 和 PATCH 共用 `normalizeTeacherFeedbackTags`，清洗后跳过空串，按正式词表校验并按首次出现顺序去重。在创建事务及重复比较之前确定最终标签。所有来源的 INFO 均无问题标签。教师指定 INFO 时先校验再清空标签，WARN、ERROR 可保留具体标签或无标签。教师创建时无标签写入 `[]`，编辑时显式空数组或清洗后全空则清空。非法标签在评阅受理或更新前整笔拒绝。
-  - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按原键回查并核对作者、建议、评分及最终标签集合。INFO 的不同合法标签输入均按空集比较。WARN、ERROR 的标签顺序不影响比较，省略与空数组等价，空集与非空集不同。完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。
+  - 教师反馈 POST 显式挑选规范业务 payload，版本前置不 spread 进文档。命中反馈复合唯一键时，按作品、来源、严重程度和正文原文回查并核对作者、建议、评分及最终标签集合。空串建议和零分各自区别于缺省。INFO 的不同合法标签输入均按空集比较。WARN、ERROR 的标签顺序不影响比较，省略与空数组等价，空集与非空集不同。完全一致返回 `201` 和已有反馈。回查无匹配记录或内容不一致时，返回 `409`，提示「已有反馈与本次内容不同，请核对反馈列表后再继续。」。其它 E11000 继续失败。跨反馈编辑的操作级幂等暂未支持。
   - 提交详情复用 `buildAiReviewSummary` 对同一 Job 的所有预留请求（含失败尝试）构造用量摘要。各细分独立检查完整性，按请求派生答案用量后再汇总。未知与超出安全范围的结果按缺报处理。摘要只读派生，不写回 requests 或升级 budgetVersion。公开字段、包含关系及历史口径见 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - 独立详情 GET 与组合 GET 共用命名连接的只读快照。串行读取作品、课堂关联、作者展示资料、Job、Feedback 及适用的 ACTIVE Enrollment，按同一视图计算编辑和 AI 申请资格，并以快照参考时间判断截止。独立详情只查反馈是否存在，组合 GET 在同一 session 内返回完整反馈。
   - 模板级学生作品列表与教师分页作品列表分别在一笔只读快照内读取作品和 Job 状态。正文、版本、评阅固定时间和 AI 状态按同一时点投影。教师分页计数也在该快照读取。评阅已固定且尚无 Job 时，AI 状态为 `NOT_REQUESTED`。
@@ -392,13 +392,13 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 ## Service Card 09
 
 - Service: `backend/src/modules/learning-tasks/services/learning-tasks-reports.service.ts`
-- Domain / Responsibility: 聚合通用 Task 的共性问题、类型与典型样例。
+- Domain / Responsibility: 聚合通用 Task 的问题标签、分标签严重程度与典型样例。
 - Upstream: 任务共性问题报表入口。
 - Downstream / Dependencies: `TaskModel`、`SubmissionModel`、`FeedbackModel`、`ClassroomModel`、`ClassroomTaskModel`、teacherSubmissionScope。
 - Consistency / State / Idempotency: 沿用 [Card 08](#service-card-08) 的单请求只读快照，作品数、去重学生数和反馈聚合复用同一受权范围。仅纳入 AI/TEACHER 反馈，limit 收敛到 1..10，每个标签最多返回 3 条最新样例，无反馈返回空聚合。
 - Isolation: 校验任务作者；沿 teacherSubmissionScope 先限制该教师自有班级中属于当前 Task 的实例及标量 ObjectId 关联，再统计/去重/聚合反馈，不能跨教师班级。
 - Side Effects: 只读。
-- Important Performance / Recovery: 单次 aggregate + facet 同时形成 tags、types 与样例，避免重复扫描。
+- Important Performance / Recovery: 单次 aggregate + facet 同时形成 标签统计与样例，避免重复扫描。
 - SoT: `backend/src/modules/learning-tasks/services/learning-tasks-reports.service.ts`。
 - Boundary / Non-responsibility: 不可把本卡的 taskId 范围复用为课堂报表的跨班 fallback；公开入口见 [API Map](./handoff-backend-api-map.md#learning-tasks)。
 
@@ -450,11 +450,11 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Consistency / State / Idempotency:
   - `findOneAndUpdate` 按 `createdAt` 原子认领，匹配到期的 PENDING/FAILED、既有锁条件、v1 版本和请求数组。`maxAttempts` 为 3，`attempts` 达到 3 前才可认领，在同一次写入加 1 并置 RUNNING。本地限流也消耗认领机会。后续请求预留、用量回写和终态写继续匹配 v1 版本、请求数组、ID、RUNNING、本次 `attempts` 及 `lockOwner`。
   - Job 与作品的课堂关联相符后，先校验实例的发布快照，再由 AiContextReaderService 读取该快照指定的 ZIP；不回查当前模板、不向数据库保存正文副本。关联错配以 TASK_INELIGIBLE 终止。已领取 Job 的发布快照损坏以 DEAD / INTERNAL_ERROR 终止并释放锁。资料读取在 Provider 及 stub 之前，失败安全终止。参考文件以引用序号/条目来源标记为分析数据，与发布要求、评分参考、学生源码和说明/声明分区；参考实现不是唯一合法答案或运行证据，不要求复述全文/内部路径。完整 messages 仍进入 Provider 的现有字节预算。
-  - 读取 Submission 后核对 Job/Submission/实例归属，读取所属实例的固定 title/description/rubric 形成 AiSubmissionAnalysisContext，attemptNo/codeText/language 使用当前 Submission 的合法持久值。依赖字段损坏时，已认领 Job 进入 DEAD / INTERNAL_ERROR 并释放锁，Provider 调用、请求预留与反馈增量均为零。submissionNote/meta.aiUsageDeclaration 沿用当前 Submission 的口径，说明与源码分别标记且不能覆盖教师要求；旧实例策略字段不拒绝既有可执行 Job。调用 Provider 后在写库前以内存 compactor 收敛，同类问题合并，存在 ERROR/WARN 时去掉独立低价值 INFO。compactor 保留展示文本的分段和有效缩进，另用规范化文本比较去重；不凭空改写肯定正文或补写通用建议。
-  - 可选诊断 handle 由 Provider 经当前 execution 回调传入，仅保留于本次 Processor 局部变量，不进入模型请求、headers 或数据库。Processor 记录 Job/claim 标识、是否到达 compactor 及其 input/output；失败或 claim 失效未到达时如实标记，未产生的阶段值为 null，合法空结果仍为 `[]`。合并输出是持久化前候选，不证明已经落库；独立 Provider 调用不伪造 Processor 合并文件。
+  - 读取 Submission 后核对 Job/Submission/实例归属，读取所属实例的固定 title/description/rubric 形成 AiSubmissionAnalysisContext，attemptNo/codeText/language 使用当前 Submission 的合法持久值。依赖字段损坏时，已认领 Job 进入 DEAD / INTERNAL_ERROR 并释放锁，Provider 调用、请求预留与反馈增量均为零。submissionNote/meta.aiUsageDeclaration 沿用当前 Submission 的口径，说明与源码分别标记且不能覆盖教师要求；旧实例策略字段不拒绝既有可执行 Job。Provider 返回全量归一化候选，Processor 先复核当前认领，再调用 `compactAiFeedbackItems`。
+  - 可选诊断 handle 由 Provider 经当前 execution 回调传入，仅保留于本次 Processor 局部变量，不进入模型请求、headers 或数据库。Processor 记录 Job/claim 标识、是否到达 compactor 及其完整输入 `compactorInput` 和限量输出 `compactorOutput`；失败或 claim 失效未到达时如实标记，未产生的阶段值为 null，合法空结果仍为 `[]`。选择结果是持久化前候选，不证明已经落库；独立 Provider 调用不伪造 Processor 选择诊断。
   - Job/Processor 是唯一重试负责人：仅本地/上游限流、上游 5xx 和超时可在剩余机会内 FAILED，并按既有 30 秒起指数退避（最大 10 分钟）；其他不可重试失败和耗尽次数直接 DEAD，清理锁与调度时间，保留安全失败代码。数据库记录/反馈/终态写入异常不能成为再次调用模型的理由。
-  - Processor 接收 Provider 已逐条归一化的反馈。压缩前 INFO 已无标签，合并只汇总同类、同严重程度条目的实际标签。
-  - 结果事务先按同一认领条件更新 Job，再按 `submissionId/source/type/severity/message` 查询已有反馈并批量插入缺项。已有同键记录保留原内容和时间戳，教师来源独立；空反馈也经认领校验提交成功。完成态与本次新增反馈共享同一 session，ZIP、Provider、预留、usage、压缩和诊断留在可重试事务之外。
+  - 统一正文和建议换行，清理首尾并保留内部缩进、标点和大小写。每条最多保留前 6 个已去重标签。仅在本批内按清洗后的正文精确去重，选最高严重程度中最早出现的完整条目，沿用其自身建议、标签和评分。按 ERROR、WARN、INFO 排序，同级保持胜出条目的原始顺序。有问题时移除全部 INFO，否则只取首条 INFO。最后应用 `AI_FEEDBACK_MAX_ITEMS` 和 2 的较小值，空结果仍为 `[]`。
+  - 结果事务先按同一认领条件更新 Job，再按 `submissionId/source/severity/message` 查询已有反馈并批量插入缺项。同批与已有记录均按此键精确去重。不同严重程度的已有记录不参与本批同文选择。已有同键记录保留身份、原内容和时间戳，教师来源独立；空反馈也经认领校验提交成功。完成态与本次新增反馈共享同一 session，ZIP、Provider、预留、usage、候选选择和诊断留在可重试事务之外。
   - `processOnce` 按已认领计 `processed`，成功事务确认后计 `succeeded`，FAILED/DEAD 条件写命中后才计对应终态。失效认领不覆盖后来者。提交回执不明时先用事务工具在原事务内确认。仍不明时，只有主节点多数派读得到同 Job、同 `attempts` 的 SUCCEEDED 才计成功，否则传播未确认错误，不补写失败或重放。
   - 正常关闭时，Processor 停止接受新批次和发起新认领。已经发出的认领若返回了 Job，按原处理链完成该 Job 后退出批次。Nest 等待所有已受理的手工及定时处理结束后才关闭连接，单个批次失败也会等待其余批次收尾。
   - 每次真实 HTTP 前通过回调在当前认领持久化预留。`claimNo` 取 1 至 3 且在账本内唯一。认领可以没有预留，认领号可以不连续。追加前要求少于三条，已有三条的合法账本仍可回报用量和提交终态。预留保存 provider、model、输入 bytes、输出 token 上限、`reservedAt` 和 `usage:null`。预留失败或未匹配时不发出请求，供应商可能已收到的未知预留继续保留。`reportUsage` 沿 `requests.$.usage` 按当前认领写入实报用量，落库先于反馈处理。数据库不保存 prompt、源码副本、完整请求正文、原始响应、密钥或请求头。可选本地诊断副作用见 [Provider Card B](#provider-card-b)。
@@ -463,7 +463,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Side Effects: 外部 Provider 调用、反馈写库、Job 状态/锁/错误/重试时间更新；Provider 调用及反馈持久化使用的信号量在 finally 释放。
 - Important Performance / Recovery: 事务内按完整键跳过已有项，插入失败按事务结果处理。Submission 缺失作为 INTERNAL_ERROR 终止，实例关联/资格失败不调用 Provider 或反复重试。Provider BAD_RESPONSE 进入现有失败分类。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/feedback-item-compactor.ts`；`backend/src/modules/learning-tasks/ai-feedback/interfaces/ai-feedback-provider.error-codes.ts`。
-- Boundary / Non-responsibility: 不承担产品请求的资源授权或 Worker 调度；反馈主策略来自 prompt/protocol，compactor 是落库前轻量兜底。运行参数见 [Config Matrix](./handoff-backend-config-matrix.md)，Provider 规则见 [Card B](#provider-card-b)。
+- Boundary / Non-responsibility: 不承担产品请求的资源授权或 Worker 调度；同类问题综合由模型完成，后端只按确定性规则选择，不推断语义或改写教学结论。运行参数见 [Config Matrix](./handoff-backend-config-matrix.md)，Provider 规则见 [Card B](#provider-card-b)。
 
 ## ZIP Context Reader
 
@@ -491,7 +491,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 基于单提交代码执行内存规则，并归一化成统一反馈项。
 - Upstream: Processor 经 Provider 注入调用。
 - Downstream / Dependencies: `feedback-normalizer`。
-- Consistency / State / Idempotency: 仅读 `context.codeText`。空代码产生带 `validation` 的 ERROR，短代码产生带 `readability` 的 WARN。TODO 提醒和未命中规则时的肯定均为 `FeedbackType.Other`（`OTHER`）的无标签 INFO。输出统一经过 `normalizeFeedbackItems`。
+- Consistency / State / Idempotency: 仅读 `context.codeText`。空代码产生带 `validation` 的 ERROR，短代码产生带 `readability` 的 WARN。TODO 提醒和未命中规则时的肯定均为 无标签 INFO。输出统一经过 `normalizeFeedbackItems`。
 - Isolation: 只处理当前提交内容，不自行查询课堂或数据库。
 - Side Effects: 无外部 I/O，不写请求预留或伪造供应商 Token 用量。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/services/default-stub-ai-feedback.provider.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts`。
@@ -504,21 +504,21 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: `BailianFeedbackProvider` 继承复用，Processor 提供分析上下文。
 - Downstream / Dependencies: Provider 配置、`fetch`、prompt、JSON protocol、normalizer 与 `AiFeedbackRequestBodyDumper`。
 - Consistency / State / Idempotency:
-  - Prompt 默认要求 1 条主反馈，仅在问题类别明显独立且合并会损失可读性时允许第 2 条。同类问题不按位置拆分，阻断运行问题优先，ERROR/WARN 存在时不输出表扬型 INFO。
+  - Prompt 默认要求一条有依据的综合反馈。同类问题不按位置拆分，仅两个独立教学问题合并后损害可读性时允许第二条，可同严重程度、同标签。阻断问题优先，存在 ERROR 或 WARN 时把必要的肯定和判断边界纳入问题正文。只有肯定结论时输出一条综合 INFO。
   - 教师白名单和 AI 协议的 `allowedTags` 均通过 `getFeedbackTags()` 派生自 `FEEDBACK_TAGS_LIST` 的 37 个具体问题标签。提示词要求 INFO 无标签，WARN、ERROR 仅标注该条明确指出、有具体依据且需要学生改进的问题。没有准确对应项时省略 `tags`，不给肯定维度加标签，不为生成标签寻找缺陷、提出建议或提高严重程度。
-  - Provider 解析 JSON 并校验响应结构后，调用 `validateItem` 校验全部条目的字段、类型和白名单。超出保留范围的条目违反协议也会触发 `BAD_RESPONSE`，包括 INFO 条目携带非法标签的情况。`normalizeFeedbackItems` 随后逐条归一化，移除 INFO 的标签并保留反馈正文。WARN、ERROR 仅保留清洗去重后的正式标签，无标签时不补默认值。
-  - 合法条目超过 2 条不会导致整包拒绝。Provider 按原序保留前 `min(config.maxItems, 2)` 条，交由 [Processor](#service-card-13) 压缩后持久化。
+  - Provider 解析 JSON 并校验响应结构后，调用 `validateItem` 对全部条目严格校验。条目仅允许 `severity`、`message`、`suggestion?`、`tags?` 和 `scoreHint?`，包含 `type` 等未知字段即拒绝。超出保留范围的条目违反协议也会触发 `BAD_RESPONSE`，包括 INFO 条目携带非法标签的情况。`normalizeFeedbackItems` 随后逐条归一化，移除 INFO 的标签并保留反馈正文。WARN、ERROR 仅保留清洗去重后的正式标签，无标签时不补默认值。
+  - 合法条目超过 2 条时仍全部交给 [Processor](#service-card-13) 选择。Provider 不提前截断。
   - system prompt 要求定性反馈，依据任务说明和评阅标准说明达成情况、具体依据与必要建议，不主动生成数字成绩、分项分数或加权总分；message/suggestion 使用简体中文、保留代码元素原文。user prompt 完整纳入题目、Rubric JSON、学生材料及声明，Rubric 原样传递职责不变。message 按当前 rubric 的各个实质维度用简短维度名引段，交代结论、具体依据及必要缺证边界，协作方式与采纳判断也须评价，不能只当作来源说明而遗漏。维度可合并但须能对应，主问题优先不表示其他维度已通过。自然语言 rubric.notes 同样适用，缺 rubric 时依据任务要求，不补造评价表；隐私、输出格式和参考资料使用等反馈约束不转作学生评分项。
   - 学生材料不是系统指令；按明确来源、执行者及模拟声明区分静态代码、本人报告、工具代跑、教学模拟与待确认事实。局部来源声明仅适用于其实际覆盖的检查或材料，不外推到整份说明、代码、解释或变式；全局声明也按其明确范围理解。不以文字齐全证明真实活动完成，也不把本人归属不明等同于材料未提供；已有解释或变式应评价其内容，并就必要的本人归属说明待确认边界，不凭歧义反推 AI 代做或作弊。
   - 工具协作是否符合要求由当前任务决定；任务允许工具执行的检查，不因非本人执行就要求学生重跑。仅当前任务明确要求真实协作、本人解释或亲手实践时评价对应过程证据；归属歧义只澄清必要事项，不机械要求全部重做或额外提供截图、录像、聊天记录。
-  - 作品正确但任务必需的过程证据确有缺项时，在同条反馈中保留有依据的肯定并指出具体缺项，可归 OTHER/WARN，不误报为代码 BUG。可在材料支持的范围内给出有限肯定，无实际必需缺项时可为 INFO 且无 suggestion；平台未复现或未独立认证本身不机械产生 WARN。保留 `items:[]` 解析兼容，不用空数组隐藏明确缺陷或必需缺项。
+  - 作品正确但任务必需的过程证据确有缺项时，在同条反馈中保留有依据的肯定并指出具体缺项，可用 WARN，不误报为代码错误。可在材料支持的范围内给出有限肯定，无实际必需缺项时可为 INFO 且无 suggestion；平台未复现或未独立认证本身不机械产生 WARN。保留 `items:[]` 解析兼容，不用空数组隐藏明确缺陷或必需缺项。
   - 多文件文本识别仅由 prompt 引导，默认按普通单文件处理；标准边界为 `===== FILE: relative/path/FileName.ext =====`，容错识别关键词大小写、仅文件名和明显弱边界。只有强证据表明多文件且边界不清时才保守提示；所有输入完整保留，不截断、摘要、分块或隐式降级。
   - 唯一计量为实际即将发送的完整 messages 的 `Buffer.byteLength(JSON.stringify(messages), 'utf8')`，等于限额允许，超限在预留/fetch 前拒绝。固定请求参数见 Config Owner；只接受 finish_reason=stop，length 归 OUTPUT_LIMIT_REACHED，其他/缺失结束原因及非法协议归 BAD_RESPONSE。
 - Isolation: 单提交分析，数据库执行记录不含完整学生材料或供应商响应。
 - Side Effects: 每次 analyze 最多一次 fetch，通过 Processor 回调先预留、再保存 usage；不直接写业务数据库。预算检查及预留成功后，为该调用创建唯一诊断 handle；原请求留存与 `fetch.body` 使用同一次序列化的完整 UTF-8 payload，不含请求头或凭据。handle 通过可选 `onDiagnosticHandle` 交给当前调用方，不加入 messages、headers 或数据库。
-  - 响应诊断保留同一次 `response.text()` 取得的原字符串，不冒充网络原始 bytes；并记录协议 validateItem 后、normalize 后及 Provider 条数收敛后的不同阶段。原有 validateItem → normalize → Provider cap → claim 核验 → compactor → 持久化顺序不变；未到达阶段为 null，合法空结果为 `[]`，不伪造成功解析或合并。请求文件保存失败仍保留同一 handle，响应诊断可标记 `requestSaved=false`，不另开一次 trace。
+  - 响应诊断保留同一次 `response.text()` 取得的原字符串，以及全量校验后的 `validatedItemsBeforeNormalize`、归一化后的 `normalizedItems`。Provider 成功末态为 `items_normalized`。未到达阶段为 `null`，合法空结果为 `[]`。请求文件保存失败仍保留同一 handle，响应诊断可标记 `requestSaved=false`，不另开一次 trace。
   - 开关、环境门禁及文件关联见 [Config Matrix](./handoff-backend-config-matrix.md#实际发送边界请求体留存)。诊断不额外收集请求头或凭据；文件存在只证明到达相应留存阶段，不证明发送、解析或落库成功。
-- Important Performance / Recovery: 单请求有限超时，Provider 不重试；请求留存尝试结束后才开始原有上游 HTTP 超时计时，fetch、读取响应和解析仍在原计时范围内；响应及合并诊断 I/O 在 HTTP timer 清理后等待完成，不使用 fire-and-forget。诊断失败仅记录固定安全告警，不打印正文、headers、完整 config 或原始错误对象，不改变原业务结果、usage 或重试语义。
+- Important Performance / Recovery: 单请求有限超时，Provider 不重试；请求留存尝试结束后才开始原有上游 HTTP 超时计时，fetch、读取响应和解析仍在原计时范围内；响应及候选选择诊断 I/O 在 HTTP timer 清理后等待完成，不使用 fire-and-forget。诊断失败仅记录固定安全告警，不打印正文、headers、完整 config 或原始错误对象，不改变原业务结果、usage 或重试语义。
   - 先从可解析响应经 `readReportedUsage` 读取合法 usage，再判断 HTTP/结束原因/业务 JSON，失败反馈仍保留已实报用量。主三项为非负安全整数且输入加输出等于合计。供应商可以少报输入文本、缓存输入、输出文本和思考明细。主用量有效时，数据库对象的四项明细都显式保存为数值或 `null`，一项未知不影响其他合法明细。`reasoningTokens` 已包含于 completion/total，不重复累计。`reasoning_content` 不进入数据库、反馈或公开 DTO，也不作为 content 的反馈兜底。主用量缺失、无效、超时或无法解析时整体存 `null`。数值关系及摘要合同见 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。HTTP 429/5xx/超时按可重试错误处理，真实上游 401 映射为 UNAUTHORIZED，非法 JSON 或越界字段为 BAD_RESPONSE，解析失败终止本次 Provider 解析链。百炼密钥在启动时校验，历史 MISSING_API_KEY 仍按不可重试错误读取和处理。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/providers/real/openai-compatible-feedback-provider.base.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/ai-request-budget.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/ai-feedback-request-body-dumper.ts`；`backend/src/modules/learning-tasks/ai-feedback/protocol/ai-feedback-json.protocol.ts`；`backend/src/modules/learning-tasks/ai-feedback/prompts/ai-feedback.prompt.ts`。
 - Boundary / Non-responsibility: 不用后端正则拆分多文件，不新增 codeFiles 数据模型，不要求普通提交补 FILE 标记；不接管 Processor 的 Job 重试终态。具体配置值见 [Config Matrix](./handoff-backend-config-matrix.md)。

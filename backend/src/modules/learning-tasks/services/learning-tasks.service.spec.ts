@@ -27,7 +27,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../schemas/feedback.schema';
 import {
   Submission,
@@ -1841,7 +1840,6 @@ describe('Submission with feedback (no database)', () => {
             ...(expected.source === FeedbackSource.Teacher
               ? { createdBy: h.ids.teacherId }
               : {}),
-            type: FeedbackType.Style,
             severity: FeedbackSeverity.Error,
             message: 'Recorded feedback',
             createdAt: feedbackAt,
@@ -2224,14 +2222,12 @@ describe('Submission classroom association contract (no database)', () => {
 describe('Teacher feedback tags and duplicate creation (no database)', () => {
   const base = {
     source: FeedbackSource.Teacher,
-    type: FeedbackType.Style,
     severity: FeedbackSeverity.Info,
     message: 'Original feedback',
   };
   const uniqueKey = {
     submissionId: 1,
     source: 1,
-    type: 1,
     severity: 1,
     message: 1,
   };
@@ -2417,7 +2413,6 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
     expect(h.feedbackModel.findOne).toHaveBeenCalledWith({
       submissionId: h.ids.submissionId,
       source: dto.source,
-      type: dto.type,
       severity: dto.severity,
       message: dto.message,
     });
@@ -2434,7 +2429,6 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
     const dto: CreateFeedbackDto = {
       expectedRevision: 0,
       source: FeedbackSource.Teacher,
-      type: FeedbackType.Style,
       severity: FeedbackSeverity.Warn,
       message: 'Existing feedback',
       tags: ['style'],
@@ -2449,7 +2443,6 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
         submissionId: h.ids.submissionId,
         createdBy: h.ids.teacherId,
         source: dto.source,
-        type: dto.type,
         severity: dto.severity,
         message: dto.message,
         tags: dto.tags,
@@ -2481,7 +2474,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
       submissionId: h.ids.submissionId,
       source: FeedbackSource.Teacher,
       createdBy: h.ids.teacherId,
-      type: FeedbackType.Style,
       severity,
       message: 'Original feedback',
       suggestion: 'Original suggestion',
@@ -2674,7 +2666,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
   it('updates only supplied fields and serializes the record returned by the write', async () => {
     const h = setup();
     const dto = {
-      type: FeedbackType.Design,
       message: '  Updated feedback\n',
       suggestion: '',
       tags: [],
@@ -2682,7 +2673,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
     };
     const after = {
       ...h.feedback,
-      type: FeedbackType.Design,
       severity: FeedbackSeverity.Warn,
       message: dto.message,
       suggestion: '',
@@ -2697,7 +2687,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
       submissionId: h.ids.submissionId.toString(),
       createdBy: h.ids.teacherId.toString(),
       source: FeedbackSource.Teacher,
-      type: FeedbackType.Design,
       severity: FeedbackSeverity.Warn,
       message: dto.message,
       suggestion: '',
@@ -2717,7 +2706,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
       },
       {
         $set: {
-          type: FeedbackType.Design,
           message: dto.message,
           suggestion: '',
           tags: [],
@@ -2832,6 +2820,20 @@ describe('Teacher feedback atomic edit (no database)', () => {
   it.each([
     ['another unique index', { code: 11000, keyPattern: { _id: 1 } }],
     ['a missing key pattern', { code: 11000 }],
+    [
+      'a different order of the same fields',
+      {
+        code: 11000,
+        keyPattern: { source: 1, submissionId: 1, severity: 1, message: 1 },
+      },
+    ],
+    [
+      'a different direction',
+      {
+        code: 11000,
+        keyPattern: { submissionId: 1, source: 1, severity: 1, message: -1 },
+      },
+    ],
   ])('propagates a duplicate-key error for %s', async (_label, details) => {
     const h = setup();
     const error = new mongo.MongoServerError(details);
@@ -2852,7 +2854,6 @@ describe('Teacher feedback atomic edit (no database)', () => {
         keyPattern: {
           submissionId: 1,
           source: 1,
-          type: 1,
           severity: 1,
           message: 1,
         },
@@ -2864,8 +2865,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
       h.update({ message: 'Updated feedback' }),
     ).rejects.toMatchObject({
       status: 409,
-      message:
-        '该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。',
+      message: '该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。',
     });
   });
 });

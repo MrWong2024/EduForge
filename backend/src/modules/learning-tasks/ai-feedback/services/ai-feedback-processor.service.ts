@@ -66,9 +66,9 @@ type TaskAnalysisSource = Pick<
   TaskSnapshot,
   'title' | 'description' | 'rubric'
 >;
-type FeedbackIdentity = Pick<Feedback, 'type' | 'severity' | 'message'>;
-const feedbackIdentity = ({ type, severity, message }: FeedbackIdentity) =>
-  JSON.stringify([type, severity, message]);
+type FeedbackIdentity = Pick<Feedback, 'severity' | 'message'>;
+const feedbackIdentity = ({ severity, message }: FeedbackIdentity) =>
+  JSON.stringify([severity, message]);
 const claimableStatuses = [
   AiFeedbackJobStatus.Pending,
   AiFeedbackJobStatus.Failed,
@@ -90,7 +90,6 @@ const currentAttemptBudget = [
 @Injectable()
 export class AiFeedbackProcessor {
   private static readonly DEFAULT_BATCH_SIZE = 5;
-  private static readonly DEFAULT_MAX_ITEMS = 20;
   private static readonly LOCK_TTL_MS = 5 * 60 * 1000;
   private static readonly BASE_BACKOFF_MS = 30 * 1000;
   private static readonly MAX_BACKOFF_MS = 10 * 60 * 1000;
@@ -261,7 +260,7 @@ export class AiFeedbackProcessor {
           if (compactionDiagnostic)
             compactionDiagnostic.compactionReached = true;
           const compactedItems = compactAiFeedbackItems(items, {
-            maxItems: this.getMaxItems(),
+            maxItems: this.configService.get<number>('AI_FEEDBACK_MAX_ITEMS'),
           });
           if (compactionDiagnostic) {
             compactionDiagnostic.reason = null;
@@ -301,18 +300,6 @@ export class AiFeedbackProcessor {
     }
 
     return results;
-  }
-
-  private getMaxItems() {
-    const raw = this.configService.get<string>('AI_FEEDBACK_MAX_ITEMS');
-    if (!raw) {
-      return AiFeedbackProcessor.DEFAULT_MAX_ITEMS;
-    }
-    const parsed = Number.parseInt(raw, 10);
-    if (!Number.isFinite(parsed) || parsed <= 0) {
-      return AiFeedbackProcessor.DEFAULT_MAX_ITEMS;
-    }
-    return parsed;
   }
 
   private buildAnalysisContext(
@@ -466,13 +453,9 @@ export class AiFeedbackProcessor {
     const existing = await feedbackModel
       .find({
         ...scope,
-        $or: items.map(({ type, severity, message }) => ({
-          type,
-          severity,
-          message,
-        })),
+        $or: items.map(({ severity, message }) => ({ severity, message })),
       })
-      .select('type severity message')
+      .select('severity message')
       .session(transaction.session)
       .read('primary')
       .setOptions(transaction.readOptions())
@@ -490,7 +473,6 @@ export class AiFeedbackProcessor {
     transaction.remainingMs();
     const docs = missing.map((item) => ({
       ...scope,
-      type: item.type,
       severity: item.severity,
       message: item.message,
       suggestion: item.suggestion,

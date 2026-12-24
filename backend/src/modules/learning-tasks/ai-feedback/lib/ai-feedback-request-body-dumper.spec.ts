@@ -118,9 +118,8 @@ describe('AI request body files (synthetic local files only)', () => {
       httpStatus: 200,
       rawResponseBody: ' {\n  "text": "合成响应\\n\\"原文\\""\n}\n',
       validatedItemsBeforeNormalize: [],
-      normalizedItemsBeforeCap: [],
-      providerItemsAfterCap: [],
-      reachedStage: 'provider_capped',
+      normalizedItems: [],
+      reachedStage: 'items_normalized',
       failureCode: null,
     };
     const compaction: AiFeedbackCompactionDiagnostic = {
@@ -192,8 +191,7 @@ describe('AI request body files (synthetic local files only)', () => {
       httpStatus: null,
       rawResponseBody: null,
       validatedItemsBeforeNormalize: null,
-      normalizedItemsBeforeCap: null,
-      providerItemsAfterCap: null,
+      normalizedItems: null,
       reachedStage: 'request_ready',
       failureCode: 'TIMEOUT',
     });

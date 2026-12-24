@@ -30,7 +30,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
@@ -654,14 +653,12 @@ describe('Classroom Task Submissions List (e2e)', () => {
         submissionId: new Types.ObjectId(submissionAId),
         source: FeedbackSource.Teacher,
         createdBy: ownerTeacherObjectId,
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Info,
         message: `Teacher feedback ${Date.now()}`,
       },
       {
         submissionId: new Types.ObjectId(submissionAId),
         source: FeedbackSource.AI,
-        type: FeedbackType.Other,
         severity: FeedbackSeverity.Warn,
         message: `AI feedback ${Date.now()}`,
       },
@@ -1105,10 +1102,9 @@ describe('Classroom Task Submissions List (e2e)', () => {
                 {
                   submissionId,
                   source: FeedbackSource.AI,
-                  type: FeedbackType.Bug,
                   severity: FeedbackSeverity.Error,
                   message: 'First AI error committed with Job completion',
-                  tags: ['snapshot'],
+                  tags: ['validation'],
                 },
               ],
               { session: transaction.session, ordered: true },

@@ -210,20 +210,18 @@ AI 闭环验收默认应在 `Stub + worker` 下进行。
 产品级 request 接口与 debug/process-once 的职责边界保持清晰。  
 `Mock Bailian + worker` 可作为更贴近 provider 行为的备选模式，但不是默认前提。
 
-## 15) 真实 AI feedback 主控前移到 Prompt / 协议层，compactor 保持轻量兜底
+## 15) 模型综合教学问题，后端统一选择反馈候选
 
 **Decision**  
-百炼 Prompt 默认要求 1 条主反馈，仅当问题类别明显独立且合并会损失可读性时才允许第 2 条。同类问题禁止按行号或位置拆条。
-Provider 对全部条目完成协议校验和归一化后，按配置上限与固定上限 2 的较小值保留前若干条。合法反馈超过 2 条不会导致整包拒绝，保留范围外的条目也须通过校验。`AiFeedbackProcessor` 的 compactor 继续在落库前做轻量收敛。
-条数控制不等于省略任务或 rubric 的实质评价维度；允许在一条综合反馈中分段交代结论、依据和判断边界。有依据的肯定无需附带修改建议，compactor 不凭空补写问题或通用建议。
+模型结合完整材料综合同类问题，默认给出一条有依据的反馈。仅当两个独立问题合并会损失可读性时才分为两条。每项实质量规要求都应有结论、依据或判断边界。
+Provider 校验并归一化全部条目。Processor 复核认领后按本批最终正文精确去重，保留最高严重程度中最早出现的完整候选。按 ERROR、WARN、INFO 排序，同级按胜出候选原始位置排序。有问题时不保留独立 INFO，仅有 INFO 时只保留首条。最后按配置限制为最多两条。
 
 **Rationale**  
-仅靠落库前收敛会让控制责任过度后置，且难以保证模型原始输出质量。  
-把约束前移到 prompt/协议层，可在上游就抑制“多条碎片反馈”和“表扬噪音外溢”。  
+提前截断可能漏掉靠后的严重问题，或让重复候选占用名额。标签、位置和文本相似度不足以判定教学问题是否相同。
 
 **Consequences**  
-`Feedback` schema 与 API 路径保持不变，兼容现有前端读取。  
-主策略由“模型自由输出 + compactor善后”调整为“prompt/协议先约束 + compactor轻量兜底”。  
+不同正文的同级问题可同时保留。同文未胜出候选的附属信息不拼接、不补齐。后端不改写问题数量或编译结论。
+反馈条数变化会影响按条计算的统计、过程性评价及学习分析，原有公式保持不变。
 `AI_FEEDBACK_MAX_ITEMS` 实际限制保留条数。默认值与取值范围见 [Config Matrix](./handoff-backend-config-matrix.md#4-核心-env-列表与默认值)，处理顺序见 [Provider Card B](./handoff-backend-service-map.md#provider-card-b) 和 [Service Card 13](./handoff-backend-service-map.md#service-card-13)。
 
 ## 16) EduForge 项目专属事实从旧宪法文档迁移到 handoff

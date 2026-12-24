@@ -1,13 +1,8 @@
-import {
-  FeedbackSeverity,
-  FeedbackSource,
-  FeedbackType,
-} from '../schemas/feedback.schema';
+import { FeedbackSeverity, FeedbackSource } from '../schemas/feedback.schema';
 
 type FeedbackResponseFields = {
   id: string;
   submissionId: string;
-  type: FeedbackType;
   severity: FeedbackSeverity;
   message: string;
   suggestion?: string;

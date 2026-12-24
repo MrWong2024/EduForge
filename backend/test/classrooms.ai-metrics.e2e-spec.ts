@@ -40,7 +40,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AI_FEEDBACK_PROVIDER_TOKEN,
@@ -832,7 +831,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const readAiFeedback = (submissionId: Types.ObjectId) =>
       feedbackReadback
         .find({ submissionId, source: FeedbackSource.AI }, readOptions())
-        .sort({ type: 1 })
+        .sort({ severity: 1 })
         .toArray();
     const readJob = (submissionId: Types.ObjectId) =>
       jobReadback.findOne({ submissionId }, readOptions());
@@ -907,7 +906,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
     await requestReview(historical);
     await settleOwned(historical, [
       {
-        type: FeedbackType.Syntax,
         severity: FeedbackSeverity.Error,
         message: 'Validate the value before parsing it.',
         tags: ['validation'],
@@ -923,7 +921,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
     await requestReview(first);
     await settleOwned(foreign, [
       {
-        type: FeedbackType.Security,
         severity: FeedbackSeverity.Error,
         message: 'Check authorization before returning a private record.',
         tags: ['security'],
@@ -960,7 +957,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .send({
         expectedRevision: 0,
         source: FeedbackSource.Teacher,
-        type: FeedbackType.Style,
         severity: FeedbackSeverity.Error,
         message: 'Teacher feedback outside the AI summary',
         tags: ['security'],
@@ -1073,14 +1069,12 @@ describe('Classrooms AI Metrics (e2e)', () => {
       expect(rows).toEqual([{ summary: [], topTags: [] }]);
       await settleOwned(first, [
         {
-          type: FeedbackType.Bug,
           severity: FeedbackSeverity.Error,
           message:
             'Lookup by display name returns the wrong record for duplicate names.',
           tags: ['naming', 'performance', 'api-design'],
         },
         {
-          type: FeedbackType.Style,
           severity: FeedbackSeverity.Warn,
           message: 'Extract label formatting into a separate helper.',
           tags: ['naming', 'readability', 'formatting', 'abstraction'],
@@ -1098,11 +1092,11 @@ describe('Classrooms AI Metrics (e2e)', () => {
       const firstFeedback = await readAiFeedback(first);
       expect(firstFeedback).toMatchObject([
         {
-          type: FeedbackType.Bug,
+          severity: FeedbackSeverity.Error,
           tags: ['naming', 'performance', 'api-design'],
         },
         {
-          type: FeedbackType.Style,
+          severity: FeedbackSeverity.Warn,
           tags: ['naming', 'readability', 'formatting', 'abstraction'],
         },
       ]);
@@ -1147,7 +1141,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
     await requestReview(second);
     await settleOwned(second, [
       {
-        type: FeedbackType.Bug,
         severity: FeedbackSeverity.Error,
         message: 'Handle an empty input before reading the first item.',
       },
@@ -1155,7 +1148,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     assertSettledJob(await readJob(second));
     const secondFeedback = await readAiFeedback(second);
     expect(secondFeedback).toMatchObject([
-      { type: FeedbackType.Bug, severity: FeedbackSeverity.Error, tags: [] },
+      { severity: FeedbackSeverity.Error, tags: [] },
     ]);
     const final = await getMetrics();
     expect(final.feedback).toEqual({
@@ -1183,6 +1176,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .query({ window: 'all', topK: 10 })
       .timeout({ deadline: 15000 })
       .expect(200);
+    expect(pack.body).not.toHaveProperty('commonIssues.topTypes');
     expect(pack.body).toMatchObject({
       commonIssues: {
         topTags: [
@@ -1190,11 +1184,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
           { tag: 'readability', count: 1 },
           { tag: 'security', count: 1 },
           { tag: 'validation', count: 1 },
-        ],
-        topTypes: [
-          { type: FeedbackType.Bug, count: 2 },
-          { type: FeedbackType.Style, count: 2 },
-          { type: FeedbackType.Syntax, count: 1 },
         ],
         topSeverities: [
           { severity: FeedbackSeverity.Error, count: 4 },
@@ -1273,6 +1262,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
         message: 'AI stub: no obvious issues detected.',
       },
     ]);
+    expect(feedbackA.body).not.toHaveProperty('0.type');
 
     const responseA = await teacherAgent
       .get(
@@ -1298,7 +1288,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const feedbackPath = `/api/learning-tasks/submissions/${submissionBId}/feedback`;
     const teacherInfo = {
       source: FeedbackSource.Teacher,
-      type: FeedbackType.Style,
       severity: FeedbackSeverity.Info,
       message: 'The name max clearly indicates an upper bound.',
       tags: ['naming'],
@@ -1319,7 +1308,6 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
     const teacherIssue = {
       source: FeedbackSource.Teacher,
-      type: FeedbackType.Bug,
       severity: FeedbackSeverity.Error,
       message: 'A fixed maximum of seven fails for larger inputs.',
       tags: ['correctness'],
@@ -1337,16 +1325,28 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
     const db = readbackConnection?.db;
     if (!db) throw new Error('Independent AI metrics connection unavailable');
+    const primaryRead = () => ({
+      readPreference: 'primary' as const,
+      maxTimeMS: 5000,
+      signal: AbortSignal.timeout(5000),
+    });
+    const storedInfo = await db
+      .collection<Feedback>(feedbackModel.collection.name)
+      .findOne(
+        { submissionId: new Types.ObjectId(submissionAId) },
+        primaryRead(),
+      );
+    expect(storedInfo).toMatchObject({
+      source: FeedbackSource.AI,
+      severity: FeedbackSeverity.Info,
+    });
+    expect([undefined, []]).toContainEqual(storedInfo?.tags);
     const stored = await db
       .collection<Feedback>(feedbackModel.collection.name)
-      .find(
-        { submissionId: new Types.ObjectId(submissionBId) },
-        { readPreference: 'primary', timeoutMS: 5000 },
-      )
+      .find({ submissionId: new Types.ObjectId(submissionBId) }, primaryRead())
       .sort({ source: 1, severity: 1 })
       .toArray();
     expect(stored).toMatchObject([
-      { source: FeedbackSource.AI, severity: FeedbackSeverity.Info },
       {
         source: FeedbackSource.AI,
         severity: FeedbackSeverity.Warn,
@@ -1363,14 +1363,14 @@ describe('Classrooms AI Metrics (e2e)', () => {
         createdBy: teacherId,
       },
     ]);
-    expect([undefined, []]).toContainEqual(stored[0].tags);
-    const issueId = stored[2]._id.toHexString();
+    for (const item of stored) expect(item).not.toHaveProperty('type');
+    const issueId = stored[1]._id.toHexString();
     expect(issueReceipt.body).toHaveProperty('id', issueId);
     const listed = await studentAgent
       .get(feedbackPath)
       .timeout({ deadline: 15000 })
       .expect(200);
-    expect(listed.body).toHaveLength(4);
+    expect(listed.body).toHaveLength(3);
     expect(listed.body).toContainEqual(
       expect.objectContaining({ ...expectedTeacher, id: teacherFeedbackId }),
     );
@@ -1384,7 +1384,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .expect(200);
     expect(detail.body).toMatchObject({
       latest: { submissionId: submissionBId },
-      completionStatus: { teacherFeedbackCount: 2, aiFeedbackCount: 2 },
+      completionStatus: { teacherFeedbackCount: 2, aiFeedbackCount: 1 },
     });
 
     const responseB = await teacherAgent
@@ -1399,8 +1399,8 @@ describe('Classrooms AI Metrics (e2e)', () => {
     expect(bodyB.summary.jobs.total).toBe(1);
     expect(bodyB.summary.jobs.succeeded).toBe(1);
     expect(bodyB.feedback).toEqual({
-      totalItems: 2,
-      avgItemsPerSubmission: 2,
+      totalItems: 1,
+      avgItemsPerSubmission: 1,
       topTags: [{ tag: 'readability', count: 1 }],
     });
 
@@ -1410,20 +1410,16 @@ describe('Classrooms AI Metrics (e2e)', () => {
       )
       .timeout({ deadline: 15000 })
       .expect(200);
+    expect(pack.body).not.toHaveProperty('commonIssues.topTypes');
     expect(pack.body).toMatchObject({
       commonIssues: {
         topTags: [
           { tag: 'correctness', count: 1 },
           { tag: 'readability', count: 1 },
         ],
-        topTypes: [
-          { type: FeedbackType.Style, count: 2 },
-          { type: FeedbackType.Bug, count: 1 },
-          { type: FeedbackType.Other, count: 1 },
-        ],
         topSeverities: [
-          { severity: FeedbackSeverity.Info, count: 2 },
           { severity: FeedbackSeverity.Error, count: 1 },
+          { severity: FeedbackSeverity.Info, count: 1 },
           { severity: FeedbackSeverity.Warn, count: 1 },
         ],
       },
@@ -1434,7 +1430,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
           primaryTag: 'correctness',
         },
         {
-          feedbackId: stored[1]._id.toHexString(),
+          feedbackId: stored[0]._id.toHexString(),
           source: FeedbackSource.AI,
           primaryTag: 'readability',
         },

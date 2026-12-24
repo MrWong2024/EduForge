@@ -590,7 +590,6 @@ describe('Classroom Learning Loop (e2e)', () => {
       .send({
         expectedRevision: 0,
         source: 'TEACHER',
-        type: 'STYLE',
         severity: 'WARN',
         message: 'Use clearer naming.',
         tags: ['readability'],

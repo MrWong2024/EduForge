@@ -1,8 +1,7 @@
-﻿import { FeedbackSeverity, FeedbackType } from '../../schemas/feedback.schema';
+﻿import { FeedbackSeverity } from '../../schemas/feedback.schema';
 import { AiFeedbackItem } from '../interfaces/ai-feedback-provider.interface';
 
 export type RawFeedbackItem = {
-  type: FeedbackType;
   severity: FeedbackSeverity;
   message: string;
   suggestion?: string;
@@ -85,7 +84,6 @@ export const normalizeFeedbackItems = (
   items: ReadonlyArray<RawFeedbackItem>,
 ): AiFeedbackItem[] =>
   items.map((item) => ({
-    type: item.type,
     severity: item.severity,
     message: item.message,
     suggestion: item.suggestion,

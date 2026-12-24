@@ -213,7 +213,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 - `submissions[]`：`{id,attemptNo,createdAt,aiFeedbackStatus,feedbackSummary,feedbackItems?}`。
 - `latest`：`{submissionId,attemptNo,aiFeedbackStatus,feedbackSummary,feedbackItems?} | null`；未提交时为 null。
 - `feedbackSummary={totalItems,topTags,severityBreakdown}`，只统计 AI 反馈；`topTags` 为 `{tag,count}[]`；`severityBreakdown={INFO,WARN,ERROR}`。空摘要为总量 0、tags 空数组、三类严重程度计数 0。
-- `feedbackItems?` 仅开启预览时返回，元素 `{source,type,severity,message,suggestion?,tags?}`，空时为 `[]`；预览上限不改变完成态。公开完成态见[学生状态 family](#student-completion--participation-public-state)。
+- `feedbackItems?` 仅开启预览时返回，最新与历史作品均仅展示 AI 反馈，元素 `{source,severity,message,suggestion?,tags?}`，空时为 `[]`；预览上限不改变完成态。公开完成态见[学生状态 family](#student-completion--participation-public-state)。
 
 ## Query DTO / Public Response（读取接口）
 
@@ -251,7 +251,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 - `window?: all | 7d | 24h | 30d`，默认 all，24h/30d 为兼容窗口；`topK?` 经 Type(Number)，整数 1..30，默认 10；`examplesPerTag?` 同样转换，整数 1..5，默认 2。
 - 顶层 `{classroomId,classroomTaskId,window,generatedAt,overview,commonIssues,examples,studentTiers}`。
 - `overview` 包含 `studentsCount/submittedStudentsCount/submissionRate/attemptsDistribution/lateSubmissionsCount/lateStudentsCount` 与 `ai={jobsTotal,successRate,errorsTop}`。
-- `commonIssues` 包含 `topTags/topTypes/topSeverities`；topTags 是按标签计数，多标签反馈可贡献多个标签。`examples` 是按 feedbackId 去重的典型样例池，元素 `{feedbackId,submissionId,attemptNo,severity,type,message,suggestion?,source,primaryTag,matchedTags,tags}`。符合条件的反馈即使没有保存 `suggestion` 也可入选，回包可省略该字段。
+- `commonIssues` 包含 `topTags` 和 `topSeverities`。前者按标签出现次数统计，后者按反馈条数统计，含无标签反馈。`examples` 是按 feedbackId 去重的典型样例池，元素 `{feedbackId,submissionId,attemptNo,severity,message,suggestion?,source,primaryTag,matchedTags,tags}`。符合条件的反馈即使没有保存 `suggestion` 也可入选，回包可省略该字段。
 - `studentTiers={good,watch,notSubmitted}`，三组为当前范围的完整 ACTIVE 学生分层，不是预览切片。每项 `{studentId,studentName,studentNo}`；good/watch 另有 `attemptsCount/latestErrorCount`。姓名缺失回落 `未知学生`。
 - good 表示最新提交 AI job 成功且 AI ERROR 数为 0；watch 为其余已提交学生；notSubmitted 为窗口内无提交。`latestErrorCount` 仅指最新提交的 AI ERROR 数量。内部取样与分层步骤见 [Service Card 08F](./handoff-backend-service-map.md#service-card-08f)。
 - examples 不返回 `codeText/prompt/apiKey`；响应无 `actionItems/teacherScript`。
@@ -336,7 +336,7 @@ CSV 单元格编码保留 `string / number` 区别：字符串首字符为 `=`�
 - `course={id,code,name,term,status}`；`classroom={id,name,courseId,status}`；`students={total,exported}`，total 是正式学生总数，exported 是导出的 statsByStudent 项数。
 - `classroomTasks[]={classroomTaskId,taskId,publishedAt,dueAt,allowLate}`。`publishedAt` 必返 ISO 日期时间字符串，`dueAt` 为 ISO 日期时间字符串或 null，`allowLate` 是 boolean。
 - `summary={progress,aiHealth,commonIssues,late}`；progress/aiHealth 复用 Weekly report family，`late={lateSubmissionsCount,lateStudentsCount}`。
-- `statsByClassroomTask[]` 包含 `classroomTaskId,taskId,submissions:{total,lateTotal,distinctStudents},ai:{jobsTotal,succeeded,failed,dead,pending,running,errorsTop},commonIssues`。
+- `statsByClassroomTask[]` 包含 `classroomTaskId,taskId,submissions:{total,lateTotal,distinctStudents},ai:{jobsTotal,succeeded,failed,dead,pending,running,errorsTop},commonIssues`。 整体与逐任务的 `commonIssues` 均为 `{topTags,topSeverities}`。
 - `statsByStudent[]={studentId,submittedTasksCount,submissionsCount,lateSubmissionsCount,aiRequestedCount,aiSucceededCount,topTags,riskLevel,score}`；`processAssessment={rubric,items}` 复用 Process Assessment family。
 - 两个 limit 分别约束 statsByStudent 和 processAssessment.items；发生截断时 notes 写明对应区块、original 与 exported 数量。关闭 includePerTask 时 `statsByClassroomTask=[]`，notes 明示 `perTask omitted by includePerTask=false`，不是省略顶层字段。
 - 不导出密码、token、学生提交 codeText、prompt 或 API key。组合、排序、截断执行策略仅见 [Service Card 08H](./handoff-backend-service-map.md#service-card-08h)。
@@ -473,7 +473,6 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 | --- | --- |
 | `expectedRevision` | 创建必填非负安全整数，拒绝缺失/null/字符串/负数/小数。版本前置不进入 Feedback 业务内容。历史更新使用 `expected` 核对字段原文。 |
 | `source` | 合法来源仅 AI / TEACHER；公开创建只允许 TEACHER（Equals），其余值及 null 为 400；更新不可写。 |
-| `type` | 创建必填，更新可选；`SYNTAX \| STYLE \| DESIGN \| BUG \| PERFORMANCE \| SECURITY \| OTHER`。 |
 | `severity` | 创建必填，更新可选；`INFO \| WARN \| ERROR`。 |
 | `message` | 创建必填字符串，更新可选字符串。两者提供时均要求 `MinLength(1)`。 |
 | `suggestion` | 可选字符串，创建与更新均保留空字符串。创建显式 null 视为省略。 |
@@ -481,9 +480,9 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 | `tags` | 可选字符串数组，IsArray + IsString(each)。取值限于 [FEEDBACK_TAGS_LIST](../../backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts) 中的 37 个具体问题标签。所有来源的 INFO 均无问题标签，WARN、ERROR 可无标签或标注具体问题。无标签可缺省或为 `[]`。教师创建时省略或传 `null`，保存并返回 `[]`。编辑时拒绝 `null`。教师提交的标签先校验，清洗后含非法标签（包括 `other`）整笔返回 400。教师创建 INFO、编辑时显式指定 INFO、提交空数组或清洗后全空均保存并返回 `[]`。其余编辑省略标签则保留原值。省略严重级别且提交非空具体标签时，写入目标须为 WARN 或 ERROR，冲突语义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。 |
 | `scoreHint` | 可选 number，`IsNumber`，0..100，保留零分。创建显式 null 视为省略。 |
 
-更新至少一个可写字段，`expected` 只提供前置条件。更新字段和整个 `expected` 对象都拒绝显式 null，只有 `expected.suggestion` 接受 null。更新白名单不含 `source/submissionId/createdBy/createdAt/updatedAt` 或任何任务、学生、课堂归属字段。
+创建和更新均拒绝 `type`，包括显式 null 及与合法字段混用。更新至少一个可写字段，`expected` 只提供前置条件。更新字段和整个 `expected` 对象都拒绝显式 null，只有 `expected.suggestion` 接受 null。更新白名单不含 `source/submissionId/createdBy/createdAt/updatedAt` 或任何任务、学生、课堂归属字段。
 
-`FeedbackResponseDto` 包含 `{id,submissionId,source,type,severity,message,suggestion?,tags?,scoreHint?,createdAt,updatedAt}` 及作者 ID `createdBy`。`source=TEACHER` 时作者必有，`source=AI` 时可省略。`createdAt` 为原创建时间。写入和权限见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
+`FeedbackResponseDto` 包含 `{id,submissionId,source,severity,message,suggestion?,tags?,scoreHint?,createdAt,updatedAt}` 及作者 ID `createdBy`。`source=TEACHER` 时作者必有，`source=AI` 时可省略。`createdAt` 为原创建时间。写入和权限见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
 
 ## AI Feedback diagnostics / request family
 

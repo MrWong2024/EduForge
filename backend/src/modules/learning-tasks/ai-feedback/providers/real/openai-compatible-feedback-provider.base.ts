@@ -1,9 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-  FeedbackSeverity,
-  FeedbackType,
-} from '../../../schemas/feedback.schema';
+import { FeedbackSeverity } from '../../../schemas/feedback.schema';
 import {
   AiFeedbackExecution,
   AiFeedbackItem,
@@ -44,7 +41,6 @@ export type OpenAiCompatibleProviderConfig = {
   timeoutMs: number;
   maxInputBytes: number;
   maxOutputTokens: number;
-  maxItems: number;
 };
 
 type OpenAiCompatibleProviderOptions = {
@@ -55,15 +51,11 @@ type OpenAiCompatibleProviderOptions = {
 
 type ProviderErrorCode = AiFeedbackProviderErrorCode;
 
-const PROMPT_PROTOCOL_MAX_ITEMS = 2;
 const ALLOWED_ROOT_KEYS = new Set<string>(
   AI_FEEDBACK_JSON_PROTOCOL.allowedRootKeys as readonly string[],
 );
 const ALLOWED_ITEM_KEYS = new Set<string>(
   AI_FEEDBACK_JSON_PROTOCOL.allowedItemKeys as readonly string[],
-);
-const ALLOWED_TYPES = new Set<string>(
-  AI_FEEDBACK_JSON_PROTOCOL.allowedTypes as readonly string[],
 );
 const ALLOWED_TAGS = new Set<string>(AI_FEEDBACK_JSON_PROTOCOL.allowedTags);
 const ALLOWED_SEVERITIES = new Set<string>(
@@ -130,8 +122,7 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
           httpStatus: null,
           rawResponseBody: null,
           validatedItemsBeforeNormalize: null,
-          normalizedItemsBeforeCap: null,
-          providerItemsAfterCap: null,
+          normalizedItems: null,
           reachedStage: 'request_ready',
           failureCode: null,
           captureFailed: false,
@@ -182,7 +173,6 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
         );
       }
       const parsedItems = this.parseResponse(data, diagnostic);
-      const cap = Math.min(config.maxItems, PROMPT_PROTOCOL_MAX_ITEMS);
       this.logger.debug(
         this.options.logName +
           ' feedback success: submissionId=' +
@@ -192,14 +182,7 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
           ', model=' +
           config.model,
       );
-      const capped = parsedItems.slice(0, cap);
-      this.captureItems(
-        diagnostic,
-        'providerItemsAfterCap',
-        'provider_capped',
-        capped,
-      );
-      return capped;
+      return parsedItems;
     } catch (error) {
       if (diagnostic) {
         diagnostic.failureCode =
@@ -217,10 +200,7 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
 
   private captureItems(
     diagnostic: AiFeedbackResponseDiagnostic | undefined,
-    field:
-      | 'validatedItemsBeforeNormalize'
-      | 'normalizedItemsBeforeCap'
-      | 'providerItemsAfterCap',
+    field: 'validatedItemsBeforeNormalize' | 'normalizedItems',
     reachedStage: AiFeedbackResponseDiagnostic['reachedStage'],
     items: AiFeedbackItem[],
   ): void {
@@ -440,19 +420,19 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
       );
     }
 
-    const normalized: RawFeedbackItem[] = items.map((item) =>
+    const validated: RawFeedbackItem[] = items.map((item) =>
       this.validateItem(item),
     );
     this.captureItems(
       diagnostic,
       'validatedItemsBeforeNormalize',
       'items_validated',
-      normalized,
+      validated,
     );
-    const normalizedItems = normalizeFeedbackItems(normalized);
+    const normalizedItems = normalizeFeedbackItems(validated);
     this.captureItems(
       diagnostic,
-      'normalizedItemsBeforeCap',
+      'normalizedItems',
       'items_normalized',
       normalizedItems,
     );
@@ -476,7 +456,6 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
       }
     }
 
-    const type = record.type;
     const severity = record.severity;
     const message = record.message;
     if (typeof message !== 'string' || message.trim().length === 0) {
@@ -486,12 +465,7 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
       );
     }
 
-    if (
-      typeof type !== 'string' ||
-      !ALLOWED_TYPES.has(type) ||
-      typeof severity !== 'string' ||
-      !ALLOWED_SEVERITIES.has(severity)
-    ) {
+    if (typeof severity !== 'string' || !ALLOWED_SEVERITIES.has(severity)) {
       throw this.createProviderError(
         AI_FEEDBACK_ERROR_CODES.BAD_RESPONSE,
         false,
@@ -515,7 +489,6 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
         AI_FEEDBACK_ERROR_CODES.BAD_RESPONSE,
         false,
       );
-    const normalizedType = type as FeedbackType;
     const normalizedSeverity = severity as FeedbackSeverity;
     const suggestion =
       typeof record.suggestion === 'string' ? record.suggestion : undefined;
@@ -526,7 +499,6 @@ export abstract class OpenAiCompatibleFeedbackProviderBase implements AiFeedback
       typeof record.scoreHint === 'number' ? record.scoreHint : undefined;
 
     return {
-      type: normalizedType,
       severity: normalizedSeverity,
       message,
       suggestion,

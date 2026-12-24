@@ -49,7 +49,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import {
   AiFeedbackJob,
@@ -1251,7 +1250,6 @@ describe('Classroom Dashboards (e2e)', () => {
       .send({
         expectedRevision: submissionBody.contentRevision,
         source: 'TEACHER',
-        type: 'BUG',
         severity: 'ERROR',
         message: 'Synthetic error belonging to the old attempt',
       })
@@ -1842,10 +1840,9 @@ describe('Classroom Dashboards (e2e)', () => {
           _id: historicalFeedbackId,
           submissionId: firstId,
           source: FeedbackSource.AI,
-          type: FeedbackType.Bug,
           severity: FeedbackSeverity.Error,
           message: 'Feedback arriving after the second attempt',
-          tags: ['historical-attempt'],
+          tags: ['algorithm'],
           createdAt: new Date(),
         },
         { timeoutMS: 5000 },
@@ -2195,7 +2192,7 @@ describe('Classroom Dashboards (e2e)', () => {
         : undefined;
       const pending = getReport();
       const feedbackId = new Types.ObjectId();
-      const tag = 'first-ai-feedback';
+      const tag = 'correctness';
       let during: Awaited<ReturnType<typeof getReport>>;
       try {
         const rows = await waitForDashboardBarrier(
@@ -2283,7 +2280,6 @@ describe('Classroom Dashboards (e2e)', () => {
                 _id: feedbackId,
                 ...feedbackScope,
                 tags: [tag],
-                type: FeedbackType.Bug,
                 severity: FeedbackSeverity.Error,
                 message: 'First feedback committed with Job completion',
                 createdAt: completedAt,

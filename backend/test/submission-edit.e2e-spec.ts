@@ -37,7 +37,6 @@ import {
   Feedback,
   FeedbackSeverity,
   FeedbackSource,
-  FeedbackType,
 } from '../src/modules/learning-tasks/schemas/feedback.schema';
 import { Submission } from '../src/modules/learning-tasks/schemas/submission.schema';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
@@ -83,7 +82,6 @@ const changed = {
 };
 const reviewPayload = {
   source: FeedbackSource.Teacher,
-  type: FeedbackType.Style,
   severity: FeedbackSeverity.Warn,
   message: 'Use clearer naming.',
   suggestion: 'Consider names.',
@@ -869,12 +867,184 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(response.body).not.toHaveProperty('code');
   }
 
+  const readFeedback = (submissionId: string) =>
+    independentDatabase()
+      .collection<StoredFeedback>(feedback.collection.name)
+      .find({ submissionId: new Types.ObjectId(submissionId) }, readOptions())
+      .sort({ _id: 1 })
+      .toArray();
+
+  it('rejects retired feedback fields before admission and before any partial update', async () => {
+    const created = await submit(await publish());
+    const url = submissionUrl(created.id) + '/feedback';
+    const before = await readStoredSubmission(created.id);
+    expect(before).not.toHaveProperty('reviewStartedAt');
+    const retiredFieldError = 'property type should not exist';
+    for (const type of ['STYLE', null]) {
+      const rejected = await teacher
+        .post(url)
+        .send({
+          ...reviewPayload,
+          expectedRevision: created.contentRevision,
+          type,
+        })
+        .expect(400);
+      expect(rejected.body).toHaveProperty('message', retiredFieldError);
+    }
+    expect(await readStoredSubmission(created.id)).toStrictEqual(before);
+    await noReviewRecords(created.id);
+
+    const first = await giveFeedback(created.id).expect(201);
+    const [stored] = await readFeedback(created.id);
+    expect(first.body).toMatchObject({
+      ...reviewPayload,
+      id: stored._id.toHexString(),
+    });
+    expect(first.body).not.toHaveProperty('type');
+    expect(stored).not.toHaveProperty('type');
+    const target = url + '/' + stored._id.toHexString();
+    for (const input of [
+      { type: 'BUG' },
+      { type: null },
+      { type: 'STYLE', message: 'Rejected change', scoreHint: 0 },
+      { type: null, severity: 'INFO' },
+    ]) {
+      const rejected = await teacher.patch(target).send(input).expect(400);
+      expect(rejected.body).toHaveProperty('message', retiredFieldError);
+    }
+    const empty = await teacher.patch(target).send({}).expect(400);
+    expect(empty.body).toHaveProperty(
+      'message',
+      'At least one feedback field is required',
+    );
+    expect(await readFeedback(created.id)).toStrictEqual([stored]);
+  });
+
+  it('keeps distinct teacher messages verbatim within one severity', async () => {
+    const created = await submit(await publish());
+    const messages = [
+      'Ready!',
+      'ready!',
+      'ready',
+      ' ready',
+      'a b',
+      'a  b',
+      'a\nb',
+      'a\r\nb',
+    ];
+    for (const message of messages) {
+      const receipt = await giveFeedback(created.id, created.contentRevision, {
+        ...reviewPayload,
+        message,
+      }).expect(201);
+      expect(receipt.body).toHaveProperty('message', message);
+    }
+    const saved = await readFeedback(created.id);
+    expect(saved.map((row) => row.message).sort()).toEqual(messages.sort());
+  });
+
+  it.each([true, false])(
+    'resolves concurrent teacher POST requests on the same key (same payload %s)',
+    async (same) => {
+      const created = await submit(await publish());
+      const second = same
+        ? reviewPayload
+        : { ...reviewPayload, suggestion: 'Alternative', scoreHint: 0 };
+      const [a, b] = await runConcurrentOperations([
+        () => giveFeedback(created.id, created.contentRevision),
+        () => giveFeedback(created.id, created.contentRevision, second),
+      ]);
+      const records = await readFeedback(created.id);
+      expect(records).toHaveLength(1);
+      const [stored] = records;
+      const winner = a.status === 201 ? a : b;
+      const other = winner === a ? b : a;
+      const payload = winner === a ? reviewPayload : second;
+      expect(winner.status).toBe(201);
+      expect(stored).toMatchObject({ ...payload, createdBy: userIds[0] });
+      expect(stored).not.toHaveProperty('type');
+      expect(winner.body).toEqual({
+        ...payload,
+        id: stored._id.toHexString(),
+        submissionId: created.id,
+        createdBy: userIds[0].toHexString(),
+        createdAt: stored.createdAt.toISOString(),
+        updatedAt: stored.updatedAt.toISOString(),
+      });
+      if (same) {
+        expect(other.status).toBe(201);
+        expect(other.body).toEqual(winner.body);
+      } else {
+        expect(other.status).toBe(409);
+        expect(other.body).toMatchObject({
+          message: '已有反馈与本次内容不同，请核对反馈列表后再继续。',
+        });
+        expect(other.body).not.toHaveProperty('code');
+      }
+      const pinned = await readStoredSubmission(created.id);
+      expect(pinned?.reviewStartedAt).toBeInstanceOf(Date);
+      expect(pinned?.contentRevision).toBe(created.contentRevision);
+      const list = await teacher
+        .get(submissionUrl(created.id) + '/feedback')
+        .expect(200);
+      expect(list.body).toEqual([winner.body]);
+    },
+  );
+
+  it('allows only one of two teacher edits to move to the same key', async () => {
+    const created = await submit(await publish());
+    for (const message of ['First', 'Second']) {
+      await giveFeedback(created.id, created.contentRevision, {
+        ...reviewPayload,
+        message,
+      }).expect(201);
+    }
+    const before = await readFeedback(created.id);
+    expect(before).toHaveLength(2);
+    const update = (row: StoredFeedback) =>
+      teacher
+        .patch(submissionUrl(created.id) + '/feedback/' + row._id.toHexString())
+        .send({
+          message: 'Shared',
+          suggestion: row.message,
+          expected: { message: row.message },
+        });
+    const responses = await runConcurrentOperations([
+      () => update(before[0]),
+      () => update(before[1]),
+    ]);
+    expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
+    const after = await readFeedback(created.id);
+    expect(after).toHaveLength(2);
+    for (const [i, result] of responses.entries()) {
+      const originalRow = before[i];
+      if (result.status === 409) {
+        expect(result.body).toMatchObject({
+          message:
+            '该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。',
+        });
+        expect(result.body).not.toHaveProperty('code');
+        expect(after[i]).toStrictEqual(originalRow);
+      } else {
+        const changes = {
+          message: 'Shared',
+          suggestion: originalRow.message,
+        };
+        expect(result.body).toMatchObject({
+          ...changes,
+          id: originalRow._id.toHexString(),
+          updatedAt: after[i].updatedAt.toISOString(),
+        });
+        expect(after[i]).toStrictEqual({
+          ...originalRow,
+          ...changes,
+          updatedAt: after[i].updatedAt,
+        });
+      }
+    }
+  });
+
   describe('teacher feedback tags', () => {
-    const readFeedback = (submissionId: string) =>
-      independentDatabase()
-        .collection<StoredFeedback>(feedback.collection.name)
-        .find({ submissionId: new Types.ObjectId(submissionId) }, readOptions())
-        .toArray();
     const checkTags = async (
       submissionId: string,
       response: request.Response,
@@ -883,6 +1053,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const records = await readFeedback(submissionId);
       expect(records).toHaveLength(1);
       const [stored] = records;
+      expect(stored).not.toHaveProperty('type');
+      expect(response.body).not.toHaveProperty('type');
       expect(stored).toMatchObject({
         source: FeedbackSource.Teacher,
         createdBy: userIds[0],
@@ -895,7 +1067,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         submissionId,
         source: FeedbackSource.Teacher,
         createdBy: userIds[0].toHexString(),
-        type: stored.type,
         severity: stored.severity,
         message: stored.message,
         suggestion: stored.suggestion,
@@ -921,11 +1092,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       async ({ initial, retry }) => {
         const created = await submit(await publish());
         const url = submissionUrl(created.id) + '/feedback';
-        const { source, type, severity, message, scoreHint, suggestion } =
+        const { source, severity, message, scoreHint, suggestion } =
           reviewPayload;
         const payload = {
           source,
-          type,
           severity,
           message,
           scoreHint,
@@ -967,10 +1137,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       async (initial) => {
         const created = await submit(await publish());
         const url = submissionUrl(created.id) + '/feedback';
-        const { source, type, message, suggestion, scoreHint } = reviewPayload;
+        const { source, message, suggestion, scoreHint } = reviewPayload;
         const payload = {
           source,
-          type,
           message,
           suggestion,
           scoreHint,
@@ -1073,7 +1242,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         message: 'New message',
         suggestion: 'New suggestion',
         scoreHint: 0,
-        type: FeedbackType.Design,
       };
       expectTagConflict(
         await teacher.patch(target).send({ tags: changes.tags }),
@@ -1120,7 +1288,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .expect(409);
       expect(conflict.body).toMatchObject({
         message:
-          '该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。',
+          '该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。',
       });
       expect(conflict.body).not.toHaveProperty('code');
       expect(await readFeedback(created.id)).toEqual(before);
@@ -1249,7 +1417,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
               message: 'Changed message',
               suggestion: 'Changed suggestion',
               severity: patch,
-              type: FeedbackType.Design,
               scoreHint: 0,
               tags,
             })
@@ -3101,7 +3268,12 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(changedAuthor.modifiedCount).toBe(1);
     const mismatchedAuthor = await feedback.collection.findOne(scope);
     await teacher.patch(target).send({ suggestion: 'denied' }).expect(403);
-    expect(await feedback.collection.findOne(scope)).toEqual(mismatchedAuthor);
+    const conflict = await giveFeedback(created.id).expect(409);
+    expect(conflict.body).toMatchObject({
+      message: '已有反馈与本次内容不同，请核对反馈列表后再继续。',
+    });
+    expect(conflict.body).not.toHaveProperty('code');
+    expect(await readFeedback(created.id)).toEqual([mismatchedAuthor]);
     expect((await teacher.get(url).expect(200)).body).toEqual([
       { ...initial, createdBy: userIds[1].toHexString() },
     ]);
@@ -3173,7 +3345,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const ai = await feedback.create({
       submissionId: scope.submissionId,
       source: FeedbackSource.AI,
-      type: FeedbackType.Style,
       severity: FeedbackSeverity.Info,
       message: 'AI feedback is read-only',
     });
@@ -3343,13 +3514,18 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const uniqueKey = {
       submissionId: 1,
       source: 1,
-      type: 1,
       severity: 1,
       message: 1,
     };
-    const indexes = await feedback.collection.indexes();
-    expect(indexes).toContainEqual(
-      expect.objectContaining({ key: uniqueKey, unique: true }),
+    const indexes = await independentDatabase()
+      .collection(feedback.collection.name)
+      .indexes({ ...readOptions(), full: true });
+    const uniqueIndexes = indexes.filter((index) => index.unique);
+    expect(uniqueIndexes.map(({ key }) => Object.entries(key))).toContainEqual(
+      Object.entries(uniqueKey),
+    );
+    expect(indexes.some((index) => Object.hasOwn(index.key, 'type'))).toBe(
+      false,
     );
 
     const created = await submit(await publish());
@@ -3367,12 +3543,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .body as Resource;
     expect(a.id).not.toBe(b.id);
 
-    type FeedbackSnapshot = Feedback & { _id: Types.ObjectId; updatedAt: Date };
     const readPersisted = async () => {
-      const records = await feedback
-        .find({ submissionId: new Types.ObjectId(created.id) })
-        .lean<FeedbackSnapshot[]>()
-        .exec();
+      const records = await readFeedback(created.id);
       expect(records).toHaveLength(2);
       const recordA = records.find((record) => record._id.toString() === a.id);
       const recordB = records.find((record) => record._id.toString() === b.id);
@@ -3395,7 +3567,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       })
       .expect(409);
     const duplicateMessage =
-      '该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。';
+      '该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。';
     expect(duplicate.body).toMatchObject({
       statusCode: 409,
       message: duplicateMessage,
@@ -3521,7 +3693,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       await feedback.create({
         submissionId: new Types.ObjectId(created.id),
         source,
-        type: FeedbackType.Other,
         severity: FeedbackSeverity.Info,
         message: 'Historical review',
         ...(source === FeedbackSource.Teacher ? { createdBy: userIds[0] } : {}),
@@ -3552,8 +3723,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   it('retains admission after feedback failure and lets an explicit same-revision retry reconcile an uncertain result', async () => {
     const created = await submit(await publish());
-    const { source, type, severity, message, tags } = reviewPayload;
-    const payload = { source, type, severity, message, tags };
+    const { source, severity, message, tags } = reviewPayload;
+    const payload = { source, severity, message, tags };
     const spy = jest
       .spyOn(transactionFeedback, 'create')
       .mockRejectedValueOnce(
@@ -3686,13 +3857,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       await teacher.get(submissionUrl(created.id) + '/feedback').expect(200)
     ).body as Resource[];
     expect(observed).toHaveLength(1);
+    const committed = await readFeedback(created.id);
+    expect(committed).toHaveLength(1);
+    expect(committed[0]).toMatchObject({
+      ...reviewPayload,
+      _id: new Types.ObjectId(observed[0].id),
+      createdBy: userIds[0],
+    });
+    expect(observed[0]).toMatchObject(reviewPayload);
     const retry = (await giveFeedback(created.id).expect(201)).body as Resource;
     expect(retry.id).toBe(observed[0].id);
-    expect(
-      await feedback.countDocuments({
-        submissionId: new Types.ObjectId(created.id),
-      }),
-    ).toBe(1);
+    expect(await readFeedback(created.id)).toStrictEqual(committed);
     expect((await detail(student, created.id)).editing.reason).toBe(
       'REVIEW_STARTED',
     );
@@ -3770,7 +3945,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const uniqueKey = {
       submissionId: 1,
       source: 1,
-      type: 1,
       severity: 1,
       message: 1,
     };
@@ -3858,6 +4032,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       namespace,
       feedbackId: initial.id,
       actualDuplicateCode: duplicate?.code,
+      actualDuplicateKeyPattern: duplicate?.keyPattern,
       postStatus: response.status,
       listed: { count: list.length, message: list[0].message },
       independentMongo: {
