@@ -36,7 +36,7 @@ export function getCreateTeacherFeedbackErrorSummary(
   if (status === 409) {
     if (safeGet<unknown>(body, "message", undefined) ===
       "已有反馈与本次内容不同，请核对反馈列表后再继续。") {
-      return "已有相同严重级别和正文的教师反馈，但本次提交的其他内容不同。请先核对已有反馈。";
+      return "本次提交与已有反馈发生冲突，请先核对最新反馈列表后再继续。";
     }
     return getSubmissionRevisionError(body);
   }

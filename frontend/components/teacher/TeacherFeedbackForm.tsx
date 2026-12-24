@@ -119,7 +119,7 @@ export function TeacherFeedbackForm({
     setChecked(null);
     setCheckOutdated(false);
     setErrorState(null);
-    setSuccessText("已添加教师反馈。");
+    setSuccessText("教师反馈已保存。");
     setDraft(emptyDraft);
   };
 

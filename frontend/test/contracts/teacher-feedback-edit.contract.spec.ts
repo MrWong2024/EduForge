@@ -59,7 +59,7 @@ test("duplicate POST and PATCH require their own exact root message and status 4
   for (const { summary, message, other, expected } of [
     {
       summary: getCreateTeacherFeedbackErrorSummary, message: create, other: edit,
-      expected: "已有相同严重级别和正文的教师反馈，但本次提交的其他内容不同。请先核对已有反馈。",
+      expected: "本次提交与已有反馈发生冲突，请先核对最新反馈列表后再继续。",
     },
     {
       summary: getUpdateTeacherFeedbackErrorSummary, message: edit, other: create,
