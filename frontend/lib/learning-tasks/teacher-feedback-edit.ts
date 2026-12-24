@@ -19,7 +19,7 @@ import {
   type SubmissionWithFeedback,
 } from "./read-submission-with-feedback";
 import { getSubmissionRevisionError } from "./text-submission";
-import type { FeedbackSeverityValue, FeedbackTypeValue } from "@/lib/ui/feedback-options";
+import type { FeedbackSeverityValue } from "@/lib/ui/feedback-options";
 import { isSameObjectId } from "@/lib/api/object-id";
 import {
   FEEDBACK_TAG_OPTIONS,
@@ -33,7 +33,13 @@ export function getCreateTeacherFeedbackErrorSummary(
   status: number,
   body: unknown,
 ): string {
-  if (status === 409) return getSubmissionRevisionError(body);
+  if (status === 409) {
+    if (safeGet<unknown>(body, "message", undefined) ===
+      "已有反馈与本次内容不同，请核对反馈列表后再继续。") {
+      return "已有相同严重级别和正文的教师反馈，但本次提交的其他内容不同。请先核对已有反馈。";
+    }
+    return getSubmissionRevisionError(body);
+  }
   if (status >= 500) return FEEDBACK_RECEIPT_UNCONFIRMED;
   if (status === 400 &&
     safeGet<unknown>(body, "message", undefined) ===
@@ -43,8 +49,28 @@ export function getCreateTeacherFeedbackErrorSummary(
   return getCommonErrorSummary(status, "提交教师反馈");
 }
 
+export function getUpdateTeacherFeedbackErrorSummary(
+  status: number,
+  body: unknown,
+): string {
+  if (status === 409 &&
+    safeGet<unknown>(body, "message", undefined) ===
+      "该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。") {
+    return "已有相同严重级别和正文的教师反馈。请核对已有反馈，修改当前反馈后再保存。";
+  }
+  if (status === 400) {
+    return "反馈内容不完整或格式不正确，请检查后再保存。";
+  }
+  if (status === 403) {
+    return "无权限修改该反馈，或该反馈不是可修改的教师反馈。";
+  }
+  if (status === 404) {
+    return "反馈不存在，可能已被更新或当前提交不匹配，请刷新页面后重试。";
+  }
+  return "保存反馈修改失败，请稍后重试。";
+}
+
 export type TeacherFeedbackEditValues = {
-  type: FeedbackTypeValue;
   severity: FeedbackSeverityValue;
   message: string;
   suggestion: string;
@@ -62,11 +88,10 @@ export function buildTeacherFeedbackCreateRequest(
   expectedRevision: number,
   draft: TeacherFeedbackEditValues,
 ): CreateTeacherFeedbackRequest {
-  const { type, severity, message, suggestion, tags } = draft;
+  const { severity, message, suggestion, tags } = draft;
   return {
     expectedRevision,
     source: "TEACHER",
-    type,
     severity,
     message: message.trim(),
     ...(suggestion.trim() ? { suggestion: suggestion.trim() } : {}),
@@ -129,7 +154,6 @@ export const sameTeacherFeedbackValues = (
 ): boolean =>
   left.message === right.message &&
   left.suggestion === right.suggestion &&
-  left.type === right.type &&
   left.severity === right.severity &&
   left.tags.length === right.tags.length &&
   left.tags.every((tag, index) => tag === right.tags[index]);
@@ -349,7 +373,6 @@ export function toTeacherFeedbackEditValues(
   feedback: TeacherFeedbackItem,
 ): TeacherFeedbackEditValues {
   return {
-    type: feedback.type,
     severity: feedback.severity,
     message: toMultilineInputValue(feedback.message),
     suggestion: toMultilineInputValue(feedback.suggestion ?? ""),
@@ -365,9 +388,6 @@ function getTeacherFeedbackEdits(
 ): Partial<TeacherFeedbackEditValues> {
   const baseline = toTeacherFeedbackEditValues(original);
   const patch: Partial<TeacherFeedbackEditValues> = {};
-  if (draft.type !== baseline.type) {
-    patch.type = draft.type;
-  }
   if (draft.severity !== baseline.severity) {
     patch.severity = draft.severity;
   }

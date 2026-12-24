@@ -33,17 +33,13 @@ import {
 } from "@/lib/learning-tasks/text-submission";
 import {
   FEEDBACK_SEVERITIES,
-  FEEDBACK_TYPES,
   getFeedbackSourceLabel,
-  getFeedbackTypeLabel,
   getFeedbackSeverityLabel,
   type FeedbackSeverityValue,
-  type FeedbackTypeValue,
 } from "@/lib/ui/feedback-options";
 import { TeacherFeedbackTagPicker } from "./TeacherFeedbackTagPicker";
 
 const emptyDraft: TeacherFeedbackEditValues = {
-  type: "OTHER",
   severity: "INFO",
   message: "",
   suggestion: "",
@@ -94,7 +90,7 @@ export function TeacherFeedbackForm({
   const [refreshingAfterCheck, startTransition] = useTransition();
   const inFlight = useRef(false);
   const [draft, setDraft] = useState(emptyDraft);
-  const { type, severity, message, suggestion, tags } = draft;
+  const { severity, message, suggestion, tags } = draft;
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [successText, setSuccessText] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -333,46 +329,26 @@ export function TeacherFeedbackForm({
           />
         </label>
 
-        <div className="grid gap-4 md:grid-cols-2">
-          <label className="block text-sm">
-            <span className="mb-1 block text-zinc-700">类型</span>
-            <select
-              value={type}
-              disabled={isSubmitting}
-              onChange={(event) =>
-                setDraft({ ...draft, type: event.target.value as FeedbackTypeValue })
-              }
-              className="w-full rounded-md border border-zinc-300 px-3 py-2"
-            >
-              {FEEDBACK_TYPES.map((option) => (
-                <option key={option} value={option}>
-                  {getFeedbackTypeLabel(option)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <label className="block text-sm">
-            <span className="mb-1 block text-zinc-700">严重级别</span>
-            <select
-              value={severity}
-              disabled={isSubmitting}
-              onChange={(event) =>
-                setDraft(changeTeacherFeedbackSeverity(
-                  draft,
-                  event.target.value as FeedbackSeverityValue,
-                ))
-              }
-              className="w-full rounded-md border border-zinc-300 px-3 py-2"
-            >
-              {FEEDBACK_SEVERITIES.map((option) => (
-                <option key={option} value={option}>
-                  {getFeedbackSeverityLabel(option)}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
+        <label className="block text-sm">
+          <span className="mb-1 block text-zinc-700">严重级别</span>
+          <select
+            value={severity}
+            disabled={isSubmitting}
+            onChange={(event) =>
+              setDraft(changeTeacherFeedbackSeverity(
+                draft,
+                event.target.value as FeedbackSeverityValue,
+              ))
+            }
+            className="w-full rounded-md border border-zinc-300 px-3 py-2"
+          >
+            {FEEDBACK_SEVERITIES.map((option) => (
+              <option key={option} value={option}>
+                {getFeedbackSeverityLabel(option)}
+              </option>
+            ))}
+          </select>
+        </label>
 
         {severity !== "INFO" ? (
           <TeacherFeedbackTagPicker

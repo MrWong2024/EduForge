@@ -446,7 +446,6 @@ export type TeacherFeedbackListResponse = ListFeedbackResponse;
 export type CreateTeacherFeedbackRequest = {
   expectedRevision: number;
   source: "TEACHER";
-  type: string;
   severity: string;
   message: string;
   suggestion?: string;
@@ -455,7 +454,6 @@ export type CreateTeacherFeedbackRequest = {
 };
 
 export type UpdateTeacherFeedbackRequest = {
-  type?: string;
   severity?: string;
   message?: string;
   suggestion?: string;
@@ -546,7 +544,6 @@ export type ReviewPackResponse = {
   overview: ReviewPackOverview;
   commonIssues: {
     topTags: ReviewPackIssueCount[];
-    topTypes: ReviewPackIssueCount[];
     topSeverities: ReviewPackIssueCount[];
   };
   examples: ReviewPackExampleItem[];
@@ -570,7 +567,6 @@ export type ReviewPackExampleItem = {
   submissionId: string;
   attemptNo: number;
   severity: string;
-  type: string;
   message: string;
   suggestion?: string;
   source: string;
@@ -1722,7 +1718,6 @@ const toReviewPackExampleItem = (value: unknown, error: Error): ReviewPackExampl
     submissionId,
     attemptNo: requireSubmissionAttemptNo(record.attemptNo),
     severity: requireReviewPackText(record.severity, error),
-    type: requireReviewPackText(record.type, error),
     message,
     suggestion: asString(suggestion),
     source: requireReviewPackText(record.source, error),
@@ -1770,7 +1765,6 @@ export const toReviewPackResponse = (payload: unknown): ReviewPackResponse => {
     },
     commonIssues: {
       topTags: readReportCounts(commonIssues.topTags, "tag", error),
-      topTypes: readReportCounts(commonIssues.topTypes, "type", error),
       topSeverities: readReportCounts(commonIssues.topSeverities, "severity", error),
     },
     examples: readReviewPackList(record.examples, error, toReviewPackExampleItem),
@@ -1832,7 +1826,7 @@ const isReportTimestamp = (value: unknown): value is string =>
 
 const readReportCounts = (
   value: unknown,
-  key: "tag" | "code" | "type" | "severity",
+  key: "tag" | "code" | "severity",
   error: Error,
 ) => {
   if (!Array.isArray(value)) throw error;
@@ -2468,7 +2462,6 @@ export const matchesTeacherFeedbackWrite = (
   const tags = request.severity === "INFO" ? [] :
     request.tags ?? (evidence === "receipt" && "expectedRevision" in request ? [] : undefined);
   return (
-    (request.type === undefined || item.type === request.type) &&
     (request.severity === undefined || item.severity === request.severity) &&
     (request.message === undefined || item.message === request.message) &&
     (request.suggestion === undefined || item.suggestion === request.suggestion) &&

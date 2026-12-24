@@ -17,7 +17,6 @@ import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import {
   getFeedbackSeverityLabel,
   getFeedbackSourceLabel,
-  getFeedbackTypeLabel,
 } from "@/lib/ui/feedback-options";
 import {
   buildQueryString,
@@ -261,7 +260,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
 
   const routePath = paths.teacher.classroomTaskReviewPack(classroomId, classroomTaskId);
   const queryRecord = toQueryRecord(viewModel.query);
-  const { topTags: topTagItems, topTypes: topTypeItems, topSeverities: topSeverityItems } = viewModel.data.commonIssues;
+  const { topTags: topTagItems, topSeverities: topSeverityItems } = viewModel.data.commonIssues;
   const exampleCards = toExampleCards(viewModel.data.examples);
   const studentGroups = buildReviewPackStudentGroups(viewModel.data.studentTiers);
   const hasStudentTierData = studentGroups.some((group) => group.students.length > 0);
@@ -279,7 +278,6 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
   );
   const allSectionsEmpty =
     topTagItems.length === 0 &&
-    topTypeItems.length === 0 &&
     topSeverityItems.length === 0 &&
     exampleCards.length === 0 &&
     !hasStudentTierData;
@@ -428,7 +426,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
         <>
           <section className="rounded-lg border border-zinc-200 bg-white p-4">
             <h2 className="text-sm font-semibold text-zinc-900">反馈与问题概览</h2>
-            <div className="mt-3 grid gap-4 md:grid-cols-3">
+            <div className="mt-3 grid gap-4 md:grid-cols-2">
               <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
                 <p className="text-xs font-medium text-zinc-600">高频问题标签</p>
                 {topTagItems.length > 0 ? (
@@ -442,22 +440,6 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                   </ul>
                 ) : (
                   <p className="mt-2 text-sm text-zinc-600">暂无问题标签数据。</p>
-                )}
-              </div>
-
-              <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
-                <p className="text-xs font-medium text-zinc-600">反馈类型分布</p>
-                {topTypeItems.length > 0 ? (
-                  <ul className="mt-2 space-y-1 text-sm text-zinc-700">
-                    {topTypeItems.slice(0, viewModel.query.topK).map((item) => (
-                      <li key={item.label} className="flex items-center justify-between gap-2">
-                        <span className="truncate">{getFeedbackTypeLabel(item.label)}</span>
-                        <span className="shrink-0 text-zinc-500">{item.count}</span>
-                      </li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="mt-2 text-sm text-zinc-600">暂无反馈类型数据。</p>
                 )}
               </div>
 
@@ -502,7 +484,7 @@ export default async function ReviewPackPage({ params, searchParams }: ReviewPac
                         <p className="mt-1 text-xs text-zinc-500">其他命中标签：{item.matchedTags.map(getFeedbackTagLabel).join(" / ")}</p>
                       ) : null}
                       <p className="mt-1 text-xs text-zinc-500">
-                        严重程度：{getFeedbackSeverityLabel(item.severity)} · 类型：{getFeedbackTypeLabel(item.type)}
+                        严重程度：{getFeedbackSeverityLabel(item.severity)}
                         { ` · 来源：${getFeedbackSourceLabel(item.source)}` }
                       </p>
                       <p className="mt-2">

@@ -688,6 +688,22 @@ test("teacher feedback groups keep teacher and AI records in descending creation
   expect(JSON.stringify(items)).toBe(before);
 });
 
+test("feedback retains distinct rows across equal severities, messages and sources", async () => {
+  const warn = { ...teacherFeedback, severity: "WARN", message: "保留同文", suggestion: "", scoreHint: 0 };
+  const feedback = [
+    warn,
+    { ...warn, id: "f00000000000000000000003", message: "不同正文" },
+    { ...warn, id: "f00000000000000000000004", severity: "ERROR" },
+    { ...aiFeedback, severity: "WARN", message: "保留同文" },
+  ];
+  const standalone = toTeacherFeedbackListResponse(feedback, submissionId);
+  const combined = await submissionReadFixture({ detail: reviewedSubmission, feedback }).read;
+  for (const { items } of [standalone, combined.feedback]) {
+    expect(items).toMatchObject(feedback);
+    expect(items[0]).toMatchObject({ tags: [], suggestion: "", scoreHint: 0 });
+  }
+});
+
 test("full feedback requires the official bare array; an invalid row invalidates the full read", async () => {
   const oldShapes = [
     { items: [teacherFeedback] },
@@ -704,8 +720,6 @@ test("full feedback requires the official bare array; an invalid row invalidates
     { source: "UNRECOGNIZED" },
     { source: undefined },
     { source: "teacher" },
-    { type: "NOTICE" },
-    { type: undefined },
     { severity: "warn" },
     { severity: undefined },
     { createdBy: undefined },
@@ -824,7 +838,6 @@ test("history ordering preserves frozen records, feedback, raw facts and server 
   const feedbackItems = Object.freeze([
     Object.freeze({
       source: "AI",
-      type: "OTHER",
       severity: "WARN",
       message: "  保留反馈原文\n ",
       suggestion: "  核对修改  ",
@@ -1357,7 +1370,6 @@ const teacherFeedback = {
   submissionId,
   source: "TEACHER",
   createdBy: teacherAuthor,
-  type: "OTHER",
   severity: "INFO",
   message: "teacher feedback for version B",
   createdAt: "2026-11-01T01:00:00.000Z",
@@ -1367,7 +1379,6 @@ const aiFeedback = {
   id: "f00000000000000000000002",
   submissionId,
   source: "AI",
-  type: "BUG",
   severity: "ERROR",
   message: "AI feedback for version B",
   createdAt: "2026-11-01T02:00:00.000Z",

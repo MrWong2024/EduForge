@@ -3,7 +3,6 @@ import type { FeedbackItem } from "@/lib/api/types-student";
 import {
   getFeedbackSeverityLabel,
   getFeedbackSourceLabel,
-  getFeedbackTypeLabel,
 } from "@/lib/ui/feedback-options";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import { toDisplayDate } from "@/lib/ui/format";
@@ -29,12 +28,6 @@ export function SubmissionFeedbackHistory({ items }: { items: FeedbackItem[] }) 
                     <dt className="text-zinc-500">来源：</dt>
                     <dd className="min-w-0 text-zinc-700">
                       {getFeedbackSourceLabel(item.source)}
-                    </dd>
-                  </div>
-                  <div className="flex min-w-0 max-w-full flex-wrap gap-x-1">
-                    <dt className="text-zinc-500">类型：</dt>
-                    <dd className="min-w-0 text-zinc-700">
-                      {getFeedbackTypeLabel(item.type)}
                     </dd>
                   </div>
                   <div className="flex min-w-0 max-w-full flex-wrap gap-x-1">

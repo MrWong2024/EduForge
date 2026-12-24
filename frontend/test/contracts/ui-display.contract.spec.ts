@@ -12,10 +12,8 @@ import {
 } from "../../lib/ui/status";
 import {
   FEEDBACK_SEVERITIES,
-  FEEDBACK_TYPES,
   getFeedbackSeverityLabel,
   getFeedbackSourceLabel,
-  getFeedbackTypeLabel,
 } from "../../lib/ui/feedback-options";
 import {
   FEEDBACK_TAG_OPTIONS,
@@ -111,36 +109,16 @@ test("status labels use each domain's meaning and distinguish missing from unkno
 });
 
 test("feedback labels preserve the existing values and ordering without inferring a positive INFO result", () => {
-  expect(FEEDBACK_TYPES).toEqual([
-    "SYNTAX",
-    "STYLE",
-    "DESIGN",
-    "BUG",
-    "PERFORMANCE",
-    "SECURITY",
-    "OTHER",
-  ]);
   expect(FEEDBACK_SEVERITIES).toEqual(["INFO", "WARN", "ERROR"]);
-  expect(FEEDBACK_TYPES.map(getFeedbackTypeLabel)).toEqual([
-    "SYNTAX - 语法",
-    "STYLE - 代码规范",
-    "DESIGN - 设计",
-    "BUG - 缺陷",
-    "PERFORMANCE - 性能",
-    "SECURITY - 安全",
-    "OTHER - 其他",
-  ]);
   expect(FEEDBACK_SEVERITIES.map(getFeedbackSeverityLabel)).toEqual([
     "INFO - 提示",
     "WARN - 警告",
     "ERROR - 错误",
   ]);
   for (const missing of [undefined, null, "", " \n "]) {
-    expect(getFeedbackTypeLabel(missing)).toBe("—");
     expect(getFeedbackSeverityLabel(missing)).toBe("—");
   }
   for (const invalid of [false, 0, {}, [], "UNRECOGNIZED", "__proto__"]) {
-    expect(getFeedbackTypeLabel(invalid)).toBe("未知类型");
     expect(getFeedbackSeverityLabel(invalid)).toBe("未知程度");
   }
   expect(getFeedbackSourceLabel("TEACHER")).toBe("教师反馈");
@@ -205,9 +183,7 @@ test("all preset tags retain their original value order and use readable labels"
     expect(getFeedbackTagLabel(value)).toBe(expected);
   }
   expect(getFeedbackTagLabel("style")).toBe("style - 代码风格");
-  expect(getFeedbackTypeLabel("STYLE")).toBe("STYLE - 代码规范");
   expect(getFeedbackTagLabel("STYLE")).toBe("STYLE");
-  expect(getFeedbackTypeLabel("style")).toBe("未知类型");
   const input = Object.freeze(["readability", "自定义主题", " CuStOm-Tag "]);
   const before = [...input];
   expect(input.map(getFeedbackTagLabel)).toEqual([

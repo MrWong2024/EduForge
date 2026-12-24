@@ -30,7 +30,7 @@ const emptyReviewPack = {
     lateStudentsCount: 0,
     ai: { jobsTotal: 0, successRate: 0, errorsTop: [] },
   },
-  commonIssues: { topTags: [], topTypes: [], topSeverities: [] },
+  commonIssues: { topTags: [], topSeverities: [] },
   examples: [],
   studentTiers: emptyTiers,
 };
@@ -171,9 +171,8 @@ test("uses only formal review-pack facts when old fields disagree", () => {
       submitRate: "75",
     },
     commonIssues: {
-      // Two BUG/WARN items, one of which is tagged readability.
+      // Two warnings, one of which is tagged readability.
       topTags: [{ tag: "readability", name: "旧标签", count: 1, total: 9 }],
-      topTypes: [{ type: "BUG", label: "旧类型", count: 2 }],
       topSeverities: [{ severity: "WARN", level: "ERROR", count: 2 }],
     },
     examples: [{
@@ -181,7 +180,6 @@ test("uses only formal review-pack facts when old fields disagree", () => {
       submissionId: "661000000000000000000008",
       attemptNo: 1,
       severity: "WARN",
-      type: "BUG",
       message: "拆分长函数",
       source: "AI",
       primaryTag: "readability",
@@ -208,13 +206,23 @@ test("uses only formal review-pack facts when old fields disagree", () => {
   expect(response.overview.attemptsDistribution).not.toHaveProperty("3+");
   expect(response.commonIssues).toEqual({
     topTags: [{ label: "readability", count: 1 }],
-    topTypes: [{ label: "BUG", count: 2 }],
     topSeverities: [{ label: "WARN", count: 2 }],
   });
   expect(response.studentTiers.notSubmitted).toEqual([formalStudent]);
   const empty = toReviewPackResponse(emptyReviewPack);
   expect(formatDisplayRatio(empty.overview.submissionRate)).toBe("0%");
   expect(empty.commonIssues.topTags).toEqual([]);
+});
+
+test("review packs keep severity counts independent of problem tags", () => {
+  for (const severity of ["INFO", "WARN", "ERROR"]) {
+    const pack = toReviewPackResponse({
+      ...emptyReviewPack,
+      commonIssues: { topTags: [], topSeverities: [{ severity, count: 2 }] },
+    });
+    expect(pack.commonIssues).toEqual({ topTags: [], topSeverities: [{ label: severity, count: 2 }] });
+    expect(pack.examples).toEqual([]);
+  }
 });
 
 test("rejects wrapped responses and bad formal data even when legacy fields look usable", () => {
@@ -238,7 +246,7 @@ test("rejects wrapped responses and bad formal data even when legacy fields look
 test("review examples preserve an optional suggestion and the exact formal attempt number", () => {
   const example = {
     feedbackId: "661000000000000000000003", submissionId: "661000000000000000000004",
-    severity: "WARN", type: "BUG", message: "测试样例", source: "AI",
+    severity: "WARN", message: "测试样例", source: "AI",
     primaryTag: "readability", matchedTags: ["readability"], tags: ["readability"],
   };
   const readExamples = (examples: unknown) => toReviewPackResponse({
@@ -258,7 +266,6 @@ const feedbackExample = {
   submissionId: "661000000000000000000012",
   attemptNo: 1,
   severity: "WARN",
-  type: "BUG",
   source: "TEACHER",
   primaryTag: "performance",
   matchedTags: ["performance"],

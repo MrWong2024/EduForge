@@ -8,7 +8,7 @@ const oldSubmission = {
   id: "older-submission",
   attemptNo: 1,
   createdAt: "2026-10-01T12:00:00Z",
-  feedbackItems: [{ source: "AI", type: "STYLE", severity: "INFO", message: "旧尝试反馈" }],
+  feedbackItems: [{ source: "AI", severity: "INFO", message: "旧尝试反馈" }],
 };
 
 const newSubmission = {
@@ -18,14 +18,13 @@ const newSubmission = {
   feedbackItems: [
     {
       source: "AI",
-      type: "BUG",
       severity: "WARN",
       message: "新尝试反馈一\n正文第二行",
       suggestion: "建议第一行\n建议第二行",
       tags: ["correctness"],
     },
-    { source: "AI", type: "OTHER", severity: "INFO", message: "新尝试反馈二" },
-    { source: "TEACHER", type: "OTHER", severity: "INFO", message: "教师反馈正文" },
+    { source: "AI", severity: "INFO", message: "新尝试反馈二" },
+    { source: "TEACHER", severity: "INFO", message: "教师反馈正文" },
   ],
 };
 
@@ -59,7 +58,9 @@ test("renders ordered AI feedback inside the history entry for its own attempt",
   expect(entries[0]).toMatch(/新尝试反馈一\n正文第二行[\s\S]*新尝试反馈二/);
   expect(entries[0]).toContain("建议第一行\n建议第二行");
   expect(entries[0]).toContain("correctness - 正确性");
-  expect(entries[0]).toContain("BUG - 缺陷 · WARN - 警告");
+  expect(entries[0]).toContain(">WARN - 警告</p>");
+  expect(entries[0]).toContain(">INFO - 提示</p>");
+  expect(entries[0]).not.toContain(" · ");
   expect(entries[0]).not.toContain("旧尝试反馈");
   expect(entries[0]).not.toContain("教师反馈正文");
   expect(entries[1]).toContain("第 1 次提交的 AI 反馈预览");
@@ -93,11 +94,11 @@ test("keeps original preview text, optional tags and teacher body isolation", ()
   const [entry] = renderHistoryEntries({ submissions: [{
     ...oldSubmission,
     feedbackItems: [
-      { source: "TEACHER", type: "OTHER", severity: "INFO", message: "不可展示的教师正文" },
-      { source: "AI", type: "OTHER", severity: "INFO", message: "无标签反馈", tags: [] },
-      { source: "AI", type: "STYLE", severity: "WARN", message: "正文\n  后续", suggestion: "第一步\n  第二步", tags: ["security", "correctness"] },
-      { source: "AI", type: "BUG", severity: "WARN", message: "未标注的警告" },
-      { source: "AI", type: "BUG", severity: "ERROR", message: "未标注的错误", tags: [] },
+      { source: "TEACHER", severity: "INFO", message: "不可展示的教师正文" },
+      { source: "AI", severity: "INFO", message: "无标签反馈", tags: [] },
+      { source: "AI", severity: "WARN", message: "正文\n  后续", suggestion: "第一步\n  第二步", tags: ["security", "correctness"] },
+      { source: "AI", severity: "WARN", message: "未标注的警告" },
+      { source: "AI", severity: "ERROR", message: "未标注的错误", tags: [] },
     ],
   }] }, true);
   expect(entry).not.toContain("不可展示的教师正文");

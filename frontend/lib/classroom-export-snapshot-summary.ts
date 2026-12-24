@@ -1,5 +1,5 @@
 import type { ExportSnapshotResponse } from "./api/types-teacher";
-import { getFeedbackSeverityLabel, getFeedbackTypeLabel } from "./ui/feedback-options";
+import { getFeedbackSeverityLabel } from "./ui/feedback-options";
 import { getFeedbackTagLabel } from "./ui/feedback-tags";
 import { safeGet, toDisplayText } from "./ui/format";
 
@@ -18,7 +18,7 @@ const displayRatio = (value: unknown): string =>
 
 const displayIssueList = (
   value: unknown,
-  key: "tag" | "type" | "severity",
+  key: "tag" | "severity",
   getLabel: (value: unknown) => string,
 ): string => {
   if (!Array.isArray(value)) {
@@ -55,11 +55,6 @@ export const buildClassroomExportSnapshotSummary = (
       safeGet(summary, "commonIssues.topTags", undefined),
       "tag",
       getFeedbackTagLabel,
-    ),
-    topTypes: displayIssueList(
-      safeGet(summary, "commonIssues.topTypes", undefined),
-      "type",
-      getFeedbackTypeLabel,
     ),
     topSeverities: displayIssueList(
       safeGet(summary, "commonIssues.topSeverities", undefined),

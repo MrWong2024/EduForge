@@ -22,6 +22,7 @@ import {
   findTeacherFeedbackForReview,
   getCheckedFeedbackRevision,
   getCreateTeacherFeedbackErrorSummary,
+  getUpdateTeacherFeedbackErrorSummary,
   isTeacherFeedbackTagConflict,
   readTeacherFeedbackForViewer,
   rebaseTeacherFeedbackDraft,
@@ -51,12 +52,52 @@ test("teacher feedback creation recognizes only the exact root tag message with 
   expect(getCreateTeacherFeedbackErrorSummary(500, { message })).toContain("反馈提交结果待核对");
 });
 
+test("duplicate POST and PATCH require their own exact root message and status 409", () => {
+  const create = "已有反馈与本次内容不同，请核对反馈列表后再继续。";
+  const edit = "该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。";
+  const tag = "反馈状态与本次标签修改冲突，请核对严重级别后再保存。";
+  for (const { summary, message, other, expected } of [
+    {
+      summary: getCreateTeacherFeedbackErrorSummary, message: create, other: edit,
+      expected: "已有相同严重级别和正文的教师反馈，但本次提交的其他内容不同。请先核对已有反馈。",
+    },
+    {
+      summary: getUpdateTeacherFeedbackErrorSummary, message: edit, other: create,
+      expected: "已有相同严重级别和正文的教师反馈。请核对已有反馈，修改当前反馈后再保存。",
+    },
+  ]) {
+    expect(summary(409, { statusCode: 409, message })).toBe(expected);
+    expect(summary(400, { message })).not.toBe(expected);
+    for (const body of [
+      { message: other }, { message: tag }, { message: message + " " },
+      { message: message.slice(0, -1) }, { message: [message] }, { data: { message } },
+      { code: "TEACHER_FEEDBACK_TEXT_CONFLICT" }, { code: "PAGE_ACCOUNT_MISMATCH" },
+      { code: "SUBMISSION_REVISION_CONFLICT" }, message, null,
+    ]) {
+      expect(summary(409, body)).not.toBe(expected);
+    }
+    expect(isTeacherFeedbackTagConflict(409, { message })).toBe(false);
+  }
+});
+
+test("teacher creation still distinguishes a stale submission and its review status", () => {
+  expect(getCreateTeacherFeedbackErrorSummary(409, {
+    code: "SUBMISSION_REVISION_CONFLICT",
+    message: "作品内容已变化，请查看最新提交并核对草稿后明确继续。",
+  })).toContain("当前操作依据的是旧版作品");
+  expect(getCreateTeacherFeedbackErrorSummary(409, {
+    message: "本次提交已进入评阅，不能再修改作品；草稿仍保留，请核对提交详情。",
+  })).toContain("本次提交已进入评阅");
+  expect(getCreateTeacherFeedbackErrorSummary(409, {
+    message: "提交的版本或评阅状态无效，当前操作已停止，请联系教师核对。",
+  })).toContain("提交状态暂不可用");
+});
+
 test("tag conflicts require 409 and the complete public message at the root", () => {
   const message = "反馈状态与本次标签修改冲突，请核对严重级别后再保存。";
   expect(isTeacherFeedbackTagConflict(409, { statusCode: 409, message })).toBe(true);
   expect(isTeacherFeedbackTagConflict(400, { message })).toBe(false);
   for (const body of [
-    { message: "该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。" },
     { code: "TEACHER_FEEDBACK_TEXT_CONFLICT", message: "这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。" },
     { code: "PAGE_ACCOUNT_MISMATCH" },
     { message: "反馈状态与本次标签修改冲突" },
@@ -81,7 +122,6 @@ const feedback = {
   submissionId,
   source: "TEACHER",
   createdBy: viewerId,
-  type: "STYLE",
   severity: "WARN",
   message: "\r\n  正文 A\r\n\t检查变量名\r末行  \r\n",
   suggestion: "  建议 A\r\n\r\n另起一段  ",
@@ -92,7 +132,6 @@ const feedback = {
 const createRequest: CreateTeacherFeedbackRequest = {
   expectedRevision: 4,
   source: "TEACHER",
-  type: feedback.type,
   severity: feedback.severity,
   message: feedback.message,
   suggestion: feedback.suggestion,
@@ -104,9 +143,9 @@ const openingValues = toTeacherFeedbackEditValues(openingItem);
 
 test("creation binds the revision and sends only selected problem tags on WARN and ERROR", () => {
   const draft: TeacherFeedbackEditValues = {
-    type: "OTHER", severity: "INFO", message: "  反馈\n第二行  ", suggestion: " \n ", tags: [],
+    severity: "INFO", message: "  反馈\n第二行  ", suggestion: " \n ", tags: [],
   };
-  const expected = { expectedRevision: 7, source: "TEACHER", type: "OTHER", message: "反馈\n第二行" };
+  const expected = { expectedRevision: 7, source: "TEACHER", message: "反馈\n第二行" };
   expect(buildTeacherFeedbackCreateRequest(7, draft)).toStrictEqual({ ...expected, severity: "INFO" });
   for (const severity of ["WARN", "ERROR"] as const) {
     const empty = changeTeacherFeedbackSeverity(draft, severity);
@@ -360,13 +399,7 @@ test("an omitted suggestion uses a null PATCH expectation and an empty string st
   }
 });
 
-test("type and severity edits send each changed enum independently", () => {
-  expect(
-    buildTeacherFeedbackEditPatch(openingItem, {
-      ...openingValues,
-      type: "BUG",
-    }),
-  ).toStrictEqual({ type: "BUG" });
+test("severity edits send only the new severity", () => {
   expect(
     buildTeacherFeedbackEditPatch(openingItem, {
       ...openingValues,
@@ -440,11 +473,9 @@ test("POST confirms only a complete matching teacher receipt, including an exist
   expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, createRequest))
     .toMatchObject({ id: feedbackId, tags: ["style", "naming"] });
   for (const changed of [
-    { type: undefined },
     { severity: undefined },
     { createdAt: undefined },
     { updatedAt: undefined },
-    { type: "OTHER" },
     { severity: "ERROR" },
     { message: "Different message" },
     { suggestion: "" },
@@ -900,7 +931,7 @@ test("explicit conflict review takes the matching formal read independently of a
 test("a reviewed INFO needs a choice only for pending tags, and keeps local text against the latest originals", async () => {
   const calls: string[] = [];
   const latest = {
-    ...feedback, severity: "INFO", type: "OTHER", tags: [],
+    ...feedback, severity: "INFO", tags: [],
     message: "服务器正文\r\n第二行", suggestion: "", updatedAt: "2026-11-25T08:02:00.000Z",
   };
   const rows = await readTeacherFeedbackForViewer(submissionId, viewerId, async (path, options) => {
@@ -924,13 +955,13 @@ test("a reviewed INFO needs a choice only for pending tags, and keeps local text
     expect(reviewed.editing?.draft).toBe(draft);
     const checked = reviewed.editing?.conflict;
     if (checked?.state !== "read") throw new Error("Expected the new INFO for review");
-    expect(checked.latest).toMatchObject({ severity: "INFO", tags: [], type: "OTHER" });
+    expect(checked.latest).toMatchObject({ severity: "INFO", tags: [] });
     expect(rebaseTeacherFeedbackDraft(original, draft, checked.latest)).toBeNull();
     const accept = rebaseTeacherFeedbackDraft(original, draft, checked.latest, "accept-info");
     const keep = rebaseTeacherFeedbackDraft(original, draft, checked.latest, "keep-draft");
     if (!accept || !keep) throw new Error("Both choices must produce a draft");
-    expect(accept).toStrictEqual({ ...draft, type: "OTHER", severity: "INFO", tags: [] });
-    expect(keep).toStrictEqual({ ...draft, type: "OTHER" });
+    expect(accept).toStrictEqual({ ...draft, severity: "INFO", tags: [] });
+    expect(keep).toStrictEqual(draft);
     const text = {
       message: draft.message, suggestion: draft.suggestion,
       expected: { message: "服务器正文\r\n第二行", suggestion: "" },

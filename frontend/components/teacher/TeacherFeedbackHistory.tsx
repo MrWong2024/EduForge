@@ -34,7 +34,6 @@ import { SubmissionViewerUnavailableError } from "@/lib/learning-tasks/read-subm
 import { toDisplayDate } from "@/lib/ui/format";
 import {
   getFeedbackSourceLabel,
-  getFeedbackTypeLabel,
   getFeedbackSeverityLabel,
 } from "@/lib/ui/feedback-options";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
@@ -309,9 +308,6 @@ export function TeacherFeedbackHistory({
                           </span>
                           <span className="rounded-full bg-zinc-200 px-2 py-1 text-zinc-700">
                             {getFeedbackSeverityLabel(item.severity)}
-                          </span>
-                          <span className="rounded-full bg-zinc-200 px-2 py-1 text-zinc-700">
-                            {getFeedbackTypeLabel(item.type)}
                           </span>
                         </div>
                         {canEdit ? (

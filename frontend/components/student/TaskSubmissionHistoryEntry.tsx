@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import type { MyTaskDetailResponse } from "@/lib/api/types-student";
-import { getFeedbackSeverityLabel, getFeedbackTypeLabel } from "@/lib/ui/feedback-options";
+import { getFeedbackSeverityLabel } from "@/lib/ui/feedback-options";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import { toDisplayDate } from "@/lib/ui/format";
 
@@ -55,10 +55,10 @@ export function TaskSubmissionHistoryEntry({
               <p className="mt-2 text-zinc-600">本次暂无 AI 反馈预览</p>
             ) : (
               <ol className="mt-2 space-y-2">
-                {items.map(({ type, severity, message, suggestion, tags }, index) => (
+                {items.map(({ severity, message, suggestion, tags }, index) => (
                     <li key={index} className="space-y-1 rounded-md border border-zinc-200 bg-white p-3">
                       <p className="text-xs text-zinc-600">
-                        {getFeedbackTypeLabel(type)} · {getFeedbackSeverityLabel(severity)}
+                        {getFeedbackSeverityLabel(severity)}
                       </p>
                       {typeof message === "string" ? (
                         <p className="whitespace-pre-wrap text-zinc-900">{message}</p>

@@ -12,9 +12,7 @@ import { safeGet } from "@/lib/ui/format";
 import { isObjectIdString, isSameObjectId } from "@/lib/api/object-id";
 import {
   FEEDBACK_SEVERITIES,
-  FEEDBACK_TYPES,
   type FeedbackSeverityValue,
-  type FeedbackTypeValue,
 } from "@/lib/ui/feedback-options";
 import {
   requireSubmissionAttemptNo,
@@ -209,7 +207,6 @@ export type SubmissionDetailResponse = {
 type FeedbackItemFields = {
   id: string;
   submissionId: string;
-  type: FeedbackTypeValue;
   severity: FeedbackSeverityValue;
   message: string;
   suggestion?: string;
@@ -418,14 +415,13 @@ export const toFeedbackItem = (
 ): FeedbackItem => {
   const record = asRecord(value);
   const { id, submissionId, source, createdBy, message, suggestion, tags, scoreHint } = record;
-  const type = FEEDBACK_TYPES.find((value) => record.type === value);
   const severity = FEEDBACK_SEVERITIES.find((value) => record.severity === value);
   if (
     !isObjectIdString(id) ||
     !isObjectIdString(submissionId) ||
     (expectedSubmissionId !== undefined && !isSameObjectId(submissionId, expectedSubmissionId)) ||
     (source !== "TEACHER" && source !== "AI") ||
-    !type || !severity ||
+    !severity ||
     typeof message !== "string" || message.length === 0 ||
     (suggestion !== undefined && typeof suggestion !== "string") ||
     (tags !== undefined && (!Array.isArray(tags) || !tags.every((tag) => typeof tag === "string"))) ||
@@ -438,7 +434,6 @@ export const toFeedbackItem = (
   const fields: FeedbackItemFields = {
     id: id.toLowerCase(),
     submissionId: submissionId.toLowerCase(),
-    type,
     severity,
     message,
     suggestion,

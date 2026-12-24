@@ -92,9 +92,9 @@
 | EditClassroomTaskForm | `components/teacher/EditClassroomTaskForm.tsx` | 列表行内展开，截止时间按浏览器本地分钟显示和比较，未改分钟省略，实际改动转换为 UTC 或明确清空。仅保存逐字段净变化，无变化不发请求。保存期间锁住截止、迟交、保存和取消。仅班级与实例匹配的有效回执可收起编辑器。保存后列表刷新交付前，重开采用该次回执；刷新应用后重开采用实际列表设置，包括与保存前相同的值。已展开的编辑器保留打开时的基准与草稿。失败保留草稿及基准，普通 409 提示刷新且不重放。ACTIVE/CLOSED 可编辑，RECALLED 无入口，不修改模板或状态流。部分更新与竞争结果见 [Backend API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) |
 | PublishTaskStatusButton | `components/teacher/PublishTaskStatusButton.tsx` | 单一模板发布操作；当前 classroomTask 详情页不使用，模板生命周期入口留在模板层 |
 | RemoveStudentButton | `components/teacher/RemoveStudentButton.tsx` | 确认移出当前展示姓名对应的成员。页面级汇总按学生 ID 保留具名结果，其他行发起、成功或同班刷新时仍展示未解决的失败。在行移除时承接仍位于该行的焦点，并在页面提供有效页链接时执行同路由替换。成员关系与历史记录由后端维护 |
-| TeacherFeedbackForm | `components/teacher/TeacherFeedbackForm.tsx` | 教师反馈创建输入与提交，复用统一反馈选项。评语草稿绑定实际查看版本，刷新保留起始版本。冲突或结果未知时保留草稿，显式核对读取作品与反馈，并在接纳前确认原教师。页面已接纳的反馈发生新增、删除或内容变化时重新核对。同页历史的显式核对和自动补读接纳变更后，旧比较及已在途的旧核对失效，同内容仍可确认。与编辑表单共用 `TeacherFeedbackTagPicker`。两表单切至 INFO 时清空草稿标签并隐藏整个选择区，切回不恢复。WARN、ERROR 可多选或不选，互切保留选择。创建成功恢复默认 INFO 和空标签。不提供 scoreHint 入口，合同与归一化归 API Owner。新增反馈提交期间锁定输入。必需读取暂态失败期间保留输入、起始版本和核对状态，暂停表单展示与操作 |
-| TeacherFeedbackHistory | `components/teacher/TeacherFeedbackHistory.tsx` | 组合教师与 AI 反馈历史，管理单条历史编辑会话、共享保存锁和 PATCH 正式回执。保存期间禁止切换或收起编辑器，取消草稿不改已确认的历史记录。凭页面 viewerId 仅允许编辑本人所写的教师反馈。列表暂态不可用时保留当前编辑，恢复须匹配同一作品的同一条本人反馈。匹配的保存回执收起编辑器并通知页面更新核对依据，回执条件见 [API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)。显式核对和自动补读均在读取后核对原教师和同一作品会话。实际接纳的变更交付上方比较，同内容或过时的读取不触发变更通知。相同时间戳的列表和本地确认值不一致时，以可证明在确认后发起的正式读取接管历史行和下次编辑起点，保留已打开编辑的草稿与起始值 |
-| TeacherFeedbackEditForm | `components/teacher/TeacherFeedbackEditForm.tsx` | 按起始值计算净变更，改正文或建议时同时发送对应服务端原文。问题标签与创建表单联动规则相同。文本或标签冲突、写入未确认时保留草稿和起点，核对区展示最新反馈与草稿双方的可复制正文和建议，并对照严重级别和问题标签。明确确认后接纳最新未改字段，保留本地净修改。仅当合并会使最新 INFO 带上本地待保存的非空标签时，须选择采用 INFO 并清空标签，或保留草稿的 WARN、ERROR 及标签。本地明确改为 INFO 时不带入最新标签。等待期间已应用更新的正式列表时，迟到的同毫秒旧值不更新历史行或比较区，保留草稿与起始值并提示重新读取。读取和明确确认都不保存。核对 GET 暂态失败可重试，明确拒绝结束批阅会话。单条 PATCH 的作者权限错误仍在编辑器处理 |
+| TeacherFeedbackForm | `components/teacher/TeacherFeedbackForm.tsx` | 填写严重级别、正文、建议和可选问题标签，重复创建内容不一致时提示核对已有反馈。评语草稿绑定实际查看版本，刷新保留起始版本。冲突或结果未知时保留草稿，显式核对读取作品与反馈，并在接纳前确认原教师。页面已接纳的反馈发生新增、删除或内容变化时重新核对。同页历史的显式核对和自动补读接纳变更后，旧比较及已在途的旧核对失效，同内容仍可确认。与编辑表单共用 `TeacherFeedbackTagPicker`。两表单切至 INFO 时清空草稿标签并隐藏整个选择区，切回不恢复。WARN、ERROR 可多选或不选，互切保留选择。创建成功恢复默认 INFO 和空标签。不提供 scoreHint 入口，合同与归一化归 API Owner。新增反馈提交期间锁定输入。必需读取暂态失败期间保留输入、起始版本和核对状态，暂停表单展示与操作 |
+| TeacherFeedbackHistory | `components/teacher/TeacherFeedbackHistory.tsx` | 按来源展示教师与 AI 反馈的严重级别、正文、建议和标签，管理单条历史编辑会话、共享保存锁和 PATCH 正式回执。保存期间禁止切换或收起编辑器，取消草稿不改已确认的历史记录。凭页面 viewerId 仅允许编辑本人所写的教师反馈。列表暂态不可用时保留当前编辑，恢复须匹配同一作品的同一条本人反馈。匹配的保存回执收起编辑器并通知页面更新核对依据，回执条件见 [API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈)。显式核对和自动补读均在读取后核对原教师和同一作品会话。实际接纳的变更交付上方比较，同内容或过时的读取不触发变更通知。相同时间戳的列表和本地确认值不一致时，以可证明在确认后发起的正式读取接管历史行和下次编辑起点，保留已打开编辑的草稿与起始值 |
+| TeacherFeedbackEditForm | `components/teacher/TeacherFeedbackEditForm.tsx` | 按起始值计算严重级别、正文、建议与标签的净变更，编辑撞键时提示核对已有反馈并修改本条，改正文或建议时同时发送对应服务端原文。问题标签与创建表单联动规则相同。文本或标签冲突、写入未确认时保留草稿和起点，核对区展示最新反馈与草稿双方的可复制正文和建议，并对照严重级别和问题标签。明确确认后接纳最新未改字段，保留本地净修改。仅当合并会使最新 INFO 带上本地待保存的非空标签时，须选择采用 INFO 并清空标签，或保留草稿的 WARN、ERROR 及标签。本地明确改为 INFO 时不带入最新标签。等待期间已应用更新的正式列表时，迟到的同毫秒旧值不更新历史行或比较区，保留草稿与起始值并提示重新读取。读取和明确确认都不保存。核对 GET 暂态失败可重试，明确拒绝结束批阅会话。单条 PATCH 的作者权限错误仍在编辑器处理 |
 | TeacherSubmissionDetailPage | `app/teacher/submissions/[submissionId]/page.tsx` | 按学生作品详情页相同规则读取作品与反馈，完整读取后核对作品 ID 及教师会话。暂态失败时仅显示错误与原页重试，明确拒绝结束旧批阅状态。负责返回导航与作品展示；可选评阅标准复用 TaskRubric，正式实例读源与失败边界见 API Map |
 | TeacherSubmissionReview | `components/teacher/TeacherSubmissionReview.tsx` | 以当前教师和作品身份维持批阅生命周期，持有已接纳的作品与反馈。原标签的页内刷新和服务端读取失败后的首次有效重试同步采用同次 AI 状态、资格和反馈历史。同页历史评语保存回执立即更新对应行及核对依据，使回执前发起的读取失效。历史评语已保存但写后身份暂不可确认时暂停操作。仅在发起访问内重新确认原教师、同一作品和该条反馈的持久值后恢复，继续保留新增评语的起始版本及独立核对要求。历史显式核对和自动补读接纳的变更仅交付上方比较，页面组合数据仍由其正式读取接纳。已有服务端刷新结算后，合并发起待执行的写后刷新。必需读取或身份暂态不可确认时隐藏批阅内容与操作，恢复后保留新增评语与历史编辑草稿。账号改变或整个作品明确拒绝时结束当前会话 |
 
@@ -124,7 +124,8 @@
 | SubmissionAutoRefresh | `components/student/SubmissionAutoRefresh.tsx` | 仅学生提交详情：以共享区块已接纳状态在 PENDING/RUNNING 或 FAILED 且计划重试时调用局部读取；操作中和待显式确认时暂停；终态及信息不足停止；沿用退避、失焦暂停和定时器清理，不用于草稿页 |
 | StudentTaskDetailPage | `app/student/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 实例教学内容与历史提交加载，基础信息复用共享难度显示，字段读源见 API Map；教学内容校验成功后按后端参与资格决定提交入口，消费 completionStatus；组合共享 rubric 和提交表单，仅显式刷新，提示师生在提交详情主动申请 AI |
 | StudentSubmissionDetailPage | `app/student/submissions/[submissionId]/page.tsx` | 加载正式组合响应并核对学生身份，提供返回导航。必需读取暂态失败时在原页提供重试并维持编辑器位置。明确拒绝结束原编辑状态 |
-| SubmissionFeedbackHistory | `components/student/SubmissionFeedbackHistory.tsx` | 展示编辑器已接纳的组合结果中的反馈，保留正式反馈列表顺序 |
+| SubmissionFeedbackHistory | `components/student/SubmissionFeedbackHistory.tsx` | 展示已接纳反馈的来源、严重程度、正文、建议、标签及创建时间，保留正式反馈列表顺序 |
+| TaskSubmissionHistoryEntry | `components/student/TaskSubmissionHistoryEntry.tsx` | 按次提供提交详情导航。开启预览时仅按后端顺序展示本次 AI 反馈的严重程度、正文、建议和问题标签，空数组显示本次无预览 |
 
 共享文本教学展示：
 
@@ -163,7 +164,7 @@
 | Submission AI operations | `lib/learning-tasks/submission-ai-operations.ts` | 单个挂载提交内的操作标识、串行读写、确认资格与已接纳摘要；无网络、无全局锁，不定义后端 Job 状态转换 |
 | AI Review | `lib/learning-tasks/ai-review.ts` | 严格摘要适配及学生轮询资格的纯逻辑，不推断后端授权 |
 | UI Status | `lib/ui/status.ts` | 按领域显示模板、课程、班级、课堂任务、成员关系和账号状态，统一 AI 状态、失败原因及通用错误摘要；仅转换显示标签，不参与状态或资格判断 |
-| Feedback Options | `lib/ui/feedback-options.ts` | 已知反馈类型、严重程度按“英文 value - 中文”双语显示，来源仍用中文；保留现有选项值、顺序及表单归一化，不把未知值伪装成已知分类 |
+| Feedback Options | `lib/ui/feedback-options.ts` | 维护严重级别选项、顺序及表单归一化。已知严重级别按“英文 value - 中文”双语显示，来源用中文显示 |
 | Feedback Tags | `lib/ui/feedback-tags.ts` | 37 个具体问题标签与[后端正式词表](../../backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts)顺序一致。选项类型由目录派生，helper 直接返回“英文 value - 中文”双语 label，不重复拼接前缀。未知非空标签保留原文，无标签不补分类 |
 | Task Course Labels | `lib/learning-tasks/course-labels.ts` | 课程分类候选、未分类口径、显示/归一化工具的前端单一来源；不从局部查询结果倒推候选 |
 | Task Template Visibility/Scope | `lib/learning-tasks/template-visibility-scope.ts` | 维护模板可见性与列表 scope 的值域、显示和请求规范化。只按正式值识别共享可见性 |

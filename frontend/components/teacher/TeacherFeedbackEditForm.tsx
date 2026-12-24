@@ -15,6 +15,7 @@ import {
 import {
   buildTeacherFeedbackEditPatch,
   changeTeacherFeedbackSeverity,
+  getUpdateTeacherFeedbackErrorSummary,
   isTeacherFeedbackTagConflict,
   type TeacherFeedbackTagChoice,
   rebaseTeacherFeedbackDraft,
@@ -24,11 +25,8 @@ import {
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import {
   FEEDBACK_SEVERITIES,
-  FEEDBACK_TYPES,
-  getFeedbackTypeLabel,
   getFeedbackSeverityLabel,
   type FeedbackSeverityValue,
-  type FeedbackTypeValue,
 } from "@/lib/ui/feedback-options";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import { TeacherFeedbackTagPicker } from "./TeacherFeedbackTagPicker";
@@ -52,31 +50,6 @@ type TeacherFeedbackEditFormProps = {
   onAccessDenied: (status: 401 | 403) => void;
 };
 
-const DUPLICATE_FEEDBACK_MESSAGE =
-  "该作品已有相同类型、严重程度和正文的教师反馈，请核对后修改本条反馈。";
-
-const getUpdateFeedbackErrorSummary = (
-  status: number,
-  data: unknown,
-): string => {
-  if (
-    status === 409 &&
-    safeGet<unknown>(data, "message", undefined) === DUPLICATE_FEEDBACK_MESSAGE
-  ) {
-    return DUPLICATE_FEEDBACK_MESSAGE;
-  }
-  if (status === 400) {
-    return "反馈内容不完整或格式不正确，请检查后再保存。";
-  }
-  if (status === 403) {
-    return "无权限修改该反馈，或该反馈不是可修改的教师反馈。";
-  }
-  if (status === 404) {
-    return "反馈不存在，可能已被更新或当前提交不匹配，请刷新页面后重试。";
-  }
-  return "保存反馈修改失败，请稍后重试。";
-};
-
 export function TeacherFeedbackEditForm({
   session,
   submissionId,
@@ -95,7 +68,7 @@ export function TeacherFeedbackEditForm({
   const fetchJson = usePageFetch();
   const { feedbackId, original, draft, validationError, errorState, conflict } =
     session;
-  const { type, severity, message, suggestion, tags } = draft;
+  const { severity, message, suggestion, tags } = draft;
   const payload = buildTeacherFeedbackEditPatch(original, draft);
   const hasChanges = Object.keys(payload).length > 0;
   const feedbackPath = `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`;
@@ -227,7 +200,7 @@ export function TeacherFeedbackEditForm({
       } else if (error instanceof BrowserFetchJsonError && error.status < 500) {
         setErrors(null, {
           status: error.status,
-          summary: getUpdateFeedbackErrorSummary(error.status, error.data),
+          summary: getUpdateTeacherFeedbackErrorSummary(error.status, error.data),
           detail: extractRawDetail(error.data),
         });
       } else {
@@ -243,46 +216,26 @@ export function TeacherFeedbackEditForm({
       onSubmit={handleSubmit}
       className="mt-4 rounded-md border border-zinc-200 bg-white p-3"
     >
-      <div className="grid gap-3 md:grid-cols-2">
-        <label className="block text-sm">
-          <span className="mb-1 block text-zinc-700">类型</span>
-          <select
-            disabled={isBusy}
-            value={type}
-            onChange={(event) =>
-              changeDraft({ type: event.target.value as FeedbackTypeValue })
-            }
-            className="w-full rounded-md border border-zinc-300 px-3 py-2"
-          >
-            {FEEDBACK_TYPES.map((option) => (
-              <option key={option} value={option}>
-                {getFeedbackTypeLabel(option)}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="block text-sm">
-          <span className="mb-1 block text-zinc-700">严重级别</span>
-          <select
-            disabled={isBusy}
-            value={severity}
-            onChange={(event) =>
-              changeDraft(changeTeacherFeedbackSeverity(
-                draft,
-                event.target.value as FeedbackSeverityValue,
-              ))
-            }
-            className="w-full rounded-md border border-zinc-300 px-3 py-2"
-          >
-            {FEEDBACK_SEVERITIES.map((option) => (
-              <option key={option} value={option}>
-                {getFeedbackSeverityLabel(option)}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
+      <label className="block text-sm">
+        <span className="mb-1 block text-zinc-700">严重级别</span>
+        <select
+          disabled={isBusy}
+          value={severity}
+          onChange={(event) =>
+            changeDraft(changeTeacherFeedbackSeverity(
+              draft,
+              event.target.value as FeedbackSeverityValue,
+            ))
+          }
+          className="w-full rounded-md border border-zinc-300 px-3 py-2"
+        >
+          {FEEDBACK_SEVERITIES.map((option) => (
+            <option key={option} value={option}>
+              {getFeedbackSeverityLabel(option)}
+            </option>
+          ))}
+        </select>
+      </label>
       {severity === "INFO" && original.tags.length > 0 ? (
         <p className="mt-1 text-sm text-amber-900">保存后将清空原有问题标签。</p>
       ) : null}

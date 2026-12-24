@@ -137,12 +137,13 @@
 - 师生作品详情、页内 AI 刷新与新增教师反馈的显式核对共用 `readSubmissionWithFeedback`，经 `/api/proxy/learning-tasks/submissions/:id/with-feedback` 读取。`detail` 和正式 `feedback` 数组来自同一服务端快照。共用详情 mapper 校验正式编号、源码及 `content.language`，保留源码、语言、独立说明、已有声明原文与 AI 摘要。完整详情的 `classroomTaskId` 必须为有效的 ObjectId 字符串，`content.submissionNote` 必须为字符串，空串为合法说明。`taskTitle` 必须为非空白字符串，并要求有效的 `submittedAt`、布尔 `isLate` 和非负安全整数 `lateBySeconds`。缺少必需数据或作品关联错误进入读取失败，合法空数组按暂无反馈展示。公开形状见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
   - Server 首开与错误页重试在数据读取后核对页面角色。页内组合读取在数据读取后核对 `users/me` 返回的账号与角色，核对成功才交付结果。教师返回课堂任务、返回作品列表及量规辅助读取均使用 URL query 的 `classroomId` 与已确认的详情 `classroomTaskId`。学生返回导航沿用 URL query 上下文。
   - 学生编辑的独立作品核对沿用 `GET /api/learning-tasks/submissions/:id`，与 PATCH 成功回执均从响应根对象读取完整详情。组合接口读取顶层 `detail` 和 `feedback`，并校验 `detail` 自身。额外的 `data` 或 `submission` 不参与取值。
-  - 完整反馈在独立 `GET /api/learning-tasks/submissions/:id/feedback` 中读取裸数组，在组合响应中读取 `feedback` 数组。逐行校验正式 ID、作品关联、来源、类型、严重级别、作者以及两项时间。教师作者必有，AI 作者可省略。正文和字符串建议均保留原文，建议允许缺省及空串，显式 `null` 属于坏行。空数组按暂无反馈展示，任一坏行使本次读取失败。历史编辑以正式 `updatedAt` 核对新旧，保留同毫秒时已确认回执及显式复读的优先级。字段定义见 [Backend DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)。
-  - 新增教师反馈 POST 发送撰写时绑定的 `expectedRevision`，INFO 或未选问题标签时省略 `tags`，WARN、ERROR 可提交选中的具体标签。成功返回 `201`，可确认同内容的既有反馈。固定版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
-  - 历史反馈 PATCH 只发送净变化，成功返回 `200` 和本次原子更新后的完整反馈。问题标签按集合比较，主动清空发送 `tags: []`，改为 INFO 时省略 `tags`，由服务端同次清空。只改标签不附带原严重级别。真正编辑正文或建议时，`expected` 携带该字段服务端原文，原建议缺省时用 `expected.suggestion: null` 表示匹配缺省。只改建议或标签时省略未改的正文，包括已保存的纯空白正文。
+  - 完整反馈在独立 `GET /api/learning-tasks/submissions/:id/feedback` 中读取裸数组，在组合响应中读取 `feedback` 数组。逐行校验正式 ID、作品关联、来源、严重级别、作者、标签、可选评分以及两项时间。教师作者必有，AI 作者可省略。正文和字符串建议均保留原文，建议允许缺省及空串，显式 `null` 属于坏行。空数组按暂无反馈展示，任一坏行使本次读取失败。历史编辑以正式 `updatedAt` 核对新旧，保留同毫秒时已确认回执及显式复读的优先级。字段定义见 [Backend DTO Feedback](./handoff-backend-dto-cheatsheet.md#feedback-dto--response-family)。
+  - 新增教师反馈 POST 发送撰写时绑定的 `expectedRevision`、`source: "TEACHER"`、严重级别、正文及可选建议，INFO 或未选问题标签时省略 `tags`，WARN、ERROR 可提交选中的具体标签。成功返回 `201`，可确认同内容的既有反馈。固定版本与幂等合同见 [Backend Service Card 08](./handoff-backend-service-map.md#service-card-08)。
+  - 历史反馈 PATCH 只发送严重级别、正文、建议和问题标签的净变化，成功返回 `200` 和本次原子更新后的完整反馈。问题标签按集合比较，主动清空发送 `tags: []`，改为 INFO 时省略 `tags`，由服务端同次清空。只改标签不附带原严重级别。真正编辑正文或建议时，`expected` 携带该字段服务端原文，原建议缺省时用 `expected.suggestion: null` 表示匹配缺省。只改建议或标签时省略未改的正文，包括已保存的纯空白正文。
   - 即时与延迟交付的写入回执均按完整反馈核对本页作品、教师来源、当前作者、实际发送的字段（含空建议和零分）及正式时间，PATCH 另核对目标反馈 ID。POST 省略标签、显式空数组或创建 INFO 时，PATCH 显式清空或改为 INFO 时，回执均须无标签（缺省或空数组）。其余显式提交的标签按集合核对，其他 PATCH 省略标签时允许服务端保留并发修改。标签字段结构非法时无法确认回执。
-  - 随后的独立 GET 可反映未提交字段的并发修改，包括创建无标签 WARN 后新增的标签。确认原操作仍须有可信写入回执，并匹配同一作品、作者、反馈和实际提交字段。无法确认的 2xx 或结果未知时保留草稿，提供显式核对，不凭相似正文推断成功。
-  - PATCH 的标签冲突按 HTTP `409` 和正文根 `message`「反馈状态与本次标签修改冲突，请核对严重级别后再保存。」精确识别，无专属 code。遇到标签冲突、`409 TEACHER_FEEDBACK_TEXT_CONFLICT` 或结果未确认时，保留编辑起点与草稿，暂停保存。独立读取同一作品的反馈列表并核对账号、作者及反馈身份，教师明确确认后以最新反馈为基准保留合法净修改。读取和确认均不重发写请求。重复反馈等其他 `409` 单独处理。
+  - 随后的独立 GET 可反映未提交字段的并发修改，包括创建无标签 WARN 后新增的标签。确认原操作仍须有可信写入回执，并匹配同一作品、作者、反馈和实际提交字段。无法确认的 2xx 或结果未知时保留草稿，提供显式核对，即使作品、来源、严重级别和正文均相同，也不能据此推断写入成功。
+  - 同一作品、来源、严重级别和正文发生重复时，按写入操作、HTTP `409` 和响应根 `message` 完整匹配。POST 内容不等价为「已有反馈与本次内容不同，请核对反馈列表后再继续。」PATCH 撞键为「该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。」两者均无专属公开 code，保留草稿并提示核对已有反馈，不自动重发。
+  - PATCH 的标签冲突按 HTTP `409` 和正文根 `message`「反馈状态与本次标签修改冲突，请核对严重级别后再保存。」精确识别，无专属 code。遇到标签冲突、`409 TEACHER_FEEDBACK_TEXT_CONFLICT` 或结果未确认时，保留编辑起点与草稿，暂停保存。独立读取同一作品的反馈列表并核对账号、作者及反馈身份，教师明确确认后以最新反馈为基准保留合法净修改。读取和确认均不重发写请求。其他 `409` 单独处理。
   - 新增反馈的非法标签提示只匹配 HTTP 400 的正文根 `message`，要求与后端公开文案完整相同。
 
 - 教师提交页的可选评阅标准：在权威 detail/feedback 成功后，使用上下文 classroomId 与 detail 的权威 classroomTaskId 经 BFF 读取 `GET /api/classrooms/:classroomId/tasks/:classroomTaskId`，复用 `toClassroomTask`。响应班级、实例和模板身份均核对通过后展示实例投影 rubric。无上下文、读失败或不匹配时提示从任务详情核对，保留已保存作品和反馈表单。
@@ -158,7 +159,7 @@
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/my-task-detail`。
   - 详情使用正式 `latest`、`completionStatus`、`participationStatus`。提交操作受 `readOnly` 和 `canSubmit` 约束，并展示服务端消息。此页的 `canRequestAiFeedback` 仅用于选择 AI 尚未申请时的提示文字。实际申请在作品详情按 `aiReview.canRequest`、显示版本确认和当前操作状态开放，见 [AI Feedback 请求](#35-ai-feedback--报表--导出)。课程精简摘要和按请求选项省略的反馈预览沿用各自合同。
   - 注意：完整响应要求正式 `task` 对象和非空白 `title`，描述和知识模块按冻结快照原文展示。缺少必需的任务对象或标题时进入详情加载错误流程。合法响应消费 `participationStatus`；模板当前状态不作为前端阻断依据。前端历史展示按 `createdAt` 倒序，使用各作品的正式编号，排序不改变后端 latest、完成状态及参与资格。
-  - 学生任务详情页默认开启 AI 反馈预览（`includeFeedbackItems` 为 `true`），将解析后的 `includeFeedbackItems` 和 `feedbackLimit` 显式传给后端。`my-task-detail` GET 省略 `includeFeedbackItems` 时默认关闭，仅字符串 `"true"` 启用。`feedbackLimit` 前后端均默认 `5`，页面档位为 `3`、`5`、`10`、`20`。参数合同见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#my-task-detail--ai-feedback-summary-family)。每次提交只展示自己的精简 `submissions[i].feedbackItems` 中来源为 `AI` 的条目，保留服务端顺序与正文原文。开启时空数组表示零条，关闭时允许省略数组。历史行的 AI 状态按正式枚举展示。
+  - 学生任务详情页默认开启 AI 反馈预览（`includeFeedbackItems` 为 `true`），将解析后的 `includeFeedbackItems` 和 `feedbackLimit` 显式传给后端。`my-task-detail` GET 省略 `includeFeedbackItems` 时默认关闭，仅字符串 `"true"` 启用。`feedbackLimit` 前后端均默认 `5`，页面档位为 `3`、`5`、`10`、`20`。参数合同见 [Backend DTO](./handoff-backend-dto-cheatsheet.md#my-task-detail--ai-feedback-summary-family)。每次提交只展示自己的精简 `submissions[i].feedbackItems` 中来源为 `AI` 的条目，展示严重级别、正文、可选建议及问题标签，保留服务端顺序与原文。开启时空数组表示零条，关闭时允许省略数组。历史行的 AI 状态按正式枚举展示。
   - 基础信息难度直接读取正式响应的 `viewModel.data.task.difficulty`，复用上述共享显示规则；沿用后端 task 投影，不查询实时模板补值。
 - 学生提交：`SubmissionForm` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。
   - 对应后端：`POST /api/classrooms/:classroomId/tasks/:classroomTaskId/submissions`。
@@ -186,7 +187,7 @@
 - 学习轨迹 / 课堂复盘 / AI 指标：三件套 Server pages -> `/api/proxy/classrooms/:cid/tasks/:ctid/{learning-trajectory,review-pack,ai-metrics}`。
   - 对应后端：三个课堂任务聚合接口。
   - 学习轨迹使用顶层课堂与实例 ID、`window/items/page/limit/total`。使用正式 `studentId` 作为学生行的标识，页面按正式 `student` 资料展示。正式 `studentName` 投影仍保留。无提交、空尝试明细和可空有符号趋势保留。尝试的全来源 `feedbackCount` 与 AI 专属 `feedbackSummary` 分开读取。
-  - 课堂复盘和讲评摘要共用正式 `overview/commonIssues/examples/studentTiers`。复盘分布读取 `0/1/2/3plus`，提交率与 `overview.ai.successRate` 沿用后端的小数单位。保留零值、空组、正式未知学生和可省略的样例建议。
+  - 课堂复盘和讲评摘要共用正式 `overview/commonIssues/examples/studentTiers`。复盘分布读取 `0/1/2/3plus`，提交率与 `overview.ai.successRate` 沿用后端的小数单位。`commonIssues` 仅含按标签出现次数统计的 `topTags` 和按反馈条数统计的 `topSeverities`。样例保留反馈与提交 ID、尝试次数、严重级别、来源、正文、可选建议、主标签、命中标签和全部标签。保留零值、空组与正式未知学生。
   - 复盘样例的 `message` 按原值读取，长度至少为 1，允许纯空白。卡片压缩和截断正文，处理后没有可见文字时在正文处显示「正文仅含空白字符」。`primaryTag` 是主标签，其他命中标签按 `matchedTags` 原序排除主标签后展示。`tags` 保留原反馈的全部标签。
   - 学习轨迹的尝试明细与课堂复盘的反馈示例均展示正式作品编号，已有条目的编号非法时进入加载失败。
   - AI 指标状态分布只使用 `summary.jobs` 的五项状态，`total` 用于总数。标签和错误分别来自 `feedback.topTags` 与 `errors`。保留零作业、`avgLatencyMs: null`、小数均值与空标签。反馈总数大于零时仍展示指标。
@@ -209,7 +210,7 @@
 - 四类读取只消费正式根对象和 V1.2 投影，必需字段损坏进入对应加载失败。保留仍由后端正式发出的 `outcome`、`growthTrend`、`stable*Count`。前端显示后端方法学原文，保留显式 null、真实零、可重叠的证据计数以及带符号的细微负荷变化。公开形状与值域见 [Backend DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)。
 - 教学快照预检：`export/snapshot/page.tsx` -> `/api/proxy/classrooms/:id/export/snapshot`。
   - 对应后端：`GET /api/classrooms/:classroomId/export/snapshot`。
-  - 身份取正式 `classroom.id`，窗口及字符串数组说明取顶层 `meta`，四组卡片读取顶层 `summary`。读取正式 `effectiveWindow`，保留空说明、关闭任务明细对应的空数组与原始快照 JSON。仅旧包装或损坏的必需响应进入预检加载失败。摘要内缺指标、真实零和空排行按各自语义显示。
+  - 身份取正式 `classroom.id`，窗口及字符串数组说明取顶层 `meta`，四组卡片读取顶层 `summary`。整体与 `statsByClassroomTask[]` 的 `commonIssues` 均只含 `topTags` 和 `topSeverities`。读取正式 `effectiveWindow`，保留空说明、关闭任务明细对应的空数组与原始快照 JSON。仅旧包装或损坏的必需响应进入预检加载失败。摘要内缺指标、真实零和空排行按各自语义显示。
 
 ## 4) 高风险调用边界
 

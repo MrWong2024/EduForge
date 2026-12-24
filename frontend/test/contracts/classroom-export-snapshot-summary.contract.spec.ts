@@ -22,7 +22,7 @@ const zeroSummary = {
     timeoutRatio: 0,
     errors: [],
   },
-  commonIssues: { topTags: [], topTypes: [], topSeverities: [] },
+  commonIssues: { topTags: [], topSeverities: [] },
   late: { lateStudentsCount: 0, lateSubmissionsCount: 0 },
 };
 const snapshot = {
@@ -132,7 +132,6 @@ test("snapshot preview displays the nested progress, AI, issues and late summari
     aiHealth: { jobs: { total: 6, succeeded: 3 }, successRate: 0.5 },
     commonIssues: {
       topTags: [{ tag: "readability", count: 2 }, { tag: "style", count: 1 }],
-      topTypes: [{ type: "SYNTAX", count: 2 }, { type: "OTHER", count: 1 }],
       topSeverities: [{ severity: "WARN", count: 3 }],
     },
     late: { lateStudentsCount: 2, lateSubmissionsCount: 3 },
@@ -143,24 +142,21 @@ test("snapshot preview displays the nested progress, AI, issues and late summari
     aiHealth: { jobsTotal: "6", jobsSucceeded: "3", successRate: "50%" },
     commonIssues: {
       topTags: "readability - 可读性（2 次）、style - 代码风格（1 次）",
-      topTypes: "SYNTAX - 语法（2 次）、OTHER - 其他（1 次）",
       topSeverities: "WARN - 警告（3 次）",
     },
     late: { lateStudentsCount: "2", lateSubmissionsCount: "3" },
   });
 });
 
-test("snapshot preview keeps INFO and feedback type counts when there are no problem tags", () => {
+test("snapshot preview keeps INFO counts when there are no problem tags", () => {
   const summary = {
     commonIssues: {
       topTags: [],
-      topTypes: [{ type: "OTHER", count: 2 }],
       topSeverities: [{ severity: "INFO", count: 2 }],
     },
   };
   expect(buildClassroomExportSnapshotSummary(summary).commonIssues).toEqual({
     topTags: "暂无统计条目",
-    topTypes: "OTHER - 其他（2 次）",
     topSeverities: "INFO - 提示（2 次）",
   });
 });
@@ -171,7 +167,6 @@ test("snapshot preview displays numeric zeros and describes explicitly empty iss
     aiHealth: { jobsTotal: "0", jobsSucceeded: "0", successRate: "0%" },
     commonIssues: {
       topTags: "暂无统计条目",
-      topTypes: "暂无统计条目",
       topSeverities: "暂无统计条目",
     },
     late: { lateStudentsCount: "0", lateSubmissionsCount: "0" },
@@ -184,7 +179,6 @@ test("snapshot summary formatting distinguishes missing fields from measured zer
     aiHealth: { jobs: { total: 0 } },
     commonIssues: {
       topTags: [{ tag: "readability" }],
-      topTypes: [],
     },
     late: { lateSubmissionsCount: 0 },
   };
@@ -194,7 +188,6 @@ test("snapshot summary formatting distinguishes missing fields from measured zer
     aiHealth: { jobsTotal: "0", jobsSucceeded: "—", successRate: "—" },
     commonIssues: {
       topTags: "readability - 可读性（—）",
-      topTypes: "暂无统计条目",
       topSeverities: "—",
     },
     late: { lateStudentsCount: "—", lateSubmissionsCount: "0" },
