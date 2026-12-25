@@ -40,6 +40,10 @@ describe('AllExceptionsFilter', () => {
     new Error('synthetic internal detail'),
     new InternalServerErrorException('synthetic internal detail'),
     new HttpException(
+      { message: 'private', code: 'RECORD_VERSION_CONFLICT' },
+      500,
+    ),
+    new HttpException(
       {
         message: ['synthetic internal detail'],
         code: 'RESET_TOKEN_INVALID',
@@ -119,6 +123,11 @@ describe('AllExceptionsFilter', () => {
     ],
     [
       409,
+      'RECORD_VERSION_CONFLICT',
+      '记录版本不一致，请核对最新内容后再操作。',
+    ],
+    [
+      409,
       'TEACHER_FEEDBACK_TEXT_CONFLICT',
       '这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。',
     ],
@@ -145,6 +154,14 @@ describe('AllExceptionsFilter', () => {
             timestamp: 'private',
             path: '/private',
             reason: 'private',
+            expectedVersion: 2,
+            currentVersion: 3,
+            actualVersion: 3,
+            version: 3,
+            __v: 3,
+            filter: { _id: 'private' },
+            record: { name: 'private' },
+            stack: 'private',
             contentRevision: 1,
           },
           status,
@@ -275,6 +292,7 @@ describe('AllExceptionsFilter', () => {
     [409, 'CLASSROOM_NOT_EMPTY'],
     [409, 'CLASSROOM_TASK_NOT_EMPTY'],
     [409, 'PAGE_ACCOUNT_MISMATCH'],
+    [409, 'RECORD_VERSION_CONFLICT'],
     [409, 'TASK_TEMPLATE_CONTENT_CONFLICT'],
     [409, 'SUBMISSION_REVISION_CONFLICT'],
     [409, 'TEACHER_FEEDBACK_TEXT_CONFLICT'],

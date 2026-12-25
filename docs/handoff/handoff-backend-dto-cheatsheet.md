@@ -21,6 +21,8 @@
 - DTO 的 `IsOptional` 会跳过 undefined/null；正文单列有清空语义或使用 `ValidateIf` 的字段。未声明的 body 字段不能作为可写合同。
 - 资源 Param 使用字符串 id；MongoId 格式约束由对应 DTO / Service 的 id 校验承担，不要求客户端发送 ObjectId 对象。`excludedTaskIds` 在课堂报表中指 `classroomTaskId`。
 - `IsBooleanString` 的校验集合与最终布尔解析必须分开看：相关 DTO 接受 `true/false/1/0` 字符串，哪些值启用选项以各 family 说明为准。
+- 整条记录的公共版本约定用 `version` 返回内部 `__v`，操作起点用 `expectedVersion`。关联任务模板、课堂任务实例的预期版本分别约定为 `expectedTaskVersion`、`expectedClassroomTaskVersion`；`expectedRevision` 仍指作品内容版本。具体接口是否要求版本以已接入的 DTO 与接口合同为准。
+- [公共版本 DTO](../../backend/src/common/dto/expected-version.dto.ts) 要求 Body 的 `expectedVersion` 为非负安全整数 JSON 数字。DELETE Query 只接受单个规范十进制文本（`0` 或不带前导零的正整数），转换后同样校验安全整数范围。缺失或非法均返回 400。
 
 ## Auth
 
@@ -39,7 +41,8 @@
 - 新密码先 trim，规范化后至少 8 个 Unicode 码点，UTF-8 最多 72 字节；登录密码与 `currentPassword` 保留原文、不 trim，分别至少 6 个和 1 个 Unicode 码点，UTF-8 同样最多 72 字节。字符数量不使用 UTF-16 length，超字节输入不截断，也不进行旧超长密码兼容比较。
 - DTO 负责字符串等结构校验，Service 与正式导入复用共享密码 helper；字符串密码策略拒绝返回 400 与 `PASSWORD_POLICY_VIOLATION`，非字符串、非法邮箱等结构校验仍为 400。
 - 登录后的自助改密拒绝与当前密码相同的新密码。凭有效令牌重置时，密码校验仅执行新密码策略，允许再次使用符合策略的旧密码。
-- 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；仅当 HTTP 状态与业务码的组合命中白名单时才公开 `code`。[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 约定的非空删除冲突（409）、禁止迟交（403）和提交冷却（429）保留对应 `code`。409 还可公开 `PAGE_ACCOUNT_MISMATCH`、`TASK_TEMPLATE_CONTENT_CONFLICT`、`SUBMISSION_REVISION_CONFLICT` 和 `TEACHER_FEEDBACK_TEXT_CONFLICT`。指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。异常对象中的内部原因及其他扩展字段保持私有。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
+- 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；仅当 HTTP 状态与业务码的组合命中白名单时才公开 `code`。[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 约定的非空删除冲突（409）、禁止迟交（403）和提交冷却（429）保留对应 `code`。409 还可公开 `RECORD_VERSION_CONFLICT`、`PAGE_ACCOUNT_MISMATCH`、`TASK_TEMPLATE_CONTENT_CONFLICT`、`SUBMISSION_REVISION_CONFLICT` 和 `TEACHER_FEEDBACK_TEXT_CONFLICT`。指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。异常对象中的内部原因及其他扩展字段保持私有。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
+- 仅在确认合法的当前记录版本与预期版本不一致时返回 409 `RECORD_VERSION_CONFLICT`，message 为 `记录版本不一致，请核对最新内容后再操作。`。单凭条件写入未命中无法判定版本冲突。
 - 认证 400 继续仅公开 `PASSWORD_POLICY_VIOLATION`、`RESET_TOKEN_INVALID` 两个 code；无效重置凭据的 message 为 `Reset token is invalid`。
 
 ### Auth public responses

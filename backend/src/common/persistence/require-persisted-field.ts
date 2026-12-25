@@ -3,6 +3,7 @@ import type { PersistedDateField } from './persisted-date';
 
 type PersistedField =
   | PersistedDateField
+  | '__v'
   | 'User.roles'
   | 'Session.createdAt'
   | 'Session.updatedAt'

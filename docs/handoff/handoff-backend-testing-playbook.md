@@ -16,6 +16,7 @@
 |---|---|
 | 静态约束与编译 | ESLint 检查规则，TypeScript 检查完整项目类型，Nest 构建验证可编译性。覆盖范围见[静态检查与单测](#41-静态检查与单元测试)。 |
 | 局部规则、Service、Controller 或脚本 | Jest + ts-jest 运行 `src/`、`scripts/` 单测，覆盖纯函数、调用参数、业务分支及受控失败。 |
+| 整条记录公共版本合同 | `record-version.spec.ts`、`all-exceptions.filter.spec.ts` 核对版本边界、条件片段与错误投影。`test/record-version-contract.e2e-spec.ts` 在隔离 Nest 模块中通过 Supertest 和正式 `configureApp` 验证参数绑定、真实校验管线及异常过滤器，不覆盖业务路由、Guard 或数据库并发写入。 |
 | 正式 HTTP API | `test/` 中使用 Supertest 经过实际 Nest 入口的套件，可验证路由、会话、Guard、Pipe、DTO、资源权限、回执与独立 MongoDB 回读。以[实际执行的机制](../e2e-testing.md#1-适用范围与证据边界)为限。 |
 | 真实数据库集成 | `test/sync-indexes.e2e-spec.ts` 用 MongoDB 和正式 CLI，不启动 HTTP 应用。`test/` 路径、`*.e2e-spec.ts` 文件名和 `test:e2e` runner 均不能单独证明 HTTP 链路。 |
 | 确定性非 UI Browser | 前端 [FT-02](./handoff-frontend-testing-playbook.md#5-非-ui-浏览器脚本验收) 用真实 Next、BrowserContext 和内存合成上游验证 BFF、Cookie 与浏览器隔离，不启动后端、不连库。 |
@@ -27,7 +28,7 @@
 
 | 进程 | 用途与职责 |
 |---|---|
-| 静态检查、离线单测、离线脚本回归、Browser runner | `none`。不连库，Browser runner 不持有 MongoDB URI。 |
+| 静态检查、离线单测、离线脚本回归、公共版本隔离 HTTP 测试、Browser runner | `none`。不连库，Browser runner 不持有 MongoDB URI。 |
 | 普通 HTTP E2E 与真实数据库集成 | `standard_test`，使用 `backend/.env.test`，目标 `eduforge_test`。 |
 | Browser 后端、文本任务 `process-ai` | `browser_acceptance`，分别是监听 HTTP 的 APP 和不监听的独立 APP 上下文。 |
 | 文本 `prepare/inspect/cleanup/replace`、窄认证 `prepare/inspect/cleanup` | `browser_acceptance`，各次调用为独立 ADMIN 进程，不加载 AppModule。 |
@@ -79,6 +80,8 @@ if ($LASTEXITCODE -ne 0 -or $found.Count -ne 1 -or $found[0] -cne $target) {
 npm.cmd run test -- --runInBand --runTestsByPath $file
 if ($LASTEXITCODE -ne 0) { throw 'Unit failed' }
 ```
+
+定向或全量验收中的 `./test/record-version-contract.e2e-spec.ts` 均用 `test:e2e` 按显式路径发现并在独立离线进程执行。设置 `NODE_ENV=test`，数据库用途为 `none`，不加载 AppModule、真实环境文件或 `standard_test` 连接配置。
 
 实库示例会执行[认证集合与 Session 索引准备](#51-认证与凭据生命周期)。先确认具备对应权限且无其他认证写入者。
 
