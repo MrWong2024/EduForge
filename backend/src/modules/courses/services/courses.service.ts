@@ -3,10 +3,11 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { Model, Types, type QueryFilter } from 'mongoose';
+import { Model, Types } from 'mongoose';
 import type { Connection } from 'mongoose';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
@@ -19,6 +20,12 @@ import {
   requireCourseLabel,
 } from '../course-persisted-label';
 import { requirePersistedDate } from '../../../common/persistence/persisted-date';
+import {
+  assertRecordVersion,
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../../../common/persistence/record-version';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import { Classroom } from '../../classrooms/schemas/classroom.schema';
 import { CreateCourseDto } from '../dto/create-course.dto';
@@ -34,11 +41,12 @@ import {
 } from '../../users/schemas/user-roles.constants';
 import { requireUserRoles } from '../../users/schemas/user-roles.persistence';
 
-type CourseWithMeta = Course & WithId & WithTimestamps;
+type CourseWithMeta = Course & WithId & WithTimestamps & { __v?: unknown };
 type CourseRead = CourseWithMeta & Required<WithTimestamps>;
 
 const courseResponseProjection = {
   ...courseSummaryProjection,
+  __v: 1,
   createdBy: 1,
   createdAt: 1,
   updatedAt: 1,
@@ -82,7 +90,7 @@ export class CoursesService {
   async updateCourse(id: string, dto: UpdateCourseDto, userId: string) {
     await this.ensureTeacher(userId);
     const scope = { _id: id, createdBy: new Types.ObjectId(userId) };
-    const { name, term, status } = dto;
+    const { name, term, status, expectedVersion } = dto;
     const code = dto.code?.trim();
     const courseLabel = this.toSanitizedCourseLabel(dto.courseLabel);
     const hasCourseLabel = dto.courseLabel !== undefined;
@@ -91,21 +99,6 @@ export class CoursesService {
       name !== undefined ||
       term !== undefined ||
       hasCourseLabel;
-    const clearCourseLabel = hasCourseLabel && courseLabel === undefined;
-    const $set = {
-      ...(code !== undefined && { code }),
-      ...(name !== undefined && { name }),
-      ...(term !== undefined && { term }),
-      ...(status !== undefined && { status }),
-      ...(courseLabel !== undefined && { courseLabel }),
-    };
-    const differences: QueryFilter<Course>[] = Object.entries($set).map(
-      ([field, value]) => ({ [field]: { $ne: value } }),
-    );
-    if (clearCourseLabel) {
-      differences.push({ courseLabel: { $exists: true } });
-    }
-
     const readCourse = async () => {
       const course = await this.courseModel
         .findOne(scope)
@@ -122,20 +115,30 @@ export class CoursesService {
       }
       requirePersistedDate(course.createdAt, 'Course.createdAt');
       if (!hasCourseLabel) requireCourseLabel(course.courseLabel);
-      return course;
+      const version = requirePersistedRecordVersion(course.__v);
+      assertRecordVersion(version, expectedVersion);
+      return { course, version };
     };
-    const isSatisfied = (course: CourseWithMeta) =>
-      (code === undefined || course.code === code) &&
-      (name === undefined || course.name === name) &&
-      (term === undefined || course.term === term) &&
-      (status === undefined || course.status === status) &&
-      (courseLabel === undefined || course.courseLabel === courseLabel) &&
-      (!clearCourseLabel || course.courseLabel === undefined);
 
     try {
-      const course = await readCourse();
-      if (isSatisfied(course)) return this.toCourseWriteResponse(course);
+      const { course, version } = await readCourse();
+      const $set = {
+        ...(code !== undefined && code !== course.code && { code }),
+        ...(name !== undefined && name !== course.name && { name }),
+        ...(term !== undefined && term !== course.term && { term }),
+        ...(status !== undefined && status !== course.status && { status }),
+        ...(courseLabel !== undefined &&
+          courseLabel !== course.courseLabel && { courseLabel }),
+      };
+      const clearCourseLabel =
+        hasCourseLabel &&
+        courseLabel === undefined &&
+        course.courseLabel !== undefined;
+      if (!clearCourseLabel && Object.keys($set).length === 0) {
+        return this.toCourseWriteResponse(course);
+      }
 
+      nextRecordVersion(version);
       const updated = await this.courseModel
         .findOneAndUpdate(
           {
@@ -145,12 +148,18 @@ export class CoursesService {
                 ? [CourseStatus.Active]
                 : [CourseStatus.Active, CourseStatus.Archived],
             },
-            $or: differences,
-            ...(!hasCourseLabel && {
-              $expr: persistedCourseLabelIsValidExpression,
-            }),
+            $and: [
+              recordVersionFilter(expectedVersion),
+              ...(hasCourseLabel
+                ? []
+                : [{ $expr: persistedCourseLabelIsValidExpression }]),
+            ],
           },
-          { $set, ...(clearCourseLabel && { $unset: { courseLabel: 1 } }) },
+          {
+            $set,
+            ...(clearCourseLabel && { $unset: { courseLabel: 1 } }),
+            $inc: { __v: 1 },
+          },
           { returnDocument: 'after', runValidators: true },
         )
         .select(courseResponseProjection)
@@ -168,9 +177,8 @@ export class CoursesService {
         });
       }
 
-      const current = await readCourse();
-      if (isSatisfied(current)) return this.toCourseWriteResponse(current);
-      throw new ConflictException();
+      await readCourse();
+      throw new InternalServerErrorException();
     } catch (error) {
       const mongoError = error as { code?: number };
       if (mongoError.code === 11000) {
@@ -229,31 +237,47 @@ export class CoursesService {
     return this.toCourseResponse(course, course);
   }
 
-  async archiveCourse(id: string, userId: string) {
-    return this.updateCourse(id, { status: CourseStatus.Archived }, userId);
+  async archiveCourse(id: string, userId: string, expectedVersion: number) {
+    return this.updateCourse(
+      id,
+      { status: CourseStatus.Archived, expectedVersion },
+      userId,
+    );
   }
 
-  async deleteCourse(id: string, userId: string) {
+  async deleteCourse(id: string, userId: string, expectedVersion: number) {
     await this.ensureTeacher(userId);
     return runClassroomTaskTransaction(
       this.classroomTaskTransactionConnection,
       async (transaction) => {
         const { session } = transaction;
+        const model = transaction.model(this.courseModel);
+        const owner = { _id: id, createdBy: new Types.ObjectId(userId) };
+        const target = await model
+          .findOne(owner)
+          .select('_id __v')
+          .session(session)
+          .setOptions(transaction.readOptions())
+          .lean<WithId & { __v?: unknown }>()
+          .exec();
+        if (!target) throw new NotFoundException('Course not found');
+        const version = requirePersistedRecordVersion(target.__v);
+        assertRecordVersion(version, expectedVersion);
+
         // Coordinate with the Course write held by classroom creation.
-        const { deletedCount } = await transaction
-          .model(this.courseModel)
+        const result = await model
           .deleteOne(
-            { _id: id, createdBy: new Types.ObjectId(userId) },
+            { ...owner, ...recordVersionFilter(expectedVersion) },
             { session, maxTimeMS: transaction.remainingMs() },
           )
           .exec();
-        if (deletedCount === 0) {
-          throw new NotFoundException('Course not found');
+        if (!result.acknowledged || result.deletedCount !== 1) {
+          throw new InternalServerErrorException();
         }
 
         const classroom = await transaction
           .model(this.classroomModel)
-          .exists({ courseId: new Types.ObjectId(id) })
+          .exists({ courseId: target._id })
           .session(session)
           .setOptions(transaction.readOptions())
           .exec();
@@ -264,7 +288,7 @@ export class CoursesService {
             message: CoursesService.COURSE_NOT_EMPTY_MESSAGE,
           });
         }
-        return { ok: true };
+        return { ok: true, id: target._id.toHexString(), version };
       },
     );
   }
@@ -307,6 +331,7 @@ export class CoursesService {
   ): CourseResponseDto {
     return {
       id: course._id.toString(),
+      version: requirePersistedRecordVersion(course.__v),
       code: course.code,
       name: course.name,
       term: course.term,

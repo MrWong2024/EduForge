@@ -11,6 +11,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { ClassroomsService } from '../services/classrooms.service';
+import {
+  ExpectedVersionDto,
+  ExpectedVersionQueryDto,
+} from '../../../common/dto/expected-version.dto';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
@@ -66,9 +70,14 @@ export class ClassroomsController {
   @Delete(':id')
   deleteClassroom(
     @Param('id') id: string,
+    @Query() query: ExpectedVersionQueryDto,
     @CurrentUser() user: { id: string },
   ) {
-    return this.classroomsService.deleteClassroom(id, user.id);
+    return this.classroomsService.deleteClassroom(
+      id,
+      user.id,
+      query.expectedVersion,
+    );
   }
 
   @UseGuards(RolesGuard)
@@ -259,9 +268,14 @@ export class ClassroomsController {
   @Post(':id/archive')
   archiveClassroom(
     @Param('id') id: string,
+    @Body() body: ExpectedVersionDto,
     @CurrentUser() user: { id: string },
   ) {
-    return this.classroomsService.archiveClassroom(id, user.id);
+    return this.classroomsService.archiveClassroom(
+      id,
+      user.id,
+      body.expectedVersion,
+    );
   }
 
   @UseGuards(RolesGuard)

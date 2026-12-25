@@ -199,7 +199,9 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
   let transactionClassroomTaskModel: Model<ClassroomTask>;
   let transactionSubmissionModel: Model<Submission>;
   let courseId = '';
+  let courseVersion: number;
   let mainClassroomId = '';
+  let mainClassroomVersion: number;
   let otherClassroomId = '';
   const published = new Map<string, Instance>();
   let directJob: DirectJob | undefined;
@@ -765,16 +767,25 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       term: 'current',
     }).expect(201);
     courseId = (createdCourse.body as { id: string }).id;
+    courseVersion = (createdCourse.body as { version: number }).version;
+    expect(courseVersion).toBe(0);
     expect(Types.ObjectId.isValid(courseId)).toBe(true);
     for (const key of ['main', 'other']) {
       const response = await post(teacher, '/api/classrooms', {
         courseId,
         name: `${namespace}-${key}`,
       }).expect(201);
-      const classroom = response.body as { id: string; joinCode: string };
+      const classroom = response.body as {
+        id: string;
+        joinCode: string;
+        version: number;
+      };
       expect(Types.ObjectId.isValid(classroom.id)).toBe(true);
-      if (key === 'main') mainClassroomId = classroom.id;
-      else otherClassroomId = classroom.id;
+      expect(classroom.version).toBe(0);
+      if (key === 'main') {
+        mainClassroomId = classroom.id;
+        mainClassroomVersion = classroom.version;
+      } else otherClassroomId = classroom.id;
       await post(student, '/api/classrooms/join', {
         joinCode: classroom.joinCode,
       }).expect(201);
@@ -1303,6 +1314,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       const classroom = createdClassroom.body as {
         id: string;
         joinCode: string;
+        version: number;
       };
       await post(student, '/api/classrooms/join', {
         joinCode: classroom.joinCode,
@@ -1417,11 +1429,16 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       let response: request.Response;
       try {
         await waitForWrite(reached.reached, pending, '67_ADMISSION');
-        await post(
+        const archived = await post(
           teacher,
           `/api/classrooms/${classroom.id}/archive`,
-          {},
+          { expectedVersion: classroom.version },
         ).expect(201);
+        expect(archived.body).toMatchObject({
+          id: classroom.id,
+          status: 'ARCHIVED',
+          version: classroom.version + 1,
+        });
         jest.setSystemTime(cooldownEnds + 1000);
         released.signal();
         response = await pending;
@@ -1749,8 +1766,8 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     const before = await read();
     expect(before[1]).toHaveLength(2);
     expect(before[2]).toHaveLength(3);
-    const coursePath = `/api/courses/${courseId}`,
-      classroomPath = `/api/classrooms/${mainClassroomId}`;
+    const coursePath = `/api/courses/${courseId}?expectedVersion=${courseVersion}`;
+    const classroomPath = `/api/classrooms/${mainClassroomId}?expectedVersion=${mainClassroomVersion}`;
     const courseResponse = await teacher
       .delete(coursePath)
       .timeout(httpTimeout);

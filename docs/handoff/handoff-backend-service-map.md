@@ -129,7 +129,9 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 课程管理入口。
 - 完整课程、总览及包含课程分类的班级摘要直接投影 `courseLabel`，保留省略和“未分类”枚举。课程更新在原条件写中保护回执所需的未修改分类，允许显式覆盖或 `$unset` 清空。依赖摘要的班级写入在原事务内校验，失败时回滚。
 - Downstream / Dependencies: `CourseModel`、`ClassroomModel`、`UserModel`，删除复用既有课堂事务连接。
-- Consistency / State / Idempotency: `unique(createdBy,code)` 防重复课程。条件写按课程 ID、`createdBy` 和合法状态匹配，含基础字段的更新要求明确为 ACTIVE。首读和写失配后的单次复读均从 `primary` 核对实际存储状态。存在实际变化时一次应用全部显式字段，含显式清空分类。省略名称的纯归档保留并发改名。以写后文档构造回执，目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。条件写失配后若仍允许本次修改且目标值未满足，返回 409，不重放写入。删除在事务内先按课程 ID 和归属删除父文档，再用同一 session 检查全部班级引用，有引用即回滚。删除与 [Card 04](#service-card-04) 的建班操作竞争同一 Course，后者写入 `Course.coordinationSeq`，遵循 [Card 07](#service-card-07) 的事务期限与重试规则。
+- Consistency / State / Idempotency: `unique(createdBy,code)` 防重复课程。PATCH 和专用归档共用更新逻辑。在 `primary` 按归属读取，先检查状态及归档禁改条件，再匹配 `expectedVersion`，最后判断净变化。无变化保留版本及 `updatedAt`。有变化时按 ID、`createdBy`、合法状态和原始预期版本更新变化字段，`__v` 同次加 1，以写后文档构造回执。省略分类时用 `$and` 同时保留标量版本和分类合法性表达式。
+- 条件未命中时从 `primary` 按原归属复读一次。缺失返回 404，归档禁改返回 400，确认业务版本变化返回 409。不得按目标值补判成功或自动重放。
+- 删课在命名连接事务内按归属读取并核验版本，再按归属和原始预期版本删除课程。删除命中后在同一 session 检查全部班级引用，有引用即回滚。成功返回被删课程 ID 和原版本。事务重试仍使用调用方原始版本。删除与 [Card 04](#service-card-04) 的建班操作竞争同一 Course，后者写入 `Course.coordinationSeq`，遵循 [Card 07](#service-card-07) 的事务期限与重试规则。
 - Isolation: Service 内 `ensureTeacher` 校验及 `createdBy` 归属过滤；课程分类只是分类坐标，不是额外实体绑定。
 - Side Effects: 写入、更新或删除课程记录。
 - Important Performance / Recovery: 分页查询与计数并行；重复键转为受控业务拒绝，不绕过唯一约束。
@@ -143,14 +145,14 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 班级与班级统计入口。
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`EnrollmentModel`、`CourseModel`、`UserModel`、`EnrollmentService`，以及教师/学生看板、周报、过程性评价、导出、AI Learning Analytics 专用 Service。建班、删班与入班复用既有课堂事务连接。
 - Consistency / State / Idempotency:
-  - 建班在同一事务内按课程 ID 和作者递增 `Course.coordinationSeq`，已归档课程仍可建班。校验取回的课程摘要后才写入 Classroom，状态损坏时回滚事务。与 [Card 03](#service-card-03) 的课程删除竞争同一文档，遵循 [Card 07](#service-card-07) 的事务规则。
+  - 建班在同一事务内按课程 ID 和作者递增 `Course.coordinationSeq`，不改变课程业务版本或 `updatedAt`。已归档课程仍可建班。校验取回的课程摘要后才写入 Classroom，状态损坏时回滚事务。与 [Card 03](#service-card-03) 的课程删除竞争同一文档，遵循 [Card 07](#service-card-07) 的事务规则。
   - joinCode 分配最多尝试 8 次。仅本轮 Classroom 插入明确命中 joinCode 唯一键且事务已结束时才换码开启新事务。提交结果不明时只按共用规则确认原事务。
-  - 条件写按班级 ID、`teacherId` 和合法状态匹配，含名称的更新要求明确为 ACTIVE。首读和写失配后的单次复读均从 `primary` 核对实际存储状态。混合请求存在实际变化时一次应用全部显式字段，省略名称的纯归档保留并发改名。以写后文档构造回执，课程摘要按原入口读取。目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。条件写失配后若仍允许本次修改且目标值未满足，返回 409，不重放写入。
+  - PATCH 和专用归档共用更新逻辑。在 `primary` 按归属读取，先检查状态及归档禁改条件，再匹配 `expectedVersion`，最后判断净变化。无变化保留版本及 `updatedAt`。按 ID、`teacherId`、合法状态和原始预期版本一次写入变化字段并将 `__v` 加 1，回执采用实际写后班级和原入口读取的课程摘要。条件未命中时从 `primary` 按原归属复读一次。缺失返回 404，归档禁改返回 400，确认业务版本变化返回 409。不得按目标值补判成功或自动重放。
   - 单项班级详情在命名连接的同一只读快照内串行读取班级、请求人角色、学生的 ACTIVE Enrollment 和返回的课程摘要。成员判定委托 EnrollmentService 并沿用该 session。教师 owner 仍可直接查看，沿用既有 403/404。
-  - 删班在事务内按班级 ID 和归属删除 Classroom，再用同一 session 顺序检查 Enrollment 和 ClassroomTask 引用。任一关联都会回滚删除，包括 REMOVED 历史和任意任务状态。旧成员数组不参与判断。
+  - 删班在命名连接事务内按 ID 和归属读取并核验版本。删除条件同时匹配归属和原始预期版本，重试不更换版本。确认删除后用同一 session 顺序检查 Enrollment 和 ClassroomTask 引用。任一关联都会回滚删除，包括 REMOVED 历史和任意任务状态。旧成员数组不参与判断。成功回执使用被删班级 ID 和原版本。
   - 入班先将加入码绑定到班级 ID，在事务内以同一 ID 与加入码校验班级明确为 ACTIVE，递增 `Classroom.coordinationSeq`，再由 EnrollmentService 在同一 session upsert。重复加入收敛到一条 ACTIVE 关系，保留首次 `joinedAt`，恢复已移除成员时清空 `removedAt`。
   - 移出学生在同一快照事务内核对班级归属、构造班级回执并移出 Enrollment。回执所需的持久值损坏时成员关系保持原样。正常移出不改变班级的 `coordinationSeq` 或时间戳。
-  - 入班与 [Card 07](#service-card-07) 的发布共用 `Classroom.coordinationSeq`，与删班、归档竞争同一 Classroom。入班与移出均不维护或回填旧成员数组。
+  - 入班与 [Card 07](#service-card-07) 的发布共用 `Classroom.coordinationSeq`，与删班、归档竞争同一 Classroom。协调不改变班级 `__v` 和 `updatedAt`。入班与移出均在成员写入前校验完整回执所需的班级版本，不维护或回填旧成员数组。
 - Isolation: Service 负责管理/加入角色及 `teacherId` 归属边界；成员判定委托 EnrollmentService。向统计 Service 委托前保留角色校验，下游按课堂任务隔离。
 - Side Effects: 班级管理写 Classroom，建班事务同时协调 Course。入班协调 Classroom 并写 Enrollment，移出只写 Enrollment。统计委托本身不写业务数据。
 - Important Performance / Recovery: 班级列表按页批量查 Course，关联课程缺失不阻断班级读取。正式成员分页列表由 `EnrollmentService.listStudentsByClassroomPage` 按 `joinedAt` 降序、同一时间按 Enrollment 的 `_id` 降序分页，再按页批量查 User，避免 N+1。

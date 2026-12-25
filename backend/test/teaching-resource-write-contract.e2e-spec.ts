@@ -10,6 +10,7 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { prepareAuthSessionIndexes } from './helpers/auth-session-indexes';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { runAuthTestWrite } from './helpers/auth-test-writes';
 import { createFixtureUser } from './helpers/create-fixture-user';
 import { randomUUID } from 'node:crypto';
@@ -176,6 +177,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
   let db: mongo.Db | undefined;
   let agent: ReturnType<typeof request.agent>;
   const ids: Record<Family, string> = { course: '', classroom: '', task: '' };
+  const versions: Partial<Record<'course' | 'classroom', number>> = {};
   let serial = 0;
 
   function collection(family: Family): mongo.Collection<Resource> {
@@ -371,7 +373,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     app = moduleFixture.createNestApplication();
     configureApp(app);
     await app.init();
-    await assertAuthTestConnection(app.get<Connection>(getConnectionToken()));
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
     db = readbackConnection.db;
     if (!db) throw new Error('RESOURCE_WRITE_DATABASE_REQUIRED');
     console.info(
@@ -399,6 +401,11 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       const body = response.body as ResourceResponse;
       expect(Types.ObjectId.isValid(body.id)).toBe(true);
       ids[family] = body.id;
+      if (family !== 'task') {
+        const { version } = response.body as { version: number };
+        expect(version).toBe(0);
+        versions[family] = version;
+      }
     }
   });
 
@@ -883,15 +890,25 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     async ({ family, field, value }) => {
       const before = await raw(family);
       if (!before) throw new Error('RESOURCE_WRITE_FIXTURE_REQUIRED');
-      await patch(family, { [field]: value }).expect(200);
+      const updated = await patch(family, {
+        [field]: value,
+        ...(family === 'task' ? {} : { expectedVersion: versions[family] }),
+      }).expect(200);
+      if (family !== 'task') {
+        const receipt = updated.body as { id: string; version: number };
+        expect(receipt).toMatchObject({ id: ids[family], version: 1 });
+        versions[family] = receipt.version;
+      }
       const after = await raw(family);
       expect(after?.updatedAt).toBeInstanceOf(Date);
       expect(after).toEqual({
         ...before,
         [field]: value,
+        ...(family === 'task' ? {} : { __v: 1 }),
         updatedAt: after?.updatedAt,
       });
       const response = await get(family).expect(200);
+      if (family !== 'task') expect(response.body).toHaveProperty('version', 1);
       expect((response.body as ResourceResponse)[field]).toBe(value);
       expect((response.body as ResourceResponse).status).toBe(before.status);
     },
@@ -918,7 +935,10 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     'PATCH $family rejects $kind $field without any persisted change',
     async ({ family, field, value }) => {
       const before = await raw(family);
-      const response = await patch(family, { [field]: value });
+      const response = await patch(family, {
+        [field]: value,
+        ...(family === 'task' ? {} : { expectedVersion: versions[family] }),
+      });
       const after = await raw(family);
       expectValidation400(response, field, `${paths[family]}/${ids[family]}`);
       expect({ status: response.status, after }).toEqual({
@@ -938,6 +958,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     async ({ family, value }) => {
       const before = await raw(family);
       const response = await patch(family, {
+        expectedVersion: versions[family],
         name: `${namespace}-must-not-save`,
         status: value,
       });

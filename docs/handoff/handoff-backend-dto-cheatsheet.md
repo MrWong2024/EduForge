@@ -78,12 +78,14 @@
 | DTO | 字段合同 |
 | --- | --- |
 | `CreateCourseDto` | 必填含非空白内容的字符串 `code/name/term`；可选 `courseLabel`，trim，空白转 undefined，`IsIn(TASK_COURSE_LABELS)`。 |
-| `UpdateCourseDto` | `code/name/term` 允许省略并保留原值，提供时须为含非空白内容的字符串；`status: ACTIVE \| ARCHIVED` 允许省略并保留原状态，仅 undefined 跳过，显式 null 或非法枚举返回 400；`courseLabel` 共用分类白名单，trim 后空白转 null，表示清空。 |
+| `UpdateCourseDto` | 必填 `expectedVersion`（[ExpectedVersionDto](../../backend/src/common/dto/expected-version.dto.ts)）。`code/name/term` 允许省略并保留原值，提供时须为含非空白内容的字符串；`status: ACTIVE \| ARCHIVED` 允许省略并保留原状态，仅 undefined 跳过，显式 null 或非法枚举返回 400；`courseLabel` 共用分类白名单，省略保留原值，显式 null、空串或纯空白表示清空。 |
 | `QueryCourseDto` | 可选字符串 `term`、枚举 `status: ACTIVE \| ARCHIVED`，以及分页校验。 |
 
 `code/name/term` 在 POST 中不得缺失；POST/PATCH 显式 null、非字符串、空串或纯空白均在 DTO 校验阶段返回 400，PATCH 仅省略时跳过。非空白判断不转换合法文本：`code` 沿用 Schema trim，`name/term` 保留原文。
 
-`CourseResponseDto`：`{id,code,name,term,courseLabel?,status,createdBy,createdAt,updatedAt}`。`status` 为持久化的 `ACTIVE | ARCHIVED`，新建写入 `ACTIVE`。完整课程、总览和选择了分类的班级摘要将持久化缺省映射为省略，提供该字段时要求标量 BSON string 精确命中 `TASK_COURSE_LABELS`，包含“未分类”。PATCH 清空输入沿用现有规则，落库使用 `$unset`。课程状态及归档期间编辑边界见 [API Courses](./handoff-backend-api-map.md#courses)；总览数据见[课程总览](#课程总览)。
+课程和班级创建不传新记录版本。两者的 PATCH 和专用 POST archive 都要求 Body `expectedVersion` 为非负安全整数，专用归档仅接收该字段。DELETE 通过完整 `ExpectedVersionQueryDto` 接收 Query `expectedVersion`，只允许单个规范十进制值。成功返回 `{ok:true,id,version}`，包含被删除记录的规范化 ID 和原版本。
+
+`CourseResponseDto` 返回 `{id,version,code,name,term,courseLabel?,status,createdBy,createdAt,updatedAt}`。`version` 为必填数字，初始为 0。`status` 为持久化的 `ACTIVE | ARCHIVED`，新建写入 `ACTIVE`。完整课程、总览和选择了分类的班级摘要将持久化缺省映射为省略，提供该字段时要求标量 BSON string 精确命中 `TASK_COURSE_LABELS`，包含“未分类”。PATCH 清空输入沿用现有规则，落库使用 `$unset`。课程状态及归档期间编辑边界见 [API Courses](./handoff-backend-api-map.md#courses)；总览数据见[课程总览](#课程总览)。
 
 ## Classrooms
 
@@ -91,9 +93,9 @@
 
 来源：[CreateClassroomDto](../../backend/src/modules/classrooms/dto/create-classroom.dto.ts)、[UpdateClassroomDto](../../backend/src/modules/classrooms/dto/update-classroom.dto.ts)、[JoinClassroomDto](../../backend/src/modules/classrooms/dto/join-classroom.dto.ts)、[QueryClassroomDto](../../backend/src/modules/classrooms/dto/query-classroom.dto.ts)、[ClassroomResponseDto](../../backend/src/modules/classrooms/dto/classroom-response.dto.ts)。
 
-- 创建必填 `courseId`（`IsMongoId`）及含非空白内容的字符串 `name`；更新可省略 `name/status` 并保留原值，仅 undefined 跳过校验。POST/PATCH 的 `name` 显式 null、非字符串、空串或纯空白均返回 400，POST 缺失 name 同样拒绝；合法 name 保留原文。更新 `status` 仅接受 `ACTIVE | ARCHIVED`，显式 null 或非法枚举返回 400；入班必填字符串 `joinCode`。
+- 创建必填 `courseId`（`IsMongoId`）及含非空白内容的字符串 `name`，不要求课程版本。`UpdateClassroomDto` 必填 `expectedVersion`，可省略 `name/status` 并保留原值，仅 undefined 跳过校验。POST/PATCH 的 `name` 显式 null、非字符串、空串或纯空白均返回 400，POST 缺失 name 同样拒绝；合法 name 保留原文。更新 `status` 仅接受 `ACTIVE | ARCHIVED`，显式 null 或非法枚举返回 400；入班必填字符串 `joinCode`。
 - `QueryClassroomDto`：可选 MongoId `courseId`、枚举 `status: ACTIVE | ARCHIVED` 与分页校验。
-- `ClassroomResponseDto`：`{id,courseId,course?,name,teacherId,joinCode,status,createdAt,updatedAt}`，不再输出 `studentIds`。`status` 为持久化的 `ACTIVE | ARCHIVED`，新建写入 `ACTIVE`。只读 `course` 是 `{id,code?,name?,term?,courseLabel?,status}`。关联缺失时省略 `course`，保留 `courseId`。省略状态的精简投影沿用各自 DTO。成员权威边界见 [API Classrooms](./handoff-backend-api-map.md#classrooms)。
+- `ClassroomResponseDto` 返回 `{id,version,courseId,course?,name,teacherId,joinCode,status,createdAt,updatedAt}`，不输出 `studentIds`、`__v` 或 `coordinationSeq`。`version` 是必填的班级业务版本号，初始为 0。入班和移出学生共用该回执，版本属于班级，与 Enrollment 无关。`status` 为持久化的 `ACTIVE | ARCHIVED`，新建写入 `ACTIVE`。只读 `course` 是 `{id,code?,name?,term?,courseLabel?,status}`。关联缺失时省略 `course`，保留 `courseId`。省略状态的精简投影沿用各自 DTO。成员权威边界见 [API Classrooms](./handoff-backend-api-map.md#classrooms)。
 - [QueryClassroomStudentsDto](../../backend/src/modules/classrooms/dto/query-classroom-students.dto.ts)：分页校验，默认 `page=1,limit=20`；`includeRemoved?` 用 `IsBooleanString`，默认 false，`1/true` 启用。返回 `{items,total,page,limit}`，成员 item 为 `{id,email,roles,status,name,studentNo,employeeNo,joinedAt}`，不返回 `passwordHash`。成员状态筛选及默认排序见 API / [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
 
 ### Teacher / Student Dashboard response family

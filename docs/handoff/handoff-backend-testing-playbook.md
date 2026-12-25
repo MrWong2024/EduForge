@@ -131,7 +131,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 
 ### 5.2 课程、班级与成员关系
 
-`course-lifecycle`、`classroom-lifecycle` 在 Course 或 Classroom 实际写入后暂停事务，核对删课与建班、删班与入班或发布的两种提交顺序，比较双回执和独立回读。核对建班的 `Course.coordinationSeq` 和入班、发布共用的 `Classroom.coordinationSeq`，确认纯协调不改变父记录 `__v` 及 `updatedAt`，回滚不留下计数。覆盖局部编辑、归档与删除竞争、重复归档时间及权限。前者用已有 `joinCode` 唯一索引制造真实碰撞，验证换码重试。后者核对发布资格交错、重复发布、首次移出、重入及历史关系对删除的限制。
+`course-lifecycle`、`classroom-lifecycle` 在 Course 或 Classroom 实际写入后暂停事务，核对删课与建班、删班与入班或发布的两种提交顺序，比较双回执和独立回读。核对建班的 `Course.coordinationSeq` 和入班、发布共用的 `Classroom.coordinationSeq`，确认纯协调不改变父记录 `__v` 及 `updatedAt`，回滚不留下计数。协调后仍用原业务版本编辑。两套均核对完整回执、Body 与 DELETE Query 绑定、无变化、权限、版本上限及异常。通过真实写入屏障和独立回读核对同版同值、不同目标、不同字段竞争、归档与资料互斥、编辑与删除双向竞争、重复删除及事务重试时保留原始版本。前者用已有 `joinCode` 唯一索引制造真实碰撞，验证换码重试。后者核对发布资格交错、重复发布、首次移出、重入及历史关系对删除的限制。
 
 两套关闭自动建集合和索引，写前核对默认、命名事务及独立连接与事务提交能力。删班套件还要求已有 `classrooms`、`classroomtasks`、`courses`、`enrollments`、`sessions`、`tasks`、`users`。通过专属课程或班级回查丢失回执的子记录。
 
@@ -140,7 +140,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 ### 5.3 任务模板、课堂发布与教学资源
 
 - `learning-tasks` 查模板范围、筛选分页、退役查询和路由拒绝、师生发布提交与反馈。它和 `submission-edit` 使用既有用户、会话、课程、班级、成员、模板、课堂任务、作品、反馈及 Job 集合，不能依赖启动时补建。
-- `teaching-resource-write-contract` 比较课程、班级、模板写入回执、详情 GET 和 Mongo 终态。覆盖必填文本、非法状态拒写、分类省略与清空、条件 PATCH、发布与归档竞争。同字段冲突整笔拒绝，不同字段可合并，核对原文、有序引用和自由结构量规字面键值。
+- `teaching-resource-write-contract` 比较课程、班级、模板写入回执、详情 GET 和 Mongo 终态。覆盖必填文本、非法状态拒写、分类省略与清空、条件 PATCH、发布与归档竞争。课程和班级用操作起点版本验收整条记录更新，非法资料及状态用合法版本验证各自的拒绝原因。模板仍核对同字段冲突整笔拒绝、不同字段可合并，以及原文、有序引用和自由结构量规字面键值。
 - `classroom-text-task-contract` 查共享及私有可见性、分类优先和分页前过滤、难度四状态及师生投影。修改模板后核对冻结内容和量规，公开实例隐藏内部引用。`task-difficulty-validation.spec.ts` 用 DTO 与内存模型验省略和非法值。资料竞争与请求内容见 [ZIP 专项](#zip-资料证据与夹具)。
 - `classroom-task-deadline` 查无截止、显式清空、恰好截止、迟交和纪元时间。`classroom-report-task-status` 查配置与状态竞争、关闭、重开、撤回、拒写及回执一致性。异常夹具不扩展[当前数据契约](../database-conventions.md#当前数据契约与存量对齐)。
 

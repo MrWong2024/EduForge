@@ -13,6 +13,7 @@ describe('CoursesService persisted response fields', () => {
     const id = new Types.ObjectId();
     const ownedRow = {
       _id: id,
+      __v: 7,
       code: 'CS-001',
       name: 'Course',
       term: '2026',
@@ -48,6 +49,7 @@ describe('CoursesService persisted response fields', () => {
     const createdAt = new Date(-1);
     const updatedAt = new Date(0);
     await expect(setup(createdAt, updatedAt)).resolves.toMatchObject({
+      version: 7,
       createdAt,
       updatedAt,
     });
@@ -69,15 +71,17 @@ describe('CoursesService updateCourse', () => {
     const courseId = new Types.ObjectId();
     const initial = {
       _id: courseId,
+      __v: 4,
       code: 'CS-001',
       name: 'A',
       term: '2026',
       status: CourseStatus.Active,
       createdBy: teacherId,
       createdAt: new Date(0),
+      updatedAt: new Date(0),
     };
     const updatedAt = new Date('2026-01-01T01:00:00.000Z');
-    const reread = { ...initial, name: 'B', updatedAt };
+    const reread = { ...initial, name: 'B', __v: 5, updatedAt };
     const firstQuery = {
       read: jest.fn(),
       select: jest.fn(),
@@ -127,10 +131,13 @@ describe('CoursesService updateCourse', () => {
     await expect(
       service.updateCourse(
         courseId.toHexString(),
-        { name: 'B' },
+        { expectedVersion: 4, name: 'B', code: ' CS-001 ' },
         teacherId.toHexString(),
       ),
-    ).resolves.toMatchObject({ name: 'B', updatedAt });
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'RECORD_VERSION_CONFLICT' },
+    });
     expect(courseModel.findOne.mock.calls).toEqual([
       [{ _id: courseId.toHexString(), createdBy: teacherId }],
       [{ _id: courseId.toHexString(), createdBy: teacherId }],
@@ -141,10 +148,12 @@ describe('CoursesService updateCourse', () => {
         _id: courseId.toHexString(),
         createdBy: teacherId,
         status: { $in: [CourseStatus.Active] },
-        $or: [{ name: { $ne: 'B' } }],
-        $expr: persistedCourseLabelIsValidExpression,
+        $and: [
+          { $expr: { $eq: ['$__v', 4] } },
+          { $expr: persistedCourseLabelIsValidExpression },
+        ],
       }),
-      { $set: { name: 'B' } },
+      { $set: { name: 'B' }, $inc: { __v: 1 } },
       { returnDocument: 'after', runValidators: true },
     );
     for (const query of [firstQuery, secondQuery]) {

@@ -144,6 +144,7 @@ const setupClassroomCreation = () => {
       {
         ...classroom,
         _id: classroomId,
+        __v: 0,
         createdAt: new Date(0),
         updatedAt: new Date(0),
       },
@@ -207,6 +208,7 @@ describe('ClassroomsService createClassroom transaction', () => {
     });
     try {
       await expect(create()).resolves.toMatchObject({
+        version: 0,
         courseId: courseId.toString(),
         course: { id: courseId.toString(), status: 'ARCHIVED' },
       });
@@ -293,6 +295,7 @@ describe('ClassroomsService updateClassroom', () => {
     const classroomId = objectId();
     const initial = {
       _id: classroomId,
+      __v: 4,
       courseId: objectId(),
       name: 'A',
       teacherId,
@@ -303,7 +306,7 @@ describe('ClassroomsService updateClassroom', () => {
     };
     const updatedAt = new Date('2026-01-01T01:00:00.000Z');
     const firstQuery = makeQuery(initial);
-    const secondQuery = makeQuery({ ...initial, name: 'B', updatedAt });
+    const secondQuery = makeQuery({ ...initial, name: 'B', __v: 5, updatedAt });
     const { service, classroomModel } = createService({});
     classroomModel.findOne
       .mockReturnValueOnce(firstQuery)
@@ -313,10 +316,13 @@ describe('ClassroomsService updateClassroom', () => {
     await expect(
       service.updateClassroom(
         classroomId.toHexString(),
-        { name: 'B' },
+        { expectedVersion: 4, name: 'B', status: ClassroomStatus.Active },
         teacherId.toHexString(),
       ),
-    ).resolves.toMatchObject({ name: 'B', updatedAt });
+    ).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'RECORD_VERSION_CONFLICT' },
+    });
     expect(classroomModel.findOne.mock.calls).toEqual([
       [{ _id: classroomId.toHexString(), teacherId }],
       [{ _id: classroomId.toHexString(), teacherId }],
@@ -327,9 +333,9 @@ describe('ClassroomsService updateClassroom', () => {
         _id: classroomId.toHexString(),
         teacherId,
         status: { $in: [ClassroomStatus.Active] },
-        $or: [{ name: { $ne: 'B' } }],
+        $expr: { $eq: ['$__v', 4] },
       }),
-      { $set: { name: 'B' } },
+      { $set: { name: 'B' }, $inc: { __v: 1 } },
       { returnDocument: 'after', runValidators: true },
     );
     for (const query of [firstQuery, secondQuery]) {
@@ -343,6 +349,7 @@ describe('ClassroomsService updateClassroom', () => {
 it('aborts the existing join coordination write if its response timestamp is malformed', async () => {
   const classroom = {
     _id: objectId(),
+    __v: 3,
     courseId: objectId(),
     name: 'Class A',
     teacherId: objectId(),
@@ -386,6 +393,7 @@ it('aborts the existing join coordination write if its response timestamp is mal
 describe('ClassroomsService removeStudent', () => {
   const classroom = {
     _id: objectId(),
+    __v: 7,
     courseId: objectId(),
     name: 'Class A',
     teacherId: objectId(),
@@ -409,6 +417,7 @@ describe('ClassroomsService removeStudent', () => {
         classroom.teacherId.toString(),
       ),
     ).resolves.toMatchObject({
+      version: 7,
       createdAt: classroom.createdAt,
       updatedAt: classroom.updatedAt,
     });
@@ -469,6 +478,7 @@ describe('ClassroomsService classroom responses', () => {
       classrooms: [
         {
           _id: classroomId,
+          __v: 8,
           courseId,
           teacherId: objectId(),
           name: 'Same view',
@@ -485,6 +495,7 @@ describe('ClassroomsService classroom responses', () => {
     await expect(
       service.getClassroom(classroomId.toString(), studentId.toString()),
     ).resolves.toMatchObject({
+      version: 8,
       name: 'Same view',
       status: ClassroomStatus.Active,
       createdAt: new Date(-1),
@@ -512,6 +523,7 @@ describe('ClassroomsService classroom responses', () => {
     const teacherId = objectId();
     const classroom = {
       _id: classroomId,
+      __v: 6,
       courseId,
       name: 'Class A',
       teacherId,
@@ -540,6 +552,7 @@ describe('ClassroomsService classroom responses', () => {
     );
 
     expect(result.courseId).toBe(courseId.toString());
+    expect(result.version).toBe(6);
     expect(result.course).toEqual({
       id: courseId.toString(),
       code: 'CS101',
@@ -562,6 +575,7 @@ describe('ClassroomsService classroom responses', () => {
     const classrooms = [
       {
         _id: objectId(),
+        __v: 5,
         courseId: courseIdA,
         name: 'Class A',
         teacherId,
@@ -572,6 +586,7 @@ describe('ClassroomsService classroom responses', () => {
       },
       {
         _id: objectId(),
+        __v: 2,
         courseId: courseIdB,
         name: 'Class B',
         teacherId,
@@ -606,6 +621,7 @@ describe('ClassroomsService classroom responses', () => {
     const result = await service.listClassrooms({}, teacherId.toString());
 
     expect(result.items).toHaveLength(2);
+    expect(result.items.map((item) => item.version)).toEqual([5, 2]);
     expect(result.items[0].course).toMatchObject({
       id: courseIdA.toString(),
       name: 'Intro CS',
@@ -632,6 +648,7 @@ describe('ClassroomsService classroom responses', () => {
     const teacherId = objectId();
     const classroom = {
       _id: classroomId,
+      __v: 3,
       courseId,
       name: 'Class A',
       teacherId,

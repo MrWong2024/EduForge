@@ -78,11 +78,12 @@ Notes:
 
 - `teacher` 或 `admin` 可通过课程角色门禁，课程仍须由当前用户创建。总览仅涵盖该用户名下班级，课堂任务按实例隔离，采用当前学生范围的指标以有效 Enrollment 为准。
 - 总览是当前课程口径下的提交覆盖与 AI 运行概览，支持无时间下界的历史读取；各窗口、兼容提交率与整体覆盖率的区别见 [DTO 课程总览](./handoff-backend-dto-cheatsheet.md#课程总览)，聚合见 [Service Card 08C](./handoff-backend-service-map.md#service-card-08c)。
-- 课程状态为 `ACTIVE | ARCHIVED`。PATCH 省略状态时保留原值，支持归档与恢复。已归档课程允许创建班级，普通内容编辑仍返回 `400`。重复提交已满足的合法状态保留原 `updatedAt`。
-- 编辑与归档交错时，归档先写入则含基础字段的 PATCH 整笔返回 `400 Archived courses cannot be updated`。编辑先写入时两项均可成功，归档回执包含已保存资料。DELETE 先删除空课程时，在途的资料更新或归档返回 `404 Course not found`。PATCH 条件写未命中后，若复读确认课程仍允许本次修改且目标值已满足，返回 200 并沿用当前 `updatedAt`。若仍允许修改但目标值未满足，返回通用 `409 Conflict`，保留其他写入方已保存的值。PATCH 成功返回 200，兼容 POST archive 成功返回 201。
-- 仅无任何班级引用的空课程可删除；非空时返回 `409 Conflict`，`code=COURSE_NOT_EMPTY`，message=`该课程下已有班级记录，不能删除，只能归档`。
-- 有权限的教师同时删除空课程并为该课程建班时，若删除先提交，DELETE 返回 `200 { ok: true }`，POST 返回 `404`。若建班先提交，POST 返回 `201`，DELETE 返回上述 `409 COURSE_NOT_EMPTY`。
-- 兼容保留 POST archive，收口到相同归档行为；引用检查与内部一致性见 [Service Card 03](./handoff-backend-service-map.md#service-card-03)。课程分类是对齐坐标，不构成外键或额外权限边界；字段与返回数据见 [DTO Courses](./handoff-backend-dto-cheatsheet.md#courses)。
+- 课程状态为 `ACTIVE | ARCHIVED`。PATCH 省略状态时保留原值，支持归档与恢复。已归档课程允许创建班级，普通内容编辑仍返回 `400`。即使资料值相同或同时要求恢复，归档期间提交基础字段仍整笔拒绝。
+- 课程新建、列表、详情和更新返回完整记录及 `version`。PATCH（200）和专用 POST archive（201）均在请求体中要求 `expectedVersion`。仅版本或无净变化时须先匹配版本，成功后保留原版本和 `updatedAt`。有净变化时版本加 1。缺失或非法版本返回 400。
+- 同一起点的编辑先成功时，旧版编辑、归档或删除返回 409 `RECORD_VERSION_CONFLICT`，即使修改不同字段或目标已满足。归档先成功时，含基础字段的 PATCH 返回 `400 Archived courses cannot be updated`。空课程先删除时，在途编辑、归档或再次删除返回 `404 Course not found`。
+- DELETE 要求 Query `expectedVersion`，先核对本人课程版本，成功返回 `200 { ok: true, id, version }`，其中版本为删除前的值。仅无任何班级引用的空课程可删除；非空时返回 `409 Conflict`，`code=COURSE_NOT_EMPTY`，message=`该课程下已有班级记录，不能删除，只能归档`。
+- 有权限的教师同时删除空课程并为该课程建班时，若删除先提交，DELETE 返回 `200 { ok: true, id, version }`，POST 返回 `404`。若建班先提交，POST 返回 `201`，DELETE 返回上述 `409 COURSE_NOT_EMPTY`。
+- 引用检查与内部一致性见 [Service Card 03](./handoff-backend-service-map.md#service-card-03)。课程分类是对齐坐标，不构成外键或额外权限边界；字段与返回数据见 [DTO Courses](./handoff-backend-dto-cheatsheet.md#courses)。
 
 ## Classrooms
 
@@ -112,8 +113,9 @@ Notes:
 
 - 教师管理与报表入口要求 teacher owner；班级详情允许 owner teacher 或当前正式学生成员。成员权威来源为 Enrollment，不回退 legacy studentIds。
 - 看板、课程总览、周报、过程性评价、教学导出快照及课堂复盘包在各自统计范围内按 `isLate === true` 计入迟交。以 `createdAt` 定义的窗口仍按记录创建时间筛选。
-- 建班允许本人 `ACTIVE` 或 `ARCHIVED` 课程。课程不存在或不属于当前教师时返回 `404`，本人课程状态损坏时返回通用 `500`。移出学生时，授权后若回执所需的班级状态或已存在的关联课程状态损坏，返回通用 `500`，成员关系保持原样。
-- 编辑与归档交错时，归档先写入则含名称的 PATCH 整笔返回 `400 Archived classrooms cannot be updated`。编辑先写入时两项均可成功，归档回执包含已保存名称。DELETE 先删除空班级时，在途的资料更新或归档返回 `404 Classroom not found`。PATCH 条件写未命中后，若复读确认班级仍允许本次修改且目标值已满足，返回 200 并沿用当前 `updatedAt`。若仍允许修改但目标值未满足，返回通用 `409 Conflict`，保留其他写入方已保存的值。PATCH 成功返回 200，兼容 POST archive 成功返回 201。
+- 建班允许本人 `ACTIVE` 或 `ARCHIVED` 课程。课程不存在或不属于当前教师时返回 `404`，本人课程状态损坏时返回通用 `500`。移出学生时，授权后若回执所需的班级版本、班级状态或已存在的关联课程状态损坏，返回通用 `500`，成员关系保持原样。
+- 建班、列表、详情、更新、入班与移出学生的完整班级回执均含班级 `version`。PATCH（200）和专用 POST archive（201）均要求 Body `expectedVersion`。仅版本或目标已满足时也须匹配版本，匹配后无变化则不改版本和 `updatedAt`。实际修改同次递增一次。DELETE 要求 Query `expectedVersion`，先核对本人班级版本，成功返回 `200 { ok: true, id, version }`，版本取删除前的值。缺失或非法版本返回 400。
+- 改名先成功时，旧版编辑、归档或删除返回 409 `RECORD_VERSION_CONFLICT`。归档先成功时，含名称的 PATCH 返回 `400 Archived classrooms cannot be updated`，包括同名或同时恢复。两次同版归档发生实际竞争时，后者返回版本冲突。空班级先删除时，在途编辑、归档或再次删除返回 `404 Classroom not found`。
 - 正式成员列表仅 owner teacher 可读，非 owner 返回 `404`；默认 ACTIVE，显式包含移除成员时返回 ACTIVE + REMOVED 历史。数据及选项解析见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)，默认成员排序和读取策略见 [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
 - 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED 实例不返回。既有实例不因关联模板非 PUBLISHED 而消失。各任务行的提交、迟交、AI 状态和标签按返回的任务范围及当前有效学生名单统计。归档建议中的 `lastSubmissionAt` 取本班全部课堂任务实例的最近提交时间，覆盖不可见实例、缺少关联模板的实例及已移出学生的历史提交。归档建议只作提示，不自动改变班级状态。
 - 学生看板要求当前 Enrollment ACTIVE，默认只展示 ACTIVE 班级内 ACTIVE 课堂任务。模板变为 ARCHIVED/DRAFT 不影响既有实例可见性。有截止时间的任务在截止后 30 天内仍显示为近期过期，更早的归为历史；无截止时间的任务在发布后 90 天内显示，更早的归为历史。includeHistorical 仅放开时间窗口，不放开班级或课堂任务状态边界。
@@ -127,15 +129,15 @@ Notes:
 - Analytics 以课堂任务发布时间界定范围，各入口统一保留有效 ACTIVE/CLOSED 任务的完整提交链，并支持当前查询临时排除。总览和学生详情的任务标题取实例发布时保存的标题。每次读取使用独立只读快照。组合入口接受学生列表 Query，其窗口和任务排除作用于两区，搜索、指标筛选和分页只作用于学生表。学生列表的 q 只匹配姓名或学号，使用不区分大小写的子串匹配，并与 overallOutcome、engagementStatus 采用 AND 组合。非法 Query 按 DTO 校验拒绝（`400`）。V1.2 区分新增提交与作品更新，公开响应见 [DTO Analytics](./handoff-backend-dto-cheatsheet.md#ai-learning-analytics)，读取、配对和分页见 [Service Card 08I](./handoff-backend-service-map.md#service-card-08i)。
 - Analytics 为只读记录对照，不回填、重评、解锁或改写历史业务事实。可用反馈交付排除已知模拟评阅与成功空反馈，历史来源未知不认证为真实模型；不同来源/模型、未比较较新版本及证据不足均提供安全提示。分析仅反映现存作品更新与反馈条目负荷，不覆盖全部 AI 使用，不是缺陷数、正确率、正式成绩、学习能力或因果贡献结论，也不能证明已阅读、理解或采纳。净结果可能相互抵消，不代表时间序列趋势；反馈阶段不表示态度、AI 依赖、能力或风险。
 - Snapshot 是 teacher owner 的体积受控教学数据快照导出，整体与逐任务共性问题仅按问题标签和严重程度汇总。超量数据附带截断提示；Query、meta/notes、公开投影与敏感省略见 [DTO Snapshot](./handoff-backend-dto-cheatsheet.md#classroom-export-snapshot)，组合与截断策略见 [Service Card 08H](./handoff-backend-service-map.md#service-card-08h)。
-- 班级状态为 `ACTIVE | ARCHIVED`，PATCH 支持归档/恢复，保留 POST archive。省略状态或重复提交已满足的合法状态分别保留原状态或原 `updatedAt`。入班和发布要求班级为 `ACTIVE`。仅无 ClassroomTask 且无 Enrollment 记录（包含 REMOVED 历史）的空班级可删除；只有旧 studentIds 残留不再阻止删除。非空时返回 `409 Conflict`，`code=CLASSROOM_NOT_EMPTY`，message=`该班级已有成员或任务记录，不能删除，只能归档`。
+- 班级状态为 `ACTIVE | ARCHIVED`，PATCH 支持归档/恢复，保留 POST archive。省略状态时保留原值。入班和发布要求班级为 `ACTIVE`。仅无 ClassroomTask 且无 Enrollment 记录（包含 REMOVED 历史）的空班级可删除；只有旧 studentIds 残留不再阻止删除。非空时返回 `409 Conflict`，`code=CLASSROOM_NOT_EMPTY`，message=`该班级已有成员或任务记录，不能删除，只能归档`。
 
 对同一初始为空的 ACTIVE 班级，合法删班请求分别与入班或发布请求并发时，结果如下。删班成功不级联删除关联资源。
 
 | 并发 POST | 先提交方 | DELETE | POST | 终态 |
 | --- | --- | --- | --- | --- |
-| `/api/classrooms/join` | 删班 | `200 { ok: true }` | `404 Classroom not found` | 班级已删除，无成员关系或课堂任务 |
+| `/api/classrooms/join` | 删班 | `200 { ok: true, id, version }` | `404 Classroom not found` | 班级已删除，无成员关系或课堂任务 |
 | `/api/classrooms/join` | 入班 | `409 CLASSROOM_NOT_EMPTY` | `201` | 班级保留，新增一条 ACTIVE 成员关系 |
-| `/api/classrooms/:id/tasks` | 删班 | `200 { ok: true }` | `404 Classroom not found` | 班级已删除，无成员关系或课堂任务 |
+| `/api/classrooms/:id/tasks` | 删班 | `200 { ok: true, id, version }` | `404 Classroom not found` | 班级已删除，无成员关系或课堂任务 |
 | `/api/classrooms/:id/tasks` | 发布 | `409 CLASSROOM_NOT_EMPTY` | `201` | 班级保留，新增一个课堂任务实例 |
 
 ## Classroom Tasks（Classrooms 子资源）

@@ -12,6 +12,7 @@ export class ClassroomCourseSummaryDto {
 
 export class ClassroomResponseDto {
   id!: string;
+  version!: number;
   courseId!: string;
   course?: ClassroomCourseSummaryDto;
   name!: string;

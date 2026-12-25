@@ -421,17 +421,21 @@ describe('LearningTasks (e2e)', () => {
           .collection.name,
         filter: { classroomId: id },
       };
+    }
+    // A committed parent create can outlive its HTTP receipt.
+    const owner = new Types.ObjectId(teacherId);
+    if (courseId) {
       targets.classroom = {
         collection: app.get<Model<Classroom>>(getModelToken(Classroom.name))
           .collection.name,
-        filter: { _id: id },
+        filter: { teacherId: owner, courseId: new Types.ObjectId(courseId) },
       };
     }
-    if (courseId) {
+    if (taskId) {
       targets.course = {
         collection: app.get<Model<Course>>(getModelToken(Course.name))
           .collection.name,
-        filter: { _id: new Types.ObjectId(courseId) },
+        filter: { createdBy: owner, code: 'fixture-' + taskId },
       };
     }
     const userFilter = { userId: { $in: userIds } };
@@ -839,7 +843,9 @@ describe('LearningTasks (e2e)', () => {
         term: '2026',
       })
       .expect(201);
-    courseId = (course.body as { id: string }).id;
+    const courseReceipt = course.body as { id: string; version: number };
+    courseId = courseReceipt.id;
+    expect(courseReceipt.version).toBe(0);
     const classroom = await teacherAgent
       .post('/api/classrooms')
       .send({ courseId, name: 'Synthetic task classroom' })
@@ -1214,11 +1220,12 @@ describe('LearningTasks (e2e)', () => {
     const archivedCourse = await teacherAgent
       .post(`/api/courses/${courseId}/archive`)
       .timeout(httpBudget)
-      .send({})
+      .send({ expectedVersion: courseReceipt.version })
       .expect(201);
     expect(archivedCourse.body).toMatchObject({
       id: courseId,
       status: 'ARCHIVED',
+      version: courseReceipt.version + 1,
     });
     console.info('Template and course HTTP positive controls', {
       edit: editedTask.status,

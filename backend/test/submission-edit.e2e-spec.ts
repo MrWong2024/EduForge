@@ -228,9 +228,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     feedback: Model<Feedback>,
     jobs: Model<AiFeedbackJob>;
   let teacher: Agent, student: Agent, otherStudent: Agent;
-  let classroom: Resource;
+  let classroom: Resource & { version: number };
   const userIds: Types.ObjectId[] = [],
-    courseIds: string[] = [],
     classroomIds: string[] = [];
   const taskIds: string[] = [],
     instanceIds: string[] = [];
@@ -563,14 +562,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         })
         .expect(201)
     ).body as Resource;
-    courseIds.push(course.id);
     classroom = (
       await teacher
         .post('/api/classrooms')
         .send({ courseId: course.id, name: 'Synthetic editing classroom' })
         .expect(201)
-    ).body as Resource;
+    ).body as Resource & { version: number };
     classroomIds.push(classroom.id);
+    expect(classroom.version).toBe(0);
     for (const agent of [student, otherStudent])
       await agent
         .post('/api/classrooms/join')
@@ -636,11 +635,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
                 enrollments.collection.name,
                 { classroomId: ownedClassrooms },
               ],
+              // The fixture teacher owns both parents even if a POST receipt was lost.
               classrooms: [
                 classrooms.collection.name,
-                { _id: ownedClassrooms },
+                { teacherId: userIds[0] },
               ],
-              courses: [courses.collection.name, { _id: idScope(courseIds) }],
+              courses: [
+                courses.collection.name,
+                { createdBy: userIds[0], code: namespace },
+              ],
               sessions: [sessions.collection.name, { userId: ownedUsers }],
               resetTokens: ['passwordresettokens', { userId: ownedUsers }],
               users: [users.collection.name, { _id: ownedUsers }],
@@ -2330,17 +2333,23 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(await raw(created.id)).toEqual(before);
     const second = await submit(await publish());
     const secondBefore = await raw(second.id);
-    await teacher
+    const archived = await teacher
       .patch('/api/classrooms/' + classroom.id)
-      .send({ status: 'ARCHIVED' })
+      .send({ expectedVersion: classroom.version, status: 'ARCHIVED' })
       .expect(200);
+    const archivedVersion = (archived.body as { version: number }).version;
+    expect(archivedVersion).toBe(classroom.version + 1);
     await edit(second.id).expect(403);
     expect(await raw(second.id)).toEqual(secondBefore);
     expect((await detail(student, second.id)).id).toBe(second.id);
-    await teacher
+    const restored = await teacher
       .patch('/api/classrooms/' + classroom.id)
-      .send({ status: 'ACTIVE' })
+      .send({ expectedVersion: archivedVersion, status: 'ACTIVE' })
       .expect(200);
+    expect(restored.body).toMatchObject({
+      id: classroom.id,
+      version: archivedVersion + 1,
+    });
     // Corrupt the snapshot or links after a valid publication and submission.
     for (const scenario of [
       {

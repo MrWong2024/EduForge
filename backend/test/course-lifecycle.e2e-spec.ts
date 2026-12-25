@@ -64,8 +64,9 @@ const databaseRead = () => ({
 type Agent = ReturnType<typeof request.agent>;
 type CourseRow = Course & {
   _id: Types.ObjectId;
+  createdAt: Date;
   updatedAt: Date;
-  __v?: number;
+  __v?: unknown;
 };
 type ClassroomRow = Classroom & { _id: Types.ObjectId };
 type CourseSummary = Pick<
@@ -74,7 +75,9 @@ type CourseSummary = Pick<
 > & {
   id: string;
 };
+type CourseVersion = { id: string; version: number };
 type CreatedClassroomResponse = {
+  version: number;
   id: string;
   courseId: string;
   teacherId: string;
@@ -82,19 +85,38 @@ type CreatedClassroomResponse = {
   course: CourseSummary;
 };
 type ParentWriter = 'delete' | 'create';
-type CourseWriteIntent =
-  | { field: 'name'; value: string }
-  | { field: 'status'; value: CourseStatus.Archived };
-type CourseWriteMethod = 'updateOne' | 'findOneAndUpdate';
+function courseVersion(response: request.Response): CourseVersion {
+  const { id, version } = response.body as CourseVersion;
+  expect(Types.ObjectId.isValid(id)).toBe(true);
+  expect(Number.isSafeInteger(version)).toBe(true);
+  expect(response.body).not.toHaveProperty('__v');
+  expect(response.body).not.toHaveProperty('coordinationSeq');
+  expect(response.body).not.toHaveProperty('expectedVersion');
+  return { id, version };
+}
+
+function expectVersionConflict(response: request.Response) {
+  expect(response.status).toBe(409);
+  expect(response.body).toMatchObject({
+    code: 'RECORD_VERSION_CONFLICT',
+    message: '记录版本不一致，请核对最新内容后再操作。',
+  });
+}
+
+function expectDeleted(response: request.Response, course: CourseVersion) {
+  expect(response.status).toBe(200);
+  expect(response.body).toEqual({ ok: true, ...course });
+}
 
 function summarizeCourseResponse(response: request.Response) {
-  const body = response.body as Partial<CourseSummary> & {
+  const body = response.body as Partial<CourseSummary & CourseVersion> & {
     message?: string;
     ok?: boolean;
     updatedAt?: string;
   };
   return {
     http: response.status,
+    version: body.version,
     name: body.name,
     status: body.status,
     courseLabel: body.courseLabel,
@@ -172,20 +194,53 @@ describe('Course Lifecycle (e2e)', () => {
       .toArray();
   }
 
-  const remove = (courseId: string, agent = teacherAgent) =>
-    agent.delete(`/api/courses/${courseId}`).timeout(httpTimeout);
+  const remove = ({ id, version }: CourseVersion, agent = teacherAgent) =>
+    agent
+      .delete(`/api/courses/${id}`)
+      .query({ expectedVersion: version })
+      .timeout(httpTimeout);
 
   const get = (courseId: string) =>
     teacherAgent.get(`/api/courses/${courseId}`).timeout(httpTimeout);
 
   const patch = (
-    courseId: string,
-    body: Record<string, unknown>,
+    { id, version }: CourseVersion,
+    changes: Record<string, unknown>,
     agent = teacherAgent,
-  ) => agent.patch(`/api/courses/${courseId}`).timeout(httpTimeout).send(body);
+  ) =>
+    agent
+      .patch(`/api/courses/${id}`)
+      .timeout(httpTimeout)
+      .send({ ...changes, expectedVersion: version });
 
-  const archive = (courseId: string, agent = teacherAgent) =>
-    agent.post(`/api/courses/${courseId}/archive`).timeout(httpTimeout);
+  const archive = ({ id, version }: CourseVersion, agent = teacherAgent) =>
+    agent
+      .post(`/api/courses/${id}/archive`)
+      .timeout(httpTimeout)
+      .send({ expectedVersion: version });
+
+  async function expectStoredReceipt(
+    response: request.Response,
+    { id, version }: CourseVersion,
+  ) {
+    const row = await storedCourse(id);
+    if (!row) throw new Error('COURSE_LIFECYCLE_PARENT_MISSING');
+    expect(row.__v).toBe(version);
+    expect(row).not.toHaveProperty('expectedVersion');
+    expect(response.body).toEqual({
+      id,
+      version,
+      name: row.name,
+      code: row.code,
+      status: row.status,
+      term: row.term,
+      courseLabel: row.courseLabel,
+      createdBy: ownerId.toHexString(),
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+    });
+    return row;
+  }
 
   const buildClassroom = (
     courseId: string,
@@ -245,15 +300,16 @@ describe('Course Lifecycle (e2e)', () => {
         ...overrides,
       })
       .expect(201);
-    const { id } = created.body as { id: string };
-    expect(Types.ObjectId.isValid(id)).toBe(true);
-    courseIds.add(id);
-    return id;
+    const start = courseVersion(created);
+    courseIds.add(start.id);
+    expect(start.version).toBe(0);
+    await expectStoredReceipt(created, start);
+    return start;
   }
 
-  async function raceCourseUpdate(
-    courseId: string,
-    intent: CourseWriteIntent,
+  async function raceCourseWrite(
+    { id, version }: CourseVersion,
+    pause: 'update' | 'delete',
     delayedRequest: () => request.Test,
     firstRequest: () => request.Test,
   ) {
@@ -263,71 +319,58 @@ describe('Course Lifecycle (e2e)', () => {
       jest.spyOn(service, 'updateCourse'),
       jest.spyOn(service, 'deleteCourse'),
     ];
+    const target = new Types.ObjectId(id);
     const collection: {
-      updateOne: mongo.Collection['updateOne'];
       findOneAndUpdate(
         filter: mongo.Filter<mongo.Document>,
         update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
         options?: mongo.FindOneAndUpdateOptions,
       ): Promise<mongo.Document | null>;
     } = courseModel.collection;
-    const updateOne = collection.updateOne.bind(
-      collection,
-    ) as typeof collection.updateOne;
-    const findOneAndUpdate = collection.findOneAndUpdate.bind(
+    const txCollection = transactionCourseModel.collection;
+    const update = collection.findOneAndUpdate.bind(
       collection,
     ) as typeof collection.findOneAndUpdate;
+    const removeOne = txCollection.deleteOne.bind(
+      txCollection,
+    ) as typeof txCollection.deleteOne;
     const reachedWrite = checkpoint();
     const releaseWrite = checkpoint();
-    const target = new Types.ObjectId(courseId);
     const decision = observeResourceDecisionReads(
       courseModel.collection,
       target,
     );
-    let delayedMethod: CourseWriteMethod | undefined;
     let delayedUpdatedAt: unknown;
-    let delayedWriteResult: unknown;
-
-    async function beforeWrite<Result>(
-      method: CourseWriteMethod,
-      filter: mongo.Filter<mongo.Document>,
-      update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
-      execute: () => Promise<Result>,
-    ): Promise<Result> {
-      if (
-        delayedMethod === undefined &&
-        filter?._id instanceof Types.ObjectId &&
-        filter._id.equals(target) &&
-        !Array.isArray(update) &&
-        update.$set?.[intent.field] === intent.value
-      ) {
-        delayedMethod = method;
-        delayedUpdatedAt = update.$set?.updatedAt;
+    let missed = false;
+    let writeConflict = false;
+    // Pause just before the original Mongo write, after its authorized read.
+    const updates = jest.spyOn(collection, 'findOneAndUpdate');
+    const deletes = jest.spyOn(txCollection, 'deleteOne');
+    if (pause === 'update') {
+      updates.mockImplementationOnce(async (filter, changes, options) => {
+        expect(filter._id).toEqual(target);
+        if (!Array.isArray(changes)) delayedUpdatedAt = changes.$set?.updatedAt;
         reachedWrite.signal();
         await releaseWrite.reached;
-        const result = await execute();
-        delayedWriteResult = result;
+        const result = await update(filter, changes, options);
+        missed = result === null;
         return result;
-      }
-      return execute();
+      });
+    } else {
+      deletes.mockImplementationOnce(async (filter, options) => {
+        expect(filter?._id).toEqual(target);
+        expect(options?.session?.inTransaction()).toBe(true);
+        reachedWrite.signal();
+        await releaseWrite.reached;
+        try {
+          return await removeOne(filter, options);
+        } catch (error) {
+          writeConflict =
+            error instanceof mongo.MongoServerError && error.code === 112;
+          throw error;
+        }
+      });
     }
-
-    const spies = [
-      jest
-        .spyOn(collection, 'updateOne')
-        .mockImplementation((filter, update, options) =>
-          beforeWrite('updateOne', filter, update, () =>
-            updateOne(filter, update, options),
-          ),
-        ),
-      jest
-        .spyOn(collection, 'findOneAndUpdate')
-        .mockImplementation((filter, update, options) =>
-          beforeWrite('findOneAndUpdate', filter, update, () =>
-            findOneAndUpdate(filter, update, options),
-          ),
-        ),
-    ];
     const requests: Promise<request.Response>[] = [];
     const start = (send: () => request.Test) => {
       const pending = send().then((response) => response);
@@ -339,16 +382,26 @@ describe('Course Lifecycle (e2e)', () => {
       await waitForCheckpoint(
         reachedWrite.reached,
         delayed,
-        'COURSE_DEFAULT_CONNECTION_WRITE',
+        'COURSE_CONDITIONAL_WRITE',
       );
       const first = await start(firstRequest);
       releaseWrite.signal();
+      const rejected = await delayed;
+      expect(updates.mock.calls.length + deletes.mock.calls.length).toBe(2);
+      if (pause === 'update') expect(missed).toBe(true);
+      else expect(writeConflict).toBe(true);
+      console.info('Course interleaving', {
+        version,
+        pause,
+        first: summarizeCourseResponse(first),
+        delayed: summarizeCourseResponse(rejected),
+        missed,
+        writeConflict,
+      });
       return {
         first,
-        delayed: await delayed,
-        delayedMethod,
+        delayed: rejected,
         delayedUpdatedAt,
-        delayedWriteResult,
         reads: decision.reads,
       };
     } finally {
@@ -364,15 +417,16 @@ describe('Course Lifecycle (e2e)', () => {
         await Promise.allSettled(pendingHandlers);
       } finally {
         decision.restore();
-        for (const spy of [...spies, ...handlers]) spy.mockRestore();
+        for (const spy of [updates, deletes, ...handlers]) spy.mockRestore();
       }
     }
   }
 
   async function raceDeleteAndCreate(
-    courseId: string,
+    course: CourseVersion,
     first: ParentWriter,
   ): Promise<Record<ParentWriter, request.Response>> {
+    const { id: courseId } = course;
     const courseCollection: {
       deleteOne: mongo.Collection['deleteOne'];
       findOneAndUpdate(
@@ -454,7 +508,7 @@ describe('Course Lifecycle (e2e)', () => {
     const requests: Promise<request.Response>[] = [];
     const send = (kind: ParentWriter) => {
       const pending = (
-        kind === 'delete' ? remove(courseId) : buildClassroom(courseId, first)
+        kind === 'delete' ? remove(course) : buildClassroom(courseId, first)
       ).then((response) => response);
       requests.push(pending);
       return pending;
@@ -677,46 +731,184 @@ describe('Course Lifecycle (e2e)', () => {
     );
   });
 
-  it('allows deleting an empty course', async () => {
-    const courseId = await createCourse('delete-empty');
-    const deleted = await remove(courseId).expect(200);
-    expect(deleted.body).toEqual({ ok: true });
-    await teacherAgent
-      .get(`/api/courses/${courseId}`)
+  it('exposes the stored course version on create, list and detail without expanding classroom course summaries', async () => {
+    const term = `${namespace}-list`;
+    const start = await createCourse('list-course', { term });
+    const other = await createCourse('list-other', { term });
+    const initial = await get(start.id).expect(200);
+    await expectStoredReceipt(initial, start);
+    const edited = await patch(start, { name: 'Edited' }).expect(200);
+    const current = courseVersion(edited);
+    expect(current).toEqual({ id: start.id, version: 1 });
+    const before = await expectStoredReceipt(edited, current);
+    const created = await buildClassroom(start.id, 'after-edit').expect(201);
+    expect(created.body).toMatchObject({
+      version: 0,
+      course: { id: start.id, name: 'Edited' },
+    });
+    for (const field of ['version', '__v', 'coordinationSeq']) {
+      expect(created.body).not.toHaveProperty(`course.${field}`);
+    }
+    expect(await storedCourse(start.id)).toEqual({
+      ...before,
+      coordinationSeq: 1,
+    });
+    const list = await teacherAgent
+      .get('/api/courses')
+      .query({ term })
       .timeout(httpTimeout)
-      .expect(404);
+      .expect(200);
+    const { items } = list.body as { items: CourseVersion[] };
+    expect(items).toHaveLength(2);
+    const otherDetail = await get(other.id).expect(200);
+    await expectStoredReceipt(otherDetail, other);
+    expect(items).toEqual(
+      expect.arrayContaining([edited.body, otherDetail.body]),
+    );
+    expect((await get(start.id).expect(200)).body).toEqual(edited.body);
+    const afterCoordination = await patch(current, { name: 'Next' }).expect(
+      200,
+    );
+    const row = await expectStoredReceipt(afterCoordination, {
+      id: start.id,
+      version: 2,
+    });
+    expect(row).toMatchObject({ name: 'Next', coordinationSeq: 1 });
+  });
+
+  it('binds update and archive versions strictly in the body and delete versions in the query', async () => {
+    const start = await createCourse('version-input');
+    const path = `/api/courses/${start.id}`;
+    const before = await storedCourse(start.id);
+    const versionError = {
+      message: 'expectedVersion must be a non-negative safe integer',
+    };
+    for (const fields of [
+      {},
+      ...[null, '0', true, -1, 0.5, [0], {}, Number.MAX_SAFE_INTEGER + 1].map(
+        (expectedVersion) => ({ expectedVersion }),
+      ),
+    ]) {
+      const update = await teacherAgent
+        .patch(path)
+        .timeout(httpTimeout)
+        .send({ name: 'Invalid', ...fields })
+        .expect(400);
+      const action = await teacherAgent
+        .post(`${path}/archive`)
+        .timeout(httpTimeout)
+        .send(fields)
+        .expect(400);
+      expect(update.body).toMatchObject(versionError);
+      expect(action.body).toMatchObject(versionError);
+    }
+    for (const field of ['version', '__v', 'coordinationSeq']) {
+      const body = { [field]: 0, expectedVersion: start.version };
+      const unknownField = { message: `property ${field} should not exist` };
+      const update = await patch(start, { [field]: 0 }).expect(400);
+      const action = await teacherAgent
+        .post(`${path}/archive`)
+        .timeout(httpTimeout)
+        .send(body)
+        .expect(400);
+      const deletion = await teacherAgent
+        .delete(path)
+        .timeout(httpTimeout)
+        .query(body)
+        .expect(400);
+      for (const response of [update, action, deletion]) {
+        expect(response.body).toMatchObject(unknownField);
+      }
+    }
+    for (const url of [
+      path,
+      ...[
+        '',
+        '0&expectedVersion=0',
+        '01',
+        '-1',
+        '%2B1',
+        '%201',
+        '1.5',
+        '1e3',
+        '9007199254740992',
+      ].map((value) => `${path}?expectedVersion=${value}`),
+    ]) {
+      const rejected = await teacherAgent
+        .delete(url)
+        .timeout(httpTimeout)
+        .expect(400);
+      expect(rejected.body).toMatchObject(versionError);
+    }
+    const version = { expectedVersion: start.version };
+    await teacherAgent
+      .patch(path)
+      .timeout(httpTimeout)
+      .query(version)
+      .send({ name: 'Invalid' })
+      .expect(400);
+    await teacherAgent
+      .post(`${path}/archive`)
+      .timeout(httpTimeout)
+      .query(version)
+      .expect(400);
+    await teacherAgent
+      .delete(path)
+      .timeout(httpTimeout)
+      .set('expectedVersion', String(start.version))
+      .send(version)
+      .expect(400);
+    expect(await storedCourse(start.id)).toEqual(before);
+  });
+
+  it('allows deleting an empty course only once and returns the normalized id', async () => {
+    const start = await createCourse('delete-empty');
+    expectDeleted(
+      await remove({ ...start, id: start.id.toUpperCase() }),
+      start,
+    );
+    await remove(start).expect(404);
+    await get(start.id).expect(404);
+    expect(await storedCourse(start.id)).toBeNull();
   });
 
   it('rejects deleting a course with an active or archived classroom', async () => {
-    const courseId = await createCourse('delete-nonempty');
-    const created = await buildClassroom(courseId, 'nonempty').expect(201);
-    const { id } = created.body as CreatedClassroomResponse;
-    const active = await remove(courseId).expect(409);
+    const start = await createCourse('delete-nonempty');
+    const created = await buildClassroom(start.id, 'nonempty').expect(201);
+    const { id, version } = created.body as CreatedClassroomResponse;
+    const before = await storedCourse(start.id);
+    const children = await storedClassrooms(start.id);
+    expect(children).toHaveLength(1);
+    const active = await remove(start).expect(409);
     expect(active.body).toMatchObject(courseNotEmpty);
+    expect(await storedCourse(start.id)).toEqual(before);
+    expect(await storedClassrooms(start.id)).toEqual(children);
 
     const archived = await teacherAgent
       .post(`/api/classrooms/${id}/archive`)
       .timeout(httpTimeout)
+      .send({ expectedVersion: version })
       .expect(201);
-    expect(archived.body).toMatchObject({ status: 'ARCHIVED' });
-    const nonempty = await remove(courseId).expect(409);
+    expect(archived.body).toMatchObject({ status: 'ARCHIVED', version: 1 });
+    const archivedChildren = await storedClassrooms(start.id);
+    const nonempty = await remove(start).expect(409);
     expect(nonempty.body).toMatchObject(courseNotEmpty);
-    expect(await storedCourse(courseId)).not.toBeNull();
+    expect(await storedCourse(start.id)).toEqual(before);
+    expect(await storedClassrooms(start.id)).toEqual(archivedChildren);
   });
 
   it('archives course via PATCH status and permits classroom creation on it', async () => {
-    const courseId = await createCourse('archive');
+    const start = await createCourse('archive');
+    const courseId = start.id;
     expect(await storedCourse(courseId)).toMatchObject({
       status: CourseStatus.Active,
     });
-    const archived = await teacherAgent
-      .patch(`/api/courses/${courseId}`)
-      .timeout(httpTimeout)
-      .send({ status: 'ARCHIVED' })
-      .expect(200);
-    expect(archived.body).toMatchObject({ status: 'ARCHIVED' });
-    const before = await storedCourse(courseId);
-    expect(before?.__v).toBe(0);
+    const archived = await patch(start, { status: 'ARCHIVED' }).expect(200);
+    expect(archived.body).toMatchObject({ status: 'ARCHIVED', version: 1 });
+    const before = await expectStoredReceipt(archived, {
+      id: start.id,
+      version: 1,
+    });
     expect(before).not.toHaveProperty('coordinationSeq');
     const created = await buildClassroom(courseId, 'archived-course').expect(
       201,
@@ -732,7 +924,7 @@ describe('Course Lifecycle (e2e)', () => {
       coordinationSeq: 1,
     });
     const detail = await get(courseId).expect(200);
-    expect(detail.body).not.toHaveProperty('coordinationSeq');
+    expect(detail.body).toEqual(archived.body);
     const { id } = created.body as CreatedClassroomResponse;
     expect(await storedClassrooms(courseId)).toEqual([
       expect.objectContaining({
@@ -740,28 +932,32 @@ describe('Course Lifecycle (e2e)', () => {
         status: 'ACTIVE',
       }),
     ]);
-  });
-
-  it('restores course via PATCH status', async () => {
-    const courseId = await createCourse('restore');
-    await teacherAgent
-      .patch(`/api/courses/${courseId}`)
-      .timeout(httpTimeout)
-      .send({ status: 'ARCHIVED' })
-      .expect(200);
-    const restored = await teacherAgent
-      .patch(`/api/courses/${courseId}`)
-      .timeout(httpTimeout)
-      .send({ status: 'ACTIVE' })
-      .expect(200);
-    expect(restored.body).toMatchObject({ status: 'ACTIVE' });
+    const current = courseVersion(detail);
+    const restored = await patch(current, {
+      status: CourseStatus.Active,
+    }).expect(200);
+    expect(restored.body).toMatchObject({ status: 'ACTIVE', version: 2 });
+    const edited = await patch(courseVersion(restored), {
+      name: 'Restored',
+    }).expect(200);
+    const row = await expectStoredReceipt(edited, { id: start.id, version: 3 });
+    expect(row).toMatchObject({
+      name: 'Restored',
+      status: 'ACTIVE',
+      coordinationSeq: 1,
+    });
+    expectVersionConflict(await remove(current));
+    expect(await storedCourse(courseId)).toEqual(row);
   });
 
   it('writes the explicit original course name despite a controlled stale default read', async () => {
-    const courseId = await createCourse('primary-explicit-name', { name: 'A' });
+    const start = await createCourse('primary-explicit-name', { name: 'A' });
+    const courseId = start.id;
     const stale = await storedCourse(courseId);
     if (!stale) throw new Error('COURSE_LIFECYCLE_PARENT_MISSING');
-    await patch(courseId, { name: 'B' }).expect(200);
+    const edited = await patch(start, { name: 'B' }).expect(200);
+    const current = courseVersion(edited);
+    expect(current.version).toBe(1);
     expect(await storedCourse(courseId)).toMatchObject({ name: 'B' });
 
     const reads = observeResourceDecisionReads(
@@ -774,7 +970,8 @@ describe('Course Lifecycle (e2e)', () => {
       const control = await get(courseId).expect(200);
       expect(control.body).toMatchObject({ name: 'A' });
       expect(write).not.toHaveBeenCalled();
-      const receipt = await patch(courseId, { name: 'A' }).expect(200);
+      const receipt = await patch(current, { name: 'A' }).expect(200);
+      expect(courseVersion(receipt).version).toBe(2);
       const final = await storedCourse(courseId);
       const expected = { name: 'A', status: CourseStatus.Active };
       expect(write).toHaveBeenCalledTimes(1);
@@ -784,7 +981,7 @@ describe('Course Lifecycle (e2e)', () => {
       }
       expect(await result.value).toMatchObject(expected);
       expect(receipt.body).toMatchObject(expected);
-      expect(final).toMatchObject(expected);
+      expect(final).toMatchObject({ ...expected, __v: 2 });
       expect(receipt.body).toHaveProperty(
         'updatedAt',
         final?.updatedAt.toISOString(),
@@ -815,371 +1012,62 @@ describe('Course Lifecycle (e2e)', () => {
     }
   });
 
-  it('returns 409 and keeps the competing course name after a conditional rename misses', async () => {
-    if (!app || !fixtureDb)
-      throw new Error('COURSE_LIFECYCLE_APPLICATION_AND_DATABASE_REQUIRED');
-    const db = fixtureDb;
-    const nameA = `${namespace}-rename-conflict-A`;
-    const nameB = `${namespace}-rename-conflict-B`;
-    const nameC = `${namespace}-rename-conflict-C`;
-    const courseId = await createCourse('rename-conflict', { name: nameA });
-    const target = new Types.ObjectId(courseId);
-    const collection: {
-      findOneAndUpdate(
-        filter: mongo.Filter<mongo.Document>,
-        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
-        options?: mongo.FindOneAndUpdateOptions,
-      ): Promise<mongo.Document | null>;
-    } = courseModel.collection;
-    const findOneAndUpdate = collection.findOneAndUpdate.bind(
-      collection,
-    ) as typeof collection.findOneAndUpdate;
-    const changeFixtureName = async (from: string, to: string) => {
-      const filter = {
-        _id: target,
-        createdBy: ownerId,
-        status: CourseStatus.Active,
-        name: from,
-      };
-      const result = await runAuthTestWrite(
-        db,
-        {
-          update: 'courses',
-          updates: [{ q: filter, u: { $set: { name: to } } }],
-        },
-        { collection: 'courses', filter },
+  it.each([
+    { scenario: 'different targets', delayed: { name: 'C' } },
+    { scenario: 'same target', delayed: { name: 'B' } },
+    { scenario: 'different fields', delayed: { term: 'Next' } },
+    { scenario: 'archive only', delayed: { status: CourseStatus.Archived } },
+    {
+      scenario: 'archive with original name',
+      delayed: { status: CourseStatus.Archived, name: 'A' },
+    },
+  ])(
+    'rejects the stale PATCH after a rename with $scenario',
+    async ({ scenario, delayed }) => {
+      const start = await createCourse(`edit-race-${scenario}`, { name: 'A' });
+      const race = await raceCourseWrite(
+        start,
+        'update',
+        () => patch(start, delayed),
+        () => patch(start, { name: 'B' }),
       );
-      expect(result.n).toBe(1);
-      expect(result.nModified).toBe(1);
-    };
-    const decision = observeResourceDecisionReads(
-      courseModel.collection,
-      target,
-    );
-    const handler = jest.spyOn(app.get(CoursesService), 'updateCourse');
-    let writeAttempts = 0;
-    let firstWriteResult: mongo.Document | null | undefined;
-    const write = jest
-      .spyOn(collection, 'findOneAndUpdate')
-      .mockImplementation(async (filter, update, options) => {
-        if (
-          !(filter._id instanceof Types.ObjectId) ||
-          !filter._id.equals(target)
-        ) {
-          return findOneAndUpdate(filter, update, options);
-        }
-        const firstAttempt = writeAttempts === 0;
-        if (firstAttempt) {
-          await changeFixtureName(nameA, nameB);
-        }
-        writeAttempts += 1;
-        const result = await findOneAndUpdate(filter, update, options);
-        if (firstAttempt) {
-          firstWriteResult = result;
-          if (result === null) {
-            await changeFixtureName(nameB, nameC);
-          }
-        }
-        return result;
-      });
-
-    try {
-      const receipt = await patch(courseId, { name: nameB });
-      const row = await storedCourse(courseId);
-      console.info(
-        JSON.stringify({
-          stage: 'course-rename-conflict-after-conditional-miss',
-          courseId,
-          http: receipt.status,
-          writeAttempts,
-          firstWriteResult: firstWriteResult ? 'matched' : firstWriteResult,
-          reads: decision.reads,
-          mongoName: row?.name ?? null,
-        }),
-      );
-      expect(receipt.status).toBe(409);
-      expect(receipt.body).toMatchObject({ statusCode: 409 });
-      expect(receipt.body).not.toHaveProperty('code');
-      expect(writeAttempts).toBe(1);
-      expect(firstWriteResult).toBeNull();
-      expect(decision.reads).toEqual(
-        [nameA, nameC].map((name) => ({
+      expect(race.first.status).toBe(200);
+      expectVersionConflict(race.delayed);
+      expect(race.reads).toEqual(
+        ['A', 'A', 'B'].map((name) => ({
           preference: 'primary',
           simulated: false,
           name,
           status: CourseStatus.Active,
         })),
       );
-      expect(row).toMatchObject({ name: nameC, status: CourseStatus.Active });
-    } finally {
-      try {
-        // Drain the service even if the HTTP client timed out mid-interleaving.
-        await Promise.allSettled(
-          handler.mock.results.flatMap((result) =>
-            result.type === 'return' ? [result.value] : [],
-          ),
-        );
-      } finally {
-        write.mockRestore();
-        handler.mockRestore();
-        decision.restore();
-      }
-    }
-  });
-
-  it.each(['archive', 'delete'] as const)(
-    'keeps course write results consistent when %s finishes first',
-    async (first) => {
-      const courseId = await createCourse(`update-race-${first}`);
-      const before = await storedCourse(courseId);
-      if (!before) throw new Error('COURSE_LIFECYCLE_PARENT_MISSING');
-      expect(await storedClassrooms(courseId)).toEqual([]);
-      const newName = `Course renamed after ${first} race`;
-      const changeName = () => patch(courseId, { name: newName });
-      const archiveCourse = () => archive(courseId);
-      const {
-        first: winner,
-        delayed,
-        delayedMethod,
-        delayedWriteResult,
-        reads,
-      } = await raceCourseUpdate(
-        courseId,
-        { field: 'name', value: newName },
-        changeName,
-        first === 'archive' ? archiveCourse : () => remove(courseId),
-      );
-      const fetched = await get(courseId);
-      const row = await storedCourse(courseId);
-      console.info(
-        JSON.stringify({
-          stage: 'course-update-interleaving',
-          first,
-          delayedMethod,
-          conditionalMiss: delayedWriteResult === null,
-          reads,
-          originalName: before.name,
-          newName,
-          firstReceipt: summarizeCourseResponse(winner),
-          delayedReceipt: summarizeCourseResponse(delayed),
-          get: summarizeCourseResponse(fetched),
-          mongo: row ? { name: row.name, status: row.status } : null,
-        }),
-      );
-      expect(delayedMethod).toBe('findOneAndUpdate');
-      expect(delayedWriteResult).toBeNull();
-      expect(reads.map(({ preference }) => preference)).toEqual(
-        first === 'archive'
-          ? ['primary', 'primary', 'primary']
-          : ['primary', 'primary'],
-      );
-      expect(reads[0]).toMatchObject({
-        name: before.name,
-        status: CourseStatus.Active,
+      const row = await expectStoredReceipt(race.first, {
+        id: start.id,
+        version: 1,
       });
-      expect(reads.at(-1)).toMatchObject(
-        first === 'archive'
-          ? { name: before.name, status: CourseStatus.Archived }
-          : { name: null, status: null },
-      );
-      if (first === 'delete') {
-        expect(winner.status).toBe(200);
-        expect(winner.body).toEqual({ ok: true });
-        expect(delayed.status).toBe(404);
-        expect(delayed.body).toMatchObject({ message: 'Course not found' });
-        expect(fetched.status).toBe(404);
-        expect(fetched.body).toMatchObject({ message: 'Course not found' });
-        expect(row).toBeNull();
-        return;
-      }
-      const expected = {
-        id: courseId,
-        code: before.code,
-        name: before.name,
-        status: CourseStatus.Archived,
-      };
-      expect(winner.status).toBe(201);
-      expect(winner.body).toMatchObject(expected);
-      expect(delayed.status).toBe(400);
-      expect(delayed.body).toMatchObject({
-        message: 'Archived courses cannot be updated',
-      });
-      expect(fetched.status).toBe(200);
-      expect(fetched.body).toMatchObject(expected);
       expect(row).toMatchObject({
-        name: expected.name,
-        status: expected.status,
-        term: before.term,
-        courseLabel: before.courseLabel,
-      });
-    },
-  );
-
-  it.each([
-    {
-      mode: 'explicit name',
-      archiveBody: { name: 'A', status: CourseStatus.Archived },
-      expectedName: 'A',
-    },
-    {
-      mode: 'omitted name',
-      archiveBody: { status: CourseStatus.Archived },
-      expectedName: 'B',
-    },
-  ])(
-    'archives a course after a competing rename with $mode',
-    async ({ mode, archiveBody, expectedName }) => {
-      const courseId = await createCourse(`archive-rename-${expectedName}`, {
-        name: 'A',
-      });
-      expect(await storedCourse(courseId)).toMatchObject({
-        name: 'A',
-        status: CourseStatus.Active,
-      });
-      const editBody = { name: 'B' };
-      const {
-        first: edited,
-        delayed: archived,
-        delayedMethod,
-      } = await raceCourseUpdate(
-        courseId,
-        { field: 'status', value: CourseStatus.Archived },
-        () => patch(courseId, archiveBody),
-        () => patch(courseId, editBody),
-      );
-      const fetched = await get(courseId);
-      const row = await storedCourse(courseId);
-      console.info(
-        JSON.stringify({
-          stage: 'course-archive-after-rename',
-          mode,
-          delayedMethod,
-          archiveBody,
-          editBody,
-          edited: summarizeCourseResponse(edited),
-          archived: summarizeCourseResponse(archived),
-          get: summarizeCourseResponse(fetched),
-          mongo: row ? { name: row.name, status: row.status } : null,
-        }),
-      );
-      expect(edited.status).toBe(200);
-      expect(edited.body).toMatchObject({
         name: 'B',
+        term: '2026-Spring',
+        courseLabel: '通用编程',
         status: CourseStatus.Active,
       });
-      expect(archived.status).toBe(200);
-      expect(fetched.status).toBe(200);
-      const expected = {
-        name: expectedName,
-        status: CourseStatus.Archived,
-        courseLabel: '通用编程',
-      };
-      expect(archived.body).toMatchObject(expected);
-      expect(fetched.body).toMatchObject(expected);
-      expect(row).toMatchObject(expected);
+      expect((await get(start.id).expect(200)).body).toEqual(race.first.body);
     },
   );
 
-  it('clears a course label explicitly during archive after a competing update sets it', async () => {
-    const courseId = await createCourse('archive-label-clear', {
-      courseLabel: null,
-    });
-    const before = await storedCourse(courseId);
-    expect(before).toMatchObject({ status: CourseStatus.Active });
-    expect(before).not.toHaveProperty('courseLabel');
-    const archiveBody = { courseLabel: null, status: CourseStatus.Archived };
-    const editBody = { courseLabel: 'Python 程序设计' };
-    const {
-      first: edited,
-      delayed: archived,
-      delayedMethod,
-    } = await raceCourseUpdate(
-      courseId,
-      { field: 'status', value: CourseStatus.Archived },
-      () => patch(courseId, archiveBody),
-      () => patch(courseId, editBody),
+  it('keeps an archive that wins before a competing rename', async () => {
+    const start = await createCourse('archive-first', { name: 'A' });
+    const { first, delayed, reads } = await raceCourseWrite(
+      start,
+      'update',
+      () => patch(start, { name: 'B' }),
+      () => archive(start),
     );
-    const fetched = await get(courseId);
-    const row = await storedCourse(courseId);
-    console.info(
-      JSON.stringify({
-        stage: 'course-archive-with-explicit-label-clear',
-        delayedMethod,
-        archiveBody,
-        editBody,
-        edited: summarizeCourseResponse(edited),
-        archived: summarizeCourseResponse(archived),
-        get: summarizeCourseResponse(fetched),
-        mongo: row
-          ? {
-              status: row.status,
-              courseLabel: row.courseLabel,
-              hasCourseLabel: 'courseLabel' in row,
-            }
-          : null,
-      }),
-    );
-    expect(edited.status).toBe(200);
-    expect(edited.body).toMatchObject({
-      courseLabel: editBody.courseLabel,
-      status: CourseStatus.Active,
+    expect(first.status).toBe(201);
+    expect(delayed.status).toBe(400);
+    expect(delayed.body).toMatchObject({
+      message: 'Archived courses cannot be updated',
     });
-    expect(archived.status).toBe(200);
-    expect(fetched.status).toBe(200);
-    for (const result of [
-      archived.body as CourseSummary,
-      fetched.body as CourseSummary,
-      row,
-    ]) {
-      expect(result).toMatchObject({ status: CourseStatus.Archived });
-      expect(result).not.toHaveProperty('courseLabel');
-    }
-  });
-
-  it('preserves the winning updatedAt when two course archives start while active', async () => {
-    const courseId = await createCourse('concurrent-repeat-archive');
-    expect(await storedCourse(courseId)).toMatchObject({
-      status: CourseStatus.Active,
-    });
-    const firstTime = new Date('2040-01-01T00:00:01Z');
-    const delayedTime = new Date('2040-01-01T00:00:02Z');
-    const now = jest
-      .spyOn(courseModel.base, 'now')
-      .mockReturnValue(delayedTime);
-    const {
-      first,
-      delayed,
-      delayedMethod,
-      delayedUpdatedAt,
-      delayedWriteResult,
-      reads,
-    } = await raceCourseUpdate(
-      courseId,
-      { field: 'status', value: CourseStatus.Archived },
-      () => archive(courseId),
-      () => {
-        now.mockReturnValue(firstTime);
-        return archive(courseId);
-      },
-    ).finally(() => now.mockRestore());
-    const fetched = await get(courseId);
-    const row = await storedCourse(courseId);
-    console.info(
-      JSON.stringify({
-        stage: 'course-concurrent-repeat-archive',
-        method: 'POST archive',
-        delayedMethod,
-        delayedUpdatedAt,
-        conditionalMiss: delayedWriteResult === null,
-        reads,
-        first: summarizeCourseResponse(first),
-        delayed: summarizeCourseResponse(delayed),
-        get: summarizeCourseResponse(fetched),
-        mongo: row ? { status: row.status, updatedAt: row.updatedAt } : null,
-      }),
-    );
-    expect(delayedUpdatedAt).toEqual(delayedTime);
-    expect(delayedWriteResult).toBeNull();
     expect(reads.map(({ preference, status }) => [preference, status])).toEqual(
       [
         ['primary', CourseStatus.Active],
@@ -1187,139 +1075,297 @@ describe('Course Lifecycle (e2e)', () => {
         ['primary', CourseStatus.Archived],
       ],
     );
-    expect(first.status).toBe(201);
-    expect(delayed.status).toBe(201);
-    expect(fetched.status).toBe(200);
-    const expected = {
-      status: CourseStatus.Archived,
-      updatedAt: firstTime.toISOString(),
-    };
-    expect(first.body).toMatchObject(expected);
-    expect(delayed.body).toMatchObject(expected);
-    expect(fetched.body).toMatchObject(expected);
+    const row = await expectStoredReceipt(first, { id: start.id, version: 1 });
     expect(row).toMatchObject({
+      name: 'A',
+      term: '2026-Spring',
+      courseLabel: '通用编程',
       status: CourseStatus.Archived,
-      updatedAt: firstTime,
     });
+    expect((await get(start.id).expect(200)).body).toEqual(first.body);
   });
 
-  it('deletes an empty course after a successful edit', async () => {
-    const courseId = await createCourse('edit-then-delete');
-    const edited = await patch(courseId, { name: 'Course saved first' }).expect(
-      200,
+  it.each([
+    { scenario: 'explicit clear', changes: { courseLabel: null } },
+    {
+      scenario: 'clear during archive',
+      changes: { courseLabel: null, status: CourseStatus.Archived },
+    },
+  ])(
+    'does not erase a concurrent classification with $scenario',
+    async ({ scenario, changes }) => {
+      const start = await createCourse(`classification-${scenario}`, {
+        courseLabel: 'status' in changes ? null : '通用编程',
+      });
+      if ('status' in changes)
+        expect(await storedCourse(start.id)).not.toHaveProperty('courseLabel');
+      const { first, delayed } = await raceCourseWrite(
+        start,
+        'update',
+        () => patch(start, changes),
+        () => patch(start, { courseLabel: 'Python 程序设计' }),
+      );
+      expect(first.status).toBe(200);
+      expectVersionConflict(delayed);
+      const row = await expectStoredReceipt(first, {
+        id: start.id,
+        version: 1,
+      });
+      expect(row).toMatchObject({
+        status: CourseStatus.Active,
+        courseLabel: 'Python 程序设计',
+      });
+      expect((await get(start.id).expect(200)).body).toEqual(first.body);
+    },
+  );
+
+  it.each(['POST', 'PATCH'])(
+    'preserves the winner timestamp when a delayed %s archive conflicts',
+    async (method) => {
+      const start = await createCourse(`concurrent-repeat-archive-${method}`);
+      const firstTime = new Date('2040-01-01T00:00:01Z');
+      const delayedTime = new Date('2040-01-01T00:00:02Z');
+      const now = jest
+        .spyOn(courseModel.base, 'now')
+        .mockReturnValue(delayedTime);
+      const patchStatus = () => patch(start, { status: CourseStatus.Archived });
+      const { first, delayed, delayedUpdatedAt, reads } = await raceCourseWrite(
+        start,
+        'update',
+        method === 'POST' ? () => archive(start) : patchStatus,
+        () => {
+          now.mockReturnValue(firstTime);
+          return method === 'POST' ? patchStatus() : archive(start);
+        },
+      ).finally(() => now.mockRestore());
+      expect(delayedUpdatedAt).toEqual(delayedTime);
+      expect(
+        reads.map(({ preference, status }) => [preference, status]),
+      ).toEqual([
+        ['primary', CourseStatus.Active],
+        ['primary', CourseStatus.Active],
+        ['primary', CourseStatus.Archived],
+      ]);
+      expect(first.status).toBe(method === 'POST' ? 200 : 201);
+      expectVersionConflict(delayed);
+      const row = await expectStoredReceipt(first, {
+        id: start.id,
+        version: 1,
+      });
+      expect(row).toMatchObject({
+        status: CourseStatus.Archived,
+        updatedAt: firstTime,
+      });
+      expect((await get(start.id).expect(200)).body).toEqual(first.body);
+    },
+  );
+
+  it.each(['edit', 'archive', 'delete'] as const)(
+    'returns 404 when deletion wins before a concurrent %s',
+    async (operation) => {
+      const start = await createCourse(`delete-before-${operation}`);
+      const requests = {
+        edit: () => patch(start, { name: 'Lost' }),
+        archive: () => archive(start),
+        delete: () => remove(start),
+      };
+      const { first, delayed, reads } = await raceCourseWrite(
+        start,
+        operation === 'delete' ? 'delete' : 'update',
+        requests[operation],
+        () => remove(start),
+      );
+      expectDeleted(first, start);
+      expect(delayed.status).toBe(404);
+      expect(delayed.body).toMatchObject({ message: 'Course not found' });
+      if (operation !== 'delete') {
+        expect(reads.map(({ preference }) => preference)).toEqual([
+          'primary',
+          'primary',
+        ]);
+        expect(reads.at(-1)).toMatchObject({ name: null, status: null });
+      }
+      await get(start.id).expect(404);
+      expect(await storedCourse(start.id)).toBeNull();
+      expect(await storedClassrooms(start.id)).toEqual([]);
+    },
+  );
+
+  it('rejects the original delete version after a rename wins and a transaction retries', async () => {
+    const start = await createCourse('edit-then-delete');
+    const { first, delayed } = await raceCourseWrite(
+      start,
+      'delete',
+      () => remove(start),
+      () => patch(start, { name: 'Course saved first' }),
     );
-    expect(edited.body).toMatchObject({
-      id: courseId,
+    expect(first.status).toBe(200);
+    expectVersionConflict(delayed);
+    const current = courseVersion(first);
+    expect(current).toEqual({ id: start.id, version: 1 });
+    const row = await expectStoredReceipt(first, current);
+    expect(row).toMatchObject({
       name: 'Course saved first',
       status: CourseStatus.Active,
     });
-    expect(await storedCourse(courseId)).toMatchObject({
-      name: 'Course saved first',
-      status: CourseStatus.Active,
-    });
-    const removed = await remove(courseId).expect(200);
-    expect(removed.body).toEqual({ ok: true });
-    const fetched = await get(courseId).expect(404);
+    expect((await get(start.id).expect(200)).body).toEqual(first.body);
+    expectDeleted(await remove(current), current);
+    const fetched = await get(start.id).expect(404);
     expect(fetched.body).toMatchObject({ message: 'Course not found' });
-    expect(await storedCourse(courseId)).toBeNull();
-    console.info(
-      JSON.stringify({
-        stage: 'course-update-then-delete',
-        firstReceipt: summarizeCourseResponse(edited),
-        deleteReceipt: summarizeCourseResponse(removed),
-        get: summarizeCourseResponse(fetched),
-        mongo: null,
-      }),
-    );
+    expect(await storedCourse(start.id)).toBeNull();
   });
 
-  it('preserves course timestamps for no-op PATCH and repeated archive, and applies mixed requests as a whole', async () => {
-    const courseId = await createCourse('no-op-and-mixed');
-    const db = fixtureDb;
-    if (!db) throw new Error('COURSE_LIFECYCLE_DATABASE_REQUIRED');
-    const filter = { _id: new Types.ObjectId(courseId), createdBy: ownerId };
-    const referenceTimestamp = new Date('2020-01-01T00:00:00Z');
-    const seedTimestamp = async () => {
+  it('rejects stale and future versions even when the course returns to the original name', async () => {
+    const start = await createCourse('aba', { name: 'A' });
+    const b = await patch(start, { name: 'B' }).expect(200);
+    expect(courseVersion(b).version).toBe(1);
+    const a = await patch(courseVersion(b), { name: 'A' }).expect(200);
+    const current = courseVersion(a);
+    expect(current).toEqual({ id: start.id, version: 2 });
+    const before = await expectStoredReceipt(a, current);
+    expect(before.name).toBe('A');
+    const write = jest.spyOn(courseModel.collection, 'findOneAndUpdate');
+    try {
+      expectVersionConflict(await patch(start, { name: 'A' }));
+      expectVersionConflict(await patch(start, { name: 'C' }));
+      expectVersionConflict(await patch(start, {}));
+      const future = { ...current, version: current.version + 1 };
+      expectVersionConflict(await patch(future, { name: 'A' }));
+      expectVersionConflict(await archive(future));
+      expectVersionConflict(await remove(future));
+      expect(write).not.toHaveBeenCalled();
+      expect(await storedCourse(start.id)).toEqual(before);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it('preserves timestamps for no-op PATCH and repeated archive and commits a mixed update once', async () => {
+    const start = await createCourse('no-op-and-mixed');
+    const before = await storedCourse(start.id);
+    const write = jest.spyOn(courseModel.collection, 'findOneAndUpdate');
+    try {
+      const empty = await patch(start, {}).expect(200);
+      const { name } = empty.body as CourseSummary;
+      const same = await patch(start, {
+        name,
+        courseLabel: ' 通用编程 ',
+      }).expect(200);
+      expect(same.body).toEqual(empty.body);
+      expect(await expectStoredReceipt(empty, start)).toEqual(before);
+      expect(write).not.toHaveBeenCalled();
+
+      const renamed = '  Renamed while archiving  ';
+      const term = '  Next term  ';
+      const mixed = await patch(start, {
+        name: renamed,
+        term,
+        status: CourseStatus.Archived,
+      }).expect(200);
+      const current = courseVersion(mixed);
+      expect(current).toEqual({ id: start.id, version: 1 });
+      const archived = await expectStoredReceipt(mixed, current);
+      expect(archived).toMatchObject({
+        name: renamed,
+        term,
+        status: 'ARCHIVED',
+      });
+      expect(write).toHaveBeenCalledTimes(1);
+      expect((await archive(current).expect(201)).body).toEqual(mixed.body);
+      expect(
+        (await patch(current, { status: CourseStatus.Archived }).expect(200))
+          .body,
+      ).toEqual(mixed.body);
+      expectVersionConflict(await archive(start));
+      for (const body of [
+        { name: renamed },
+        { name: renamed, status: CourseStatus.Active },
+      ]) {
+        const rejected = await patch(current, body).expect(400);
+        expect(rejected.body).toMatchObject({
+          message: 'Archived courses cannot be updated',
+        });
+      }
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(await storedCourse(start.id)).toEqual(archived);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it.each(['missing', 'string', 'max'])(
+    'checks %s persisted course versions without repairing the record',
+    async (kind) => {
+      const start = await createCourse(`boundary-${kind}`);
+      const db = fixtureDb;
+      if (!db) throw new Error('COURSE_LIFECYCLE_DATABASE_REQUIRED');
+      const filter = { _id: new Types.ObjectId(start.id), createdBy: ownerId };
+      const version = Number.MAX_SAFE_INTEGER;
+      const update =
+        kind === 'missing'
+          ? { $unset: { __v: '' } }
+          : { $set: { __v: kind === 'max' ? version : '0' } };
       const seeded = await runAuthTestWrite(
         db,
-        {
-          update: 'courses',
-          updates: [
-            {
-              q: filter,
-              u: { $set: { updatedAt: referenceTimestamp } },
-            },
-          ],
-        },
+        { update: 'courses', updates: [{ q: filter, u: update }] },
         { collection: 'courses', filter },
       );
-      expect(seeded.n).toBe(1);
-    };
-    await seedTimestamp();
-    const empty = await patch(courseId, {}).expect(200);
-    const { name } = empty.body as CourseSummary;
-    const same = await patch(courseId, {
-      name,
-      courseLabel: ' 通用编程 ',
-    }).expect(200);
-    expect(same.body).toEqual(empty.body);
-    expect(empty.body).toMatchObject({
-      updatedAt: referenceTimestamp.toISOString(),
-    });
-    expect((await storedCourse(courseId))?.updatedAt).toEqual(
-      referenceTimestamp,
-    );
-
-    const renamed = 'Renamed while archiving';
-    await patch(courseId, { name: renamed, status: CourseStatus.Archived })
-      .expect(200)
-      .expect(({ body }) => {
-        expect(body).toMatchObject({ name: renamed, status: 'ARCHIVED' });
-      });
-    await seedTimestamp();
-    const repeated = await archive(courseId).expect(201);
-    expect(repeated.body).toMatchObject({
-      name: renamed,
-      status: 'ARCHIVED',
-      updatedAt: referenceTimestamp.toISOString(),
-    });
-    const rejected = await patch(courseId, {
-      name: renamed,
-      status: CourseStatus.Active,
-    }).expect(400);
-    expect(rejected.body).toMatchObject({
-      message: 'Archived courses cannot be updated',
-    });
-    expect(await storedCourse(courseId)).toMatchObject({
-      name: renamed,
-      status: 'ARCHIVED',
-      updatedAt: referenceTimestamp,
-    });
-    console.info(
-      JSON.stringify({
-        stage: 'course-no-op-timestamps',
-        emptyPatch: 200,
-        sameValuePatch: 200,
-        repeatArchive: 201,
-        updatedAtUnchanged: true,
-      }),
-    );
-  });
+      expect(seeded.nModified).toBe(1);
+      const before = await storedCourse(start.id);
+      const errors: request.Response[] = [];
+      if (kind === 'max') {
+        const detail = await get(start.id).expect(200);
+        const current = courseVersion(detail);
+        expect(current.version).toBe(version);
+        expect((await patch(current, {}).expect(200)).body).toEqual(
+          detail.body,
+        );
+        errors.push(await patch(current, { name: 'Overflow' }).expect(500));
+        errors.push(await archive(current).expect(500));
+        expect(await storedCourse(start.id)).toEqual(before);
+        expectDeleted(await remove(current), current);
+        expect(await storedCourse(start.id)).toBeNull();
+      } else {
+        errors.push(await get(start.id).expect(500));
+        errors.push(await patch(start, { name: 'Rejected' }).expect(500));
+        errors.push(await remove(start).expect(500));
+        expect(await storedCourse(start.id)).toEqual(before);
+      }
+      for (const response of errors) {
+        expect(response.body).toEqual({
+          statusCode: 500,
+          message: 'Internal server error',
+          path: expect.any(String) as unknown,
+          timestamp: expect.any(String) as unknown,
+        });
+      }
+    },
+  );
 
   it.each([null, '', '   '])(
     'preserves an omitted course label and removes it for an explicit %p',
     async (value) => {
       const suffix = value === null ? 'null' : `blank-${value.length}`;
-      const courseId = await createCourse(`label-clear-${suffix}`);
-      const renamed = await patch(courseId, {
+      const start = await createCourse(`label-clear-${suffix}`);
+      const courseId = start.id;
+      const renamed = await patch(start, {
         name: 'Keep classification',
       }).expect(200);
       expect(renamed.body).toMatchObject({ courseLabel: '通用编程' });
       expect((await storedCourse(courseId))?.courseLabel).toBe('通用编程');
-      const cleared = await patch(courseId, { courseLabel: value }).expect(200);
+      const cleared = await patch(courseVersion(renamed), {
+        courseLabel: value,
+      }).expect(200);
       expect(cleared.body).not.toHaveProperty('courseLabel');
-      const stored = await storedCourse(courseId);
-      expect(stored).not.toBeNull();
+      const stored = await expectStoredReceipt(cleared, {
+        id: courseId,
+        version: 2,
+      });
+      const repeated = await patch(courseVersion(cleared), {
+        courseLabel: value,
+      }).expect(200);
+      expect(repeated.body).toEqual(cleared.body);
+      expect(await storedCourse(courseId)).toEqual(stored);
       expect(stored).not.toHaveProperty('courseLabel');
       const [label] = await database()
         .collection('courses')
@@ -1338,29 +1384,30 @@ describe('Course Lifecycle (e2e)', () => {
   );
 
   it('retains code trimming, duplicate rejection, ownership and role checks', async () => {
-    const courseId = await createCourse('patch-permissions');
-    const duplicateId = await createCourse('duplicate-code');
+    const start = await createCourse('patch-permissions');
+    const courseId = start.id;
+    const { id: duplicateId } = await createCourse('duplicate-code');
     const duplicate = await storedCourse(duplicateId);
     if (!duplicate) throw new Error('COURSE_LIFECYCLE_DUPLICATE_MISSING');
-    const rejected = await patch(courseId, {
+    const rejected = await patch(start, {
       code: ` ${duplicate.code} `,
     }).expect(400);
     expect(rejected.body).toMatchObject({
       message: 'Course code already exists',
     });
-    await patch(courseId, { name: 'Unauthorized' }, studentAgent).expect(403);
+    await patch(start, { name: 'Unauthorized' }, studentAgent).expect(403);
     const forbidden = await patch(
-      courseId,
+      start,
       { name: 'Other teacher' },
       otherTeacherAgent,
     ).expect(404);
     expect(forbidden.body).toMatchObject({ message: 'Course not found' });
-    await archive(courseId, studentAgent).expect(403);
-    const hidden = await archive(courseId, otherTeacherAgent).expect(404);
+    await archive(start, studentAgent).expect(403);
+    const hidden = await archive(start, otherTeacherAgent).expect(404);
     expect(hidden.body).toMatchObject({ message: 'Course not found' });
     const code = `${namespace}-trimmed-code`;
     courseCodes.add(code);
-    const updated = await patch(courseId, {
+    const updated = await patch(start, {
       code: ` ${code} `,
       courseLabel: '  Python 程序设计  ',
     }).expect(200);
@@ -1372,17 +1419,20 @@ describe('Course Lifecycle (e2e)', () => {
       code,
       courseLabel: 'Python 程序设计',
     });
-    const unclassified = await patch(courseId, {
+    await expectStoredReceipt(updated, { id: courseId, version: 1 });
+    const unclassified = await patch(courseVersion(updated), {
       courseLabel: '未分类',
     }).expect(200);
     expect(unclassified.body).toMatchObject({ courseLabel: '未分类' });
     expect(await storedCourse(courseId)).toMatchObject({
       courseLabel: '未分类',
+      __v: 2,
     });
   });
 
   it('reports missing course status only in the authorized scope and preserves storage', async () => {
-    const courseId = await createCourse('legacy-status');
+    const start = await createCourse('legacy-status');
+    const courseId = start.id;
     const db = fixtureDb;
     if (!db) throw new Error('COURSE_LIFECYCLE_DATABASE_REQUIRED');
     const filter = { _id: new Types.ObjectId(courseId), createdBy: ownerId };
@@ -1400,9 +1450,9 @@ describe('Course Lifecycle (e2e)', () => {
     expect(legacy).not.toHaveProperty('status');
 
     const errors = [
-      await patch(courseId, { name: 'Must not be saved' }).expect(500),
-      await patch(courseId, { status: CourseStatus.Active }).expect(500),
-      await archive(courseId).expect(500),
+      await patch(start, { name: 'Must not be saved' }).expect(500),
+      await patch(start, { status: CourseStatus.Active }).expect(500),
+      await archive(start).expect(500),
     ];
     for (const { body } of errors) {
       expect(body).toMatchObject({
@@ -1411,7 +1461,7 @@ describe('Course Lifecycle (e2e)', () => {
       });
       expect(body).not.toHaveProperty('code');
     }
-    await patch(courseId, { name: 'Hidden' }, otherTeacherAgent).expect(404);
+    await patch(start, { name: 'Hidden' }, otherTeacherAgent).expect(404);
     await buildClassroom(
       courseId,
       'hidden-broken-course',
@@ -1461,7 +1511,8 @@ describe('Course Lifecycle (e2e)', () => {
   ])(
     'rejects $shape as a persisted course label and rolls back classroom creation',
     async ({ type, value }) => {
-      const courseId = await createCourse(`label-${type}`);
+      const start = await createCourse(`label-${type}`);
+      const courseId = start.id;
       await buildClassroom(courseId, `label-existing-${type}`).expect(201);
       const scope = { _id: new Types.ObjectId(courseId), createdBy: ownerId };
       const native = database().collection('courses');
@@ -1492,7 +1543,7 @@ describe('Course Lifecycle (e2e)', () => {
       const classroomsBefore = await storedClassrooms(courseId);
       expect(before?.coordinationSeq).toBe(1);
       const responses = [
-        await patch(courseId, { name: 'Must not change' }).expect(500),
+        await patch(start, { name: 'Must not change' }).expect(500),
         await observeCourseCoordination(courseId, `label-blocked-${type}`, 500),
       ];
       for (const response of responses) {
@@ -1505,31 +1556,65 @@ describe('Course Lifecycle (e2e)', () => {
       expect(await readType()).toBe(type);
       expect(await storedCourse(courseId)).toEqual(before);
       expect(await storedClassrooms(courseId)).toEqual(classroomsBefore);
+      const restored = await patch(start, {
+        courseLabel: type === 'string' ? '未分类' : null,
+      }).expect(200);
+      const row = await expectStoredReceipt(restored, {
+        id: courseId,
+        version: 1,
+      });
+      if (type === 'string') expect(row.courseLabel).toBe('未分类');
+      else expect(row).not.toHaveProperty('courseLabel');
     },
   );
 
   it('keeps role and course ownership checks for deletion and classroom creation', async () => {
-    const courseId = await createCourse('authorization');
-    await remove(courseId, studentAgent).expect(403);
+    const start = await createCourse('authorization');
+    const courseId = start.id;
+    if (!app) throw new Error('COURSE_LIFECYCLE_APPLICATION_REQUIRED');
+    const anonymous = request.agent(app.getHttpServer());
+    const before = await storedCourse(courseId);
+    for (const agent of [anonymous, teacherAgent]) {
+      for (const send of [
+        () => patch(start, { name: 'Unbound' }, agent),
+        () => archive(start, agent),
+        () => remove(start, agent),
+      ]) {
+        const write = send();
+        if (agent === anonymous) {
+          await write.expect(401);
+        } else {
+          const mismatch = await write
+            .set('X-Expected-User-Id', accounts[1].id.toHexString())
+            .expect(409);
+          expect(mismatch.body).toMatchObject({
+            code: 'PAGE_ACCOUNT_MISMATCH',
+          });
+        }
+      }
+    }
+    expect(await storedCourse(courseId)).toEqual(before);
+    await remove(start, studentAgent).expect(403);
     await buildClassroom(courseId, 'unauthorized', studentAgent).expect(403);
-    await remove(courseId, otherTeacherAgent).expect(404);
+    await remove(start, otherTeacherAgent).expect(404);
     await buildClassroom(courseId, 'unauthorized', otherTeacherAgent).expect(
       404,
     );
     expect(await storedCourse(courseId)).not.toBeNull();
     expect(await storedClassrooms(courseId)).toEqual([]);
-    await remove(courseId).expect(200);
+    expectDeleted(await remove(start), start);
     await buildClassroom(courseId, 'deleted-course').expect(404);
     expect(await storedCourse(courseId)).toBeNull();
     expect(await storedClassrooms(courseId)).toEqual([]);
   });
 
   it('retries a real joinCode index collision with a fresh transaction and another code', async () => {
-    const courseId = await createCourse('join-code');
+    const start = await createCourse('join-code');
+    const courseId = start.id;
     const initial = await storedCourse(courseId);
     expect(initial?.__v).toBe(0);
     expect(initial).not.toHaveProperty('coordinationSeq');
-    const forbidden = await patch(courseId, { coordinationSeq: 1 }).expect(400);
+    const forbidden = await patch(start, { coordinationSeq: 1 }).expect(400);
     expect(forbidden.body).toMatchObject({
       message: 'property coordinationSeq should not exist',
     });
@@ -1588,11 +1673,12 @@ describe('Course Lifecycle (e2e)', () => {
   it.each(['delete', 'create'] as const)(
     'keeps consistent terminal state after MongoDB write contention when %s commits first',
     async (first) => {
-      const courseId = await createCourse(`race-${first}`);
+      const start = await createCourse(`race-${first}`);
+      const courseId = start.id;
       const before = await storedCourse(courseId);
       if (!before) throw new Error('COURSE_LIFECYCLE_PARENT_MISSING');
       expect(await storedClassrooms(courseId)).toEqual([]);
-      const responses = await raceDeleteAndCreate(courseId, first);
+      const responses = await raceDeleteAndCreate(start, first);
       const course = await storedCourse(courseId);
       const classrooms = await storedClassrooms(courseId);
       const created = responses.create.body as CreatedClassroomResponse;
@@ -1601,7 +1687,7 @@ describe('Course Lifecycle (e2e)', () => {
 
       if (first === 'delete') {
         expect(responses.delete.status).toBe(200);
-        expect(responses.delete.body).toEqual({ ok: true });
+        expectDeleted(responses.delete, start);
         expect(responses.create.status).toBe(404);
         expect(course).toBeNull();
         expect(classrooms).toEqual([]);

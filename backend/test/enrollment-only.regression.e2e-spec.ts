@@ -1,16 +1,18 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
+  openAuthTestConnection,
 } from './helpers/auth-test-environment';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { Connection, Model, Types } from 'mongoose';
+import { Connection, Model, STATES, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
+import { configureApp } from '../src/app.setup';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { Course } from '../src/modules/courses/schemas/course.schema';
@@ -19,13 +21,16 @@ import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enroll
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
 
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 
 jest.setTimeout(30000);
 
 type CreatedCourseResponse = { id: string };
-type CreatedClassroomResponse = { id: string; joinCode: string };
+type CreatedClassroomResponse = {
+  id: string;
+  joinCode: string;
+  version: number;
+};
 type WeeklyReportResponse = {
   progress: {
     studentsCount: number;
@@ -50,7 +55,8 @@ type CourseOverviewResponse = {
 
 describe('Enrollment Only Regression Lock (e2e)', () => {
   let app: INestApplication<App>;
-  let fixtureWritesAllowed = false;
+  let connection: Connection | undefined;
+  let readbackConnection: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
   let courseModel: Model<Course>;
@@ -64,10 +70,8 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
   let studentCAgent: ReturnType<typeof request.agent>;
   let studentDAgent: ReturnType<typeof request.agent>;
 
-  const createdCourseIds: string[] = [];
   const createdClassroomIds: string[] = [];
   const createdUserIds: string[] = [];
-  let ownedTemplate: { createdBy: Types.ObjectId; title: string } | undefined;
 
   let teacherId = '';
   let studentAId = '';
@@ -128,7 +132,6 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       })
       .expect(201);
     const courseId = (createdCourse.body as CreatedCourseResponse).id;
-    createdCourseIds.push(courseId);
 
     const createdClassroom = await teacherAgent
       .post('/api/classrooms')
@@ -139,13 +142,26 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       .expect(201);
     const classroomBody = createdClassroom.body as CreatedClassroomResponse;
     createdClassroomIds.push(classroomBody.id);
+    expect(classroomBody.version).toBe(0);
 
     return {
       courseId,
       classroomId: classroomBody.id,
       joinCode: classroomBody.joinCode,
+      expectedVersion: classroomBody.version,
     };
   };
+
+  function readClassroom(id: string) {
+    const db = readbackConnection?.db;
+    if (!db) throw new Error('Enrollment readback DB missing');
+    return db
+      .collection(classroomModel.collection.name)
+      .findOne(
+        { _id: new Types.ObjectId(id) },
+        { signal: AbortSignal.timeout(5000) },
+      );
+  }
 
   const fetchWeeklyReport = async (classroomId: string) => {
     const weekly = await teacherAgent
@@ -156,32 +172,18 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
   };
 
   beforeAll(async () => {
+    connection = await openAuthTestConnection({ budgetModelReads: true });
+    readbackConnection = await openAuthTestConnection();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(connection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.use(cookieParser());
-    const connection = app.get<Connection>(getConnectionToken());
-    const transactionConnection = app.get<Connection>(
-      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-    );
-    await assertAuthTestConnection(connection);
-    await assertAuthTestConnection(transactionConnection);
-    fixtureWritesAllowed = true;
-    console.info('Enrollment fixture database gates passed', {
-      default: connection.db?.databaseName,
-      transaction: transactionConnection.db?.databaseName,
-      topology: 'loopback rs0 PRIMARY',
-    });
+    configureApp(app);
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
     await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
@@ -272,56 +274,52 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
     await runFixtureSteps(
       {
         'delete owned fixtures': async () => {
-          if (!fixtureWritesAllowed) return;
-          const cleanup: Record<string, () => Promise<unknown>> = {};
-          if (createdClassroomIds.length > 0) {
-            const ownedClassrooms = {
-              $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
-            };
-            cleanup.classroomTasks = () =>
-              classroomTaskModel
-                .deleteMany({ classroomId: ownedClassrooms })
-                .exec();
-            cleanup.enrollments = () =>
-              enrollmentModel
-                .deleteMany({ classroomId: ownedClassrooms })
-                .exec();
-            cleanup.classrooms = () =>
-              classroomModel.deleteMany({ _id: ownedClassrooms }).exec();
-          }
-          if (createdCourseIds.length > 0) {
-            const ownedCourses = {
-              $in: createdCourseIds.map((id) => new Types.ObjectId(id)),
-            };
-            cleanup.courses = () =>
-              courseModel.deleteMany({ _id: ownedCourses }).exec();
-          }
-          if (createdUserIds.length > 0) {
-            const ownedUsers = {
-              $in: createdUserIds.map((id) => new Types.ObjectId(id)),
-            };
-            cleanup.sessions = () =>
-              sessionModel.deleteMany({ userId: ownedUsers }).exec();
-            cleanup.users = () =>
-              userModel.deleteMany({ _id: ownedUsers }).exec();
-          }
-          await runFixtureSteps(cleanup, 'parallel');
-        },
-        'delete owned template': async () => {
-          if (!fixtureWritesAllowed || !ownedTemplate) return;
-          await taskModel.deleteMany(ownedTemplate).maxTimeMS(5000).exec();
-        },
-        'read back owned template cleanup': async () => {
-          if (!fixtureWritesAllowed || !ownedTemplate) return;
-          expect(
-            await taskModel
-              .countDocuments(ownedTemplate)
-              .read('primary')
-              .maxTimeMS(5000)
-              .exec(),
-          ).toBe(0);
+          if (!createdUserIds.length) return;
+          const writer = userModel.db.db;
+          const reader = readbackConnection?.db;
+          if (!writer || !reader)
+            throw new Error('Enrollment cleanup DB missing');
+          const ownedUsers = {
+            $in: createdUserIds.map((id) => new Types.ObjectId(id)),
+          };
+          const classroomId = {
+            $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
+          };
+          // The dedicated teacher identifies parents even if a POST receipt was lost.
+          const owner = new Types.ObjectId(teacherId);
+          await cleanupFixtureRows(
+            writer,
+            reader,
+            {
+              classroomTasks: [
+                classroomTaskModel.collection.name,
+                { classroomId },
+              ],
+              enrollments: [enrollmentModel.collection.name, { classroomId }],
+              classrooms: [
+                classroomModel.collection.name,
+                { teacherId: owner },
+              ],
+              courses: [courseModel.collection.name, { createdBy: owner }],
+              tasks: [taskModel.collection.name, { createdBy: owner }],
+              sessions: [sessionModel.collection.name, { userId: ownedUsers }],
+              users: [userModel.collection.name, { _id: ownedUsers }],
+            },
+            'Enrollment regression',
+          );
         },
         'close app': () => app?.close(),
+        'close default connection': async () => {
+          if (!connection) return;
+          if (connection.readyState !== STATES.disconnected)
+            await connection.close();
+          expect(connection.readyState).toBe(STATES.disconnected);
+        },
+        'close readback connection': async () => {
+          if (!readbackConnection) return;
+          await readbackConnection.close();
+          expect(readbackConnection.readyState).toBe(STATES.disconnected);
+        },
         'restore test environment': () => authTestEnvironment.restore(),
       },
       'serial',
@@ -442,7 +440,6 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       })
       .expect(201);
     const courseId = (createdCourse.body as CreatedCourseResponse).id;
-    createdCourseIds.push(courseId);
 
     const createdClassroomA = await teacherAgent
       .post('/api/classrooms')
@@ -505,18 +502,25 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
   });
 
   it('5) allows deleting an empty classroom', async () => {
-    const { classroomId } = await createCourseAndClassroom('DEL-EMPTY');
+    const { classroomId, expectedVersion } =
+      await createCourseAndClassroom('DEL-EMPTY');
 
     const deleted = await teacherAgent
       .delete(`/api/classrooms/${classroomId}`)
+      .query({ expectedVersion })
       .expect(200);
-    expect((deleted.body as { ok?: boolean }).ok).toBe(true);
+    expect(deleted.body).toEqual({
+      ok: true,
+      id: classroomId,
+      version: expectedVersion,
+    });
+    expect(await readClassroom(classroomId)).toBeNull();
 
     await teacherAgent.get(`/api/classrooms/${classroomId}`).expect(404);
   });
 
   it('6) rejects deleting classroom with enrollment history (including REMOVED)', async () => {
-    const { classroomId, joinCode } =
+    const { classroomId, joinCode, expectedVersion } =
       await createCourseAndClassroom('DEL-ENROLL');
     const enrollmentFilter = {
       classroomId: new Types.ObjectId(classroomId),
@@ -535,6 +539,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
     });
     const activeResponse = await teacherAgent
       .delete(`/api/classrooms/${classroomId}`)
+      .query({ expectedVersion })
       .expect(409);
     expect(activeResponse.body).toMatchObject({
       code: 'CLASSROOM_NOT_EMPTY',
@@ -554,6 +559,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
 
     const response = await teacherAgent
       .delete(`/api/classrooms/${classroomId}`)
+      .query({ expectedVersion })
       .expect(409);
     const body = response.body as { code?: string; message?: string };
     expect(body.code).toBe('CLASSROOM_NOT_EMPTY');
@@ -570,9 +576,10 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
   });
 
   it('7) rejects deleting classroom when classroomTask exists', async () => {
-    const { classroomId } = await createCourseAndClassroom('DEL-TASK');
+    const { classroomId, expectedVersion } =
+      await createCourseAndClassroom('DEL-TASK');
     const title = `Classroom deletion guard fixture ${teacherId}`;
-    ownedTemplate = { createdBy: new Types.ObjectId(teacherId), title };
+    const ownedTemplate = { createdBy: new Types.ObjectId(teacherId), title };
     console.info(
       'Enrollment template cleanup scope',
       JSON.stringify({ createdBy: teacherId, title }),
@@ -598,6 +605,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
 
     const response = await teacherAgent
       .delete(`/api/classrooms/${classroomId}`)
+      .query({ expectedVersion })
       .expect(409);
     const body = response.body as { code?: string };
     expect(body.code).toBe('CLASSROOM_NOT_EMPTY');
@@ -611,36 +619,61 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
   });
 
   it('8) archives classroom via PATCH status', async () => {
-    const { classroomId } = await createCourseAndClassroom('ARCHIVE');
+    const { classroomId, expectedVersion } =
+      await createCourseAndClassroom('ARCHIVE');
 
     const patched = await teacherAgent
       .patch(`/api/classrooms/${classroomId}`)
-      .send({ status: 'ARCHIVED' })
+      .send({ status: 'ARCHIVED', expectedVersion })
       .expect(200);
-    expect((patched.body as { status?: string }).status).toBe('ARCHIVED');
+    expect(patched.body).toMatchObject({
+      id: classroomId,
+      status: 'ARCHIVED',
+      version: expectedVersion + 1,
+    });
+    expect(await readClassroom(classroomId)).toMatchObject({
+      status: 'ARCHIVED',
+      __v: expectedVersion + 1,
+    });
   });
 
   it('9) restores archived classroom via PATCH status', async () => {
-    const { classroomId } = await createCourseAndClassroom('RESTORE');
-    await teacherAgent
+    const { classroomId, expectedVersion } =
+      await createCourseAndClassroom('RESTORE');
+    const archived = await teacherAgent
       .patch(`/api/classrooms/${classroomId}`)
-      .send({ status: 'ARCHIVED' })
+      .send({ status: 'ARCHIVED', expectedVersion })
       .expect(200);
+    const archivedVersion = (archived.body as CreatedClassroomResponse).version;
+    expect(archivedVersion).toBe(expectedVersion + 1);
 
     const restored = await teacherAgent
       .patch(`/api/classrooms/${classroomId}`)
-      .send({ status: 'ACTIVE' })
+      .send({ status: 'ACTIVE', expectedVersion: archivedVersion })
       .expect(200);
-    expect((restored.body as { status?: string }).status).toBe('ACTIVE');
+    expect(restored.body).toMatchObject({
+      id: classroomId,
+      status: 'ACTIVE',
+      version: archivedVersion + 1,
+    });
+    expect(await readClassroom(classroomId)).toMatchObject({
+      status: 'ACTIVE',
+      __v: archivedVersion + 1,
+    });
   });
 
   it('10) keeps classroom management authorization unchanged', async () => {
-    const { classroomId } = await createCourseAndClassroom('AUTHZ');
-    await studentBAgent.delete(`/api/classrooms/${classroomId}`).expect(403);
+    const { classroomId, expectedVersion } =
+      await createCourseAndClassroom('AUTHZ');
+    await studentBAgent
+      .delete(`/api/classrooms/${classroomId}`)
+      .query({ expectedVersion })
+      .expect(403);
   });
 
   it('11) allows deleting a classroom with only legacy studentIds and no enrollment or task', async () => {
-    const { classroomId } = await createCourseAndClassroom('DEL-LEGACY');
+    const { classroomId, expectedVersion } =
+      await createCourseAndClassroom('DEL-LEGACY');
     const classroomObjectId = new Types.ObjectId(classroomId);
     await classroomModel.collection.updateOne(
       { _id: classroomObjectId },
@@ -664,10 +697,13 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
 
     const deleted = await teacherAgent
       .delete(`/api/classrooms/${classroomId}`)
+      .query({ expectedVersion })
       .expect(200);
-    expect(deleted.body).toEqual({ ok: true });
-    expect(
-      await classroomModel.collection.findOne({ _id: classroomObjectId }),
-    ).toBeNull();
+    expect(deleted.body).toEqual({
+      ok: true,
+      id: classroomId,
+      version: expectedVersion,
+    });
+    expect(await readClassroom(classroomId)).toBeNull();
   });
 });

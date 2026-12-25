@@ -1,18 +1,17 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
-import { Connection, Model, Types } from 'mongoose';
+import { Connection, Model, STATES, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import { configureApp } from '../src/app.setup';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
 import { Course } from '../src/modules/courses/schemas/course.schema';
@@ -30,6 +29,7 @@ type CreatedCourseResponse = {
 type CreatedClassroomResponse = {
   id: string;
   joinCode: string;
+  version: number;
 };
 
 type WeeklyReportResponse = {
@@ -58,6 +58,7 @@ type CourseOverviewResponse = {
 
 describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
   let app: INestApplication<App>;
+  let connection: Connection | undefined;
   let fixtureWritesAllowed = false;
   let readbackConnection: Connection | undefined;
   let userModel: Model<User>;
@@ -124,12 +125,14 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
     expect(classroomBody).not.toHaveProperty('studentIds');
     expect(classroomBody).toMatchObject({
       courseId,
+      version: 0,
       course: {
         id: courseId,
         name: `Enrollments ${suffix}`,
         term: '2026-Spring',
       },
     });
+    expect(classroomBody).not.toHaveProperty('course.version');
 
     return {
       courseId,
@@ -157,37 +160,19 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
   };
 
   beforeAll(async () => {
+    connection = await openAuthTestConnection({ budgetModelReads: true });
     readbackConnection = await openAuthTestConnection();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(connection)
+      .compile();
 
     app = moduleFixture.createNestApplication();
-    const connection = app.get<Connection>(getConnectionToken());
-    const transactionConnection = app.get<Connection>(
-      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-    );
-    await assertAuthTestConnection(connection);
-    await assertAuthTestConnection(transactionConnection);
+    configureApp(app);
+    await assertReportSnapshotE2eConnections(app, readbackConnection);
     fixtureWritesAllowed = true;
-    console.info(
-      JSON.stringify({
-        stage: 'enrollment-authority-db-gate',
-        defaultDatabase: connection.db?.databaseName,
-        transactionDatabase: transactionConnection.db?.databaseName,
-        readbackDatabase: readbackConnection.db?.databaseName,
-        topology: 'loopback rs0 PRIMARY',
-      }),
-    );
-    app.setGlobalPrefix('api');
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.use(cookieParser());
     await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
@@ -241,7 +226,8 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
     await runFixtureSteps(
       {
         'delete and verify owned fixtures': async () => {
-          if (!fixtureWritesAllowed) return;
+          if (!fixtureWritesAllowed || !teacherId) return;
+          const teacherObjectId = new Types.ObjectId(teacherId);
           const ownedClassrooms = {
             $in: createdClassroomIds.map((id) => new Types.ObjectId(id)),
           };
@@ -259,24 +245,22 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
               enrollmentModel
                 .deleteMany({ classroomId: ownedClassrooms })
                 .exec();
-            cleanup.classrooms = () =>
-              classroomModel.deleteMany({ _id: ownedClassrooms }).exec();
           }
-          if (createdCourseIds.length > 0) {
-            cleanup.courses = () =>
-              courseModel.deleteMany({ _id: ownedCourses }).exec();
-          }
+          // These parents also include any creates whose receipts were lost.
+          cleanup.classrooms = () =>
+            classroomModel.deleteMany({ teacherId: teacherObjectId }).exec();
+          cleanup.courses = () =>
+            courseModel.deleteMany({ createdBy: teacherObjectId }).exec();
           if (ownedUsers.$in.length > 0) {
             cleanup.sessions = () =>
               sessionModel.deleteMany({ userId: ownedUsers }).exec();
             cleanup.users = () =>
               userModel.deleteMany({ _id: ownedUsers }).exec();
           }
-          await runFixtureSteps(cleanup, 'parallel');
+          await runFixtureSteps(cleanup, 'serial');
 
           const readback = readbackConnection?.db;
           if (!readback || ownedUsers.$in.length === 0) return;
-          const teacherObjectId = new Types.ObjectId(teacherId);
           const scopes = {
             enrollments: {
               $or: [{ classroomId: ownedClassrooms }, { userId: ownedUsers }],
@@ -318,7 +302,17 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
           for (const count of Object.values(remaining)) expect(count).toBe(0);
         },
         'close app': () => app?.close(),
-        'close readback connection': () => readbackConnection?.close(),
+        'close default connection': async () => {
+          if (!connection) return;
+          if (connection.readyState !== STATES.disconnected)
+            await connection.close();
+          expect(connection.readyState).toBe(STATES.disconnected);
+        },
+        'close readback connection': async () => {
+          if (!readbackConnection) return;
+          await readbackConnection.close();
+          expect(readbackConnection.readyState).toBe(STATES.disconnected);
+        },
         'restore test environment': () => authTestEnvironment.restore(),
       },
       'serial',
@@ -339,10 +333,14 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
         term: '2026-Spring',
       },
     };
-    const createdDocument = await classroomModel.collection.findOne({
-      _id: classroomObjectId,
-    });
-    expect(createdDocument).toMatchObject({ _id: classroomObjectId });
+    const reader = readbackConnection?.db;
+    if (!reader) throw new Error('Enrollment authority readback DB missing');
+    const readClassroom = () =>
+      reader
+        .collection(classroomModel.collection.name)
+        .findOne({ _id: classroomObjectId }, { timeoutMS: 5000 });
+    const createdDocument = await readClassroom();
+    expect(createdDocument).toMatchObject({ _id: classroomObjectId, __v: 0 });
     expect(createdDocument).not.toHaveProperty('studentIds');
 
     const detail = await teacherAgent
@@ -350,15 +348,19 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
       .expect(200);
     expect(detail.body).toMatchObject(expectedClassroom);
     expect(detail.body).not.toHaveProperty('studentIds');
+    const expectedVersion = (detail.body as CreatedClassroomResponse).version;
+    expect(expectedVersion).toBe(0);
 
     const updated = await teacherAgent
       .patch(`/api/classrooms/${classroomId}`)
-      .send({ name: 'Classroom-AB-updated' })
+      .send({ expectedVersion, name: 'Classroom-AB-updated' })
       .expect(200);
-    expect(updated.body).toMatchObject({
+    const updatedClassroom = {
       ...expectedClassroom,
       name: 'Classroom-AB-updated',
-    });
+      version: expectedVersion + 1,
+    };
+    expect(updated.body).toMatchObject(updatedClassroom);
     expect(updated.body).not.toHaveProperty('studentIds');
 
     let enrollmentId: Types.ObjectId | undefined;
@@ -367,7 +369,7 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
         .post('/api/classrooms/join')
         .send({ joinCode })
         .expect(201);
-      expect(joined.body).toMatchObject(expectedClassroom);
+      expect(joined.body).toMatchObject(updatedClassroom);
       expect(joined.body).not.toHaveProperty('studentIds');
 
       const enrollments = await enrollmentModel
@@ -381,10 +383,11 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
         role: 'STUDENT',
         status: 'ACTIVE',
       });
-      const joinedDocument = await classroomModel.collection.findOne({
+      const joinedDocument = await readClassroom();
+      expect(joinedDocument).toMatchObject({
         _id: classroomObjectId,
+        __v: updatedClassroom.version,
       });
-      expect(joinedDocument).toMatchObject({ _id: classroomObjectId });
       expect(joinedDocument).not.toHaveProperty('studentIds');
 
       await pollUntil(async () => {
@@ -405,7 +408,7 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
         .post(`/api/classrooms/${classroomId}/students/${studentId}/remove`)
         .send({})
         .expect(201);
-      expect(removed.body).toMatchObject(expectedClassroom);
+      expect(removed.body).toMatchObject(updatedClassroom);
       expect(removed.body).not.toHaveProperty('studentIds');
 
       const enrollments = await enrollmentModel
@@ -418,10 +421,11 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
         role: 'STUDENT',
         status: 'REMOVED',
       });
-      const removedDocument = await classroomModel.collection.findOne({
+      const removedDocument = await readClassroom();
+      expect(removedDocument).toMatchObject({
         _id: classroomObjectId,
+        __v: updatedClassroom.version,
       });
-      expect(removedDocument).toMatchObject({ _id: classroomObjectId });
       expect(removedDocument).not.toHaveProperty('studentIds');
 
       await pollUntil(async () => {

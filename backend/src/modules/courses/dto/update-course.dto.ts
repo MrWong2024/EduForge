@@ -9,6 +9,7 @@ import {
 } from 'class-validator';
 import { TASK_COURSE_LABELS } from '../../learning-tasks/task-course-labels.constants';
 import type { TaskCourseLabel } from '../../learning-tasks/task-course-labels.constants';
+import { ExpectedVersionDto } from '../../../common/dto/expected-version.dto';
 import { CourseStatus } from '../schemas/course.schema';
 
 const trimCourseLabelInput = ({ value }: { value: unknown }): unknown => {
@@ -19,7 +20,7 @@ const trimCourseLabelInput = ({ value }: { value: unknown }): unknown => {
   return trimmed ? trimmed : null;
 };
 
-export class UpdateCourseDto {
+export class UpdateCourseDto extends ExpectedVersionDto {
   @ValidateIf((_object, value: unknown) => value !== undefined)
   @IsString()
   @Matches(/\S/u)

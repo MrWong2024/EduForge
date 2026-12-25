@@ -3,12 +3,19 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, Types, mongo, type Connection } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
 import { requirePersistedDate } from '../../../common/persistence/persisted-date';
+import {
+  assertRecordVersion,
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../../../common/persistence/record-version';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
   CLASSROOM_TASK_TRANSACTION_CONNECTION,
@@ -69,7 +76,9 @@ import { WithId } from '../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../common/types/with-timestamps.type';
 import { AiLearningAnalyticsService } from './ai-learning-analytics.service';
 
-type ClassroomWithMeta = Classroom & WithId & WithTimestamps;
+type ClassroomWithMeta = Classroom &
+  WithId &
+  WithTimestamps & { __v?: unknown };
 type ClassroomRead = ClassroomWithMeta & Required<WithTimestamps>;
 type ClassroomOwnerLean = Pick<Classroom, 'teacherId'> & WithId;
 type CourseSummaryLean = Pick<
@@ -214,15 +223,8 @@ export class ClassroomsService {
   async updateClassroom(id: string, dto: UpdateClassroomDto, userId: string) {
     await this.ensureTeacher(userId);
     const scope = { _id: id, teacherId: new Types.ObjectId(userId) };
-    const { name, status } = dto;
+    const { name, status, expectedVersion } = dto;
     const hasName = name !== undefined;
-    const $set = {
-      ...(hasName && { name }),
-      ...(status !== undefined && { status }),
-    };
-    const differences = Object.entries($set).map(([field, value]) => ({
-      [field]: { $ne: value },
-    }));
 
     const readClassroom = async () => {
       const classroom = await this.classroomModel
@@ -242,19 +244,24 @@ export class ClassroomsService {
         throw new BadRequestException('Archived classrooms cannot be updated');
       }
       requirePersistedDate(classroom.createdAt, 'Classroom.createdAt');
-      return classroom;
+      const version = requirePersistedRecordVersion(classroom.__v);
+      assertRecordVersion(version, expectedVersion);
+      return { classroom, version };
     };
-    const isSatisfied = (classroom: ClassroomWithMeta) =>
-      (!hasName || classroom.name === name) &&
-      (status === undefined || classroom.status === status);
 
-    const classroom = await readClassroom();
+    const { classroom, version } = await readClassroom();
     const course = this.toCourseWriteSummary(
       await this.findCourseForSummary(classroom.courseId),
     );
-    if (isSatisfied(classroom))
+    const $set = {
+      ...(hasName && name !== classroom.name && { name }),
+      ...(status !== undefined && status !== classroom.status && { status }),
+    };
+    if (Object.keys($set).length === 0) {
       return this.toClassroomWriteResponse(classroom, course);
+    }
 
+    nextRecordVersion(version);
     const updated = await this.classroomModel
       .findOneAndUpdate(
         {
@@ -264,9 +271,9 @@ export class ClassroomsService {
               ? [ClassroomStatus.Active]
               : [ClassroomStatus.Active, ClassroomStatus.Archived],
           },
-          $or: differences,
+          ...recordVersionFilter(expectedVersion),
         },
-        { $set },
+        { $set, $inc: { __v: 1 } },
         { returnDocument: 'after', runValidators: true },
       )
       .lean<ClassroomRead>()
@@ -282,31 +289,41 @@ export class ClassroomsService {
       });
     }
 
-    const current = await readClassroom();
-    if (isSatisfied(current))
-      return this.toClassroomWriteResponse(current, course);
-    throw new ConflictException();
+    await readClassroom();
+    throw new InternalServerErrorException();
   }
 
-  async deleteClassroom(id: string, userId: string) {
+  async deleteClassroom(id: string, userId: string, expectedVersion: number) {
     await this.ensureTeacher(userId);
     return runClassroomTaskTransaction(
       this.classroomTaskTransactionConnection,
       async (transaction) => {
         const { session } = transaction;
+        const model = transaction.model(this.classroomModel);
+        const owner = { _id: id, teacherId: new Types.ObjectId(userId) };
+        const target = await model
+          .findOne(owner)
+          .select('_id __v')
+          .session(session)
+          .setOptions(transaction.readOptions())
+          .lean<WithId & { __v?: unknown }>()
+          .exec();
+        if (!target) throw new NotFoundException('Classroom not found');
+        const version = requirePersistedRecordVersion(target.__v);
+        assertRecordVersion(version, expectedVersion);
+
         // Compete with the parent writes made by joining and publishing.
-        const { deletedCount } = await transaction
-          .model(this.classroomModel)
+        const result = await model
           .deleteOne(
-            { _id: id, teacherId: new Types.ObjectId(userId) },
+            { ...owner, ...recordVersionFilter(expectedVersion) },
             { session, maxTimeMS: transaction.remainingMs() },
           )
           .exec();
-        if (deletedCount === 0) {
-          throw new NotFoundException('Classroom not found');
+        if (!result.acknowledged || result.deletedCount !== 1) {
+          throw new InternalServerErrorException();
         }
 
-        const scope = { classroomId: new Types.ObjectId(id) };
+        const scope = { classroomId: target._id };
         const enrollment = await transaction
           .model(this.enrollmentModel)
           .exists(scope)
@@ -326,7 +343,7 @@ export class ClassroomsService {
             message: ClassroomsService.CLASSROOM_NOT_EMPTY_MESSAGE,
           });
         }
-        return { ok: true };
+        return { ok: true, id: target._id.toHexString(), version };
       },
     );
   }
@@ -600,10 +617,10 @@ export class ClassroomsService {
     );
   }
 
-  async archiveClassroom(id: string, userId: string) {
+  async archiveClassroom(id: string, userId: string, expectedVersion: number) {
     return this.updateClassroom(
       id,
-      { status: ClassroomStatus.Archived },
+      { status: ClassroomStatus.Archived, expectedVersion },
       userId,
     );
   }
@@ -799,6 +816,7 @@ export class ClassroomsService {
   ): ClassroomResponseDto {
     return {
       id: classroom._id.toString(),
+      version: requirePersistedRecordVersion(classroom.__v),
       courseId: classroom.courseId.toString(),
       course,
       name: classroom.name,

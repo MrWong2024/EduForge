@@ -10,6 +10,10 @@ import {
   UseGuards,
 } from '@nestjs/common';
 import { CoursesService } from '../services/courses.service';
+import {
+  ExpectedVersionDto,
+  ExpectedVersionQueryDto,
+} from '../../../common/dto/expected-version.dto';
 import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
@@ -51,8 +55,12 @@ export class CoursesController {
   @UseGuards(RolesGuard)
   @Roles(...TEACHER_ROLES)
   @Delete(':id')
-  deleteCourse(@Param('id') id: string, @CurrentUser() user: { id: string }) {
-    return this.coursesService.deleteCourse(id, user.id);
+  deleteCourse(
+    @Param('id') id: string,
+    @Query() query: ExpectedVersionQueryDto,
+    @CurrentUser() user: { id: string },
+  ) {
+    return this.coursesService.deleteCourse(id, user.id, query.expectedVersion);
   }
 
   @UseGuards(RolesGuard)
@@ -90,7 +98,11 @@ export class CoursesController {
   @UseGuards(RolesGuard)
   @Roles(...TEACHER_ROLES)
   @Post(':id/archive')
-  archiveCourse(@Param('id') id: string, @CurrentUser() user: { id: string }) {
-    return this.coursesService.archiveCourse(id, user.id);
+  archiveCourse(
+    @Param('id') id: string,
+    @Body() body: ExpectedVersionDto,
+    @CurrentUser() user: { id: string },
+  ) {
+    return this.coursesService.archiveCourse(id, user.id, body.expectedVersion);
   }
 }
