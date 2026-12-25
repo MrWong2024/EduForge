@@ -34,7 +34,7 @@
 | --- | --- |
 | `LoginDto` | `email: string` 用 `IsEmail`；`password: string` 用 `IsString`，保留原文，由共享密码规则校验。 |
 | `ForgotPasswordDto` | `email: string`，trim + lowercase，再 `IsString + IsEmail`。 |
-| `ResetPasswordDto` | `token: string`，trim 后 `IsString + MinLength(1)`；`newPassword: string` 用 `IsString`，规范化与长度由共享密码规则统一校验。 |
+| `ResetPasswordDto` | `token: string`，trim 后 `IsString + MinLength(1)`；`newPassword: string` 用 `IsString`，规范化与长度由共享密码规则统一校验。不接受客户端业务版本。 |
 
 ### 密码与公开错误合同
 
@@ -62,10 +62,10 @@
 
 | Family | 公开输入 |
 | --- | --- |
-| `UpdateProfileDto` | 可选字段 `name`、`studentNo`、`employeeNo`。字符串 `name` 最长 100，`studentNo/employeeNo` 各最长 64。省略某字段保留原值，`{}` 返回当前资料。字段显式传 `null` 时保存并返回 `null`，例如 `{"name":null}`。白名单仅这三个字段，不接受 `email/roles/status/passwordHash` 或内部凭据字段。 |
-| `ChangePasswordDto` | 必填字符串 `currentPassword/newPassword`；原文、trim、Unicode 码点及 UTF-8 字节校验统一见[密码与公开错误合同](#密码与公开错误合同)；不接受目标 `userId`、`sessionId` 或 `credentialVersion`。 |
+| `UpdateProfileDto` | 必填 `expectedVersion`，JSON 数值，范围为 0 至 `Number.MAX_SAFE_INTEGER` 的整数。仅提交匹配版本可返回当前资料，`{}` 返回 400。可选 `name` 最长 100，`studentNo/employeeNo` 各最长 64。字符串保存前 trim，省略保留原值，显式 `null` 保存并返回 `null`。不接受 `version`、`__v`、目标用户 ID、`email/roles/status/passwordHash`、协调或凭据字段等白名单外输入。 |
+| `ChangePasswordDto` | 必填字符串 `currentPassword/newPassword`；原文、trim、Unicode 码点及 UTF-8 字节校验统一见[密码与公开错误合同](#密码与公开错误合同)；不接受目标 `userId`、`sessionId`、`credentialVersion` 或客户端业务版本。 |
 
-当前用户读取与资料更新共用公开投影 `{id,email,roles,status,name?,studentNo?,employeeNo?,createdAt}`，不返回 `passwordHash`。改密成功数据为 `{ok:true}`；会话副作用见 [API Users](./handoff-backend-api-map.md#users)。
+当前用户读取与资料更新共用公开投影 `{id,email,roles,status,name?,studentNo?,employeeNo?,createdAt,version}`。必需的 `version` 为整条 User 的业务版本号，不公开 `__v`、`coordinationSeq`、凭据代次或密码等内部字段。改密成功数据为 `{ok:true}`；会话副作用见 [API Users](./handoff-backend-api-map.md#users)。
 
 登录、个人资料、课堂成员及提交者投影中的 `roles` 是非空、无重复的有序数组，元素精确为 `user`、`student`、`teacher` 或 `admin`。服务端返回已存顺序。关联用户不存在时沿用相应端点的用户缺失合同。
 

@@ -1,6 +1,7 @@
 import { IsOptional, IsString, MaxLength } from 'class-validator';
+import { ExpectedVersionDto } from '../../../common/dto/expected-version.dto';
 
-export class UpdateProfileDto {
+export class UpdateProfileDto extends ExpectedVersionDto {
   @IsOptional()
   @IsString()
   @MaxLength(100)

@@ -45,21 +45,22 @@ Notes:
 - 师生顶栏退出发送 `X-Expected-User-Id`，由认证 Guard 比对本次请求的有效会话。账号不一致返回 `409 PAGE_ACCOUNT_MISMATCH`，原会话继续有效且响应不清 Cookie。未认证仍为 `401`。匹配时撤销当前会话并按原属性清除 `ef_session`，省略请求头的后端直连调用兼容。已受理退出的响应可能先于或晚于另一标签的新登录响应。
 - 忘记密码与重置密码是公开入口。忘记密码对邮箱不存在、不可登录用户及正常请求统一返回通用成功提示，避免枚举；只有允许登录的用户才创建 token 并触发邮件。
 - 新申请在 User 上成功占位时即取代旧重置凭据。60 秒冷却期内占位未命中，不创建 token、不影响已有凭据，也不发邮件。新邮件发送失败不恢复旧凭据，不回退本次占位。通用 HTTP `200` 无法证明占位或发信成功。
-- 重置使用一次性 token；无效、已消费、过期、被新请求替代、旧凭据版本或用户不可登录时统一返回 400，公开 message/code 见 [DTO 密码与错误](./handoff-backend-dto-cheatsheet.md#密码与公开错误合同)。正常成功使修改前的全部会话与重置凭据失效，不会自动登录或写入登录 Cookie。竞争失败不恢复已消费 token，应重新申请重置链接；密码已写入后发生后续故障不自动回滚或重放。
+- 重置使用一次性 token。token 无效、已消费、过期、被新请求替代、凭据代次过旧或用户不可登录时，统一返回 400 `RESET_TOKEN_INVALID`。预检后用户业务版本变化导致条件写入未命中时也返回同一错误，不公开版本冲突。公开文案见 [DTO 密码与错误](./handoff-backend-dto-cheatsheet.md#密码与公开错误合同)。正常成功使修改前的全部会话与重置凭据失效，不会自动登录或写入登录 Cookie。竞争失败不恢复已消费 token，应重新申请重置链接；密码已写入后发生后续故障不自动回滚或重放。
 - 请求校验、公开 message 及凭据省略见 [DTO Auth](./handoff-backend-dto-cheatsheet.md#auth)；token 领取、失效与恢复策略见 [Service Card 01C](./handoff-backend-service-map.md#service-card-01c)。
 
 ## Users
 
 | Method | Path                            | 用途                                                         |
 | ------ | ------------------------------- | ------------------------------------------------------------ |
-| GET    | `/api/users/me`                 | 读取当前会话用户公开信息。                                   |
-| PATCH  | `/api/users/me`                 | 更新当前会话用户公开资料（仅 `name/studentNo/employeeNo`）。 |
+| GET    | `/api/users/me`                 | 读取当前会话用户公开信息及整条记录的 `version`。              |
+| PATCH  | `/api/users/me`                 | 携带 `expectedVersion` 更新 `name/studentNo/employeeNo`。      |
 | POST   | `/api/users/me/change-password` | 当前登录用户自助修改密码（需校验 `currentPassword`）。       |
 
 Notes:
 
 - 读取与修改资料都基于当前登录会话，不接受替其他用户修改资料；公开资料白名单与相同返回投影见 [DTO Users](./handoff-backend-dto-cheatsheet.md#users)。
-- `GET /api/users/me` 与自助改密正常成功均为 HTTP 200。改密先校验当前密码；无竞争成功后原 Cookie 继续有效，其它旧会话与旧重置凭据失效。竞争或当前会话已注销时返回 401，要求重新登录；若密码已写入，不回滚新密码或复活会话。内部协作见 [Service Card 02](./handoff-backend-service-map.md#service-card-02)，密码及错误字段见 [DTO](./handoff-backend-dto-cheatsheet.md#密码与公开错误合同)。
+- GET 和 PATCH 成功均返回 HTTP 200。PATCH 缺少或传入非法 `expectedVersion` 返回 400。版本匹配后，仅提交版本或资料无净变化时返回原资料及版本，不写库。有变化时同次更新并返回新版本。确认版本不一致时，即使目标值已满足也返回 409 `RECORD_VERSION_CONFLICT`。
+- 自助改密不接收客户端版本，成功返回 HTTP 200。改密先校验当前密码；无竞争成功后原 Cookie 继续有效，其它旧会话与旧重置凭据失效。从服务端读取账号到改密写入期间，账号及凭据仍有效但业务版本已变化时返回 409 `RECORD_VERSION_CONFLICT`。账号停用、凭据失效或迁入时当前会话已注销则返回 401，要求重新登录；若密码已写入，不回滚新密码或复活会话。内部协作见 [Service Card 02](./handoff-backend-service-map.md#service-card-02)，密码及错误字段见 [DTO](./handoff-backend-dto-cheatsheet.md#密码与公开错误合同)。
 
 ## Courses
 

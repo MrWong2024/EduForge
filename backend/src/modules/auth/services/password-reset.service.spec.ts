@@ -40,7 +40,7 @@ type ServiceOptions = {
   user?: RequestUser | null;
   occupy?: boolean;
   token?: boolean;
-  currentUser?: boolean;
+  currentUser?: { __v?: unknown } | null;
   claim?: boolean;
   updateUser?: boolean;
 };
@@ -82,9 +82,11 @@ describe('PasswordResetService (no I/O)', () => {
       void _filter;
       return query(options.token === false ? null : validToken);
     });
-    const findUser = jest.fn((_filter: Record<string, unknown>) => {
-      void _filter;
-      return query(options.currentUser === false ? null : user);
+    const currentUser =
+      options.currentUser === undefined ? { __v: 9 } : options.currentUser;
+    const findUser = jest.fn((filter: Record<string, unknown>) => {
+      if ('email' in filter) return query(user);
+      return query(currentUser && { _id: userId, ...currentUser });
     });
     const occupyUser = jest.fn(
       (_filter: Record<string, unknown>, _update: Record<string, unknown>) => {
@@ -381,11 +383,14 @@ describe('PasswordResetService (no I/O)', () => {
         status: UserStatus.Active,
         credentialVersion: 3,
         passwordResetRequestedAt: NOW,
-        $expr: REQUESTED_AT_IS_DATE,
+        $and: [
+          { $expr: REQUESTED_AT_IS_DATE },
+          { $expr: { $eq: ['$__v', 9] } },
+        ],
       },
       {
         $set: { passwordHash: 'synthetic-password-hash' },
-        $inc: { credentialVersion: 1 },
+        $inc: { credentialVersion: 1, __v: 1 },
       },
     );
     expect(harness.mocks.invalidateTokens).toHaveBeenCalledWith(
@@ -443,7 +448,7 @@ describe('PasswordResetService (no I/O)', () => {
   });
 
   it('rejects a missing matching active user before hashing or changing any credentials', async () => {
-    const harness = createService({ currentUser: false });
+    const harness = createService({ currentUser: null });
     await expect(
       harness.service.resetPassword('synthetic-token', 'NextPass123!'),
     ).rejects.toMatchObject({
@@ -467,6 +472,22 @@ describe('PasswordResetService (no I/O)', () => {
     expect(harness.mocks.invalidateTokens).not.toHaveBeenCalled();
     expect(harness.mocks.clearUserSessionsBeforeVersion).not.toHaveBeenCalled();
   });
+
+  it.each([{}, { __v: '0' }, { __v: [0] }, { __v: Number.MAX_SAFE_INTEGER }])(
+    'rejects a non-incrementable User version before hashing or consuming a token: %j',
+    async (currentUser) => {
+      const { service, mocks } = createService({ currentUser });
+      await expect(
+        service.resetPassword('synthetic-token', 'NextPass123!'),
+      ).rejects.toMatchObject({ status: 500 });
+      expect(mocks.findUser).toHaveBeenCalledTimes(1);
+      expect(hashPassword).not.toHaveBeenCalled();
+      expect(mocks.claimToken).not.toHaveBeenCalled();
+      expect(mocks.updateUser).not.toHaveBeenCalled();
+      expect(mocks.invalidateTokens).not.toHaveBeenCalled();
+      expect(mocks.clearUserSessionsBeforeVersion).not.toHaveBeenCalled();
+    },
+  );
 
   it('does not claim a token when preparing its new password hash fails', async () => {
     const harness = createService();

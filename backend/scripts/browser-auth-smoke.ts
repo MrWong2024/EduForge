@@ -58,6 +58,7 @@ export type AuthSmokeUser = {
   status: string;
   passwordHash: string;
   credentialVersion: number;
+  __v: number;
 };
 export type SessionIndex = {
   name: string;
@@ -284,6 +285,7 @@ export async function prepareAuthSmoke(
         status: UserStatus.Active,
         passwordHash,
         credentialVersion: 0,
+        __v: 0,
       });
   } catch (error: unknown) {
     if (
@@ -298,7 +300,7 @@ export async function prepareAuthSmoke(
   }
 }
 
-function createStore(
+export function createAuthSmokeStore(
   connection: Connection,
   deadline: SmokeDeadline,
 ): AuthSmokeStore {
@@ -397,6 +399,7 @@ function createStore(
           status: 1,
           passwordHash: 1,
           credentialVersion: 1,
+          __v: 1,
         })
         .toArray();
     },
@@ -557,7 +560,7 @@ export async function runAuthSmokeCli(
       environment.MONGO_URI,
       deadline,
     );
-    const store = createStore(connection, deadline);
+    const store = createAuthSmokeStore(connection, deadline);
     const recovery = {
       save(value: AuthSmokeRecord) {
         mkdirSync(dirname(path), { recursive: true });

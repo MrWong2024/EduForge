@@ -15,8 +15,11 @@ export class UsersController {
   }
 
   @Patch('me')
-  updateMe(@CurrentUser() user: { id: string }, @Body() dto: UpdateProfileDto) {
-    return this.usersService.updateMe(user.id, dto);
+  updateMe(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body() dto: UpdateProfileDto,
+  ) {
+    return this.usersService.updateMe(user.id, dto, user.credentialVersion);
   }
 
   @Post('me/change-password')

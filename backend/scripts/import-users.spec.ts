@@ -44,6 +44,7 @@ const testUri = 'mongodb://unit-admin:synthetic-secret@127.0.0.1/eduforge_test';
 const changedCsv = 'email,roles,name\nexisting@example.test,student,New Name';
 const existingUser = (): ExistingImportUser => ({
   _id: userId,
+  __v: 8,
   credentialVersion: 3,
   roles: ['student'],
   status: 'active',
@@ -200,9 +201,9 @@ function expectNoWrites(h: Harness) {
   expect(h.hashPassword).not.toHaveBeenCalled();
 }
 
-function enableReset(h: Harness, modifiedCount = 1) {
+function enableReset(h: Harness) {
   h.store.findUser.mockResolvedValue(existingUser());
-  h.store.updateUser.mockResolvedValue({ ...written, modifiedCount });
+  h.store.updateUser.mockResolvedValue(written);
   h.hashPassword.mockResolvedValue(syntheticHash);
   h.store.deleteSessions.mockResolvedValue({
     acknowledged: true,
@@ -469,6 +470,57 @@ describe('import-users CLI configuration and connection gates (no database)', ()
 });
 
 describe('import-users row results and preview (fake store only)', () => {
+  describe.each(['dry-run', 'apply'])('%s record versions', (mode) => {
+    const preview = mode === 'dry-run';
+    const flags = preview ? ['--dry-run'] : [];
+    const max = Number.MAX_SAFE_INTEGER;
+
+    it.each([
+      { version: undefined, name: 'Old Name', reset: false },
+      { version: '8', name: 'New Name', reset: false },
+      { version: max, name: 'New Name', reset: false },
+      { version: max, name: 'Old Name', reset: true },
+    ])(
+      'rejects version=$version for name=$name, reset=$reset before hashing or writing',
+      async ({ version, name, reset }) => {
+        const h = harness({
+          csv: `email,roles,name\nexisting@example.test,student,${name}`,
+        });
+        const user = existingUser();
+        if (version === undefined) delete user.__v;
+        else user.__v = version;
+        h.store.findUser.mockResolvedValue(user);
+
+        const args = reset ? [...flags, '--reset-password'] : flags;
+        expect(await h.run(args)).toBe(1);
+        expectCounts(
+          h,
+          { total: 1, created: 0, updated: 0, skipped: 0, failed: 1 },
+          preview,
+        );
+        expect(h.errors).toEqual([
+          '[import-users] line=2 failed code=IMPORT_USERS_OPERATION_FAILED',
+        ]);
+        expectNoWrites(h);
+      },
+    );
+
+    it('skips unchanged data even at the maximum version', async () => {
+      const h = harness({
+        csv: 'email,roles,name\nexisting@example.test,student,Old Name',
+      });
+      h.store.findUser.mockResolvedValue({ ...existingUser(), __v: max });
+
+      expect(await h.run(flags)).toBe(0);
+      expectCounts(
+        h,
+        { total: 1, created: 0, updated: 0, skipped: 1, failed: 0 },
+        preview,
+      );
+      expectNoWrites(h);
+    });
+  });
+
   it.each(['dry-run', 'apply'])(
     'fails %s rows with missing or malformed stored roles without a write',
     async (mode) => {
@@ -628,17 +680,20 @@ describe('import-users row results and preview (fake store only)', () => {
 
   it.each<[WriteResult, number, number, number, number]>([
     [{ ...written }, 0, 1, 0, 0],
-    [{ ...written, modifiedCount: 0 }, 0, 0, 1, 0],
+    [{ ...written, modifiedCount: 0 }, 1, 0, 0, 1],
+    [{ ...written, modifiedCount: 2 }, 1, 0, 0, 1],
     [{ ...written, matchedCount: 0, modifiedCount: 0 }, 1, 0, 0, 1],
     [{ ...written, matchedCount: 2 }, 1, 0, 0, 1],
     [{ ...written, acknowledged: false }, 1, 0, 0, 1],
   ])(
-    'classifies confirmed update result %j exactly once',
+    'classifies update result %j exactly once',
     async (result, exitCode, updated, skipped, failed) => {
       const h = harness();
       h.store.findUser.mockResolvedValue(existingUser());
       h.store.updateUser.mockResolvedValue(result);
       expect(await h.run([])).toBe(exitCode);
+      expect(h.store.findUser).toHaveBeenCalledTimes(1);
+      expect(h.store.updateUser).toHaveBeenCalledTimes(1);
       expectCounts(h, { total: 1, created: 0, updated, skipped, failed });
       expect(h.store.deleteSessions).not.toHaveBeenCalled();
       expect(h.store.invalidateResetTokens).not.toHaveBeenCalled();
@@ -646,6 +701,34 @@ describe('import-users row results and preview (fake store only)', () => {
       expect(h.connection.close).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('uses the apply read for a multi-field update after an earlier preview', async () => {
+    const h = harness({
+      csv: 'email,roles,name,studentNo,employeeNo\nexisting@example.test,student,New Name, S , E ',
+    });
+    h.store.findUser
+      .mockResolvedValueOnce(existingUser())
+      .mockResolvedValueOnce({ ...existingUser(), __v: 9, employeeNo: null });
+    h.store.updateUser.mockResolvedValue(written);
+
+    expect(await h.run()).toBe(0);
+    expectNoWrites(h);
+    expect(await h.run([])).toBe(0);
+    expect(h.store.findUser).toHaveBeenCalledTimes(2);
+    expect(h.store.updateUser).toHaveBeenCalledTimes(1);
+    expect(h.store.updateUser).toHaveBeenCalledWith(
+      userId,
+      { name: 'New Name', studentNo: 'S', employeeNo: 'E' },
+      {
+        expectedRecordVersion: 9,
+        expectedCredentialVersion: 3,
+        rotateCredentials: false,
+      },
+    );
+    expect(h.hashPassword).not.toHaveBeenCalled();
+    expect(h.store.deleteSessions).not.toHaveBeenCalled();
+    expect(h.store.invalidateResetTokens).not.toHaveBeenCalled();
+  });
 
   it('preserves omitted status and optional blanks while updating roles without rotating credentials', async () => {
     const h = harness({
@@ -660,7 +743,11 @@ describe('import-users row results and preview (fake store only)', () => {
     expect(h.store.updateUser).toHaveBeenCalledWith(
       userId,
       { roles: ['teacher', 'student', 'user'] },
-      { expectedCredentialVersion: 3, rotateCredentials: false },
+      {
+        expectedRecordVersion: 8,
+        expectedCredentialVersion: 3,
+        rotateCredentials: false,
+      },
     );
     expect(h.hashPassword).not.toHaveBeenCalled();
     expect(h.store.deleteSessions).not.toHaveBeenCalled();
@@ -689,6 +776,28 @@ describe('import-users row results and preview (fake store only)', () => {
       failed: 1,
     });
     expect(h.connection.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not turn a duplicate create into an update of the competing user', async () => {
+    const h = harness();
+    h.hashPassword.mockResolvedValue(syntheticHash);
+    h.store.createUser.mockRejectedValue(
+      Object.assign(new Error('duplicate'), { code: 11000 }),
+    );
+
+    expect(await h.run([])).toBe(1);
+    expectCounts(h, {
+      total: 1,
+      created: 0,
+      updated: 0,
+      skipped: 0,
+      failed: 1,
+    });
+    expect(h.store.findUser).toHaveBeenCalledTimes(1);
+    expect(h.store.createUser).toHaveBeenCalledTimes(1);
+    expect(h.store.updateUser).not.toHaveBeenCalled();
+    expect(h.store.deleteSessions).not.toHaveBeenCalled();
+    expect(h.store.invalidateResetTokens).not.toHaveBeenCalled();
   });
 
   it('counts a write exception as failed once and never logs its raw content', async () => {
@@ -819,10 +928,17 @@ describe('import-users explicit password resets (fake credentials only)', () => 
     expect(maxTimeMS).toHaveBeenCalledWith(5000);
     expect(lean).toHaveBeenCalledTimes(1);
     expect(users.updateOne).toHaveBeenCalledWith(
-      { _id: userId, credentialVersion: 3, $expr: VALID_USER_ROLES_EXPRESSION },
+      {
+        _id: userId,
+        credentialVersion: 3,
+        $and: [
+          { $expr: { $eq: ['$__v', 8] } },
+          { $expr: VALID_USER_ROLES_EXPRESSION },
+        ],
+      },
       {
         $set: { name: 'New Name', passwordHash: syntheticHash },
-        $inc: { credentialVersion: 1 },
+        $inc: { __v: 1, credentialVersion: 1 },
       },
       { runValidators: true, maxTimeMS: 5000, collation: { locale: 'simple' } },
     );
@@ -851,7 +967,11 @@ describe('import-users explicit password resets (fake credentials only)', () => 
     expect(h.store.updateUser).toHaveBeenCalledWith(
       userId,
       expect.objectContaining({ passwordHash: syntheticHash }),
-      { expectedCredentialVersion: 3, rotateCredentials: true },
+      {
+        expectedRecordVersion: 8,
+        expectedCredentialVersion: 3,
+        rotateCredentials: true,
+      },
     );
     expect(h.store.deleteSessions).toHaveBeenCalledWith(userId, 4);
     expect(h.store.invalidateResetTokens).toHaveBeenCalledWith(userId, 4, now);
@@ -880,7 +1000,11 @@ describe('import-users explicit password resets (fake credentials only)', () => 
         resetPassword
           ? { status: 'suspended', passwordHash: syntheticHash }
           : { status: 'suspended' },
-        { expectedCredentialVersion: 3, rotateCredentials: true },
+        {
+          expectedRecordVersion: 8,
+          expectedCredentialVersion: 3,
+          rotateCredentials: true,
+        },
       );
       expect(h.hashPassword).toHaveBeenCalledTimes(resetPassword ? 1 : 0);
       expect(h.store.deleteSessions).toHaveBeenCalledWith(userId, 4);
@@ -940,9 +1064,15 @@ describe('import-users explicit password resets (fake credentials only)', () => 
     },
   );
 
-  it.each(['throw', 'unmatched', 'unacknowledged'])(
+  it.each([
+    ['throw', 'IMPORT_USERS_OPERATION_FAILED'],
+    ['unmatched', 'USER_UPDATE_NOT_MATCHED'],
+    ['unacknowledged', 'USER_UPDATE_UNCONFIRMED'],
+    ['unmodified', 'USER_UPDATE_RESULT_INVALID'],
+    ['overcount', 'USER_UPDATE_RESULT_INVALID'],
+  ])(
     'does not revoke credentials when the password update is %s',
-    async (failure) => {
+    async (failure, errorCode) => {
       const h = harness();
       enableReset(h);
       if (failure === 'throw') {
@@ -953,12 +1083,19 @@ describe('import-users explicit password resets (fake credentials only)', () => 
         h.store.updateUser.mockResolvedValue({
           acknowledged: failure !== 'unacknowledged',
           matchedCount: failure === 'unmatched' ? 0 : 1,
-          modifiedCount: 0,
+          modifiedCount: failure === 'overcount' ? 2 : 0,
         });
       }
       expect(await h.run(['--reset-password'])).toBe(1);
+      expect(h.store.findUser).toHaveBeenCalledTimes(1);
+      expect(h.store.updateUser).toHaveBeenCalledTimes(1);
       expect(h.store.deleteSessions).not.toHaveBeenCalled();
       expect(h.store.invalidateResetTokens).not.toHaveBeenCalled();
+      expect(h.errors).toHaveLength(1);
+      expect(h.errors[0]).toContain('line=2 failed code=' + errorCode);
+      expect(h.errors[0].includes('可能已部分生效')).toBe(
+        failure !== 'unmatched',
+      );
       expectCounts(h, {
         total: 1,
         created: 0,
@@ -974,11 +1111,26 @@ describe('import-users explicit password resets (fake credentials only)', () => 
     enableReset(h);
     h.store.findUser
       .mockResolvedValueOnce(existingUser())
-      .mockResolvedValueOnce({ ...existingUser(), credentialVersion: 4 });
+      .mockResolvedValueOnce({
+        ...existingUser(),
+        name: 'New Name',
+        __v: 9,
+        credentialVersion: 4,
+      });
     expect(await h.run(['--reset-password'])).toBe(0);
     expect(await h.run(['--reset-password'])).toBe(0);
     expect(h.hashPassword).toHaveBeenCalledTimes(2);
     expect(h.store.updateUser).toHaveBeenCalledTimes(2);
+    expect(h.store.updateUser).toHaveBeenNthCalledWith(
+      2,
+      userId,
+      { passwordHash: syntheticHash },
+      {
+        expectedRecordVersion: 9,
+        expectedCredentialVersion: 4,
+        rotateCredentials: true,
+      },
+    );
     expect(h.store.deleteSessions.mock.calls).toEqual([
       [userId, 4],
       [userId, 5],

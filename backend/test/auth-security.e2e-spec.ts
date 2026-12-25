@@ -239,6 +239,12 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     post('/api/users/me/change-password')
       .set('Cookie', cookie)
       .send({ currentPassword, newPassword });
+  const editProfile = (cookie: string) =>
+    request(server())
+      .patch('/api/users/me')
+      .set('Cookie', cookie)
+      .send({ expectedVersion: 0, name: 'Profile edit' })
+      .timeout({ response: 10000, deadline: 15000 });
   const forgot = (user: TestUser) =>
     post('/api/auth/forgot-password').send({ email: user.email });
   const reset = (token: string, newPassword = nextPassword) =>
@@ -261,6 +267,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
             passwordResetRequestedAt: 1,
             updatedAt: 1,
             credentialVersion: 1,
+            __v: 1,
           },
           maxTimeMS: 5000,
           signal: AbortSignal.timeout(5000),
@@ -324,7 +331,11 @@ describe('Authentication security (real HTTP and Mongo)', () => {
 
   function expectInvalidReset(response: request.Response) {
     expect(response.status).toBe(400);
-    expect(publicResponse(response)).toMatchObject({
+    const { timestamp, ...details } = publicResponse(response);
+    expect(typeof timestamp).toBe('string');
+    expect(details).toEqual({
+      statusCode: 400,
+      path: '/api/auth/reset-password',
       code: 'RESET_TOKEN_INVALID',
       message: 'Reset token is invalid',
     });
@@ -664,6 +675,8 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     expect(createdAt.getTime()).toBeGreaterThanOrEqual(beforeLogin);
     expect(createdAt.getTime()).toBeLessThanOrEqual(afterLogin);
     for (const key of [
+      '__v',
+      'version',
       'passwordHash',
       'tokenHash',
       'sessionId',
@@ -674,6 +687,8 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       expect(Object.hasOwn(publicResponse(response), key)).toBe(false);
     }
     const result = await probe(cookie).expect(200);
+    expect(publicResponse(result).version).toBe(0);
+    expect(publicResponse(result)).not.toHaveProperty('__v');
     expect(publicResponse(result)).not.toHaveProperty('coordinationSeq');
     expect(Object.hasOwn(publicResponse(result), 'credentialVersion')).toBe(
       false,
@@ -1211,11 +1226,21 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       updated: 1,
       failed: 0,
     });
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 1,
+      credentialVersion: 1,
+      status: UserStatus.Suspended,
+    });
     await probe(cookie).expect(401);
     await login(user).expect(401);
     expect(await imported(user, 'active')).toMatchObject({
       updated: 1,
       failed: 0,
+    });
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 2,
+      credentialVersion: 2,
+      status: UserStatus.Active,
     });
     await probe(cookie).expect(401);
     const result = await reset(token).expect(400);
@@ -1230,11 +1255,158 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     await forgot(user).expect(200);
     const token = latestToken(user);
     await change(primary).expect(200);
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 1,
+      credentialVersion: 1,
+      coordinationSeq: 3,
+    });
     await probe(primary).expect(200);
     await probe(other).expect(401);
     expect(publicResponse(await reset(token).expect(400)).code).toBe(
       'RESET_TOKEN_INVALID',
     );
+    await login(user).expect(401);
+    await login(user, nextPassword).expect(201);
+  });
+
+  it.each(['change', 'reset'])(
+    'rejects a stale password %s when a profile edit wins before the User CAS',
+    async (operation) => {
+      const user = await makeUser();
+      const cookie = cookieFrom(await login(user).expect(201));
+      await expectAnonymousForgot(user);
+      const token = latestToken(user);
+      const issued = await resetTokens(user);
+      expect(issued).toMatchObject([{ usedAt: null }]);
+      const hash = await resetPasswordHash(user);
+      const originalSessions = await readQuotaSessions({ userId: user.id });
+      const cleanup = jest.spyOn(
+        sessionService,
+        'clearUserSessionsBeforeVersion',
+      );
+      const invalidate = jest.spyOn(resets.collection, 'updateMany');
+      const gate = barrier();
+      const collection = users.collection;
+      const update = collection.updateOne.bind(
+        collection,
+      ) as typeof collection.updateOne;
+      const writes = jest
+        .spyOn(collection, 'updateOne')
+        .mockImplementationOnce(async (...args) => {
+          await gate.hold();
+          return update(...args);
+        });
+      const pending = operation === 'change' ? change(cookie) : reset(token);
+      const { response, result } = await finishPausedRequest(
+        gate,
+        pending.then((value) => value),
+        async () => {
+          const tokens = await resetTokens(user);
+          if (operation === 'reset') {
+            expect(tokens).toMatchObject([{ _id: issued[0]._id }]);
+            expect(tokens[0].usedAt).toBeInstanceOf(Date);
+          } else {
+            expect(tokens).toEqual(issued);
+          }
+          const patch = await editProfile(cookie).expect(200);
+          expect(publicResponse(patch)).toMatchObject({
+            version: 1,
+            name: 'Profile edit',
+          });
+          const account = await readQuotaAccount(user);
+          expect(account).toMatchObject({
+            name: 'Profile edit',
+            __v: 1,
+            credentialVersion: 0,
+            coordinationSeq: 1,
+          });
+          return { account, tokens };
+        },
+      );
+      if (operation === 'change') {
+        expect(response.status).toBe(409);
+        expect(publicResponse(response)).toMatchObject({
+          code: 'RECORD_VERSION_CONFLICT',
+          message: '记录版本不一致，请核对最新内容后再操作。',
+        });
+      } else {
+        expectInvalidReset(response);
+      }
+      expect(writes).toHaveBeenCalledTimes(1);
+      await expect(writes.mock.results[0].value).resolves.toMatchObject({
+        matchedCount: 0,
+        modifiedCount: 0,
+      });
+      expect(cleanup).not.toHaveBeenCalled();
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(await readQuotaAccount(user)).toEqual(result.account);
+      expect((await resetPasswordHash(user)) === hash).toBe(true);
+      expect(await resetTokens(user)).toEqual(result.tokens);
+      expect(await readQuotaSessions({ userId: user.id })).toEqual(
+        originalSessions,
+      );
+      await probe(cookie).expect(200);
+      await login(user, nextPassword).expect(401);
+      await login(user).expect(201);
+    },
+  );
+
+  it('prioritizes revoked credentials for an in-flight edit and rejects the old version after migration', async () => {
+    const user = await makeUser();
+    const cookie = cookieFrom(await login(user).expect(201));
+    const gate = barrier();
+    const collection = users.collection;
+    const patch = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        await gate.hold();
+        return patch(...args);
+      });
+    const { response, result } = await finishPausedRequest(
+      gate,
+      editProfile(cookie).then((value) => value),
+      async () => {
+        await change(cookie).expect(200);
+        return readQuotaAccount(user);
+      },
+    );
+    expect(response.status).toBe(401);
+    expect(result).toMatchObject({
+      __v: 1,
+      credentialVersion: 1,
+      coordinationSeq: 2,
+    });
+    expect(result).not.toHaveProperty('name');
+    expect(publicResponse(await probe(cookie).expect(200)).version).toBe(1);
+    const stale = await editProfile(cookie).expect(409);
+    expect(publicResponse(stale).code).toBe('RECORD_VERSION_CONFLICT');
+    expect(await readQuotaAccount(user)).toEqual(result);
+    await login(user).expect(401);
+    await login(user, nextPassword).expect(201);
+  });
+
+  it('uses the profile version at reset precheck, not the version at link issuance', async () => {
+    const user = await makeUser();
+    const cookie = cookieFrom(await login(user).expect(201));
+    await expectAnonymousForgot(user);
+    const token = latestToken(user);
+    await editProfile(cookie).expect(200);
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 1,
+      credentialVersion: 0,
+    });
+    await reset(token).expect(200);
+    expect(await readQuotaAccount(user)).toMatchObject({
+      name: 'Profile edit',
+      __v: 2,
+      credentialVersion: 1,
+      coordinationSeq: 1,
+    });
+    await probe(cookie).expect(401);
+    expectInvalidReset(await reset(token));
     await login(user).expect(401);
     await login(user, nextPassword).expect(201);
   });
@@ -1265,6 +1437,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       requestType: 'null',
       passwordResetRequestedAt: null,
       credentialVersion: 0,
+      __v: 0,
     });
     const cookie = cookieFrom(await login(user).expect(201));
     const initialHash = await resetPasswordHash(user);
@@ -1291,6 +1464,8 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       expect(occupied).toMatchObject({
         requestType: 'date',
         passwordResetRequestedAt: new Date(start),
+        credentialVersion: 0,
+        __v: 0,
       });
       const initialTokens = await resetTokens(user);
       expect(initialTokens).toMatchObject([
@@ -1310,6 +1485,8 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       expect(await resetAccount(user)).toMatchObject({
         requestType: 'date',
         passwordResetRequestedAt: new Date(boundary),
+        credentialVersion: 0,
+        __v: 0,
       });
       expect(await resetTokens(user)).toMatchObject([
         { requestedAt: new Date(start), usedAt: new Date(boundary) },
@@ -1321,11 +1498,15 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       jest.useRealTimers();
     }
     const response = await reset(token).expect(200);
+    expect(publicResponse(response)).toEqual({
+      message: '密码已重置，请使用新密码登录。',
+    });
     expect(response.headers['set-cookie'] === undefined).toBe(true);
     expect(await resetAccount(user)).toMatchObject({
       requestType: 'date',
       passwordResetRequestedAt: new Date(start + 60000),
       credentialVersion: 1,
+      __v: 1,
     });
     expect((await resetPasswordHash(user)) === initialHash).toBe(false);
     expect(
@@ -1334,6 +1515,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     expect(await readQuotaSessions({ userId: user.id })).toHaveLength(0);
     await probe(cookie).expect(401);
     expectInvalidReset(await reset(token).expect(400));
+    await login(user).expect(401);
     await login(user, nextPassword).expect(201);
   });
 
@@ -1366,6 +1548,72 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       expect(await resetAccount(user)).toEqual(before);
       expect(await resetTokens(user)).toEqual(previousTokens);
       expect(mail.get(user.email)?.length).toBe(1);
+    },
+  );
+
+  it('keeps forgotten-password replies anonymous for missing, suspended and failed mail requests', async () => {
+    const missing = {
+      id: new Types.ObjectId(),
+      email: `${namespace}-missing@example.invalid`,
+    };
+    const suspended = await makeUser(UserStatus.Suspended);
+    const before = await readQuotaAccount(suspended);
+    const sent = sender.mock.calls.length;
+    await expectAnonymousForgot(missing);
+    await expectAnonymousForgot(suspended);
+    expect(sender.mock.calls.length).toBe(sent);
+    expect(await readQuotaAccount(suspended)).toEqual(before);
+    expect(await resetTokens(suspended)).toEqual([]);
+
+    const user = await makeUser();
+    sender.mockRejectedValueOnce(new Error('Synthetic mail failure'));
+    await expectAnonymousForgot(user);
+    const occupied = await resetAccount(user);
+    expect(occupied).toMatchObject({
+      requestType: 'date',
+      credentialVersion: 0,
+      __v: 0,
+    });
+    const tokens = await resetTokens(user);
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0].usedAt).toBeInstanceOf(Date);
+    await expectAnonymousForgot(user);
+    expect(sender.mock.calls.length).toBe(sent + 1);
+    expect(await resetAccount(user)).toEqual(occupied);
+    expect(await resetTokens(user)).toEqual(tokens);
+  });
+
+  it.each([
+    ['missing', { $unset: { __v: '' } }],
+    ['string', { $set: { __v: '0' } }],
+    ['maximum', { $set: { __v: Number.MAX_SAFE_INTEGER } }],
+  ] as const)(
+    'rejects a %s User version before password changes or token consumption',
+    async (_label, update) => {
+      const user = await makeUser();
+      const cookie = cookieFrom(await login(user).expect(201));
+      await expectAnonymousForgot(user);
+      const token = latestToken(user);
+      await writeResetRequestFixture(user, { ...update });
+      const before = await readQuotaAccount(user);
+      const hash = await resetPasswordHash(user);
+      const tokens = await resetTokens(user);
+      const originalSessions = await readQuotaSessions({ userId: user.id });
+      expect(tokens).toMatchObject([{ usedAt: null }]);
+      expectGenericServerError(
+        await reset(token).expect(500),
+        '/api/auth/reset-password',
+      );
+      expectGenericServerError(
+        await change(cookie).expect(500),
+        '/api/users/me/change-password',
+      );
+      expect(await readQuotaAccount(user)).toEqual(before);
+      expect((await resetPasswordHash(user)) === hash).toBe(true);
+      expect(await resetTokens(user)).toEqual(tokens);
+      expect(await readQuotaSessions({ userId: user.id })).toEqual(
+        originalSessions,
+      );
     },
   );
 
@@ -1518,6 +1766,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   it('version-scoped delayed cleanup cannot delete a newly issued session', async () => {
     const user = await makeUser();
     const cookie = cookieFrom(await login(user).expect(201));
+    await editProfile(cookie).expect(200);
     const gate = barrier();
     const original = sessionService.clearUserSessionsBeforeVersion.bind(
       sessionService,
@@ -1538,8 +1787,10 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       gate,
       pending,
       async () => {
-        if (!controlledFailure)
+        if (!controlledFailure) {
+          await expectAnonymousForgot(user);
           return cookieFrom(await login(user, nextPassword).expect(201));
+        }
         controlledFailure.dispatched++;
         try {
           expect(controlledFailure.ended).toBe(0);
@@ -1550,7 +1801,14 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       },
     );
     expect(response.status).toBe(200);
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 2,
+      credentialVersion: 1,
+      coordinationSeq: 3,
+    });
+    expect(await resetTokens(user)).toMatchObject([{ usedAt: null }]);
     await probe(fresh).expect(200);
+    await probe(cookie).expect(200);
   });
 
   it('a claimed reset cannot overwrite a password changed before its final User CAS', async () => {
@@ -1579,8 +1837,11 @@ describe('Authentication security (real HTTP and Mongo)', () => {
           .expect(200)
           .then(() => undefined),
     );
-    expect(response.status).toBe(400);
-    expect(publicResponse(response).code).toBe('RESET_TOKEN_INVALID');
+    expectInvalidReset(response);
+    expect(await resetAccount(user)).toMatchObject({
+      __v: 1,
+      credentialVersion: 1,
+    });
     await login(user, nextPassword).expect(201);
   });
 
@@ -1609,7 +1870,10 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     expect(response.status).toBe(400);
     expect(publicResponse(response).message).toBe('Reset token is invalid');
     expect(publicResponse(response).code).toBe('RESET_TOKEN_INVALID');
-    expect((await users.findById(user.id).exec())?.credentialVersion).toBe(1);
+    expect(await resetAccount(user)).toMatchObject({
+      __v: 1,
+      credentialVersion: 1,
+    });
     await probe(cookie).expect(200);
     await login(user, nextPassword).expect(201);
     await login(user, resetPassword).expect(401);
@@ -1621,14 +1885,33 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   it('allows only one competing change and cannot revive a logged-out current session', async () => {
     const user = await makeUser();
     const cookie = cookieFrom(await login(user).expect(201));
-    const results = await runConcurrentOperations([
-      () => change(cookie).then((result) => result.status),
-      () =>
-        change(cookie, password, 'CompetingPass789!').then(
-          (result) => result.status,
-        ),
-    ]);
-    expect(results.sort()).toEqual([200, 401]);
+    const changeGate = barrier();
+    const collection = users.collection;
+    const update = collection.updateOne.bind(
+      collection,
+    ) as typeof collection.updateOne;
+    const changes = jest
+      .spyOn(collection, 'updateOne')
+      .mockImplementationOnce(async (...args) => {
+        await changeGate.hold();
+        return update(...args);
+      });
+    const competing = await finishPausedRequest(
+      changeGate,
+      change(cookie, password, 'CompetingPass789!').then((value) => value),
+      () => change(cookie).expect(200),
+    );
+    expect(competing.response.status).toBe(401);
+    expect(changes).toHaveBeenCalledTimes(2);
+    changes.mockRestore();
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 1,
+      credentialVersion: 1,
+      coordinationSeq: 2,
+    });
+    await probe(cookie).expect(200);
+    await login(user, 'CompetingPass789!').expect(401);
+    await login(user, nextPassword).expect(201);
     const second = await makeUser();
     const current = cookieFrom(await login(second).expect(201));
     const sourceRows = await readQuotaSessions({ userId: second.id });
@@ -1661,8 +1944,9 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     expect(await readQuotaAccount(second)).toMatchObject({
       credentialVersion: 1,
       coordinationSeq: 2,
-      __v: 0,
+      __v: 1,
     });
+    await login(second).expect(401);
     await login(second, nextPassword).expect(201);
   });
 
@@ -1673,16 +1957,35 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     const first = () => reset(token).then((result) => result.status);
     const second = () =>
       reset(token, 'OtherReset789!').then((result) => result.status);
-    if (!forceResetCompanionFailure) {
-      const results = await runConcurrentOperations([first, second]);
-      expect(results.sort()).toEqual([200, 400]);
-      return;
-    }
     const gate = barrier();
     const collection = resets.collection;
     const actual = collection.findOneAndUpdate.bind(
       collection,
     ) as typeof collection.findOneAndUpdate;
+    if (!forceResetCompanionFailure) {
+      const claims = jest
+        .spyOn(collection, 'findOneAndUpdate')
+        .mockImplementationOnce(async (...args) => {
+          await gate.hold();
+          return actual(...args);
+        });
+      const { response, result } = await finishPausedRequest(
+        gate,
+        reset(token).then((value) => value),
+        second,
+      );
+      expect(result).toBe(200);
+      expectInvalidReset(response);
+      expect(claims).toHaveBeenCalledTimes(2);
+      expect(await resetAccount(user)).toMatchObject({
+        __v: 1,
+        credentialVersion: 1,
+      });
+      expect((await resetTokens(user))[0].usedAt).toBeInstanceOf(Date);
+      await login(user, nextPassword).expect(401);
+      await login(user, 'OtherReset789!').expect(201);
+      return;
+    }
     const spy = jest
       .spyOn(collection, 'findOneAndUpdate')
       .mockImplementationOnce(async (...args) => {
@@ -1720,11 +2023,15 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     const user = await makeUser();
     const before = sender.mock.calls.length;
     await runConcurrentOperations([
-      () => forgot(user).expect(200),
-      () => forgot(user).expect(200),
+      () => expectAnonymousForgot(user),
+      () => expectAnonymousForgot(user),
     ]);
     expect(sender.mock.calls.length - before).toBe(1);
     expect(await resets.countDocuments({ userId: user.id })).toBe(1);
+    expect(await resetAccount(user)).toMatchObject({
+      __v: 0,
+      credentialVersion: 0,
+    });
     const second = await makeUser();
     const gate = barrier();
     const original = resets.collection.insertOne.bind(
@@ -1795,6 +2102,10 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       .select('+passwordHash')
       .exec();
     expect(updated?.credentialVersion).toBe(1);
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 1,
+      credentialVersion: 1,
+    });
     expect(updated?.status).toBe('active');
     expect(
       updated !== null &&
@@ -1835,29 +2146,46 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       const response = await operation().expect(400);
       expect(publicResponse(response).code).toBe('PASSWORD_POLICY_VIOLATION');
     }
-    await post('/api/users/me/change-password')
-      .set('Cookie', cookie)
-      .send({
-        currentPassword: password,
-        newPassword: nextPassword,
-        credentialVersion: 50,
-      })
-      .expect(400);
+    await expectAnonymousForgot(user);
+    const token = latestToken(user);
+    const policy = await reset(token, 'short').expect(400);
+    expect(publicResponse(policy).code).toBe('PASSWORD_POLICY_VIOLATION');
+    for (const field of ['credentialVersion', 'expectedVersion', '__v']) {
+      await post('/api/users/me/change-password')
+        .set('Cookie', cookie)
+        .send({
+          currentPassword: password,
+          newPassword: nextPassword,
+          [field]: 50,
+        })
+        .expect(400);
+      await post('/api/auth/reset-password')
+        .send({ token, newPassword: nextPassword, [field]: 50 })
+        .expect(400);
+    }
+    expect(await resetTokens(user)).toMatchObject([{ usedAt: null }]);
     await request(server())
       .patch('/api/users/me')
       .set('Cookie', cookie)
-      .send({ credentialVersion: 50, passwordResetRequestedAt: null })
+      .send({
+        expectedVersion: 0,
+        credentialVersion: 50,
+        passwordResetRequestedAt: null,
+      })
       .timeout({ deadline: 15000 })
       .expect(400);
     const before = await readQuotaAccount(user);
     await request(server())
       .patch('/api/users/me')
       .set('Cookie', cookie)
-      .send({ name: 'Synthetic', coordinationSeq: 50 })
+      .send({ expectedVersion: 0, name: 'Synthetic', coordinationSeq: 50 })
       .timeout({ deadline: 15000 })
       .expect(400);
     expect(await readQuotaAccount(user)).toStrictEqual(before);
     await login(user).expect(201);
-    expect((await users.findById(user.id).exec())?.credentialVersion).toBe(0);
+    expect(await readQuotaAccount(user)).toMatchObject({
+      __v: 0,
+      credentialVersion: 0,
+    });
   });
 });

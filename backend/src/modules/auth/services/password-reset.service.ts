@@ -3,6 +3,11 @@ import { ConfigService } from '@nestjs/config';
 import { InjectModel } from '@nestjs/mongoose';
 import { createHash, randomBytes } from 'crypto';
 import { Model, Types } from 'mongoose';
+import {
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../../../common/persistence/record-version';
 import { MailService } from '../../mail/mail.service';
 import { User, UserStatus } from '../../users/schemas/user.schema';
 import {
@@ -171,12 +176,14 @@ export class PasswordResetService {
         passwordResetRequestedAt: validToken.requestedAt,
         $expr: resetRequestTimestampType('date'),
       })
-      .select('_id')
-      .lean()
+      .select('_id __v')
+      .lean<{ _id: Types.ObjectId; __v?: unknown }>()
       .exec();
     if (!currentUser) {
       throw this.invalidResetToken();
     }
+    const expectedVersion = requirePersistedRecordVersion(currentUser.__v);
+    nextRecordVersion(expectedVersion);
 
     const nextPasswordHash = await hashPassword(password);
     const now = new Date();
@@ -204,11 +211,14 @@ export class PasswordResetService {
           status: UserStatus.Active,
           credentialVersion: resetToken.credentialVersion,
           passwordResetRequestedAt: resetToken.requestedAt,
-          $expr: resetRequestTimestampType('date'),
+          $and: [
+            { $expr: resetRequestTimestampType('date') },
+            recordVersionFilter(expectedVersion),
+          ],
         },
         {
           $set: { passwordHash: nextPasswordHash },
-          $inc: { credentialVersion: 1 },
+          $inc: { credentialVersion: 1, __v: 1 },
         },
       )
       .exec();

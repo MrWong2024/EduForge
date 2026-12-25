@@ -59,12 +59,12 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: Session 创建、单个注销与按用户批量失效。
 - Upstream: `AuthService` 登录/注销，`UsersService` 改密，`PasswordResetService` 重置密码。
 - Downstream / Dependencies: 默认连接的 `UserModel`、`SessionModel`、共用 Mongo 事务执行器、`randomBytes` 与 SHA-256。
-- Consistency / State / Idempotency: 登录与改密迁入在事务内按用户 ID、active 状态和目标凭据版本递增 `User.coordinationSeq`。同一 Mongo 客户端及 session 内完成候选写入与裁剪。事务提交生效时会话正式计入额度，同账号同版本最多保留 5 个未过期会话。准入条件不满足时不创建或裁剪，其他事务也看不到未提交候选。改密先提交凭据版本 CAS，当前会话按既有过渡窗口随后迁入。注销先校验 token 格式，再按 hash 删除。
+- Consistency / State / Idempotency: 登录与改密迁入在事务内按用户 ID、active 状态和目标凭据版本递增 `User.coordinationSeq`。同一 Mongo 客户端及 session 内完成候选写入与裁剪。事务提交生效时会话正式计入额度，同账号同版本最多保留 5 个未过期会话。准入条件不满足时不创建或裁剪，其他事务也看不到未提交候选。改密先提交同时匹配业务版本与凭据代次的密码更新，当前会话按既有过渡窗口随后迁入。注销先校验 token 格式，再按 hash 删除。
 - 登录在协调写返回的 User 中校验本次回执所需的角色，再插入和裁剪 Session。发现角色损坏时回滚事务。
 - Isolation: 按 `userId + credentialVersion` 隔离淘汰与清理。改密仅将指定当前 Session 从精确旧版本晋升到新版本，条件含 `_id/userId/旧版本/未过期`，不 upsert、不重建、不续期；其它旧凭据清理只处理 `< 新版本`。
 - Side Effects: 创建或晋升会话时在同一事务内协调 User。单独注销或清理旧会话不触发协调写。Service 初始化不主动执行索引 DDL，索引生命周期见 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理)。
 - 配额裁剪在主节点事务快照中一次读取同用户、同目标凭据版本且未过期的全部候选。仅在超额时读取并核对用于排序的 `createdAt` 和 `updatedAt`，按 `updatedAt` 降序保留前 5 条。同毫秒时 `updatedAt > createdAt` 的候选优先，仍并列时按 `_id` 降序。两日期相等是合法状态。
-- 迁入通过精确条件原子更新源会话，根据匹配结果判断源记录是否命中。模型在迁入时更新 Session 的 `updatedAt`。若已完成 User 协调写但源会话未命中，事务正常提交并返回 `false`，保留该次协调计数。超额裁剪所用的排序时间损坏时走通用持久化异常。登录事务回滚候选写入、额度协调和裁剪。改密迁入事务回滚迁入、额度协调和裁剪，先行提交的密码与凭据版本仍有效，旧 Cookie 随凭据版本失效。
+- 迁入通过精确条件原子更新源会话，根据匹配结果判断源记录是否命中。模型在迁入时更新 Session 的 `updatedAt`。若已完成 User 协调写但源会话未命中，事务正常提交并返回 `false`，保留该次协调计数。超额裁剪所用的排序时间损坏时走通用持久化异常。登录事务回滚候选写入、额度协调和裁剪。改密迁入事务回滚迁入、额度协调和裁剪，先行提交的密码、业务版本和凭据代次仍有效，旧 Cookie 随凭据版本失效。
 - Important Performance / Recovery: 后续登录仍可按正常额度淘汰迁入会话。登录 token 由 32 个随机字节生成，数据库保存不可逆 `tokenHash`。事务重试沿用候选 `_id` 和 hash。提交结果不明时只确认原事务。
 - SoT: `backend/src/modules/auth/services/session.service.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。
 - Boundary / Non-responsibility: 不校验业务角色或课堂权限；会话有效期与 Cookie 配置见 [Config Matrix](./handoff-backend-config-matrix.md)。
@@ -88,10 +88,10 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 忘记密码与重置密码入口。
 - Downstream / Dependencies: `UserModel`、`PasswordResetTokenModel`、`MailService`、`SessionService`、`ConfigService` 与共享密码 helper。
 - Consistency / State / Idempotency:
-  - 新用户的 `passwordResetRequestedAt` 默认保存为显式 BSON `null`。申请重置时，User 单文档按 active、读取版本及字段自身的 BSON 类型原子占位。只接受显式 BSON `null`，或不晚于 `now−60 秒` 的标量 BSON `Date`，命中时保存本次 `now`。占位未命中沿用匿名 HTTP `200` 和统一文案，不创建 token、不发送邮件、不作废已有 token，也不补写缺失字段。
-  - 数据库只存 `tokenHash`；token 显式保存占位版本和从 User 复制的 `requestedAt`，不从 `createdAt` 推断代次。签发后只使更早 `requestedAt` 的凭据失效；最新 User 时间立即取代旧请求。
-  - 新密码合法性校验后，先只读确认 token 未使用、未过期，再核对 active User 的凭据版本与重置请求时间。预检与最终 User CAS 均要求 `passwordResetRequestedAt` 本身为标量 BSON `Date` 且精确等于 `token.requestedAt`。预检通过后执行 bcrypt，哈希成功后重新取得当前时间，原子消费仍未使用且未过期的同一 token，再按 User 的 `_id`、active、token 版本与上述时间条件写新 hash 并递增版本。预检或最终 CAS 未命中都返回 HTTP `400` / `RESET_TOKEN_INVALID`。预检未命中时 token 尚未消费。最终 CAS 未命中时 token 维持已消费，本次请求不改密码或版本，也不执行成功后的 Session 清理。
-  - 密码更新后的 Session/token 清理只处理 `< 本次新版本`，不误删之后签发的凭据；旧版本失效由认证版本条件保证。
+  - 新用户的 `passwordResetRequestedAt` 默认保存为显式 BSON `null`。申请重置时，User 单文档按 active、读取的 `credentialVersion` 及字段自身的 BSON 类型原子占位。只接受显式 BSON `null`，或不晚于 `now−60 秒` 的标量 BSON `Date`，命中时保存本次 `now`，不推进 `__v` 或 `credentialVersion`。占位未命中沿用匿名 HTTP `200` 和统一文案，不创建 token、不发送邮件、不作废已有 token，也不补写缺失字段。
+  - 数据库只存 `tokenHash`；token 显式保存占位时的凭据代次和从 User 复制的 `requestedAt`，不从 `createdAt` 推断代次。签发后只使更早 `requestedAt` 的凭据失效；最新 User 时间立即取代旧请求。
+  - 新密码合法性校验后，先只读确认 token 未使用、未过期，再核对 active User 的凭据版本与重置请求时间。预检与最终 User CAS 均要求 `passwordResetRequestedAt` 本身为标量 BSON `Date` 且精确等于 `token.requestedAt`。以本次预检读取的 `User.__v` 为起点，确认合法且可递增后执行 bcrypt，哈希成功后重新取得当前时间，原子消费仍未使用且未过期的同一 token，再按 User 的 `_id`、active、token 凭据代次、上述时间条件与预检业务版本写新 hash，同次将 `credentialVersion` 和 `__v` 各加 1。预检或最终 CAS 未命中都返回 HTTP `400` / `RESET_TOKEN_INVALID`。预检未命中时 token 尚未消费。最终 CAS 未命中时 token 维持已消费，本次请求不改密码或版本，也不执行成功后的旧凭据清理。
+  - 密码更新后的 Session/token 清理只处理 `< 本次新凭据代次`，不误删之后签发的凭据；旧版本失效由认证版本条件保证。
 - Isolation: 按 `userId` 及占位时间/凭据版本隔离冷却、请求替代和清理。
 - Side Effects: 原子写 User 占位、写 token、发邮件、CAS 更新密码及版本、清理旧凭据；Service 初始化不主动执行索引 DDL。
 - Important Performance / Recovery: TTL 不替代有效性检查。发信失败只失效本次 token，不回退或清空 User 占位时间。改密、重置及导入也不清空该时间。最终 User CAS 未命中后须重新申请链接。User 已更新后的后续故障可能部分生效，不自动回滚或重放。
@@ -104,8 +104,10 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 当前用户资料读写、改密及其 Session 失效协调。
 - Upstream: 用户资料与改密入口。
 - Downstream / Dependencies: `UserModel`、`PasswordResetTokenModel`、`SessionService` 与共享密码 helper。
-- Consistency / State / Idempotency: 改密校验原文当前密码并复用新密码策略；以 Guard 内部上下文的版本为预期，User 单次 CAS 匹配 `_id/active/预期版本`，同次写 hash 并递增版本。仅将 Guard 指定的当前 Session 从精确旧版本晋升，不续期或重建；其余 Session/reset token 仅清理 `< 新版本`。资料更新仍只写白名单及已提交值。
-- 资料读取校验投影中的已存角色。非空资料 PATCH 原子更新已提交的白名单字段，由 Mongo 更新 `updatedAt`，回执直接使用该操作返回文档中的实际角色和公开字段。空 PATCH 沿用资料读取。
+- Consistency / State / Idempotency: `User.__v` 是整条用户记录的业务版本。`credentialVersion` 用于校验凭据代次。登录与改密后的会话迁入只推进 `coordinationSeq`，不改变前两者。
+- 资料 GET 和 PATCH 校验实际角色和业务版本。PATCH 在主节点核对当前用户、active 和 Guard 的凭据代次，再校验 `expectedVersion`。按提交字段比较规范化后的净变化，无变化直接返回。实际写入同时匹配 `_id`、active、原凭据代次和原业务版本，只更新有变化的资料字段、刷新 `updatedAt` 并将 `__v` 加 1。回执直接取自本次写入返回的文档。
+- 自助改密以读取密码时的 `__v` 为操作起点。校验原文当前密码和新密码后，按 `_id`、active、Guard 的凭据代次及起点业务版本原子写入新 hash，`credentialVersion` 和 `__v` 各加 1。仅将 Guard 指定的当前 Session 从精确旧代次晋升，不续期或重建。其余 Session/reset token 仅清理 `< 新凭据代次`。
+- 资料和改密条件写入未命中时复核主节点事实，优先处理账号资格及凭据失效，仅在确认业务版本变化时返回版本冲突，不重放写入。改密先行提交后，迁入失败不回滚密码和两个版本。
 - Isolation: 所有操作绑定当前会话用户；公开资料读取采用 `lean + select` 最小投影。
 - Side Effects: 写资料、CAS 更新密码及版本、由 [Card 01A](#service-card-01a) 在会话额度事务内晋升当前 Session、清理旧凭据。
 - SoT: `backend/src/modules/users/services/users.service.ts`；`backend/src/modules/users/schemas/user.schema.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。

@@ -12,6 +12,7 @@ import {
   AUTH_SMOKE_NEW_PASSWORD,
   authSmokeEmail,
   cleanupAuthSmoke,
+  createAuthSmokeStore,
   planAuthSmokeSessionIndexes,
   prepareAuthSmoke,
   verifyAuthSmokeConnection,
@@ -323,6 +324,32 @@ describe('narrow Browser auth smoke support (offline, purpose none)', () => {
     );
     expect(h.store.insertUser).toHaveBeenCalledTimes(2);
     expect(h.recovery.save).toHaveBeenCalledTimes(1);
+  });
+  it('initializes both business versions in the native User insert commands', async () => {
+    const client = new mongo.MongoClient(mongoUri);
+    const db = client.db();
+    const selected = Object.assign(new Mongoose().createConnection(), { db });
+    const command = jest
+      .spyOn(db, 'command')
+      .mockResolvedValue({ ok: 1, n: 1 });
+    try {
+      const h = harness();
+      h.store.insertUser = createAuthSmokeStore(
+        selected,
+        createSmokeDeadline(),
+      ).insertUser;
+      await prepareAuthSmoke(h.store, record, h.recovery);
+      expect(command).toHaveBeenCalledTimes(2);
+      for (const [insert] of command.mock.calls) {
+        expect(insert).toMatchObject({
+          insert: 'users',
+          documents: [{ __v: 0, credentialVersion: 0 }],
+        });
+      }
+    } finally {
+      command.mockRestore();
+      await Promise.all([selected.close(), client.close()]);
+    }
   });
   it('does not delete foreign data or unknown indexes during preparation', async () => {
     const h = harness();

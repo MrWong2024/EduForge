@@ -122,11 +122,12 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 
 ### 5.1 认证与凭据生命周期
 
-- 离线用 `password.utils.spec.ts` 核对 Unicode 码点、原文与 trim、UTF-8 字节及 bcrypt 前拒绝。到 `configuration.spec.ts` 和 `auth.controller.spec.ts` 查 Cookie Secure 的布尔来源与消费，到 `all-exceptions.filter.spec.ts` 查公开错误码白名单和 5xx 脱敏。`session.service.spec.ts` 验会话准入，`password-reset.service.spec.ts` 验占位失败、时钟倒退和邮件失败的影响范围，`auth-index-initialization.spec.ts` 用 Nest 初始化验证两个认证服务不主动建索引。
-- 实库 `auth-security`、`users-me`、`users-change-password` 走正式 `configureApp`、Cookie 解析、会话与角色守卫、全局校验和过滤器。按[认证合同](../auth-baseline.md)核对令牌哈希存储、有效会话上限、凭据版本、换号拒绝与处理器未执行、资料更新、登出清 Cookie 和旧会话失效。`auth-security` 与 `users-change-password` 通过真实写入屏障及独立回读核对并发登录、改密迁入的会话额度及 `User.coordinationSeq`，区分先行改密、迁入回滚与正常提交。找回与重置单次消费使用真实写入屏障，导入轮换见[用户导入](#import-users-定向离线回归)。不证明真实邮件送达。
+- 离线用 `password.utils.spec.ts` 核对 Unicode 码点、原文与 trim、UTF-8 字节及 bcrypt 前拒绝。到 `configuration.spec.ts` 和 `auth.controller.spec.ts` 查 Cookie Secure 的布尔来源与消费，到 `all-exceptions.filter.spec.ts` 查公开错误码白名单和 5xx 脱敏。`users.service.spec.ts` 验资料写前校验、条件未命中复核和改密版本边界，`session.service.spec.ts` 验会话准入，`password-reset.service.spec.ts` 验占位失败、时钟倒退和邮件失败的影响范围，`auth-index-initialization.spec.ts` 用 Nest 初始化验证两个认证服务不主动建索引。
+- 实库 `auth-security`、`users-me`、`users-change-password` 走正式 `configureApp`、Cookie 解析、会话与角色守卫、全局校验和过滤器。按[认证合同](../auth-baseline.md)核对令牌哈希存储、有效会话上限、凭据版本、换号拒绝与处理器未执行、资料更新、登出清 Cookie 和旧会话失效。`users-me` 核对公开版本、PATCH 必填版本、无净变化、非法版本及上限，利用写入屏障与独立回读验证同版竞争、值改回原样后的旧版拒绝和资料与导入双向交错。
+- `auth-security` 与 `users-change-password` 通过真实写入屏障及独立回读核对并发登录、改密迁入的会话额度及 `User.coordinationSeq`，区分先行改密、迁入回滚与正常提交。`auth-security` 验证申请占位不推进业务版本、重置单次消费、资料与改密或重置的交错，以及旧凭据清理边界，导入轮换见[用户导入](#import-users-定向离线回归)。不证明真实邮件送达。
 - 三套均在启动应用前使用 `test/helpers/auth-session-indexes.ts`。同样调用 `prepareAuthSessionIndexes` 的还有 `teaching-resource-write-contract`、`classroom-report-task-status`、`process-assessment-csv-security` 和 `classroom-task-submission-cooldown`。先独占认证集合，核实无在途认证操作，`users`、`sessions`、`passwordresettokens` 均无文档。
 - 只用正式 SessionSchema 和现有 sync-indexes CLI 预览、按授权限定执行、实际回读。可补建会话集合及必要索引，唯一允许删除的旧项为 `token_1`，键恰为 `{ token: 1 }`、`unique: true`，仅允许 `v/key/name/unique/ns` 元数据。其他删改即停。核对旧项消失、`tokenHash_1` 唯一及计划验收结果。收尾核对三类自有数据零残留。
-- `auth-security` 与 `users-change-password` 使用三连接快照检查，前者还在默认连接执行 Session 快照聚合。`users-me` 逐条检查连接，不据此声称执行了同一快照探针。
+- `auth-security` 与 `users-change-password` 使用三连接快照检查，前者还在默认连接执行 Session 快照聚合。`users-me` 逐条检查默认、命名事务、独立回读和导入连接，不据此声称执行了同一快照探针。
 
 ### 5.2 课程、班级与成员关系
 
@@ -197,9 +198,9 @@ Guards 和百炼上下文在首次加载 AppModule 前设置本地 Provider 及�
 
 #### import-users 定向离线回归
 
-`scripts/import-users-csv.spec.ts` 核对 CSV 语法、引用换行、物理行及表头。`scripts/import-users.spec.ts` 以合成配置、网络连接前生效的替身和隔离 CLI 子进程核对配置优先级、库名门禁、预览零写入、状态及凭据轮换、双类撤销、统计、脱敏与关闭。用途为 `none`，移除自有临时目录并收回子进程。
+`scripts/import-users-csv.spec.ts` 核对 CSV 语法、引用换行、物理行及表头。`scripts/import-users.spec.ts` 以合成配置、网络连接前生效的替身和隔离 CLI 子进程核对配置优先级、库名门禁、预览零写入、版本上限、状态及凭据轮换、异常回执拒绝、双类撤销、统计、脱敏与关闭。用途为 `none`，移除自有临时目录并收回子进程。
 
-[产品导入 CLI](./handoff-backend-config-matrix.md#import-users-独立导入-cli) 的 `--dry-run` 可读取真实目标库。`auth-security` 用经门禁的独立连接运行正式 `importUsers/createMongooseStore`，实查状态保留、异常角色拒绝、版本条件更新和撤销终态，结束后关闭连接。真实预览的数据或元数据不变需对应实库回读。
+[产品导入 CLI](./handoff-backend-config-matrix.md#import-users-独立导入-cli) 的 `--dry-run` 可读取真实目标库。`auth-security` 用经门禁的独立连接运行正式 `importUsers/createMongooseStore`，实查状态保留、异常角色拒绝、版本条件更新和撤销终态，结束后关闭连接。`users-me` 使用正式 Store 验证创建初始版本、跳过、两类版本推进和条件写入竞争，独立核对真实预览前后的三类认证数据、集合元数据及索引。该证据覆盖导入逻辑和 Store，不验证真实运维 CLI 的连接配置。
 
 #### sync-indexes 定向验收
 
@@ -307,4 +308,4 @@ $env:FRONTEND_BACKEND_ORIGIN = 'http://127.0.0.1:5100'
 2. `inspect` 核对 ID、namespace 邮箱、角色、账号和凭据状态（`initial/changed/other`）。确定的部分准备失败按已核实归属清理，写入未确认时保留记录先核实。
 3. 停服后复查在途操作及账号、重置令牌归属。按 Session → ResetToken → User 精确清理，读回零残留后脚本移除记录。合法改密或状态变化不要求恢复初始密码或版本，归属不符即停，不删除合法索引。
 
-`scripts/browser-text-task-smoke.spec.ts` 和 `scripts/browser-auth-smoke.spec.ts` 离线覆盖门禁、归属、凭据与清理选择，后者还覆盖索引漂移、部分准备及改密后清理。真实数据库终态和页面操作另取证。
+`scripts/browser-text-task-smoke.spec.ts` 和 `scripts/browser-auth-smoke.spec.ts` 离线覆盖门禁、归属、凭据与清理选择，后者还核对原生 User 插入命令的 `__v=0`、索引漂移、部分准备及改密后清理。真实数据库终态和页面操作另取证。

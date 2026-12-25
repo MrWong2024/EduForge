@@ -53,7 +53,12 @@ const readOptions = () => ({
   signal: AbortSignal.timeout(DATABASE_OPERATION_BUDGET_MS),
 });
 type Agent = ReturnType<typeof request.agent>;
-type Profile = { id: string; name?: string; studentNo?: string };
+type Profile = {
+  id: string;
+  name?: string;
+  studentNo?: string;
+  version: number;
+};
 type AssessmentItem = {
   studentId: string;
   studentName: string;
@@ -499,11 +504,19 @@ describe('Process assessment CSV security (real HTTP and Mongo)', () => {
   });
 
   it('neutralizes formally writable profile text only in CSV, preserving database and JSON facts', async () => {
+    const before = await get(studentAgent, '/api/users/me').expect(200);
+    const expectedVersion = (before.body as Profile).version;
+    expect(expectedVersion).toBe(0);
     const patch = await studentAgent
       .patch('/api/users/me')
       .timeout(HTTP_TIMEOUT)
-      .send({ name: '  =1+1,"学生"\r\n下一行  ', studentNo: '  -1  ' })
+      .send({
+        expectedVersion,
+        name: '  =1+1,"学生"\r\n下一行  ',
+        studentNo: '  -1  ',
+      })
       .expect(200);
+    expect((patch.body as Profile).version).toBe(expectedVersion + 1);
     const expectedName = '=1+1,"学生"\r\n下一行';
     expect((patch.body as Profile).name).toBe(expectedName);
     expect((patch.body as Profile).studentNo).toBe('-1');

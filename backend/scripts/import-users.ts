@@ -5,6 +5,11 @@ import { isEmail } from 'class-validator';
 import mongoose from 'mongoose';
 import type { Connection, Types } from 'mongoose';
 import {
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../src/common/persistence/record-version';
+import {
   assertConnectedDatabaseMatchesPurpose,
   assertDeclaredDatabaseMatchesPurpose,
   DatabaseGateError,
@@ -66,12 +71,13 @@ export type ImportStats = {
 };
 export type ExistingImportUser = {
   _id: Types.ObjectId;
+  __v?: unknown;
   credentialVersion: number;
   roles?: unknown;
   status?: string;
-  name?: string;
-  studentNo?: string;
-  employeeNo?: string;
+  name?: string | null;
+  studentNo?: string | null;
+  employeeNo?: string | null;
 };
 type NormalizedCsvRow = {
   email: string;
@@ -89,7 +95,8 @@ export type WriteResult = {
   modifiedCount: number;
 };
 export type DeleteResult = { acknowledged: boolean; deletedCount: number };
-export type CredentialUpdate = {
+export type UserUpdateVersions = {
+  expectedRecordVersion: number;
   expectedCredentialVersion: number;
   rotateCredentials: boolean;
 };
@@ -100,17 +107,17 @@ export interface ImportStore {
     this: void,
     id: Types.ObjectId,
     changes: UpdateUserPayload,
-    credentials: CredentialUpdate,
+    versions: UserUpdateVersions,
   ): Promise<WriteResult>;
   deleteSessions(
     this: void,
     id: Types.ObjectId,
-    newVersion: number,
+    newCredentialVersion: number,
   ): Promise<DeleteResult>;
   invalidateResetTokens(
     this: void,
     id: Types.ObjectId,
-    newVersion: number,
+    newCredentialVersion: number,
     now: Date,
   ): Promise<WriteResult>;
 }
@@ -255,19 +262,23 @@ export function createMongooseStore(connection: Connection): ImportStore {
     createUser: async (payload) => {
       await users.create(payload);
     },
-    updateUser: (userId, changes, credentials) =>
+    updateUser: (userId, changes, versions) =>
       users
         .updateOne(
           {
             _id: userId,
-            credentialVersion: credentials.expectedCredentialVersion,
-            $expr: VALID_USER_ROLES_EXPRESSION,
+            credentialVersion: versions.expectedCredentialVersion,
+            $and: [
+              recordVersionFilter(versions.expectedRecordVersion),
+              { $expr: VALID_USER_ROLES_EXPRESSION },
+            ],
           },
           {
             $set: changes,
-            ...(credentials.rotateCredentials
-              ? { $inc: { credentialVersion: 1 } }
-              : {}),
+            $inc: {
+              __v: 1,
+              ...(versions.rotateCredentials ? { credentialVersion: 1 } : {}),
+            },
           },
           {
             runValidators: true,
@@ -276,19 +287,19 @@ export function createMongooseStore(connection: Connection): ImportStore {
           },
         )
         .exec(),
-    deleteSessions: (userId, newVersion) =>
+    deleteSessions: (userId, newCredentialVersion) =>
       sessions
         .deleteMany(
-          { userId, credentialVersion: { $lt: newVersion } },
+          { userId, credentialVersion: { $lt: newCredentialVersion } },
           { maxTimeMS: 5000 },
         )
         .exec(),
-    invalidateResetTokens: (userId, newVersion, now) =>
+    invalidateResetTokens: (userId, newCredentialVersion, now) =>
       resetTokens
         .updateMany(
           {
             userId,
-            credentialVersion: { $lt: newVersion },
+            credentialVersion: { $lt: newCredentialVersion },
             usedAt: null,
             expiresAt: { $gt: now },
           },
@@ -316,7 +327,7 @@ function createMongooseConnection(
   };
 }
 
-function normalizeOptional(value?: string): string | undefined {
+function normalizeOptional(value?: string | null): string | undefined {
   return value?.trim() || undefined;
 }
 
@@ -407,18 +418,22 @@ function safeErrorCode(error: unknown): string {
 async function revokeCredentials(
   store: ImportStore,
   userId: Types.ObjectId,
-  newVersion: number,
+  newCredentialVersion: number,
   now: Date,
 ): Promise<void> {
   let failed = false;
   try {
-    const result = await store.deleteSessions(userId, newVersion);
+    const result = await store.deleteSessions(userId, newCredentialVersion);
     if (result.acknowledged !== true) failed = true;
   } catch {
     failed = true;
   }
   try {
-    const result = await store.invalidateResetTokens(userId, newVersion, now);
+    const result = await store.invalidateResetTokens(
+      userId,
+      newCredentialVersion,
+      now,
+    );
     if (result.acknowledged !== true) failed = true;
   } catch {
     failed = true;
@@ -466,11 +481,13 @@ export async function importUsers(
         stats.created++;
         continue;
       }
+      const expectedRecordVersion = requirePersistedRecordVersion(existing.__v);
       const changes = updatePayload(existing, incoming);
       if (!options.resetPassword && Object.keys(changes).length === 0) {
         stats.skipped++;
         continue;
       }
+      nextRecordVersion(expectedRecordVersion);
       if (options.dryRun) {
         stats.updated++;
         continue;
@@ -482,6 +499,7 @@ export async function importUsers(
         options.resetPassword || changes.status !== undefined;
       writeAttempted = true;
       const result = await store.updateUser(existing._id, changes, {
+        expectedRecordVersion,
         expectedCredentialVersion: existing.credentialVersion,
         rotateCredentials,
       });
@@ -491,7 +509,7 @@ export async function importUsers(
       if (result.matchedCount !== 1) {
         throw new ImportUsersError('USER_UPDATE_NOT_MATCHED');
       }
-      if (result.modifiedCount !== 0 && result.modifiedCount !== 1) {
+      if (result.modifiedCount !== 1) {
         throw new ImportUsersError('USER_UPDATE_RESULT_INVALID', true);
       }
       if (rotateCredentials) {
@@ -502,8 +520,7 @@ export async function importUsers(
           deps.now(),
         );
       }
-      if (result.modifiedCount === 1) stats.updated++;
-      else stats.skipped++;
+      stats.updated++;
     } catch (error) {
       stats.failed++;
       const partial =

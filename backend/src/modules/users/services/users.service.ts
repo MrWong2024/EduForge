@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
   UnauthorizedException,
 } from '@nestjs/common';
@@ -13,6 +14,12 @@ import type { UserRole } from '../schemas/user-roles.constants';
 import { requireUserRoles } from '../schemas/user-roles.persistence';
 import { AuthenticatedUser } from '../../../common/types/authenticated-user.type';
 import {
+  assertRecordVersion,
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../../../common/persistence/record-version';
+import {
   comparePassword,
   hashPassword,
   validateCurrentPassword,
@@ -21,8 +28,10 @@ import {
 import { SessionService } from '../../auth/services/session.service';
 import { PasswordResetToken } from '../../auth/schemas/password-reset-token.schema';
 
-type PublicUserProfileLean = Pick<User, 'email' | 'roles' | 'status'> & {
+type PublicUserProfileLean = Pick<User, 'email' | 'status'> & {
   _id: Types.ObjectId;
+  __v?: unknown;
+  roles?: unknown;
   name?: string | null;
   studentNo?: string | null;
   employeeNo?: string | null;
@@ -31,9 +40,10 @@ type PublicUserProfileLean = Pick<User, 'email' | 'roles' | 'status'> & {
 type UserWithPassword = Pick<
   User,
   'passwordHash' | 'status' | 'credentialVersion'
-> & { _id: Types.ObjectId };
+> & { _id: Types.ObjectId; __v?: unknown };
 type PublicUserProfile = {
   id: string;
+  version: number;
   email: string;
   roles: UserRole[];
   status: string;
@@ -46,7 +56,7 @@ type PublicUserProfile = {
 @Injectable()
 export class UsersService {
   private readonly publicUserProjection =
-    'email roles status name studentNo employeeNo createdAt';
+    'email roles status name studentNo employeeNo createdAt __v';
 
   constructor(
     private readonly sessionService: SessionService,
@@ -59,31 +69,77 @@ export class UsersService {
     const user = await this.userModel
       .findById(userId)
       .select(this.publicUserProjection)
-      .lean<Omit<PublicUserProfileLean, 'roles'> & { roles?: unknown }>()
+      .read('primary')
+      .lean<PublicUserProfileLean>()
       .exec();
     if (!user) {
       throw new NotFoundException('User not found');
     }
-    return this.toPublicUserProfile({
-      ...user,
-      roles: requireUserRoles(user.roles),
-    });
+    return this.toPublicUserProfile(user);
+  }
+
+  private async readEditableProfile(
+    userId: string,
+    credentialVersion: number,
+    expectedVersion: number,
+  ): Promise<PublicUserProfile> {
+    const user = await this.userModel
+      .findById(userId)
+      .select(this.publicUserProjection + ' credentialVersion')
+      .read('primary')
+      .lean<PublicUserProfileLean & Pick<User, 'credentialVersion'>>()
+      .exec();
+    if (!user) {
+      throw new NotFoundException('User not found');
+    }
+    if (
+      user.status !== UserStatus.Active ||
+      user.credentialVersion !== credentialVersion
+    ) {
+      throw new UnauthorizedException('Unauthorized');
+    }
+    const profile = this.toPublicUserProfile(user);
+    assertRecordVersion(profile.version, expectedVersion);
+    return profile;
   }
 
   async updateMe(
     userId: string,
     dto: UpdateProfileDto,
+    credentialVersion: number,
   ): Promise<PublicUserProfile> {
-    const updatePayload = this.buildProfileUpdatePayload(dto);
+    const { expectedVersion } = dto;
+    const current = await this.readEditableProfile(
+      userId,
+      credentialVersion,
+      expectedVersion,
+    );
+    const updatePayload: Pick<
+      UpdateProfileDto,
+      'name' | 'studentNo' | 'employeeNo'
+    > = {};
+    for (const field of ['name', 'studentNo', 'employeeNo'] as const) {
+      const value = dto[field];
+      if (value === undefined) continue;
+      const target = value === null ? null : value.trim();
+      if (target !== current[field]) updatePayload[field] = target;
+    }
     if (Object.keys(updatePayload).length === 0) {
-      return this.getMe(userId);
+      return current;
     }
 
+    nextRecordVersion(current.version);
     const user = await this.userModel
       .findOneAndUpdate(
-        { _id: userId },
+        {
+          _id: userId,
+          status: UserStatus.Active,
+          credentialVersion,
+          ...recordVersionFilter(expectedVersion),
+        },
         {
           $set: updatePayload,
+          $inc: { __v: 1 },
           $currentDate: { updatedAt: true },
         },
         {
@@ -95,7 +151,12 @@ export class UsersService {
       .lean<PublicUserProfileLean>()
       .exec();
     if (!user) {
-      throw new NotFoundException('User not found');
+      await this.readEditableProfile(
+        userId,
+        credentialVersion,
+        expectedVersion,
+      );
+      throw new InternalServerErrorException();
     }
     return this.toPublicUserProfile(user);
   }
@@ -109,7 +170,8 @@ export class UsersService {
     const nextPassword = validateNewPassword(dto.newPassword);
     const user = await this.userModel
       .findById(userId)
-      .select('status credentialVersion +passwordHash')
+      .select('status credentialVersion __v +passwordHash')
+      .read('primary')
       .lean<UserWithPassword>()
       .exec();
     if (
@@ -138,6 +200,8 @@ export class UsersService {
       );
     }
 
+    const expectedVersion = requirePersistedRecordVersion(user.__v);
+    nextRecordVersion(expectedVersion);
     const nextPasswordHash = await hashPassword(nextPassword);
     const updatedUser = await this.userModel
       .updateOne(
@@ -145,15 +209,39 @@ export class UsersService {
           _id: user._id,
           status: UserStatus.Active,
           credentialVersion: context.credentialVersion,
+          ...recordVersionFilter(expectedVersion),
         },
         {
           $set: { passwordHash: nextPasswordHash },
-          $inc: { credentialVersion: 1 },
+          $inc: { credentialVersion: 1, __v: 1 },
         },
       )
       .exec();
-    if (updatedUser.modifiedCount !== 1) {
-      throw new UnauthorizedException('Unauthorized');
+    if (updatedUser.acknowledged && updatedUser.matchedCount === 0) {
+      const current = await this.userModel
+        .findById(user._id)
+        .select('status credentialVersion __v')
+        .read('primary')
+        .lean<Pick<UserWithPassword, 'status' | 'credentialVersion' | '__v'>>()
+        .exec();
+      if (
+        !current ||
+        current.status !== UserStatus.Active ||
+        current.credentialVersion !== context.credentialVersion
+      ) {
+        throw new UnauthorizedException('Unauthorized');
+      }
+      assertRecordVersion(
+        requirePersistedRecordVersion(current.__v),
+        expectedVersion,
+      );
+    }
+    if (
+      !updatedUser.acknowledged ||
+      updatedUser.matchedCount !== 1 ||
+      updatedUser.modifiedCount !== 1
+    ) {
+      throw new InternalServerErrorException();
     }
 
     const nextVersion = context.credentialVersion + 1;
@@ -183,25 +271,12 @@ export class UsersService {
     return { ok: true };
   }
 
-  private buildProfileUpdatePayload(dto: UpdateProfileDto): UpdateProfileDto {
-    const payload: UpdateProfileDto = {};
-    if (dto.name !== undefined) {
-      payload.name = dto.name?.trim() ?? null;
-    }
-    if (dto.studentNo !== undefined) {
-      payload.studentNo = dto.studentNo?.trim() ?? null;
-    }
-    if (dto.employeeNo !== undefined) {
-      payload.employeeNo = dto.employeeNo?.trim() ?? null;
-    }
-    return payload;
-  }
-
   private toPublicUserProfile(user: PublicUserProfileLean): PublicUserProfile {
     return {
       id: user._id.toString(),
+      version: requirePersistedRecordVersion(user.__v),
       email: user.email,
-      roles: user.roles,
+      roles: requireUserRoles(user.roles),
       status: user.status,
       name: user.name,
       studentNo: user.studentNo,
