@@ -165,6 +165,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     jobs: Model<AiFeedbackJob>;
   let teacherA: Agent, teacherB: Agent, studentA: Agent, studentB: Agent;
   let classA: Resource, classB: Resource;
+  let studentBEnrollmentVersion: number;
   let taskId: string,
     instanceA: ClassroomTaskResponseDto,
     instanceB: ClassroomTaskResponseDto;
@@ -361,10 +362,13 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       .post('/api/classrooms/join')
       .send({ joinCode: classA.joinCode })
       .expect(201);
-    await studentB
+    const joined = await studentB
       .post('/api/classrooms/join')
       .send({ joinCode: classB.joinCode })
       .expect(201);
+    studentBEnrollmentVersion = (
+      joined.body as { enrollment: { version: number } }
+    ).enrollment.version;
   });
 
   afterAll(async () => {
@@ -2888,7 +2892,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           userIds[3].toString() +
           '/remove',
       )
-      .send({})
+      .send({ expectedVersion: studentBEnrollmentVersion })
       .expect(201);
     expect((await getDetail(studentB, foreign.id)).aiReview.canRequest).toBe(
       false,

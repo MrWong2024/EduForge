@@ -1512,10 +1512,11 @@ describe('Classroom Dashboards (e2e)', () => {
       classroomTaskId = createdClassroomTaskBody.id;
       ownedInstanceIds.push(new Types.ObjectId(classroomTaskId));
 
-      await studentAgent
+      const joined = await studentAgent
         .post('/api/classrooms/join')
         .send({ joinCode: createdClassroomBody.joinCode })
         .expect(201);
+      const { enrollment } = joined.body as { enrollment: { version: number } };
 
       await outsiderAgent.get(`/api/classrooms/${classroomId}`).expect(403);
       await outsiderAgent
@@ -1642,6 +1643,7 @@ describe('Classroom Dashboards (e2e)', () => {
         expect(sessions.every(Boolean)).toBe(true);
         await teacherAgent
           .post(`${classroomsPath}/students/${studentId.toHexString()}/remove`)
+          .send({ expectedVersion: enrollment.version })
           .timeout({ deadline: 5000 })
           .expect(201);
         const updatedCourse = await courses.updateOne(
@@ -1957,10 +1959,13 @@ describe('Classroom Dashboards (e2e)', () => {
         .expect(201);
       const classroom = createdClassroom.body as CreatedClassroomResponse;
       ownedClassroomIds.push(new Types.ObjectId(classroom.id));
-      await studentAgent
+      const joined = await studentAgent
         .post('/api/classrooms/join')
         .send({ joinCode: classroom.joinCode })
         .expect(201);
+      const { enrollment: membership } = joined.body as {
+        enrollment: { version: number };
+      };
       const instance = await createAdditionalTask(
         'First AI feedback',
         classroom.id,
@@ -2224,6 +2229,7 @@ describe('Classroom Dashboards (e2e)', () => {
           );
           await teacherAgent
             .post(`${classroomPath}/students/${studentId.toHexString()}/remove`)
+            .send({ expectedVersion: membership.version })
             .timeout({ deadline: 5000 })
             .expect(201);
           const enrollmentModel = app.get<Model<Enrollment>>(

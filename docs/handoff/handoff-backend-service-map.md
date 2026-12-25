@@ -150,12 +150,12 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - PATCH 和专用归档共用更新逻辑。在 `primary` 按归属读取，先检查状态及归档禁改条件，再匹配 `expectedVersion`，最后判断净变化。无变化保留版本及 `updatedAt`。按 ID、`teacherId`、合法状态和原始预期版本一次写入变化字段并将 `__v` 加 1，回执采用实际写后班级和原入口读取的课程摘要。条件未命中时从 `primary` 按原归属复读一次。缺失返回 404，归档禁改返回 400，确认业务版本变化返回 409。不得按目标值补判成功或自动重放。
   - 单项班级详情在命名连接的同一只读快照内串行读取班级、请求人角色、学生的 ACTIVE Enrollment 和返回的课程摘要。成员判定委托 EnrollmentService 并沿用该 session。教师 owner 仍可直接查看，沿用既有 403/404。
   - 删班在命名连接事务内按 ID 和归属读取并核验版本。删除条件同时匹配归属和原始预期版本，重试不更换版本。确认删除后用同一 session 顺序检查 Enrollment 和 ClassroomTask 引用。任一关联都会回滚删除，包括 REMOVED 历史和任意任务状态。旧成员数组不参与判断。成功回执使用被删班级 ID 和原版本。
-  - 入班先将加入码绑定到班级 ID，在事务内以同一 ID 与加入码校验班级明确为 ACTIVE，递增 `Classroom.coordinationSeq`，再由 EnrollmentService 在同一 session upsert。重复加入收敛到一条 ACTIVE 关系，保留首次 `joinedAt`，恢复已移除成员时清空 `removedAt`。
-  - 移出学生在同一快照事务内核对班级归属、构造班级回执并移出 Enrollment。回执所需的持久值损坏时成员关系保持原样。正常移出不改变班级的 `coordinationSeq` 或时间戳。
+  - 入班先用加入码及确认时指定的班级 ID 绑定目标。事务每次尝试均按同一 ID、加入码和 ACTIVE 状态递增 `Classroom.coordinationSeq`，在同一 session 核对课程摘要和班级回执后委托 [Card 08A](#service-card-08a) 处理本人关系。需要重新确认或其他拒绝时，回滚本次协调。
+  - 移出在同一快照事务内核对教师归属、构造班级回执并按原始成员版本操作，不要求班级为 ACTIVE。入班及移出将本次事务确认的成员结果附在班级回执中，提交后不另查。班级或课程回执依赖损坏时不改变关系。移出不改变班级协调计数、版本或时间戳。
   - 入班与 [Card 07](#service-card-07) 的发布共用 `Classroom.coordinationSeq`，与删班、归档竞争同一 Classroom。协调不改变班级 `__v` 和 `updatedAt`。入班与移出均在成员写入前校验完整回执所需的班级版本，不维护或回填旧成员数组。
 - Isolation: Service 负责管理/加入角色及 `teacherId` 归属边界；成员判定委托 EnrollmentService。向统计 Service 委托前保留角色校验，下游按课堂任务隔离。
-- Side Effects: 班级管理写 Classroom，建班事务同时协调 Course。入班协调 Classroom 并写 Enrollment，移出只写 Enrollment。统计委托本身不写业务数据。
-- Important Performance / Recovery: 班级列表按页批量查 Course，关联课程缺失不阻断班级读取。正式成员分页列表由 `EnrollmentService.listStudentsByClassroomPage` 按 `joinedAt` 降序、同一时间按 Enrollment 的 `_id` 降序分页，再按页批量查 User，避免 N+1。
+- Side Effects: 班级管理写 Classroom，建班事务同时协调 Course。入班协调 Classroom，首次入班和重新激活写 Enrollment，移出只写 Enrollment。统计委托本身不写业务数据。
+- Important Performance / Recovery: 班级列表按页批量查 Course，关联课程缺失不阻断班级读取。正式成员分页列表由 `EnrollmentService.listStudentsByClassroomPage` 按 `joinedAt` 降序、同一时间按 Enrollment 的 `_id` 降序分页，再按页批量查 User，避免 N+1。 仅正式名册将每项关系的 `__v` 映射为 `enrollmentVersion`，用户缺失时仍跳过该项。
 - SoT: `backend/src/modules/classrooms/services/classrooms.service.ts`；`backend/src/modules/classrooms/enrollments/services/enrollment.service.ts`；`backend/src/modules/classrooms/enrollments/schemas/enrollment.schema.ts`。
 - Boundary / Non-responsibility: 不在入口 Service 重算专用报表；公开生命周期与成员读取行为见 [API Map](./handoff-backend-api-map.md#classrooms)，公开数据见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#classrooms)。
 
@@ -253,10 +253,11 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 成员关系写入与成员列表、分页、计数、分组计数的权威读取。
 - Upstream: 班级管理、任务授权及各聚合 Service。
 - Downstream / Dependencies: `EnrollmentModel`。
-- Consistency / State / Idempotency: enroll 使用幂等 upsert，并发重复键收敛到 ACTIVE。remove 按 ACTIVE 条件将成员关系改为 REMOVED 并写 removedAt。合法重复移出沿用成功回执与原 `removedAt`、`updatedAt`。重新入班沿用首次 `joinedAt` 并清空 `removedAt`，下一次有效移出记录新时间。
+- Consistency / State / Idempotency: 按班级、学生及 STUDENT 角色读取关系。普通入班无关系时显式创建 ACTIVE，初始版本为 0。已有 ACTIVE 时只确认，REMOVED 时要求本人确认。确认和移出缺少关系时返回 404，存在时先匹配调用方的关系版本。匹配且已达目标状态时保持全部字段不变，包括历史缺省的 `removedAt`。
+- 有效移出记录本次 `removedAt`，确认重新入班恢复 ACTIVE 并清空 `removedAt`，保留原记录、首次 `joinedAt` 及创建时间。条件更新同时匹配关系 ID、班级、学生、角色、源状态与原始版本，同次递增 `__v`，使用实际写后记录构造回执。事务重试不更换确认目标及版本。
 - Isolation: 学生有效成员 SoT 为 `role=STUDENT,status=ACTIVE`；不读取 `classroom.studentIds` 兜底。
 - Side Effects: 写 Enrollment 集合。
-- Important Performance / Recovery: 提供带加入时间的分页读取与 grouped count，避免调用方逐班计数；并发重复键是收敛分支，不作为重复入班失败。
+- Important Performance / Recovery: 保留分页及分组读取。并发首次入班由班级协调和班级、用户组合唯一索引保护。不得把重复键或条件未命中当作成功，确认与移出不插入关系。
 - SoT: `backend/src/modules/classrooms/enrollments/schemas/enrollment.schema.ts`；`backend/src/modules/classrooms/enrollments/services/enrollment.service.ts`。
 - Boundary / Non-responsibility: 调用方负责教师/学生角色及资源准入，本 Service 负责关系状态，不接管班级镜像或 HTTP 授权矩阵。
 

@@ -409,15 +409,19 @@ describe('ClassroomsService removeStudent', () => {
     const query = makeQuery(classroom);
     classroomModel.findOne.mockReturnValueOnce(query);
     const studentId = objectId().toString();
+    const enrollment = { userId: studentId, status: 'REMOVED', version: 4 };
+    enrollmentService.removeStudent.mockResolvedValueOnce(enrollment);
 
     await expect(
       service.removeStudent(
         classroom._id.toString(),
         studentId,
         classroom.teacherId.toString(),
+        3,
       ),
     ).resolves.toMatchObject({
       version: 7,
+      enrollment,
       createdAt: classroom.createdAt,
       updatedAt: classroom.updatedAt,
     });
@@ -430,6 +434,7 @@ describe('ClassroomsService removeStudent', () => {
       classroom._id,
       studentId,
       expect.objectContaining({ session }),
+      3,
     );
     expect(classroomModel.findOneAndUpdate).not.toHaveBeenCalled();
     expect(session.commitTransaction).toHaveBeenCalledTimes(1);
@@ -447,6 +452,7 @@ describe('ClassroomsService removeStudent', () => {
         classroom._id.toString(),
         objectId().toString(),
         classroom.teacherId.toString(),
+        3,
       ),
     ).rejects.toMatchObject({ status: 500 });
 

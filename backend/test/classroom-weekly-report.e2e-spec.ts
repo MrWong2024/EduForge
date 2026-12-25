@@ -457,7 +457,7 @@ describe('Classroom Weekly Report (e2e)', () => {
       .agent(app.getHttpServer())
       .timeout({ response: 10000, deadline: 15000 });
     await login(removedStudentAgent, removedStudentEmail, studentPassword);
-    await removedStudentAgent
+    const joined = await removedStudentAgent
       .post('/api/classrooms/join')
       .send({ joinCode })
       .expect(201);
@@ -483,6 +483,10 @@ describe('Classroom Weekly Report (e2e)', () => {
       .post(
         `/api/classrooms/${classroomId}/students/${removedStudentId}/remove`,
       )
+      .send({
+        expectedVersion: (joined.body as { enrollment: { version: number } })
+          .enrollment.version,
+      })
       .expect(201);
     expect(
       await enrollmentModel.exists({
@@ -950,7 +954,7 @@ describe('Classroom Weekly Report (e2e)', () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(studentAgent, studentEmail, studentPassword);
     const fixture = await publishFixture('RACE');
-    await studentAgent
+    const joined = await studentAgent
       .post('/api/classrooms/join')
       .send({ joinCode: fixture.joinCode })
       .expect(201);
@@ -1122,6 +1126,10 @@ describe('Classroom Weekly Report (e2e)', () => {
       .post(
         `/api/classrooms/${fixture.classroomId}/students/${studentId}/remove`,
       )
+      .send({
+        expectedVersion: (joined.body as { enrollment: { version: number } })
+          .enrollment.version,
+      })
       .expect(201);
     const removed = await read();
     console.info('53A weekly report interleave', {

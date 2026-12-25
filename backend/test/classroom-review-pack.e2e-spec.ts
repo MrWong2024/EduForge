@@ -540,7 +540,7 @@ describe('Classroom Review Pack (e2e)', () => {
         .send({ courseId: testCourseId, name: snapshotClassroomName })
         .expect(201)
     ).body as CreatedClassroomResponse;
-    await studentAAgent
+    const joined = await studentAAgent
       .post('/api/classrooms/join')
       .send({ joinCode: created.joinCode })
       .expect(201);
@@ -699,6 +699,10 @@ describe('Classroom Review Pack (e2e)', () => {
     const after = present((await readPack()).body as ReviewPackResponse);
     await teacherAgent
       .post(`/api/classrooms/${created.id}/students/${studentAId}/remove`)
+      .send({
+        expectedVersion: (joined.body as { enrollment: { version: number } })
+          .enrollment.version,
+      })
       .expect(201);
     const afterRemoval = present((await readPack()).body as ReviewPackResponse);
     console.info(

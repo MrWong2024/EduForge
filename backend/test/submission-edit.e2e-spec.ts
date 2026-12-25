@@ -449,18 +449,56 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       message: 'Internal server error',
     });
   };
-  const removeOwnerStudent = () =>
-    teacher
+  let ownerEnrollmentVersion: number;
+  const joinStudent = (agent: Agent) =>
+    agent.post('/api/classrooms/join').send({ joinCode: classroom.joinCode });
+
+  function ownerVersion(
+    response: request.Response,
+    status: 'ACTIVE' | 'REMOVED',
+  ) {
+    expect(response.body).toMatchObject({
+      id: classroom.id,
+      enrollment: { userId: userIds[1].toHexString(), status },
+    });
+    return (response.body as { enrollment: { version: number } }).enrollment
+      .version;
+  }
+
+  const removeOwnerStudent = async () => {
+    const removed = await teacher
       .post(
         `/api/classrooms/${classroom.id}/students/${userIds[1].toHexString()}/remove`,
       )
-      .send({})
+      .send({ expectedVersion: ownerEnrollmentVersion })
       .expect(201);
-  const joinOwnerStudent = () =>
-    student
+    ownerEnrollmentVersion = ownerVersion(removed, 'REMOVED');
+  };
+
+  const requestOwnerRejoin = async () => {
+    const prompt = await joinStudent(student).expect(409);
+    expect(prompt.body).toMatchObject({
+      code: 'ENROLLMENT_REJOIN_REQUIRED',
+      classroomId: classroom.id,
+      enrollmentVersion: ownerEnrollmentVersion,
+    });
+    return prompt.body as { classroomId: string; enrollmentVersion: number };
+  };
+
+  const confirmOwnerRejoin = async (prompt: {
+    classroomId: string;
+    enrollmentVersion: number;
+  }) => {
+    const rejoined = await student
       .post('/api/classrooms/join')
-      .send({ joinCode: classroom.joinCode })
+      .send({
+        joinCode: classroom.joinCode,
+        classroomId: prompt.classroomId,
+        expectedVersion: prompt.enrollmentVersion,
+      })
       .expect(201);
+    ownerEnrollmentVersion = ownerVersion(rejoined, 'ACTIVE');
+  };
 
   beforeAll(async () => {
     connection = await openAuthTestConnection();
@@ -570,11 +608,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     ).body as Resource & { version: number };
     classroomIds.push(classroom.id);
     expect(classroom.version).toBe(0);
-    for (const agent of [student, otherStudent])
-      await agent
-        .post('/api/classrooms/join')
-        .send({ joinCode: classroom.joinCode })
-        .expect(201);
+    const joined = await joinStudent(student).expect(201);
+    ownerEnrollmentVersion = ownerVersion(joined, 'ACTIVE');
+    await joinStudent(otherStudent).expect(201);
     console.info(
       'B1-2 database gate: standard_test / default+transaction+independent readback eduforge_test / loopback rs0 PRIMARY verified; namespace=' +
         namespace,
@@ -2059,8 +2095,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         pause.release();
         await Promise.allSettled([pending]);
         spy.mockRestore();
-        await joinOwnerStudent();
       }
+      const prompt = await requestOwnerRejoin();
+      await confirmOwnerRejoin(prompt);
       const after = await read();
       if (eligible) {
         expect(response.status).toBe(201);
@@ -2121,7 +2158,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
             .patch(instanceUrl(target.id) + '/status')
             .send({ status: 'CLOSED' })
             .expect(200);
-          await joinOwnerStudent();
+          const prompt = await requestOwnerRejoin();
+          await confirmOwnerRejoin(prompt);
         }
         pause.release();
         response = await pending;
@@ -2129,7 +2167,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         pause.release();
         await Promise.allSettled([pending]);
         spy.mockRestore();
-        if (eligible) await joinOwnerStudent();
+      }
+      if (eligible) {
+        const prompt = await requestOwnerRejoin();
+        await confirmOwnerRejoin(prompt);
       }
       const after = await stored.findOne(submissionFilter, readOptions());
       const foundJobs = await storedJobs
@@ -2181,14 +2222,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         );
       const before = await read();
       expect(before).toMatchObject({ content: original, contentRevision: 0 });
-      if (!initiallyActive) {
-        await teacher
-          .post(
-            `/api/classrooms/${classroom.id}/students/${userIds[1].toHexString()}/remove`,
-          )
-          .send({})
-          .expect(201);
-      }
+      if (!initiallyActive) await removeOwnerStudent();
 
       const reached = requestCheckpoint();
       const released = requestCheckpoint();
@@ -2255,10 +2289,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           .send({ status: 'CLOSED' })
           .expect(200);
         if (!initiallyActive) {
-          await student
-            .post('/api/classrooms/join')
-            .send({ joinCode: classroom.joinCode })
-            .expect(201);
+          const prompt = await requestOwnerRejoin();
+          await confirmOwnerRejoin(prompt);
         }
         released.resolve();
         response = await pending;
@@ -2308,23 +2340,12 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const published = await publish();
     const created = await submit(published);
     const before = await raw(created.id);
-    await teacher
-      .post(
-        '/api/classrooms/' +
-          classroom.id +
-          '/students/' +
-          userIds[1].toString() +
-          '/remove',
-      )
-      .send({})
-      .expect(201);
+    await removeOwnerStudent();
     await edit(created.id).expect(403);
     expect(await raw(created.id)).toEqual(before);
     expect((await detail(student, created.id)).id).toBe(created.id);
-    await student
-      .post('/api/classrooms/join')
-      .send({ joinCode: classroom.joinCode })
-      .expect(201);
+    const prompt = await requestOwnerRejoin();
+    await confirmOwnerRejoin(prompt);
     await teacher
       .patch(instanceUrl(published.id) + '/status')
       .send({ status: 'CLOSED' })

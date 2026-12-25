@@ -26,6 +26,9 @@ import { runFixtureSteps } from './helpers/run-fixture-steps';
 jest.setTimeout(30000);
 
 type CreatedCourseResponse = { id: string };
+type MemberReceipt = {
+  enrollment: { userId: string; status: string; version: number };
+};
 type CreatedClassroomResponse = {
   id: string;
   joinCode: string;
@@ -360,10 +363,16 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
     const { classroomId, joinCode } = await createCourseAndClassroom('WEEKLY');
     const classroomObjectId = new Types.ObjectId(classroomId);
 
-    await studentBAgent
+    const joined = await studentBAgent
       .post('/api/classrooms/join')
       .send({ joinCode })
       .expect(201);
+    const { enrollment } = joined.body as MemberReceipt;
+    expect(enrollment).toEqual({
+      userId: studentBId,
+      status: 'ACTIVE',
+      version: 0,
+    });
 
     await pollUntil(async () => {
       const report = await fetchWeeklyReport(classroomId);
@@ -373,7 +382,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
 
     await teacherAgent
       .post(`/api/classrooms/${classroomId}/students/${studentBId}/remove`)
-      .send({})
+      .send({ expectedVersion: enrollment.version })
       .expect(201);
 
     await pollUntil(async () => {
@@ -527,10 +536,16 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       userId: new Types.ObjectId(studentAId),
     };
 
-    await studentAAgent
+    const joined = await studentAAgent
       .post('/api/classrooms/join')
       .send({ joinCode })
       .expect(201);
+    const { enrollment } = joined.body as MemberReceipt;
+    expect(enrollment).toEqual({
+      userId: studentAId,
+      status: 'ACTIVE',
+      version: 0,
+    });
     expect(
       await enrollmentModel.findOne(enrollmentFilter).exec(),
     ).toMatchObject({
@@ -548,7 +563,7 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
 
     await teacherAgent
       .post(`/api/classrooms/${classroomId}/students/${studentAId}/remove`)
-      .send({})
+      .send({ expectedVersion: enrollment.version })
       .expect(201);
     expect(
       await enrollmentModel.findOne(enrollmentFilter).exec(),
@@ -574,6 +589,101 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
       status: 'REMOVED',
     });
   });
+
+  it.each(['max', 'missing', 'string'] as const)(
+    'protects %s persisted membership versions without changing existing enrollment facts',
+    async (scenario) => {
+      const { classroomId, joinCode } = await createCourseAndClassroom(
+        'VERS-' + scenario,
+      );
+      const reader = readbackConnection?.db;
+      if (!reader) throw new Error('Enrollment readback DB missing');
+      const filter = {
+        classroomId: new Types.ObjectId(classroomId),
+        userId: new Types.ObjectId(studentAId),
+      };
+      const read = () =>
+        reader
+          .collection(enrollmentModel.collection.name)
+          .find(filter, { timeoutMS: 5000 })
+          .toArray();
+      const join = () =>
+        studentAAgent
+          .post('/api/classrooms/join')
+          .timeout(5000)
+          .send({ joinCode });
+      const remove = (expectedVersion: number) =>
+        teacherAgent
+          .post(`/api/classrooms/${classroomId}/students/${studentAId}/remove`)
+          .timeout(5000)
+          .send({ expectedVersion });
+      const roster = () =>
+        teacherAgent
+          .get(`/api/classrooms/${classroomId}/students`)
+          .timeout(5000);
+      const created = await join().expect(201);
+      const original = (created.body as MemberReceipt).enrollment;
+      expect(original).toEqual({
+        userId: studentAId,
+        status: 'ACTIVE',
+        version: 0,
+      });
+      // Isolate the persisted-version contract from the normal HTTP lifecycle.
+      const seeded = await enrollmentModel.collection.updateOne(
+        filter,
+        scenario === 'missing'
+          ? { $unset: { __v: 1 } }
+          : {
+              $set: { __v: scenario === 'max' ? Number.MAX_SAFE_INTEGER : '0' },
+            },
+        { timeoutMS: 5000 },
+      );
+      expect(seeded.modifiedCount).toBe(1);
+      const before = await read();
+      expect(before).toHaveLength(1);
+      const parent = await readClassroom(classroomId);
+      const privateFailure = {
+        message: 'Internal server error',
+        statusCode: 500,
+        path: expect.any(String) as unknown,
+        timestamp: expect.any(String) as unknown,
+      };
+      if (scenario === 'max') {
+        const listed = await roster().expect(200);
+        const { items } = listed.body as {
+          items: { id: string; enrollmentVersion: number }[];
+        };
+        expect(items).toMatchObject([
+          { id: studentAId, enrollmentVersion: Number.MAX_SAFE_INTEGER },
+        ]);
+        const expectedVersion = items[0].enrollmentVersion;
+        const ordinary = await join().expect(201);
+        expect(ordinary.body).toMatchObject({
+          enrollment: { ...original, version: expectedVersion },
+        });
+        const confirmed = await studentAAgent
+          .post('/api/classrooms/join')
+          .timeout(5000)
+          .send({ joinCode, classroomId, expectedVersion })
+          .expect(201);
+        expect(confirmed.body).toEqual(ordinary.body);
+        const rejected = await remove(expectedVersion).expect(500);
+        expect(rejected.body).toEqual(privateFailure);
+        expect(await readClassroom(classroomId)).toEqual({
+          ...parent,
+          coordinationSeq: 3,
+        });
+      } else {
+        const listed = await roster().expect(500);
+        const denied = await join().expect(500);
+        const rejected = await remove(original.version).expect(500);
+        for (const result of [listed, denied, rejected])
+          expect(result.body).toEqual(privateFailure);
+        expect(await readClassroom(classroomId)).toEqual(parent);
+      }
+      expect(await read()).toEqual(before);
+    },
+  );
 
   it('7) rejects deleting classroom when classroomTask exists', async () => {
     const { classroomId, expectedVersion } =

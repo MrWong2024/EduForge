@@ -131,11 +131,11 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 
 ### 5.2 课程、班级与成员关系
 
-`course-lifecycle`、`classroom-lifecycle` 在 Course 或 Classroom 实际写入后暂停事务，核对删课与建班、删班与入班或发布的两种提交顺序，比较双回执和独立回读。核对建班的 `Course.coordinationSeq` 和入班、发布共用的 `Classroom.coordinationSeq`，确认纯协调不改变父记录 `__v` 及 `updatedAt`，回滚不留下计数。协调后仍用原业务版本编辑。两套均核对完整回执、Body 与 DELETE Query 绑定、无变化、权限、版本上限及异常。通过真实写入屏障和独立回读核对同版同值、不同目标、不同字段竞争、归档与资料互斥、编辑与删除双向竞争、重复删除及事务重试时保留原始版本。前者用已有 `joinCode` 唯一索引制造真实碰撞，验证换码重试。后者核对发布资格交错、重复发布、首次移出、重入及历史关系对删除的限制。
+`course-lifecycle`、`classroom-lifecycle` 在 Course 或 Classroom 实际写入后暂停事务，核对删课与建班、删班与入班或发布的两种提交顺序，比较双回执和独立回读。核对建班的 `Course.coordinationSeq` 和入班、发布共用的 `Classroom.coordinationSeq`，确认纯协调不改变父记录 `__v` 及 `updatedAt`，回滚不留下计数。协调后仍用原业务版本编辑。两套均核对完整回执、Body 与 DELETE Query 绑定、无变化、权限、版本上限及异常。通过真实写入屏障和独立回读核对同版同值、不同目标、不同字段竞争、归档与资料互斥、编辑与删除双向竞争、重复删除及事务重试时保留原始版本。前者用已有 `joinCode` 唯一索引制造真实碰撞，验证换码重试。后者核对发布资格交错、重复发布、历史关系对删除的限制，以及首次入班、确认、同版本移出和普通重复入班与移出的交错。以真实写冲突、事务重试、双方回执和独立回读验证关系唯一、旧版本拒绝与失败协调回滚。
 
 两套关闭自动建集合和索引，写前核对默认、命名事务及独立连接与事务提交能力。删班套件还要求已有 `classrooms`、`classroomtasks`、`courses`、`enrollments`、`sessions`、`tasks`、`users`。通过专属课程或班级回查丢失回执的子记录。
 
-`enrollments.authority-and-legacy` 与 `enrollment-only.regression` 验证 Enrollment 对成员权限及历史统计的约束。`classroom-students` 查分页、移出过滤与敏感字段，`classroom-dashboard` 在 ACTIVE 资格读取后交错移出，核对班级和任务详情的授权与投影。`classrooms.service.spec.ts`、`classroom-tasks.service.spec.ts` 补充核对成员资格与投影是否共用同一活动 session、换码次数上限、哪些错误禁止重放，以及事务重试是否复用带 ZIP 引用的发布快照。
+`enrollments.authority-and-legacy` 连续核对首次加入、移出、本人确认、旧名单与旧确认拒绝、班级版本隔离及历史统计。`enrollment-only.regression` 核对教学权限、成员历史、版本上限及损坏版本。`classroom-students` 查请求校验、身份、名册分页与排序、移出过滤、成员版本和敏感字段。`all-exceptions.filter.spec.ts` 核对确认字段成组投影及其他异常隔离。`classroom-dashboard` 在 ACTIVE 资格读取后交错移出，核对班级和任务详情的授权与投影。`classrooms.service.spec.ts`、`classroom-tasks.service.spec.ts` 补充核对成员资格与投影是否共用同一活动 session、换码次数上限、哪些错误禁止重放，以及事务重试是否复用带 ZIP 引用的发布快照。
 
 ### 5.3 任务模板、课堂发布与教学资源
 

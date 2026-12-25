@@ -123,6 +123,7 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
     const classroomBody = createdClassroom.body as CreatedClassroomResponse;
     createdClassroomIds.push(classroomBody.id);
     expect(classroomBody).not.toHaveProperty('studentIds');
+    expect(classroomBody).not.toHaveProperty('enrollment');
     expect(classroomBody).toMatchObject({
       courseId,
       version: 0,
@@ -139,24 +140,6 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
       classroomId: classroomBody.id,
       joinCode: classroomBody.joinCode,
     };
-  };
-
-  const pollUntil = async (
-    assertion: () => Promise<void>,
-    retries = 15,
-    intervalMs = 120,
-  ) => {
-    let lastError: unknown;
-    for (let index = 0; index < retries; index += 1) {
-      try {
-        await assertion();
-        return;
-      } catch (error) {
-        lastError = error;
-        await new Promise((resolve) => setTimeout(resolve, intervalMs));
-      }
-    }
-    throw lastError;
   };
 
   beforeAll(async () => {
@@ -348,6 +331,7 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
       .expect(200);
     expect(detail.body).toMatchObject(expectedClassroom);
     expect(detail.body).not.toHaveProperty('studentIds');
+    expect(detail.body).not.toHaveProperty('enrollment');
     const expectedVersion = (detail.body as CreatedClassroomResponse).version;
     expect(expectedVersion).toBe(0);
 
@@ -362,38 +346,147 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
     };
     expect(updated.body).toMatchObject(updatedClassroom);
     expect(updated.body).not.toHaveProperty('studentIds');
+    expect(updated.body).not.toHaveProperty('enrollment');
 
-    let enrollmentId: Types.ObjectId | undefined;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const joined = await studentAgent
+    const beforeJoin = await readClassroom();
+    expect(beforeJoin).toMatchObject({ __v: 1 });
+    expect(beforeJoin).not.toHaveProperty('coordinationSeq');
+    const stored = async () => {
+      const records = await reader
+        .collection<{
+          classroomId: Types.ObjectId;
+          userId: Types.ObjectId;
+          role: string;
+          joinedAt: Date;
+          createdAt: Date;
+          updatedAt: Date;
+          removedAt: Date | null;
+          status: string;
+          __v: number;
+        }>(enrollmentModel.collection.name)
+        .find({ classroomId: classroomObjectId }, { timeoutMS: 5000 })
+        .toArray();
+      expect(records).toHaveLength(1);
+      return records[0];
+    };
+    const checkReceipt = (
+      response: request.Response,
+      status: string,
+      version: number,
+    ) => {
+      expect(response.body).toEqual({
+        ...(updated.body as CreatedClassroomResponse),
+        enrollment: { userId: studentId, status, version },
+      });
+      expect(response.body).not.toHaveProperty('studentIds');
+    };
+    const list = async (includeRemoved?: '1' | 'true') => {
+      const response = await teacherAgent
+        .get(`/api/classrooms/${classroomId}/students`)
+        .query(includeRemoved ? { includeRemoved } : {})
+        .timeout(5000)
+        .expect(200);
+      const body = response.body as {
+        items: { id: string; status: string; enrollmentVersion: number }[];
+        total: number;
+      };
+      expect(body.total).toBe(1);
+      expect(body.items).toHaveLength(1);
+      expect(body.items[0].id).toBe(studentId);
+      return body.items[0];
+    };
+    const join = () =>
+      studentAgent
         .post('/api/classrooms/join')
-        .send({ joinCode })
-        .expect(201);
-      expect(joined.body).toMatchObject(updatedClassroom);
-      expect(joined.body).not.toHaveProperty('studentIds');
+        .timeout(5000)
+        .send({ joinCode });
+    const remove = (version: number) =>
+      teacherAgent
+        .post(`/api/classrooms/${classroomId}/students/${studentId}/remove`)
+        .timeout(5000)
+        .send({ expectedVersion: version });
+    const confirm = (confirmation: {
+      classroomId: string;
+      enrollmentVersion: number;
+    }) =>
+      studentAgent.post('/api/classrooms/join').timeout(5000).send({
+        joinCode,
+        classroomId: confirmation.classroomId,
+        expectedVersion: confirmation.enrollmentVersion,
+      });
+    const expectConflict = async (operation: request.Test) => {
+      const response = await operation.expect(409);
+      expect(response.body).toEqual({
+        statusCode: 409,
+        timestamp: expect.any(String) as unknown,
+        path: expect.any(String) as unknown,
+        code: 'RECORD_VERSION_CONFLICT',
+        message: '记录版本不一致，请核对最新内容后再操作。',
+      });
+    };
+    const assertUnchanged = async (
+      record: Awaited<ReturnType<typeof stored>>,
+      coordinationSeq: number,
+    ) => {
+      expect(await stored()).toEqual(record);
+      expect(await readClassroom()).toEqual({ ...beforeJoin, coordinationSeq });
+    };
+    const requestConfirmation = async (version: number) => {
+      const response = await join().expect(409);
+      expect(response.body).toEqual({
+        statusCode: 409,
+        timestamp: expect.any(String) as unknown,
+        path: '/api/classrooms/join',
+        message: '你曾被移出该班级，请确认是否重新加入。',
+        code: 'ENROLLMENT_REJOIN_REQUIRED',
+        classroomId,
+        enrollmentVersion: version,
+      });
+      return response.body as {
+        classroomId: string;
+        enrollmentVersion: number;
+      };
+    };
+    const checkTransition = async (
+      previous: Awaited<ReturnType<typeof stored>>,
+      status: 'ACTIVE' | 'REMOVED',
+      version: number,
+      coordinationSeq: number,
+    ) => {
+      const next = await stored();
+      expect(next).toEqual({
+        ...previous,
+        status,
+        __v: version,
+        updatedAt: expect.any(Date) as unknown,
+        removedAt: status === 'ACTIVE' ? null : (expect.any(Date) as unknown),
+      });
+      expect(next.updatedAt.getTime()).toBeGreaterThan(
+        previous.updatedAt.getTime(),
+      );
+      expect(await readClassroom()).toEqual({ ...beforeJoin, coordinationSeq });
+      return next;
+    };
 
-      const enrollments = await enrollmentModel
-        .find({ classroomId: classroomObjectId })
-        .exec();
-      expect(enrollments).toHaveLength(1);
-      enrollmentId ??= enrollments[0]._id;
-      expect(enrollments[0]).toMatchObject({
-        _id: enrollmentId,
-        userId: studentObjectId,
-        role: 'STUDENT',
-        status: 'ACTIVE',
-      });
-      const joinedDocument = await readClassroom();
-      expect(joinedDocument).toMatchObject({
-        _id: classroomObjectId,
-        __v: updatedClassroom.version,
-      });
-      expect(joinedDocument).not.toHaveProperty('studentIds');
-
-      await pollUntil(async () => {
-        await studentAgent.get(`/api/classrooms/${classroomId}`).expect(200);
-      });
-    }
+    checkReceipt(await join().expect(201), 'ACTIVE', 0);
+    const first = await stored();
+    expect(first).toMatchObject({
+      userId: studentObjectId,
+      role: 'STUDENT',
+      status: 'ACTIVE',
+      __v: 0,
+      joinedAt: expect.any(Date) as unknown,
+      createdAt: expect.any(Date) as unknown,
+      updatedAt: expect.any(Date) as unknown,
+      removedAt: null,
+    });
+    await assertUnchanged(first, 1);
+    await studentAgent.get(`/api/classrooms/${classroomId}`).expect(200);
+    checkReceipt(await join().expect(201), 'ACTIVE', 0);
+    await assertUnchanged(first, 2);
+    await studentAgent.get(`/api/classrooms/${classroomId}`).expect(200);
+    const original = await list();
+    expect(original).toMatchObject({ status: 'ACTIVE', enrollmentVersion: 0 });
 
     const weeklyBefore = await teacherAgent
       .get(`/api/classrooms/${classroomId}/weekly-report`)
@@ -403,35 +496,24 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
     expect(weeklyBeforeBody.progress.studentsCount).toBe(1);
     expect(typeof weeklyBeforeBody.progress.submissionRate).toBe('number');
 
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      const removed = await teacherAgent
-        .post(`/api/classrooms/${classroomId}/students/${studentId}/remove`)
-        .send({})
-        .expect(201);
-      expect(removed.body).toMatchObject(updatedClassroom);
-      expect(removed.body).not.toHaveProperty('studentIds');
-
-      const enrollments = await enrollmentModel
-        .find({ classroomId: classroomObjectId })
-        .exec();
-      expect(enrollments).toHaveLength(1);
-      expect(enrollments[0]).toMatchObject({
-        _id: enrollmentId,
-        userId: studentObjectId,
-        role: 'STUDENT',
-        status: 'REMOVED',
-      });
-      const removedDocument = await readClassroom();
-      expect(removedDocument).toMatchObject({
-        _id: classroomObjectId,
-        __v: updatedClassroom.version,
-      });
-      expect(removedDocument).not.toHaveProperty('studentIds');
-
-      await pollUntil(async () => {
-        await studentAgent.get(`/api/classrooms/${classroomId}`).expect(403);
-      });
-    }
+    checkReceipt(
+      await remove(original.enrollmentVersion).expect(201),
+      'REMOVED',
+      1,
+    );
+    const removed = await checkTransition(first, 'REMOVED', 1, 2);
+    await studentAgent.get(`/api/classrooms/${classroomId}`).expect(403);
+    await expectConflict(remove(original.enrollmentVersion));
+    await assertUnchanged(removed, 2);
+    const history = await list('1');
+    expect(history).toMatchObject({ status: 'REMOVED', enrollmentVersion: 1 });
+    checkReceipt(
+      await remove(history.enrollmentVersion).expect(201),
+      'REMOVED',
+      1,
+    );
+    await assertUnchanged(removed, 2);
+    await studentAgent.get(`/api/classrooms/${classroomId}`).expect(403);
 
     const weeklyAfter = await teacherAgent
       .get(`/api/classrooms/${classroomId}/weekly-report`)
@@ -442,6 +524,64 @@ describe('Enrollments Authority And Legacy Compatibility (e2e)', () => {
     expect(weeklyAfterBody.progress.studentsCount).toBeLessThan(
       weeklyBeforeBody.progress.studentsCount,
     );
+    // Freeze both operation starts before their respective intervening transitions.
+    const invitation = await requestConfirmation(1);
+    await assertUnchanged(removed, 2);
+    checkReceipt(await confirm(invitation).expect(201), 'ACTIVE', 2);
+    const restored = await checkTransition(removed, 'ACTIVE', 2, 3);
+    await studentAgent.get(`/api/classrooms/${classroomId}`).expect(200);
+    await expectConflict(remove(original.enrollmentVersion));
+    await assertUnchanged(restored, 3);
+    await expectConflict(confirm(invitation));
+    await assertUnchanged(restored, 3);
+    const refreshed = await list();
+    expect(refreshed).toMatchObject({ status: 'ACTIVE', enrollmentVersion: 2 });
+    checkReceipt(
+      await remove(refreshed.enrollmentVersion).expect(201),
+      'REMOVED',
+      3,
+    );
+    const removedAgain = await checkTransition(restored, 'REMOVED', 3, 3);
+    if (!removed.removedAt || !removedAgain.removedAt)
+      throw new Error('Expected both removal timestamps');
+    expect(removedAgain.removedAt.getTime()).toBeGreaterThan(
+      removed.removedAt.getTime(),
+    );
+    await expectConflict(confirm(invitation));
+    await assertUnchanged(removedAgain, 3);
+    const renewed = await requestConfirmation(3);
+    await assertUnchanged(removedAgain, 3);
+    checkReceipt(await confirm(renewed).expect(201), 'ACTIVE', 4);
+    const final = await checkTransition(removedAgain, 'ACTIVE', 4, 4);
+    expect(await list('true')).toMatchObject({
+      status: 'ACTIVE',
+      enrollmentVersion: 4,
+    });
+    await studentAgent.get(`/api/classrooms/${classroomId}`).expect(200);
+
+    const edited = await teacherAgent
+      .patch(`/api/classrooms/${classroomId}`)
+      .send({
+        expectedVersion: (updated.body as CreatedClassroomResponse).version,
+        name: 'After rejoin',
+      })
+      .expect(200);
+    expect(edited.body).toMatchObject({ version: 2, name: 'After rejoin' });
+    expect(edited.body).not.toHaveProperty('enrollment');
+    expect(await readClassroom()).toMatchObject({
+      __v: 2,
+      coordinationSeq: 4,
+      name: 'After rejoin',
+    });
+    expect(await stored()).toEqual(final);
+    const listed = await teacherAgent
+      .get('/api/classrooms')
+      .query({ courseId })
+      .timeout(5000)
+      .expect(200);
+    expect(
+      (listed.body as { items: CreatedClassroomResponse[] }).items,
+    ).toEqual([edited.body as CreatedClassroomResponse]);
   });
 
   it('C: legacy-only dirty studentIds must not grant membership privilege', async () => {

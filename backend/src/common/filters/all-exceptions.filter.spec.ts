@@ -19,6 +19,10 @@ describe('AllExceptionsFilter', () => {
     retryAfterMs: 1501,
     retryAfterSeconds: 2,
   };
+  const rejoinDetails = {
+    classroomId: '0123456789abcdef01234567',
+    enrollmentVersion: 1,
+  };
 
   function capture(error: unknown) {
     const adapter = new ExpressAdapter();
@@ -38,6 +42,11 @@ describe('AllExceptionsFilter', () => {
 
   it.each([
     new Error('synthetic internal detail'),
+    new InternalServerErrorException({
+      message: 'private',
+      code: 'ENROLLMENT_REJOIN_REQUIRED',
+      ...rejoinDetails,
+    }),
     new InternalServerErrorException('synthetic internal detail'),
     new HttpException(
       { message: 'private', code: 'RECORD_VERSION_CONFLICT' },
@@ -150,6 +159,7 @@ describe('AllExceptionsFilter', () => {
             message,
             code,
             ...cooldownDetails,
+            ...rejoinDetails,
             statusCode: 200,
             timestamp: 'private',
             path: '/private',
@@ -284,6 +294,62 @@ describe('AllExceptionsFilter', () => {
     },
   );
 
+  it.each([0, 1, Number.MAX_SAFE_INTEGER])(
+    'projects only the confirmed classroom and enrollment version %s',
+    (enrollmentVersion) => {
+      const details = { ...rejoinDetails, enrollmentVersion };
+      const message = '你曾被移出该班级，请确认是否重新加入。';
+      const code = 'ENROLLMENT_REJOIN_REQUIRED';
+      const { reply, response } = capture(
+        new ConflictException({
+          message,
+          code,
+          ...details,
+          ...cooldownDetails,
+          userId: 'private',
+          enrollment: { __v: 3 },
+          removedAt: 'private',
+        }),
+      );
+      expect(reply).toHaveBeenCalledWith(
+        response,
+        {
+          statusCode: 409,
+          timestamp: expect.any(String) as unknown,
+          path: '/synthetic',
+          message,
+          code,
+          ...details,
+        },
+        409,
+      );
+    },
+  );
+
+  it.each([
+    { classroomId: undefined },
+    { classroomId: 'not-an-id' },
+    { classroomId: 123 },
+    { enrollmentVersion: undefined },
+    { enrollmentVersion: null },
+    { enrollmentVersion: '1' },
+    { enrollmentVersion: -1 },
+    { enrollmentVersion: 1.2 },
+    { enrollmentVersion: Number.MAX_SAFE_INTEGER + 1 },
+  ])('omits both rejoin fields for invalid details %#', (invalid) => {
+    const { reply } = capture(
+      new ConflictException({
+        code: 'ENROLLMENT_REJOIN_REQUIRED',
+        message: 'public message',
+        ...rejoinDetails,
+        ...invalid,
+      }),
+    );
+    const body: unknown = reply.mock.calls[0][1];
+    expect(body).not.toHaveProperty('classroomId');
+    expect(body).not.toHaveProperty('enrollmentVersion');
+  });
+
   const publicCodePairs: [number, string][] = [
     [400, 'RESET_TOKEN_INVALID'],
     [400, 'PASSWORD_POLICY_VIOLATION'],
@@ -293,6 +359,7 @@ describe('AllExceptionsFilter', () => {
     [409, 'CLASSROOM_TASK_NOT_EMPTY'],
     [409, 'PAGE_ACCOUNT_MISMATCH'],
     [409, 'RECORD_VERSION_CONFLICT'],
+    [409, 'ENROLLMENT_REJOIN_REQUIRED'],
     [409, 'TASK_TEMPLATE_CONTENT_CONFLICT'],
     [409, 'SUBMISSION_REVISION_CONFLICT'],
     [409, 'TEACHER_FEEDBACK_TEXT_CONFLICT'],
@@ -313,6 +380,7 @@ describe('AllExceptionsFilter', () => {
             message: 'public message',
             code,
             ...cooldownDetails,
+            ...rejoinDetails,
             reason: 'private',
           },
           status,
@@ -335,12 +403,14 @@ describe('AllExceptionsFilter', () => {
     'SUBMISSION_REVIEW_STARTED',
     'SUBMISSION_INVALID_STATE',
     'FEEDBACK_PAYLOAD_CONFLICT',
+    'ENROLLMENT_REJOIN_REQUIRED ',
   ])('keeps internal conflict code %s and details private', (code) => {
     const { reply, response } = capture(
       new HttpException(
         {
           message: 'conflict message',
           code,
+          ...rejoinDetails,
           reason: 'private',
           contentRevision: 2,
           expectedRevision: 1,

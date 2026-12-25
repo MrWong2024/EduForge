@@ -284,8 +284,14 @@ export class ClassroomsController {
   removeStudent(
     @Param('id') id: string,
     @Param('uid') studentId: string,
+    @Body() body: ExpectedVersionDto,
     @CurrentUser() user: { id: string },
   ) {
-    return this.classroomsService.removeStudent(id, studentId, user.id);
+    return this.classroomsService.removeStudent(
+      id,
+      studentId,
+      user.id,
+      body.expectedVersion,
+    );
   }
 }

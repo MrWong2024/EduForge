@@ -93,7 +93,7 @@ Notes:
 | PATCH  | `/api/classrooms/:id`                                 | 教师更新班级（含 `status` 归档/恢复）。                                                                                   |
 | DELETE | `/api/classrooms/:id`                                 | 教师删除空班级（仅无任务且无 enrollment 历史时允许）。                                                                    |
 | GET    | `/api/classrooms`                                     | 教师分页查询班级。                                                                                                        |
-| POST   | `/api/classrooms/join`                                | 学生通过 `joinCode` 入班。                                                                                                |
+| POST   | `/api/classrooms/join`                                | 学生首次入班、重复入班或确认重新加入。                                                                                                |
 | GET    | `/api/classrooms/mine/dashboard`                      | 学生学习看板（按 `classroomTaskId` 聚合个人提交与 AI 状态；Query `includeHistorical` 可回看当前 ACTIVE 班级下历史任务）。 |
 | GET    | `/api/classrooms/:id/dashboard`                       | 教师班级看板（按 `classroomTaskId` 聚合提交/AI 状态/tags；Query `includeClosedTasks` 可显式包含已关闭任务）。             |
 | GET    | `/api/classrooms/:classroomId/weekly-report`          | 班级周报（AA）。                                                                                                          |
@@ -107,7 +107,7 @@ Notes:
 | GET    | `/api/classrooms/:id`                                 | 获取班级详情（teacher owner 或 student member）。                                                                         |
 | GET    | `/api/classrooms/:id/students`                        | 教师分页查看班级正式成员列表（默认 Enrollment ACTIVE；`includeRemoved=1/true` 可包含 REMOVED）。                          |
 | POST   | `/api/classrooms/:id/archive`                         | 教师归档班级。                                                                                                            |
-| POST   | `/api/classrooms/:id/students/:uid/remove`            | 教师移除学生。                                                                                                            |
+| POST   | `/api/classrooms/:id/students/:uid/remove`            | 教师按名册中的成员关系版本移出学生。                                                                                                            |
 
 Notes:
 
@@ -116,7 +116,11 @@ Notes:
 - 建班允许本人 `ACTIVE` 或 `ARCHIVED` 课程。课程不存在或不属于当前教师时返回 `404`，本人课程状态损坏时返回通用 `500`。移出学生时，授权后若回执所需的班级版本、班级状态或已存在的关联课程状态损坏，返回通用 `500`，成员关系保持原样。
 - 建班、列表、详情、更新、入班与移出学生的完整班级回执均含班级 `version`。PATCH（200）和专用 POST archive（201）均要求 Body `expectedVersion`。仅版本或目标已满足时也须匹配版本，匹配后无变化则不改版本和 `updatedAt`。实际修改同次递增一次。DELETE 要求 Query `expectedVersion`，先核对本人班级版本，成功返回 `200 { ok: true, id, version }`，版本取删除前的值。缺失或非法版本返回 400。
 - 改名先成功时，旧版编辑、归档或删除返回 409 `RECORD_VERSION_CONFLICT`。归档先成功时，含名称的 PATCH 返回 `400 Archived classrooms cannot be updated`，包括同名或同时恢复。两次同版归档发生实际竞争时，后者返回版本冲突。空班级先删除时，在途编辑、归档或再次删除返回 `404 Classroom not found`。
-- 正式成员列表仅 owner teacher 可读，非 owner 返回 `404`；默认 ACTIVE，显式包含移除成员时返回 ACTIVE + REMOVED 历史。数据及选项解析见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)，默认成员排序和读取策略见 [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
+- 正式成员列表仅 owner teacher 可读，非 owner 返回 `404`；默认 ACTIVE，显式包含移除成员时返回 ACTIVE + REMOVED 历史。每项 `enrollmentVersion` 取该学生在本班的成员关系版本。数据及选项解析见 [DTO Classroom family](./handoff-backend-dto-cheatsheet.md#classrooms)，默认成员排序和读取策略见 [Service Card 04](./handoff-backend-service-map.md#service-card-04)。
+- 入班只操作当前认证学生本人。普通请求提交 `joinCode`，首次创建 ACTIVE 关系，已有 ACTIVE 时直接确认。已移出时返回 409 `ENROLLMENT_REJOIN_REQUIRED`，消息为“你曾被移出该班级，请确认是否重新加入。”，附 `classroomId` 和 `enrollmentVersion`。仅在加入码及班级可加入条件通过后提供确认信息。
+- 学生主动确认时向同一入口提交原加入码、该班级 ID 和此次确认信息中的关系版本。加入码与目标不匹配或班级不存在返回 `404 Classroom not found`，已归档返回 `400 Classroom is archived`。确认不创建缺失的关系。
+- 教师按操作起点名册的 `enrollmentVersion` 移出学生，已归档班级仍允许管理成员。移出与确认均要求 Body `expectedVersion`，关系不存在返回 `404 Enrollment not found`。先匹配关系版本，再判断是否已是目标状态。有效转换将关系版本加 1，同版同状态保持原关系。成功均为 201，回执含完整班级和对应的 `enrollment`。
+- 两次普通首次入班可均成功，仅创建一条关系。同版移出或同版确认仅一次转换成功，旧请求返回 409 `RECORD_VERSION_CONFLICT`，即使目标状态已满足。重复入班读到 ACTIVE 后若发生移出，先前回执仍可为 ACTIVE，最终关系为 REMOVED。移出先提交、普通入班读到 REMOVED 时须重新确认。
 - 教师看板默认仅返回 ACTIVE 课堂任务；显式包含关闭任务时返回 ACTIVE + CLOSED；RECALLED 实例不返回。既有实例不因关联模板非 PUBLISHED 而消失。各任务行的提交、迟交、AI 状态和标签按返回的任务范围及当前有效学生名单统计。归档建议中的 `lastSubmissionAt` 取本班全部课堂任务实例的最近提交时间，覆盖不可见实例、缺少关联模板的实例及已移出学生的历史提交。归档建议只作提示，不自动改变班级状态。
 - 学生看板要求当前 Enrollment ACTIVE，默认只展示 ACTIVE 班级内 ACTIVE 课堂任务。模板变为 ARCHIVED/DRAFT 不影响既有实例可见性。有截止时间的任务在截止后 30 天内仍显示为近期过期，更早的归为历史；无截止时间的任务在发布后 90 天内显示，更早的归为历史。includeHistorical 仅放开时间窗口，不放开班级或课堂任务状态边界。
 - 学生看板用截止时间决定任务的时间可见性，无截止时使用发布时间。当前页返回各任务的发布时间。

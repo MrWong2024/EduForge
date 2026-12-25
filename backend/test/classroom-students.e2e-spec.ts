@@ -1,5 +1,4 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
@@ -18,7 +17,8 @@ import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 
 jest.setTimeout(30000);
@@ -30,6 +30,7 @@ type CreatedCourseResponse = {
 type CreatedClassroomResponse = {
   id: string;
   joinCode: string;
+  version: number;
 };
 
 type ClassroomStudentItem = {
@@ -41,6 +42,7 @@ type ClassroomStudentItem = {
   studentNo: string | null;
   employeeNo: string | null;
   joinedAt: string;
+  enrollmentVersion: number;
 };
 
 type ListClassroomStudentsResponse = {
@@ -52,7 +54,7 @@ type ListClassroomStudentsResponse = {
 
 describe('Classroom Students List (e2e)', () => {
   let app: INestApplication<App>;
-  let fixtureWritesAllowed = false;
+  let connection: Connection | undefined;
   let independent: Connection | undefined;
   let userModel: Model<User>;
   let sessionModel: Model<Session>;
@@ -67,6 +69,8 @@ describe('Classroom Students List (e2e)', () => {
   let removedStudentAgent: ReturnType<typeof request.agent>;
 
   let classroomId = '';
+  let joinCode = '';
+  let originalRemovedVersion: number;
   let courseId = '';
   let studentAId = '';
   let studentBId = '';
@@ -100,6 +104,29 @@ describe('Classroom Students List (e2e)', () => {
       });
   };
 
+  function readMembers(id: string) {
+    const db = independent?.db;
+    if (!db) throw new Error('Classroom students readback DB missing');
+    return db
+      .collection<{
+        userId: Types.ObjectId;
+        classroomId: Types.ObjectId;
+        status: string;
+        __v: number;
+        joinedAt: Date;
+      }>(enrollmentModel.collection.name)
+      .find({ classroomId: new Types.ObjectId(id) }, { timeoutMS: 5000 })
+      .sort({ joinedAt: -1, _id: -1 })
+      .toArray();
+  }
+  function readParent(id: string) {
+    const db = independent?.db;
+    if (!db) throw new Error('Classroom students readback DB missing');
+    return db
+      .collection(classroomModel.collection.name)
+      .findOne({ _id: new Types.ObjectId(id) }, { timeoutMS: 5000 });
+  }
+
   const listStudents = async (
     agent: ReturnType<typeof request.agent>,
     page: number,
@@ -118,26 +145,17 @@ describe('Classroom Students List (e2e)', () => {
   };
 
   beforeAll(async () => {
+    connection = await openAuthTestConnection({ budgetModelReads: true });
+    independent = await openAuthTestConnection();
     const moduleFixture: TestingModule = await Test.createTestingModule({
       imports: [AppModule],
-    }).compile();
-
+    })
+      .overrideProvider(getConnectionToken())
+      .useValue(connection)
+      .compile();
     app = moduleFixture.createNestApplication();
     configureApp(app);
-    const connection = app.get<Connection>(getConnectionToken());
-    const transactionConnection = app.get<Connection>(
-      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-    );
-    await assertAuthTestConnection(connection);
-    await assertAuthTestConnection(transactionConnection);
-    independent = await openAuthTestConnection();
-    fixtureWritesAllowed = true;
-    console.info('Enrollment fixture database gates passed', {
-      default: connection.db?.databaseName,
-      transaction: transactionConnection.db?.databaseName,
-      independent: independent.db?.databaseName,
-      topology: 'loopback rs0 PRIMARY',
-    });
+    await assertReportSnapshotE2eConnections(app, independent);
     await app.init();
 
     ownerTeacherAgent = request.agent(app.getHttpServer());
@@ -263,6 +281,8 @@ describe('Classroom Students List (e2e)', () => {
       .expect(201);
     const classroomBody = createdClassroom.body as CreatedClassroomResponse;
     classroomId = classroomBody.id;
+    joinCode = classroomBody.joinCode;
+    expect(classroomBody).not.toHaveProperty('enrollment');
 
     await studentAAgent
       .post('/api/classrooms/join')
@@ -272,47 +292,46 @@ describe('Classroom Students List (e2e)', () => {
       .post('/api/classrooms/join')
       .send({ joinCode: classroomBody.joinCode })
       .expect(201);
-    await removedStudentAgent
+    const third = await removedStudentAgent
       .post('/api/classrooms/join')
-      .send({ joinCode: classroomBody.joinCode })
+      .send({ joinCode })
       .expect(201);
+    originalRemovedVersion = (third.body as { enrollment: { version: number } })
+      .enrollment.version;
+    expect(originalRemovedVersion).toBe(0);
   });
 
   afterAll(async () => {
     await runFixtureSteps(
       {
         'delete owned fixtures': async () => {
-          if (!fixtureWritesAllowed) return;
-          const cleanup: Record<string, () => Promise<unknown>> = {};
-          if (classroomId) {
-            const ownedClassroomId = new Types.ObjectId(classroomId);
-            cleanup.enrollments = () =>
-              enrollmentModel
-                .deleteMany({ classroomId: ownedClassroomId })
-                .exec();
-            cleanup.classroom = () =>
-              classroomModel.deleteOne({ _id: ownedClassroomId }).exec();
-          }
-          if (courseId) {
-            cleanup.course = () =>
-              courseModel
-                .deleteOne({ _id: new Types.ObjectId(courseId) })
-                .exec();
-          }
-          if (createdUserIds.length > 0) {
-            const userObjectIds = createdUserIds.map(
-              (id) => new Types.ObjectId(id),
-            );
-            cleanup.sessions = () =>
-              sessionModel
-                .deleteMany({ userId: { $in: userObjectIds } })
-                .exec();
-            cleanup.users = () =>
-              userModel.deleteMany({ _id: { $in: userObjectIds } }).exec();
-          }
-          await runFixtureSteps(cleanup, 'parallel');
+          if (!createdUserIds.length) return;
+          const writer = userModel.db.db;
+          const reader = independent?.db;
+          if (!writer || !reader)
+            throw new Error('Classroom students cleanup DB missing');
+          const ownedUsers = {
+            $in: createdUserIds.map((id) => new Types.ObjectId(id)),
+          };
+          const teacherId = ownedUsers.$in[0];
+          await cleanupFixtureRows(
+            writer,
+            reader,
+            {
+              enrollments: [
+                enrollmentModel.collection.name,
+                { userId: ownedUsers },
+              ],
+              classrooms: [classroomModel.collection.name, { teacherId }],
+              courses: [courseModel.collection.name, { createdBy: teacherId }],
+              sessions: [sessionModel.collection.name, { userId: ownedUsers }],
+              users: [userModel.collection.name, { _id: ownedUsers }],
+            },
+            'Classroom students',
+          );
         },
         'close app': () => app?.close(),
+        'close default connection': () => connection?.close(),
         'close independent connection': () => independent?.close(),
         'restore test environment': () => authTestEnvironment.restore(),
       },
@@ -339,7 +358,24 @@ describe('Classroom Students List (e2e)', () => {
       new Set([studentAId, studentBId, removedStudentId]),
     );
 
+    const stored = await readMembers(classroomId);
+    expect(allIds).toEqual(stored.map((row) => row.userId.toHexString()));
     for (const item of allItems) {
+      expect(Object.keys(item).sort()).toEqual(
+        [
+          'id',
+          'email',
+          'roles',
+          'status',
+          'name',
+          'studentNo',
+          'employeeNo',
+          'joinedAt',
+          'enrollmentVersion',
+        ].sort(),
+      );
+      expect(item.status).toBe('ACTIVE');
+      expect(item.enrollmentVersion).toBe(0);
       expect(item).toHaveProperty('id');
       expect(item).toHaveProperty('email');
       expect(item.roles).toEqual(['student']);
@@ -353,12 +389,24 @@ describe('Classroom Students List (e2e)', () => {
   });
 
   it('includeRemoved query contract works and legacy classroom.studentIds pollution does not affect result', async () => {
-    await ownerTeacherAgent
+    const before = await readMembers(classroomId);
+    const removed = await ownerTeacherAgent
       .post(
         `/api/classrooms/${classroomId}/students/${removedStudentId}/remove`,
       )
-      .send({})
+      .send({ expectedVersion: originalRemovedVersion })
       .expect(201);
+    expect(removed.body).toMatchObject({
+      version: 0,
+      enrollment: { userId: removedStudentId, status: 'REMOVED', version: 1 },
+    });
+    const after = await readMembers(classroomId);
+    const unaffected = (row: { userId: Types.ObjectId }) =>
+      !row.userId.equals(removedStudentId);
+    expect(after.filter(unaffected)).toEqual(before.filter(unaffected));
+    expect(
+      after.find((row) => row.userId.equals(removedStudentId)),
+    ).toMatchObject({ status: 'REMOVED', __v: 1 });
 
     await classroomModel.collection.updateOne(
       { _id: new Types.ObjectId(classroomId) },
@@ -451,6 +499,211 @@ describe('Classroom Students List (e2e)', () => {
 
     expect(includeRemovedLiteralTrueList.total).toBe(3);
     expect(includeRemovedLiteralTrueIds).toContain(removedStudentId);
+    for (const list of [
+      includeRemovedTrueList,
+      includeRemovedLiteralTrueList,
+    ]) {
+      expect(
+        list.items.map(({ id, status, enrollmentVersion, joinedAt }) => ({
+          id,
+          status,
+          enrollmentVersion,
+          joinedAt,
+        })),
+      ).toEqual(
+        after.map((row) => ({
+          id: row.userId.toHexString(),
+          status: row.status,
+          enrollmentVersion: row.__v,
+          joinedAt: row.joinedAt.toISOString(),
+        })),
+      );
+    }
+  });
+
+  it('rejects malformed confirmation and removal bodies before coordinating or changing membership', async () => {
+    const before = await readMembers(classroomId);
+    const parent = await readParent(classroomId);
+    const roster = await listStudents(ownerTeacherAgent, 1, 20);
+    const start = roster.items.find((item) => item.id === studentAId);
+    if (!start) throw new Error('Expected active member');
+    const expectedVersion = start.enrollmentVersion;
+    const join = (body: object) =>
+      studentAAgent
+        .post('/api/classrooms/join')
+        .timeout(5000)
+        .send({ joinCode, ...body });
+    const remove = (body: object) =>
+      ownerTeacherAgent
+        .post(`/api/classrooms/${classroomId}/students/${studentAId}/remove`)
+        .timeout(5000)
+        .send(body);
+    for (const body of [
+      { classroomId },
+      { expectedVersion },
+      { classroomId: null },
+      { expectedVersion: null },
+      { classroomId: null, expectedVersion },
+      { classroomId: 'not-an-id', expectedVersion },
+    ]) {
+      await join(body).expect(400);
+    }
+    await remove({}).expect(400);
+    await remove({}).query({ expectedVersion }).expect(400);
+    for (const value of [
+      null,
+      '0',
+      false,
+      -1,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      [],
+      {},
+    ]) {
+      for (const result of [
+        await join({ classroomId, expectedVersion: value }).expect(400),
+        await remove({ expectedVersion: value }).expect(400),
+      ]) {
+        expect(result.body).toMatchObject({
+          message: 'expectedVersion must be a non-negative safe integer',
+        });
+      }
+    }
+    for (const key of [
+      '__v',
+      'version',
+      'enrollmentVersion',
+      'userId',
+      'role',
+      'status',
+      'removedAt',
+    ]) {
+      const extra = { [key]: studentBId };
+      for (const result of [
+        await join(extra).expect(400),
+        await join({ classroomId, expectedVersion, ...extra }).expect(400),
+        await remove({ expectedVersion, ...extra }).expect(400),
+      ]) {
+        expect(result.body).toMatchObject({
+          message: `property ${key} should not exist`,
+        });
+      }
+    }
+    const future = { expectedVersion: expectedVersion + 1 };
+    for (const result of [
+      await join({ classroomId, ...future }).expect(409),
+      await remove(future).expect(409),
+    ]) {
+      expect(result.body).toMatchObject({ code: 'RECORD_VERSION_CONFLICT' });
+      expect(result.body).not.toHaveProperty('enrollmentVersion');
+      expect(result.body).not.toHaveProperty('classroomId');
+    }
+    expect(await readMembers(classroomId)).toEqual(before);
+    expect(await readParent(classroomId)).toEqual(parent);
+  });
+
+  it('preserves role, page identity, ownership and student scope before disclosing a relationship', async () => {
+    const anonymous = request.agent(app.getHttpServer());
+    const roster = await listStudents(ownerTeacherAgent, 1, 20);
+    const member = roster.items.find((item) => item.id === studentAId);
+    if (!member) throw new Error('Expected active member');
+    const expectedVersion = member.enrollmentVersion;
+    const before = await readMembers(classroomId);
+    const parent = await readParent(classroomId);
+    const join = (agent: ReturnType<typeof request.agent>) =>
+      agent.post('/api/classrooms/join').timeout(5000).send({ joinCode });
+    const remove = (agent: ReturnType<typeof request.agent>) =>
+      agent
+        .post(`/api/classrooms/${classroomId}/students/${studentAId}/remove`)
+        .timeout(5000)
+        .send({ expectedVersion });
+    await join(anonymous).expect(401);
+    await remove(anonymous).expect(401);
+    for (const send of [
+      () => join(studentAAgent),
+      () => remove(ownerTeacherAgent),
+    ]) {
+      const mismatch = await send()
+        .set('X-Expected-User-Id', studentBId)
+        .expect(409);
+      expect(mismatch.body).toMatchObject({ code: 'PAGE_ACCOUNT_MISMATCH' });
+      expect(mismatch.body).not.toHaveProperty('classroomId');
+      expect(mismatch.body).not.toHaveProperty('enrollmentVersion');
+    }
+    await join(ownerTeacherAgent).expect(403);
+    await remove(studentAAgent).expect(403);
+    const hidden = await remove(otherTeacherAgent).expect(404);
+    expect(hidden.body).toMatchObject({ message: 'Classroom not found' });
+    expect(await readMembers(classroomId)).toEqual(before);
+    expect(await readParent(classroomId)).toEqual(parent);
+  });
+
+  it('binds confirmations to the original class and membership and still allows archived removal', async () => {
+    const created = await ownerTeacherAgent
+      .post('/api/classrooms')
+      .timeout(5000)
+      .send({ courseId, name: 'Membership confirmation target' })
+      .expect(201);
+    const other = created.body as CreatedClassroomResponse;
+    const owner = await listStudents(ownerTeacherAgent, 1, 20);
+    const member = owner.items.find((item) => item.id === studentAId);
+    if (!member) throw new Error('Expected active member');
+    const expectedVersion = member.enrollmentVersion;
+    const before = await readParent(other.id);
+    const original = await readParent(classroomId);
+    const confirm = (id: string, code: string, version: number) =>
+      studentAAgent
+        .post('/api/classrooms/join')
+        .timeout(5000)
+        .send({ classroomId: id, joinCode: code, expectedVersion: version });
+    for (const id of [other.id, new Types.ObjectId().toHexString()]) {
+      const mismatch = await confirm(id, joinCode, expectedVersion).expect(404);
+      expect(mismatch.body).toMatchObject({ message: 'Classroom not found' });
+    }
+    const missing = await confirm(
+      other.id,
+      other.joinCode,
+      expectedVersion,
+    ).expect(404);
+    expect(missing.body).toMatchObject({ message: 'Enrollment not found' });
+    expect(await readMembers(other.id)).toEqual([]);
+    expect(await readParent(other.id)).toEqual(before);
+    expect(await readParent(classroomId)).toEqual(original);
+
+    const joined = await studentAAgent
+      .post('/api/classrooms/join')
+      .timeout(5000)
+      .send({ joinCode: other.joinCode })
+      .expect(201);
+    const initial = (joined.body as { enrollment: { version: number } })
+      .enrollment.version;
+    const archived = await ownerTeacherAgent
+      .post(`/api/classrooms/${other.id}/archive`)
+      .timeout(5000)
+      .send({ expectedVersion: other.version })
+      .expect(201);
+    expect(archived.body).not.toHaveProperty('enrollment');
+    const parent = await readParent(other.id);
+    const removed = await ownerTeacherAgent
+      .post(`/api/classrooms/${other.id}/students/${studentAId}/remove`)
+      .timeout(5000)
+      .send({ expectedVersion: initial })
+      .expect(201);
+    expect(removed.body).toMatchObject({
+      id: other.id,
+      version: 1,
+      enrollment: { userId: studentAId, status: 'REMOVED', version: 1 },
+    });
+    const version = (removed.body as { enrollment: { version: number } })
+      .enrollment.version;
+    const rejected = await confirm(other.id, other.joinCode, version).expect(
+      400,
+    );
+    expect(rejected.body).toMatchObject({ message: 'Classroom is archived' });
+    expect(await readMembers(other.id)).toMatchObject([
+      { status: 'REMOVED', __v: 1 },
+    ]);
+    expect(await readParent(other.id)).toEqual(parent);
   });
 
   it('non-owner teacher cannot access list and gets 404', async () => {

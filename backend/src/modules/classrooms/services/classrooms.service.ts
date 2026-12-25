@@ -50,6 +50,7 @@ import {
 } from '../dto/query-ai-learning-analytics.dto';
 import {
   ClassroomCourseSummaryDto,
+  ClassroomMembershipResponseDto,
   ClassroomResponseDto,
 } from '../dto/classroom-response.dto';
 import { Course, isCourseStatus } from '../../courses/schemas/course.schema';
@@ -100,6 +101,7 @@ type ClassroomStudentItem = {
   studentNo: string | null;
   employeeNo: string | null;
   joinedAt: Date;
+  enrollmentVersion: number;
 };
 type ListClassroomStudentsResponse = {
   items: ClassroomStudentItem[];
@@ -625,10 +627,16 @@ export class ClassroomsService {
     );
   }
 
-  async joinClassroom(dto: JoinClassroomDto, userId: string) {
+  async joinClassroom(
+    dto: JoinClassroomDto,
+    userId: string,
+  ): Promise<ClassroomMembershipResponseDto> {
     await this.ensureStudent(userId);
     const target = await this.classroomModel
-      .findOne({ joinCode: dto.joinCode })
+      .findOne({
+        joinCode: dto.joinCode,
+        ...(dto.classroomId !== undefined && { _id: dto.classroomId }),
+      })
       .select('_id')
       .lean<WithId>()
       .exec();
@@ -686,17 +694,23 @@ export class ClassroomsService {
           ),
         );
         const response = this.toClassroomWriteResponse(joinedClassroom, course);
-        await this.enrollmentService.enrollStudent(
+        const enrollment = await this.enrollmentService.enrollStudent(
           joinedClassroom._id,
           userId,
           transaction,
+          dto.expectedVersion,
         );
-        return response;
+        return { ...response, enrollment };
       },
     );
   }
 
-  async removeStudent(id: string, studentId: string, userId: string) {
+  async removeStudent(
+    id: string,
+    studentId: string,
+    userId: string,
+    expectedVersion: number,
+  ): Promise<ClassroomMembershipResponseDto> {
     await this.ensureTeacher(userId);
     return runClassroomTaskTransaction(
       this.classroomTaskTransactionConnection,
@@ -713,12 +727,13 @@ export class ClassroomsService {
           await this.findCourseForSummary(classroom.courseId, transaction),
         );
         const response = this.toClassroomWriteResponse(classroom, course);
-        await this.enrollmentService.removeStudent(
+        const enrollment = await this.enrollmentService.removeStudent(
           classroom._id,
           studentId,
           transaction,
+          expectedVersion,
         );
-        return response;
+        return { ...response, enrollment };
       },
       { snapshot: true },
     );
@@ -935,6 +950,7 @@ export class ClassroomsService {
         studentNo: user.studentNo ?? null,
         employeeNo: user.employeeNo ?? null,
         joinedAt: membership.joinedAt,
+        enrollmentVersion: requirePersistedRecordVersion(membership.__v),
       });
     }
     return items;

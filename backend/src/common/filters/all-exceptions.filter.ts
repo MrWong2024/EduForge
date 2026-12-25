@@ -6,6 +6,8 @@ import {
   HttpStatus,
 } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
+import { isMongoId } from 'class-validator';
+import { isRecordVersion } from '../persistence/record-version';
 
 type SubmissionCooldownDetails = {
   cooldownMs: number;
@@ -35,6 +37,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
     let message = 'Internal server error';
     let code: string | undefined;
     let cooldownDetails: SubmissionCooldownDetails | undefined;
+    let rejoinDetails:
+      { classroomId: string; enrollmentVersion: number } | undefined;
 
     if (status < 500 && exception instanceof HttpException) {
       const responseBody = exception.getResponse();
@@ -60,12 +64,23 @@ export class AllExceptionsFilter implements ExceptionFilter {
               candidate === 'CLASSROOM_TASK_NOT_EMPTY' ||
               candidate === 'PAGE_ACCOUNT_MISMATCH' ||
               candidate === 'RECORD_VERSION_CONFLICT' ||
+              candidate === 'ENROLLMENT_REJOIN_REQUIRED' ||
               candidate === 'TASK_TEMPLATE_CONTENT_CONFLICT' ||
               candidate === 'SUBMISSION_REVISION_CONFLICT' ||
               candidate === 'TEACHER_FEEDBACK_TEXT_CONFLICT')) ||
           (status === 429 && candidate === 'SUBMISSION_COOLDOWN_ACTIVE')
         ) {
           code = candidate;
+        }
+        if (code === 'ENROLLMENT_REJOIN_REQUIRED') {
+          const { classroomId, enrollmentVersion } = body;
+          if (
+            typeof classroomId === 'string' &&
+            isMongoId(classroomId) &&
+            isRecordVersion(enrollmentVersion)
+          ) {
+            rejoinDetails = { classroomId, enrollmentVersion };
+          }
         }
         if (code === 'SUBMISSION_COOLDOWN_ACTIVE') {
           const {
@@ -102,6 +117,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         message,
         ...(code === undefined ? {} : { code }),
         ...cooldownDetails,
+        ...rejoinDetails,
       },
       status,
     );

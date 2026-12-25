@@ -121,6 +121,8 @@ describe('Course Overview (e2e)', () => {
   let secondaryTaskId = '';
   let classroomAId = '';
   let classroomAJoinCode = '';
+  let studentAEnrollmentVersion: number;
+  let studentBEnrollmentVersion: number;
   let classroomBId = '';
   let classroomCId = '';
   let classroomTaskAId = '';
@@ -492,10 +494,13 @@ describe('Course Overview (e2e)', () => {
     classroomTaskASecondId = await publishTask(classroomAId, secondaryTaskId);
     classroomTaskCId = await publishTask(classroomCId, taskId);
 
-    await studentAAgent
+    const joinedA = await studentAAgent
       .post('/api/classrooms/join')
       .send({ joinCode: classroomABody.joinCode })
       .expect(201);
+    studentAEnrollmentVersion = (
+      joinedA.body as { enrollment: { version: number } }
+    ).enrollment.version;
     await studentAAgent
       .post('/api/classrooms/join')
       .send({ joinCode: classroomBBody.joinCode })
@@ -504,10 +509,13 @@ describe('Course Overview (e2e)', () => {
       .post('/api/classrooms/join')
       .send({ joinCode: classroomCBody.joinCode })
       .expect(201);
-    await studentBAgent
+    const joinedB = await studentBAgent
       .post('/api/classrooms/join')
       .send({ joinCode: classroomABody.joinCode })
       .expect(201);
+    studentBEnrollmentVersion = (
+      joinedB.body as { enrollment: { version: number } }
+    ).enrollment.version;
 
     const createdSubmissionA1 = await studentAAgent
       .post(
@@ -988,7 +996,7 @@ describe('Course Overview (e2e)', () => {
 
     await teacherAgent
       .post(`/api/classrooms/${classroomAId}/students/${studentAId}/remove`)
-      .send({})
+      .send({ expectedVersion: studentAEnrollmentVersion })
       .expect(201);
     const afterFirstRemoval = await getOverview();
     expect(afterFirstRemoval).toEqual({
@@ -1007,7 +1015,7 @@ describe('Course Overview (e2e)', () => {
 
     await teacherAgent
       .post(`/api/classrooms/${classroomAId}/students/${studentBId}/remove`)
-      .send({})
+      .send({ expectedVersion: studentBEnrollmentVersion })
       .expect(201);
     const afterSecondRemoval = await getOverview();
     expect(afterSecondRemoval).toEqual({

@@ -47,6 +47,7 @@ import {
   EnrollmentRole,
   EnrollmentStatus,
 } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
+import { EnrollmentService } from '../src/modules/classrooms/enrollments/services/enrollment.service';
 import {
   Classroom,
   ClassroomStatus,
@@ -105,7 +106,13 @@ type ClassroomRow = Classroom & {
   __v: number;
   studentIds?: Types.ObjectId[];
 };
-type EnrollmentRow = Enrollment & { _id: Types.ObjectId; updatedAt?: Date };
+type EnrollmentRow = Enrollment & {
+  _id: Types.ObjectId;
+  createdAt: Date;
+  updatedAt: Date;
+  __v: number;
+};
+type RejoinConfirmation = { classroomId: string; enrollmentVersion: number };
 type TaskRow = ClassroomTask & { _id: Types.ObjectId };
 type ChildWriter = 'join' | 'publish';
 type ParentWriter = 'delete' | ChildWriter;
@@ -234,18 +241,48 @@ describe('Classroom Lifecycle (e2e)', () => {
       .delete(classroomPath(classroom))
       .timeout(httpTimeout)
       .query({ expectedVersion });
-  const removeStudent = (classroom: ClassroomRow, agent = teacherAgent) =>
+  const removeStudent = (
+    classroom: ClassroomRow,
+    expectedVersion: number,
+    agent = teacherAgent,
+  ) =>
     agent
       .post(
         `${classroomPath(classroom)}/students/${studentId.toHexString()}/remove`,
       )
       .timeout(httpTimeout)
-      .send({});
+      .send({ expectedVersion });
   const join = (classroom: ClassroomRow) =>
     studentAgent
       .post('/api/classrooms/join')
       .timeout(httpTimeout)
       .send({ joinCode: classroom.joinCode });
+  const rejoin = (classroom: ClassroomRow, confirmation: RejoinConfirmation) =>
+    studentAgent.post('/api/classrooms/join').timeout(httpTimeout).send({
+      joinCode: classroom.joinCode,
+      classroomId: confirmation.classroomId,
+      expectedVersion: confirmation.enrollmentVersion,
+    });
+  async function requestConfirmation(classroom: ClassroomRow, version: number) {
+    const response = await join(classroom).expect(409);
+    expect(response.body).toMatchObject({
+      code: 'ENROLLMENT_REJOIN_REQUIRED',
+      message: '你曾被移出该班级，请确认是否重新加入。',
+      classroomId: classroom._id.toHexString(),
+      enrollmentVersion: version,
+    });
+    return response.body as RejoinConfirmation;
+  }
+
+  function membership(status: 'ACTIVE' | 'REMOVED', version: number) {
+    return { userId: studentId.toHexString(), status, version };
+  }
+
+  function memberVersion(response: request.Response) {
+    return (response.body as { enrollment: { version: number } }).enrollment
+      .version;
+  }
+
   const publish = (classroom: ClassroomRow, agent = teacherAgent) =>
     agent
       .post(`${classroomPath(classroom)}/tasks`)
@@ -387,6 +424,7 @@ describe('Classroom Lifecycle (e2e)', () => {
     first: ParentWriter,
     second: ParentWriter,
     expectedVersion: number,
+    confirmation?: RejoinConfirmation,
   ) {
     const collection: {
       deleteOne: mongo.Collection['deleteOne'];
@@ -424,7 +462,6 @@ describe('Classroom Lifecycle (e2e)', () => {
         result = await execute();
       } catch (error: unknown) {
         if (
-          kind !== first &&
           winnerSession &&
           session !== winnerSession &&
           error instanceof mongo.MongoServerError &&
@@ -472,7 +509,9 @@ describe('Classroom Lifecycle (e2e)', () => {
         kind === 'delete'
           ? remove(classroom, expectedVersion)
           : kind === 'join'
-            ? join(classroom)
+            ? confirmation
+              ? rejoin(classroom, confirmation)
+              : join(classroom)
             : publish(classroom)
       ).then((response) => response);
       pending.push(http);
@@ -911,13 +950,21 @@ describe('Classroom Lifecycle (e2e)', () => {
       (listed.body as { items: ClassroomResponseDto[] }).items,
     ).toContainEqual(restored.body);
     expect((await fetch(stored).expect(200)).body).toEqual(restored.body);
-    expect((await join(stored).expect(201)).body).toEqual(restored.body);
+    const joined = await join(stored).expect(201);
+    expect(joined.body).toEqual({
+      ...(restored.body as ClassroomResponseDto),
+      enrollment: membership('ACTIVE', 0),
+    });
     expect((await fetch(stored, studentAgent).expect(200)).body).toEqual(
       restored.body,
     );
-    expect((await removeStudent(stored).expect(201)).body).toEqual(
-      restored.body,
+    const removed = await removeStudent(stored, memberVersion(joined)).expect(
+      201,
     );
+    expect(removed.body).toEqual({
+      ...(restored.body as ClassroomResponseDto),
+      enrollment: membership('REMOVED', 1),
+    });
     await fetch(stored, studentAgent).expect(403);
     expect(await storedClassroom(stored._id)).toEqual({
       ...current,
@@ -1666,12 +1713,17 @@ describe('Classroom Lifecycle (e2e)', () => {
       expect(posted.body).not.toHaveProperty('coordinationSeq');
       if (writer === 'join') {
         expect(responseVersion(posted)).toBe(expectedVersion);
+        expect(posted.body).toHaveProperty(
+          'enrollment',
+          membership('ACTIVE', 0),
+        );
         expect(enrollments).toHaveLength(1);
         expect(enrollments[0]).toMatchObject({
           classroomId: classroom._id,
           userId: studentId,
           role: 'STUDENT',
           status: 'ACTIVE',
+          __v: 0,
         });
         expect(enrollments[0].joinedAt).toBeInstanceOf(Date);
         expect(tasks).toEqual([]);
@@ -1726,83 +1778,180 @@ describe('Classroom Lifecycle (e2e)', () => {
     );
   });
 
-  it('shares the counter when publication retries after a join', async () => {
-    if (!app) throw new Error('CLASSROOM_LIFECYCLE_APP_REQUIRED');
-    const classroom = await createClassroom('join-publish', { __v: 7 });
-    const expectedVersion = await startingVersion(classroom);
-    expect(await storedClassroom(classroom._id)).toEqual(classroom);
-    const validate = jest.spyOn(
-      app.get(AiContextReaderService),
-      'validateForSave',
+  it.each(['join', 'publish'] as const)(
+    'shares the counter when %s commits first',
+    async (first) => {
+      if (!app) throw new Error('CLASSROOM_LIFECYCLE_APP_REQUIRED');
+      const classroom = await createClassroom('join-publish', { __v: 7 });
+      const expectedVersion = await startingVersion(classroom);
+      expect(await storedClassroom(classroom._id)).toEqual(classroom);
+      const validate = jest.spyOn(
+        app.get(AiContextReaderService),
+        'validateForSave',
+      );
+      try {
+        const { won, lost, conflictCode } = await race(
+          classroom,
+          first,
+          first === 'join' ? 'publish' : 'join',
+          expectedVersion,
+        );
+        expect(conflictCode).toBe(112);
+        expect(validate).toHaveBeenCalledTimes(1);
+        const [joined, published] =
+          first === 'join' ? [won, lost] : [lost, won];
+        expect(joined.status).toBe(201);
+        expect(joined.body).toMatchObject({
+          id: classroom._id.toString(),
+          version: 7,
+          enrollment: membership('ACTIVE', 0),
+        });
+        expect(joined.body).not.toHaveProperty('coordinationSeq');
+        expect(published.status).toBe(201);
+        expect(published.body).not.toHaveProperty('coordinationSeq');
+        const receipt = published.body as ClassroomTaskResponseDto;
+        expect(receipt.task).toMatchObject(taskContent);
+        const members = await storedEnrollments(classroom._id);
+        expect(members).toMatchObject([
+          {
+            classroomId: classroom._id,
+            userId: studentId,
+            status: 'ACTIVE',
+            __v: 0,
+          },
+        ]);
+        expect(await storedTasks(classroom._id)).toMatchObject([
+          {
+            _id: new Types.ObjectId(receipt.id),
+            classroomId: classroom._id,
+            taskId,
+            taskSnapshot: taskContent,
+          },
+        ]);
+        const parent = await storedClassroom(classroom._id);
+        expect(parent).toEqual({
+          ...classroom,
+          coordinationSeq: 2,
+        });
+        const detail = await fetch(classroom).expect(200);
+        expect(responseVersion(detail)).toBe(expectedVersion);
+        expect(detail.body).not.toHaveProperty('coordinationSeq');
+        const forbidden = await teacherAgent
+          .patch(classroomPath(classroom))
+          .timeout(httpTimeout)
+          .send({ expectedVersion, coordinationSeq: 77 })
+          .expect(400);
+        expect(forbidden.body).toMatchObject({
+          message: 'property coordinationSeq should not exist',
+        });
+        expect(await storedClassroom(classroom._id)).toEqual(parent);
+        const name = assignEditedName(classroom);
+        const edited = await patch(classroom, { name, expectedVersion }).expect(
+          200,
+        );
+        expectClassroomReceipt(
+          edited,
+          classroom,
+          name,
+          ClassroomStatus.Active,
+          8,
+        );
+        expect(await storedClassroom(classroom._id)).toEqual({
+          ...classroom,
+          name,
+          __v: 8,
+          coordinationSeq: 2,
+          updatedAt: new Date((edited.body as { updatedAt: string }).updatedAt),
+        });
+        expect(await storedEnrollments(classroom._id)).toEqual(members);
+      } finally {
+        validate.mockRestore();
+      }
+    },
+  );
+
+  it('serializes two first joins into one unchanged ACTIVE membership', async () => {
+    const classroom = await createClassroom('parallel-first-joins');
+    const version = await startingVersion(classroom);
+    expect(await storedEnrollments(classroom._id)).toEqual([]);
+    const inserts = jest.spyOn(
+      transactionEnrollmentModel.collection,
+      'insertOne',
     );
     try {
       const { won, lost, conflictCode } = await race(
         classroom,
         'join',
-        'publish',
-        expectedVersion,
+        'join',
+        version,
       );
       expect(conflictCode).toBe(112);
-      expect(validate).toHaveBeenCalledTimes(1);
-      expect(won.status).toBe(201);
+      expect([won.status, lost.status]).toEqual([201, 201]);
       expect(won.body).toMatchObject({
-        id: classroom._id.toString(),
-        version: 7,
+        id: classroom._id.toHexString(),
+        version,
+        enrollment: membership('ACTIVE', 0),
       });
-      expect(won.body).not.toHaveProperty('coordinationSeq');
-      expect(lost.status).toBe(201);
-      expect(lost.body).not.toHaveProperty('coordinationSeq');
-      const receipt = lost.body as ClassroomTaskResponseDto;
-      expect(receipt.task).toMatchObject(taskContent);
-      expect(await storedEnrollments(classroom._id)).toMatchObject([
-        { classroomId: classroom._id, userId: studentId, status: 'ACTIVE' },
-      ]);
-      expect(await storedTasks(classroom._id)).toMatchObject([
+      expect(lost.body).toEqual(won.body);
+      expect(inserts).toHaveBeenCalledTimes(1);
+      const rows = await storedEnrollments(classroom._id);
+      expect(rows).toMatchObject([
         {
-          _id: new Types.ObjectId(receipt.id),
           classroomId: classroom._id,
-          taskId,
-          taskSnapshot: taskContent,
+          userId: studentId,
+          status: EnrollmentStatus.Active,
+          role: EnrollmentRole.Student,
+          __v: 0,
         },
       ]);
-      const parent = await storedClassroom(classroom._id);
-      expect(parent).toEqual({
-        ...classroom,
-        coordinationSeq: 2,
-      });
-      const detail = await fetch(classroom).expect(200);
-      expect(responseVersion(detail)).toBe(expectedVersion);
-      expect(detail.body).not.toHaveProperty('coordinationSeq');
-      const forbidden = await teacherAgent
-        .patch(classroomPath(classroom))
-        .timeout(httpTimeout)
-        .send({ expectedVersion, coordinationSeq: 77 })
-        .expect(400);
-      expect(forbidden.body).toMatchObject({
-        message: 'property coordinationSeq should not exist',
-      });
-      expect(await storedClassroom(classroom._id)).toEqual(parent);
-      const name = assignEditedName(classroom);
-      const edited = await patch(classroom, { name, expectedVersion }).expect(
-        200,
-      );
-      expectClassroomReceipt(
-        edited,
-        classroom,
-        name,
-        ClassroomStatus.Active,
-        8,
-      );
+      expect(rows[0].joinedAt).toBeInstanceOf(Date);
+      expect(rows[0]).toEqual(inserts.mock.calls[0][0]);
       expect(await storedClassroom(classroom._id)).toEqual({
         ...classroom,
-        name,
-        __v: 8,
         coordinationSeq: 2,
-        updatedAt: new Date((edited.body as { updatedAt: string }).updatedAt),
       });
     } finally {
-      validate.mockRestore();
+      inserts.mockRestore();
     }
+  });
+
+  it('allows only one activation when two confirmations contend for the same version', async () => {
+    const classroom = await createClassroom('parallel-confirmations');
+    const version = await startingVersion(classroom);
+    const joined = await join(classroom).expect(201);
+    await removeStudent(classroom, memberVersion(joined)).expect(201);
+    const confirmation = await requestConfirmation(classroom, 1);
+    const [before] = await storedEnrollments(classroom._id);
+    expect(before).toMatchObject({ __v: 1, status: 'REMOVED' });
+    const { won, lost, conflictCode } = await race(
+      classroom,
+      'join',
+      'join',
+      version,
+      confirmation,
+    );
+    expect(conflictCode).toBe(112);
+    expect(won.status).toBe(201);
+    expect(won.body).toMatchObject({
+      id: classroom._id.toHexString(),
+      version,
+      enrollment: membership('ACTIVE', 2),
+    });
+    expect(lost.status).toBe(409);
+    expect(lost.body).toMatchObject(versionConflict);
+    expect(await storedEnrollments(classroom._id)).toEqual([
+      {
+        ...before,
+        status: EnrollmentStatus.Active,
+        __v: 2,
+        removedAt: null,
+        updatedAt: expect.any(Date) as unknown,
+      },
+    ]);
+    expect(await storedClassroom(classroom._id)).toEqual({
+      ...classroom,
+      coordinationSeq: 2,
+    });
   });
 
   it.each(['join', 'publish'] as const)(
@@ -1834,10 +1983,98 @@ describe('Classroom Lifecycle (e2e)', () => {
     },
   );
 
+  it.each(['join', 'removal'] as const)(
+    'never undoes removal when an ordinary repeat join races it (%s observed first)',
+    async (first) => {
+      if (!app) throw new Error('CLASSROOM_LIFECYCLE_APP_REQUIRED');
+      const classroom = await createClassroom(`repeat-join-${first}`);
+      const joined = await join(classroom).expect(201);
+      const [initial] = await storedEnrollments(classroom._id);
+      expect(initial).toMatchObject({ status: 'ACTIVE', __v: 0 });
+
+      const reached = checkpoint();
+      const release = checkpoint();
+      const pause = async () => {
+        reached.signal();
+        await release.reached;
+      };
+      // Hold the repeat after confirming ACTIVE, or before taking its
+      // transaction snapshot so it observes the committed removal.
+      const service = app.get(EnrollmentService);
+      const enroll = service.enrollStudent.bind(
+        service,
+      ) as typeof service.enrollStudent;
+      const collection: {
+        findOneAndUpdate(
+          filter: mongo.Filter<mongo.Document>,
+          update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+          options?: mongo.FindOneAndUpdateOptions,
+        ): Promise<mongo.Document | null>;
+      } = transactionClassroomModel.collection;
+      const update = collection.findOneAndUpdate.bind(
+        collection,
+      ) as typeof collection.findOneAndUpdate;
+      const barrier =
+        first === 'join'
+          ? jest
+              .spyOn(service, 'enrollStudent')
+              .mockImplementationOnce(async (...args) => {
+                const membership = await enroll(...args);
+                await pause();
+                return membership;
+              })
+          : jest
+              .spyOn(collection, 'findOneAndUpdate')
+              .mockImplementationOnce(async (...args) => {
+                await pause();
+                return update(...args);
+              });
+      try {
+        const { first: removed, second: repeated } = await finishDelayedWrite(
+          reached,
+          release,
+          join(classroom),
+          () => removeStudent(classroom, memberVersion(joined)),
+        );
+        expect(removed.status).toBe(201);
+        expect(removed.body).toHaveProperty(
+          'enrollment',
+          membership('REMOVED', 1),
+        );
+        if (first === 'join') {
+          expect(repeated.status).toBe(201);
+          expect(repeated.body).toEqual(joined.body);
+        } else {
+          expect(repeated.status).toBe(409);
+          expect(repeated.body).toMatchObject({
+            code: 'ENROLLMENT_REJOIN_REQUIRED',
+            classroomId: classroom._id.toHexString(),
+            enrollmentVersion: 1,
+          });
+        }
+        expect(await storedEnrollments(classroom._id)).toEqual([
+          {
+            ...initial,
+            status: EnrollmentStatus.Removed,
+            __v: 1,
+            removedAt: expect.any(Date) as unknown,
+            updatedAt: expect.any(Date) as unknown,
+          },
+        ]);
+        expect(await storedClassroom(classroom._id)).toEqual({
+          ...classroom,
+          coordinationSeq: first === 'join' ? 2 : 1,
+        });
+      } finally {
+        barrier.mockRestore();
+      }
+    },
+  );
+
   it('keeps one enrollment and its joinedAt across repeated join, removal and rejoin', async () => {
     const classroom = await createClassroom('enrollment');
     const expectedVersion = await startingVersion(classroom);
-    await join(classroom).expect(201);
+    const joined = await join(classroom).expect(201);
     expect(await storedClassroom(classroom._id)).toEqual({
       ...classroom,
       coordinationSeq: 1,
@@ -1849,16 +2086,11 @@ describe('Classroom Lifecycle (e2e)', () => {
       status: 'ACTIVE',
     });
     expect(initial.joinedAt).toBeInstanceOf(Date);
-    await join(classroom).expect(201);
+    const repeat = await join(classroom).expect(201);
+    expect(repeat.body).toEqual(joined.body);
     const repeated = await storedClassroom(classroom._id);
     expect(repeated).toEqual({ ...classroom, coordinationSeq: 2 });
-    expect(await storedEnrollments(classroom._id)).toMatchObject([
-      {
-        _id: initial._id,
-        joinedAt: initial.joinedAt,
-        status: 'ACTIVE',
-      },
-    ]);
+    expect(await storedEnrollments(classroom._id)).toEqual([initial]);
     const beforeDelete = await storedEnrollments(classroom._id);
     const stale = await remove(classroom, expectedVersion + 1).expect(409);
     expect(stale.body).toMatchObject(versionConflict);
@@ -1867,7 +2099,7 @@ describe('Classroom Lifecycle (e2e)', () => {
     ).toMatchObject(classroomNotEmpty);
     expect(await storedClassroom(classroom._id)).toEqual(repeated);
     expect(await storedEnrollments(classroom._id)).toEqual(beforeDelete);
-    await removeStudent(classroom).expect(201);
+    await removeStudent(classroom, memberVersion(joined)).expect(201);
     expect(await storedClassroom(classroom._id)).toEqual(repeated);
     const removed = await storedEnrollments(classroom._id);
     expect(removed).toMatchObject([
@@ -1883,7 +2115,10 @@ describe('Classroom Lifecycle (e2e)', () => {
     ).toMatchObject(classroomNotEmpty);
     expect(await storedClassroom(classroom._id)).toEqual(repeated);
     expect(await storedEnrollments(classroom._id)).toEqual(removed);
-    await join(classroom).expect(201);
+    const confirmation = await requestConfirmation(classroom, 1);
+    expect(await storedClassroom(classroom._id)).toEqual(repeated);
+    expect(await storedEnrollments(classroom._id)).toEqual(removed);
+    await rejoin(classroom, confirmation).expect(201);
     expect(await storedClassroom(classroom._id)).toEqual({
       ...classroom,
       coordinationSeq: 3,
@@ -1896,7 +2131,7 @@ describe('Classroom Lifecycle (e2e)', () => {
         status: 'ACTIVE',
       },
     ]);
-    expect(rejoined[0].removedAt ?? null).toBeNull();
+    expect(rejoined[0].removedAt).toBeNull();
   });
 
   it.each(['archived', 'reassigned'] as const)(
@@ -2113,7 +2348,8 @@ describe('Classroom Lifecycle (e2e)', () => {
     'rejects student removal on invalid %s before changing the active enrollment',
     async (field) => {
       const classroom = await createClassroom('invalid-removal-' + field);
-      await join(classroom).expect(201);
+      const joined = await join(classroom).expect(201);
+      const version = memberVersion(joined);
       const [before] = await storedEnrollments(classroom._id);
       expect(before).toMatchObject({
         classroomId: classroom._id,
@@ -2148,8 +2384,8 @@ describe('Classroom Lifecycle (e2e)', () => {
       };
       await writeStatus('ACTIVE', invalid);
       try {
-        await removeStudent(classroom, otherTeacherAgent).expect(404);
-        const rejected = await removeStudent(classroom).expect(500);
+        await removeStudent(classroom, version, otherTeacherAgent).expect(404);
+        const rejected = await removeStudent(classroom, version).expect(500);
         const error = rejected.body as Record<string, unknown>;
         expect(error).toMatchObject({
           statusCode: 500,
@@ -2190,70 +2426,52 @@ describe('Classroom Lifecycle (e2e)', () => {
 
   it('preserves the first effective removal timestamps until the student rejoins', async () => {
     const classroom = await createClassroom('repeated-removal');
-    await join(classroom).expect(201);
+    const joined = await join(classroom).expect(201);
+    const expectedVersion = memberVersion(joined);
+    expect(expectedVersion).toBe(0);
     const [initial] = await storedEnrollments(classroom._id);
     const initialClassroom = await storedClassroom(classroom._id);
     expect(initial).toMatchObject({ status: EnrollmentStatus.Active });
 
-    const collection: { updateOne: mongo.Collection['updateOne'] } =
-      transactionEnrollmentModel.collection;
-    const updateOne = collection.updateOne.bind(
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = transactionEnrollmentModel.collection;
+    const update = collection.findOneAndUpdate.bind(
       collection,
-    ) as typeof collection.updateOne;
+    ) as typeof collection.findOneAndUpdate;
     const writes = [
       { entered: checkpoint(), release: checkpoint() },
       { entered: checkpoint(), release: checkpoint() },
     ];
-    const observed: Array<{
-      candidateRemovedAt?: Date;
-      candidateUpdatedAt?: Date;
-      matchedCount?: number;
-      writeConflict?: boolean;
-    }> = [];
-    let observeRemovals = true;
+    const reads = jest.spyOn(transactionEnrollmentModel.collection, 'findOne');
+    let attempt = 0;
     const writeSpy = jest
-      .spyOn(collection, 'updateOne')
-      .mockImplementation(async (filter, update, options) => {
-        const gate = writes[observed.length];
-        if (!observeRemovals || Array.isArray(update))
-          return updateOne(filter, update, options);
-        const classroomId: unknown = filter.classroomId;
-        const userId: unknown = filter.userId;
-        const fields = update.$set as Partial<EnrollmentRow> | undefined;
-        if (
-          !(classroomId instanceof Types.ObjectId) ||
-          !classroomId.equals(classroom._id) ||
-          !(userId instanceof Types.ObjectId) ||
-          !userId.equals(studentId) ||
-          fields?.status !== EnrollmentStatus.Removed
-        )
-          return updateOne(filter, update, options);
-
-        const attempt: (typeof observed)[number] = {
-          candidateRemovedAt: fields.removedAt,
-          candidateUpdatedAt: fields.updatedAt,
-        };
-        observed.push(attempt);
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementation(async (filter, changes, options) => {
+        const gate = writes[attempt++];
         if (gate) {
+          expect(filter).toMatchObject({
+            _id: initial._id,
+            classroomId: classroom._id,
+            userId: studentId,
+            role: EnrollmentRole.Student,
+            status: EnrollmentStatus.Active,
+          });
+          expect(options?.session?.inTransaction()).toBe(true);
           gate.entered.signal();
           await gate.release.reached;
         }
-        try {
-          const result = await updateOne(filter, update, options);
-          attempt.matchedCount = result.matchedCount;
-          return result;
-        } catch (error) {
-          attempt.writeConflict =
-            error instanceof mongo.MongoServerError &&
-            error.hasErrorLabel(
-              mongo.MongoErrorLabel.TransientTransactionError,
-            );
-          throw error;
-        }
+        return update(filter, changes, options);
       });
     const pending: Promise<request.Response>[] = [];
     const send = () => {
-      const response = removeStudent(classroom).then((value) => value);
+      const response = removeStudent(classroom, expectedVersion).then(
+        (value) => value,
+      );
       pending.push(response);
       return response;
     };
@@ -2289,6 +2507,13 @@ describe('Classroom Lifecycle (e2e)', () => {
         second,
         'REPEATED_REMOVAL',
       );
+      expect(reads).toHaveBeenCalledTimes(2);
+      for (const result of reads.mock.results) {
+        await expect(result.value).resolves.toMatchObject({
+          status: 'ACTIVE',
+          __v: 0,
+        });
+      }
       expect(await storedEnrollments(classroom._id)).toEqual([initial]);
 
       writes[0].release.signal();
@@ -2298,78 +2523,75 @@ describe('Classroom Lifecycle (e2e)', () => {
       const secondResponse = await second;
       const secondRows = await storedEnrollments(classroom._id);
       expect(await storedClassroom(classroom._id)).toEqual(initialClassroom);
-      observeRemovals = false;
+      expect(firstResponse.status).toBe(201);
+      expect(firstResponse.body).toMatchObject({
+        id: classroom._id.toHexString(),
+        enrollment: membership('REMOVED', 1),
+      });
+      expect(secondResponse.status).toBe(409);
+      expect(secondResponse.body).toMatchObject(versionConflict);
+      expect(secondRows).toEqual(firstRows);
+      expect(writeSpy).toHaveBeenCalledTimes(2);
+      await expect(writeSpy.mock.results[1].value).rejects.toMatchObject({
+        code: 112,
+      });
+      expect(reads).toHaveBeenCalledTimes(3);
+      await expect(reads.mock.results[2].value).resolves.toMatchObject({
+        status: 'REMOVED',
+        __v: 1,
+      });
 
       jest.setSystemTime(firstTime + 2000);
-      const rejoin = await join(classroom).expect(201);
+      const confirmation = await requestConfirmation(classroom, 1);
+      const activated = await rejoin(classroom, confirmation).expect(201);
+      expect(memberVersion(activated)).toBe(2);
       const rejoinedRows = await storedEnrollments(classroom._id);
       const nextRemovalTime = new Date(firstTime + 3000);
       jest.setSystemTime(nextRemovalTime);
-      const nextRemoval = await removeStudent(classroom).expect(201);
+      const nextRemoval = await removeStudent(
+        classroom,
+        memberVersion(activated),
+      ).expect(201);
+      expect(memberVersion(nextRemoval)).toBe(3);
       const nextRows = await storedEnrollments(classroom._id);
 
-      console.info(
-        JSON.stringify({
-          stage: 'repeated-removal-26',
-          namespace,
-          status: [
-            firstResponse.status,
-            secondResponse.status,
-            rejoin.status,
-            nextRemoval.status,
-          ],
-          observed,
-          firstRows,
-          secondRows,
-          rejoinedRows,
-          nextRows,
-        }),
-      );
-      expect(firstResponse.status).toBe(201);
-      expect(secondResponse.status).toBe(201);
-      expect(firstResponse.body).toMatchObject({
-        id: classroom._id.toHexString(),
-      });
-      expect(secondResponse.body).toEqual(firstResponse.body);
-      const identity = { _id: initial._id, joinedAt: initial.joinedAt };
+      const identity = {
+        _id: initial._id,
+        joinedAt: initial.joinedAt,
+        createdAt: initial.createdAt,
+      };
       const firstRemovalTime = new Date(firstTime);
       expect(firstRows).toMatchObject([
         {
           ...identity,
+          __v: 1,
           status: EnrollmentStatus.Removed,
           removedAt: firstRemovalTime,
           updatedAt: firstRemovalTime,
         },
       ]);
       expect(rejoinedRows).toMatchObject([
-        { ...identity, status: EnrollmentStatus.Active, removedAt: null },
+        {
+          ...identity,
+          status: EnrollmentStatus.Active,
+          removedAt: null,
+          __v: 2,
+        },
       ]);
       expect(nextRows).toMatchObject([
         {
           ...identity,
+          __v: 3,
           status: EnrollmentStatus.Removed,
           removedAt: nextRemovalTime,
           updatedAt: nextRemovalTime,
         },
       ]);
-      expect(secondRows).toEqual(firstRows);
-      const repeatedRemovalTime = new Date(firstTime + 1000);
-      const [firstAttempt, ...repeatedAttempts] = observed;
-      expect(firstAttempt).toEqual({
-        candidateRemovedAt: firstRemovalTime,
-        candidateUpdatedAt: firstRemovalTime,
-        matchedCount: 1,
-      });
-      expect(repeatedAttempts.at(-1)).toEqual({
-        candidateRemovedAt: repeatedRemovalTime,
-        candidateUpdatedAt: repeatedRemovalTime,
-        matchedCount: 0,
-      });
-      for (const retry of repeatedAttempts.slice(0, -1)) {
-        expect(retry).toEqual({
-          candidateRemovedAt: repeatedRemovalTime,
-          candidateUpdatedAt: repeatedRemovalTime,
-          writeConflict: true,
+      for (const index of [0, 1]) {
+        const candidate = new Date(firstTime + index * 1000);
+        expect(writeSpy.mock.calls[index][1]).toMatchObject({
+          $set: { removedAt: candidate, updatedAt: candidate },
+          $inc: { __v: 1 },
         });
       }
     } finally {
@@ -2377,6 +2599,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       try {
         await Promise.allSettled(pending);
       } finally {
+        reads.mockRestore();
         writeSpy.mockRestore();
         jest.useRealTimers();
       }
@@ -2385,7 +2608,8 @@ describe('Classroom Lifecycle (e2e)', () => {
 
   it('does not create an absent enrollment or invent a timestamp for a legacy removed row', async () => {
     const classroom = await createClassroom('legacy-removal');
-    const absent = await removeStudent(classroom).expect(201);
+    const absent = await removeStudent(classroom, 5).expect(404);
+    expect(absent.body).toMatchObject({ message: 'Enrollment not found' });
     expect(await storedEnrollments(classroom._id)).toEqual([]);
     const legacy = {
       _id: new Types.ObjectId(),
@@ -2394,10 +2618,28 @@ describe('Classroom Lifecycle (e2e)', () => {
       role: EnrollmentRole.Student,
       status: EnrollmentStatus.Removed,
       joinedAt: fixtureTime,
+      createdAt: fixtureTime,
+      updatedAt: fixtureTime,
+      __v: 5,
     };
     await insertFixture('enrollments', legacy);
-    const repeated = await removeStudent(classroom).expect(201);
-    expect(repeated.body).toEqual(absent.body);
+    const roster = await teacherAgent
+      .get(`${classroomPath(classroom)}/students`)
+      .timeout(httpTimeout)
+      .query({ includeRemoved: 1 })
+      .expect(200);
+    const { items } = roster.body as { items: { enrollmentVersion: number }[] };
+    expect(items).toMatchObject([
+      { id: studentId.toHexString(), enrollmentVersion: 5, status: 'REMOVED' },
+    ]);
+    const repeated = await removeStudent(
+      classroom,
+      items[0].enrollmentVersion,
+    ).expect(201);
+    expect(repeated.body).toHaveProperty(
+      'enrollment',
+      membership('REMOVED', 5),
+    );
     expect(await storedEnrollments(classroom._id)).toEqual([legacy]);
   });
 

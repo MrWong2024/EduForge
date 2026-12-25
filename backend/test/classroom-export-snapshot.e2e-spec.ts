@@ -575,14 +575,17 @@ describe('Classroom Export Snapshot (e2e)', () => {
       await createTemplate('snapshot-window normal'),
     );
     const normalId = await submit(classroom.id, normalTaskId);
-    await post(extraStudent, '/api/classrooms/join', {
+    const joined = await post(extraStudent, '/api/classrooms/join', {
       joinCode: classroom.joinCode,
     }).expect(201);
     const removedId = await submit(classroom.id, normalTaskId, extraStudent);
     await post(
       teacher,
       `/api/classrooms/${classroom.id}/students/${extraStudentId.toHexString()}/remove`,
-      {},
+      {
+        expectedVersion: (joined.body as { enrollment: { version: number } })
+          .enrollment.version,
+      },
     ).expect(201);
 
     const referenceTime = new Date();

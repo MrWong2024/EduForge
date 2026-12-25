@@ -1,6 +1,18 @@
-import { BadRequestException, Injectable } from '@nestjs/common';
+import {
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  InternalServerErrorException,
+  NotFoundException,
+} from '@nestjs/common';
 import { InjectModel } from '@nestjs/mongoose';
 import { Model, Types } from 'mongoose';
+import {
+  assertRecordVersion,
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../../../../common/persistence/record-version';
 import type {
   ClassroomReadSnapshot,
   ClassroomTaskTransaction,
@@ -11,6 +23,10 @@ import {
   EnrollmentStatus,
 } from '../schemas/enrollment.schema';
 
+// Active memberships store null. Historical rows may omit the removal time.
+type StoredEnrollment = Omit<Enrollment, 'removedAt'> & {
+  removedAt?: Date | null;
+};
 type EnrollmentStudentRow = {
   userId: Types.ObjectId;
 };
@@ -28,72 +44,164 @@ export type ActiveStudentEnrollmentRow = {
 export type ClassroomStudentEnrollmentRow = {
   userId: Types.ObjectId;
   joinedAt: Date;
+  __v?: unknown;
   status: EnrollmentStatus;
 };
+type Membership = Pick<Enrollment, 'userId' | 'status'> & {
+  _id: Types.ObjectId;
+  __v?: unknown;
+};
+const membershipProjection = { _id: 1, userId: 1, status: 1, __v: 1 };
+
+function membershipReceipt(row: Pick<Membership, 'userId' | 'status' | '__v'>) {
+  return {
+    userId: row.userId.toHexString(),
+    status: row.status,
+    version: requirePersistedRecordVersion(row.__v),
+  };
+}
 
 @Injectable()
 export class EnrollmentService {
   constructor(
     @InjectModel(Enrollment.name)
-    private readonly enrollmentModel: Model<Enrollment>,
+    private readonly enrollmentModel: Model<StoredEnrollment>,
   ) {}
 
-  // Idempotent semantics:
-  // repeated enroll calls always converge to ACTIVE with removedAt cleared.
   async enrollStudent(
     classroomId: Types.ObjectId,
     userId: string,
     transaction: ClassroomTaskTransaction,
+    expectedVersion?: number,
   ) {
-    const userObjectId = this.parseObjectId(userId, 'userId');
-    await transaction
-      .model(this.enrollmentModel)
-      .updateOne(
-        { classroomId, userId: userObjectId },
-        {
-          $setOnInsert: {
+    const student = this.parseObjectId(userId, 'userId');
+    const current = await this.readStudent(classroomId, student, transaction);
+    if (!current) {
+      if (expectedVersion !== undefined) {
+        throw new NotFoundException('Enrollment not found');
+      }
+      const model = transaction.model(this.enrollmentModel);
+      transaction.remainingMs();
+      const [created] = await model.create(
+        [
+          {
+            classroomId,
+            userId: student,
             role: EnrollmentRole.Student,
-            joinedAt: new Date(),
-          },
-          $set: {
             status: EnrollmentStatus.Active,
+            joinedAt: new Date(),
             removedAt: null,
           },
-        },
-        {
-          session: transaction.session,
-          maxTimeMS: transaction.remainingMs(),
-          upsert: true,
-        },
-      )
-      .exec();
+        ],
+        { session: transaction.session },
+      );
+      return membershipReceipt(created);
+    }
+
+    const receipt = membershipReceipt(current);
+    if (expectedVersion !== undefined) {
+      assertRecordVersion(receipt.version, expectedVersion);
+    }
+    if (current.status === EnrollmentStatus.Active) return receipt;
+    if (current.status !== EnrollmentStatus.Removed) {
+      throw new InternalServerErrorException();
+    }
+    if (expectedVersion === undefined) {
+      throw new ConflictException({
+        code: 'ENROLLMENT_REJOIN_REQUIRED',
+        message: '你曾被移出该班级，请确认是否重新加入。',
+        classroomId: classroomId.toHexString(),
+        enrollmentVersion: receipt.version,
+      });
+    }
+    return this.changeStatus(
+      classroomId,
+      current,
+      EnrollmentStatus.Active,
+      expectedVersion,
+      transaction,
+    );
   }
 
-  // Only a transition out of ACTIVE records a removal time.
   async removeStudent(
     classroomId: Types.ObjectId,
     userId: string,
     transaction: ClassroomTaskTransaction,
+    expectedVersion: number,
   ) {
-    const userObjectId = this.parseObjectId(userId, 'userId');
+    const student = this.parseObjectId(userId, 'userId');
+    const current = await this.readStudent(classroomId, student, transaction);
+    if (!current) throw new NotFoundException('Enrollment not found');
+    const receipt = membershipReceipt(current);
+    assertRecordVersion(receipt.version, expectedVersion);
+    if (current.status === EnrollmentStatus.Removed) return receipt;
+    if (current.status !== EnrollmentStatus.Active) {
+      throw new InternalServerErrorException();
+    }
+    return this.changeStatus(
+      classroomId,
+      current,
+      EnrollmentStatus.Removed,
+      expectedVersion,
+      transaction,
+    );
+  }
 
-    await transaction
+  private readStudent(
+    classroomId: Types.ObjectId,
+    userId: Types.ObjectId,
+    transaction: ClassroomTaskTransaction,
+  ) {
+    return transaction
       .model(this.enrollmentModel)
-      .updateOne(
+      .findOne({ classroomId, userId, role: EnrollmentRole.Student })
+      .select(membershipProjection)
+      .session(transaction.session)
+      .setOptions(transaction.readOptions())
+      .lean<Membership>()
+      .exec();
+  }
+
+  private async changeStatus(
+    classroomId: Types.ObjectId,
+    current: Membership,
+    status: EnrollmentStatus,
+    expectedVersion: number,
+    transaction: ClassroomTaskTransaction,
+  ) {
+    nextRecordVersion(expectedVersion);
+    const updated = await transaction
+      .model(this.enrollmentModel)
+      .findOneAndUpdate(
         {
+          _id: current._id,
           classroomId,
-          userId: userObjectId,
-          status: EnrollmentStatus.Active,
+          userId: current.userId,
+          role: EnrollmentRole.Student,
+          status: current.status,
+          ...recordVersionFilter(expectedVersion),
         },
         {
           $set: {
-            status: EnrollmentStatus.Removed,
-            removedAt: new Date(),
+            status,
+            removedAt: status === EnrollmentStatus.Removed ? new Date() : null,
           },
+          $inc: { __v: 1 },
         },
-        { session: transaction.session, maxTimeMS: transaction.remainingMs() },
+        {
+          session: transaction.session,
+          maxTimeMS: transaction.remainingMs(),
+          returnDocument: 'after',
+          runValidators: true,
+        },
       )
+      .select(membershipProjection)
+      .lean<Membership>()
       .exec();
+    // A concurrent write aborts the transaction. A miss in this snapshot
+    // cannot establish a new version or a successful transition.
+    if (!updated) throw new InternalServerErrorException();
+    return membershipReceipt(updated);
   }
 
   async listStudents(classroomId: string) {
@@ -175,7 +283,7 @@ export class EnrollmentService {
       .sort({ joinedAt: -1, _id: -1 })
       .skip((safePage - 1) * safeLimit)
       .limit(safeLimit)
-      .select({ _id: 0, userId: 1, joinedAt: 1, status: 1 })
+      .select({ _id: 0, userId: 1, joinedAt: 1, status: 1, __v: 1 })
       .lean<ClassroomStudentEnrollmentRow[]>()
       .exec();
   }
