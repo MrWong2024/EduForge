@@ -98,7 +98,7 @@ function fixture() {
           lean: () => ({
             exec: async () => {
               expect(projection).toBe(expectedProjection);
-              expect(update).toEqual({ $inc: { __v: 1 } });
+              expect(update).toEqual({ $inc: { coordinationSeq: 1 } });
               expect(options).toMatchObject({
                 session,
                 timestamps: false,
@@ -238,6 +238,22 @@ describe('SessionService quota admission', () => {
       expect(attempt.session.commitTransaction).toHaveBeenCalledTimes(1);
     },
   );
+
+  it('skips the source session when the target credential version no longer matches', async () => {
+    const data = fixture();
+    const attempt = data.actor(undefined, '_id');
+    await expect(
+      attempt.service.promoteCurrentSession(
+        data.userId,
+        data.original[0]._id.toHexString(),
+        data.version,
+        data.version + 1,
+      ),
+    ).resolves.toBe(false);
+    expect(attempt.updateOne).not.toHaveBeenCalled();
+    expect(attempt.aggregate).not.toHaveBeenCalled();
+    expect(attempt.session.commitTransaction).toHaveBeenCalledTimes(1);
+  });
 
   it('does not create or evict any exact session IDs after the credential check fails', async () => {
     const data = fixture();

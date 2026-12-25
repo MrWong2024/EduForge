@@ -102,7 +102,7 @@ export class SessionService {
     return this.userModel
       .findOneAndUpdate(
         { _id: userId, status: UserStatus.Active, credentialVersion },
-        { $inc: { __v: 1 } },
+        { $inc: { coordinationSeq: 1 } },
         {
           session: transaction.session,
           timeoutMS: transaction.remainingMs(),

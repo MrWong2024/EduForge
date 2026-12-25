@@ -123,14 +123,14 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 ### 5.1 认证与凭据生命周期
 
 - 离线用 `password.utils.spec.ts` 核对 Unicode 码点、原文与 trim、UTF-8 字节及 bcrypt 前拒绝。到 `configuration.spec.ts` 和 `auth.controller.spec.ts` 查 Cookie Secure 的布尔来源与消费，到 `all-exceptions.filter.spec.ts` 查公开错误码白名单和 5xx 脱敏。`session.service.spec.ts` 验会话准入，`password-reset.service.spec.ts` 验占位失败、时钟倒退和邮件失败的影响范围，`auth-index-initialization.spec.ts` 用 Nest 初始化验证两个认证服务不主动建索引。
-- 实库 `auth-security`、`users-me`、`users-change-password` 走正式 `configureApp`、Cookie 解析、会话与角色守卫、全局校验和过滤器。按[认证合同](../auth-baseline.md)核对令牌哈希存储、有效会话上限、凭据版本、换号拒绝与处理器未执行、资料更新、登出清 Cookie 和旧会话失效。改密迁入与登录竞争、找回与重置单次消费使用真实写入屏障，导入轮换见[用户导入](#import-users-定向离线回归)。不证明真实邮件送达。
+- 实库 `auth-security`、`users-me`、`users-change-password` 走正式 `configureApp`、Cookie 解析、会话与角色守卫、全局校验和过滤器。按[认证合同](../auth-baseline.md)核对令牌哈希存储、有效会话上限、凭据版本、换号拒绝与处理器未执行、资料更新、登出清 Cookie 和旧会话失效。`auth-security` 与 `users-change-password` 通过真实写入屏障及独立回读核对并发登录、改密迁入的会话额度及 `User.coordinationSeq`，区分先行改密、迁入回滚与正常提交。找回与重置单次消费使用真实写入屏障，导入轮换见[用户导入](#import-users-定向离线回归)。不证明真实邮件送达。
 - 三套均在启动应用前使用 `test/helpers/auth-session-indexes.ts`。同样调用 `prepareAuthSessionIndexes` 的还有 `teaching-resource-write-contract`、`classroom-report-task-status`、`process-assessment-csv-security` 和 `classroom-task-submission-cooldown`。先独占认证集合，核实无在途认证操作，`users`、`sessions`、`passwordresettokens` 均无文档。
 - 只用正式 SessionSchema 和现有 sync-indexes CLI 预览、按授权限定执行、实际回读。可补建会话集合及必要索引，唯一允许删除的旧项为 `token_1`，键恰为 `{ token: 1 }`、`unique: true`，仅允许 `v/key/name/unique/ns` 元数据。其他删改即停。核对旧项消失、`tokenHash_1` 唯一及计划验收结果。收尾核对三类自有数据零残留。
 - `auth-security` 与 `users-change-password` 使用三连接快照检查，前者还在默认连接执行 Session 快照聚合。`users-me` 逐条检查连接，不据此声称执行了同一快照探针。
 
 ### 5.2 课程、班级与成员关系
 
-`course-lifecycle`、`classroom-lifecycle` 在 Course 或 Classroom 实际写入后暂停事务，核对删课与建班、删班与入班或发布的两种提交顺序，比较双回执和独立回读。覆盖局部编辑、归档与删除竞争、重复归档时间、权限与协调写回滚。前者用已有 `joinCode` 唯一索引制造真实碰撞，验证换码重试。后者核对发布资格交错、重复发布、首次移出、重入及历史关系对删除的限制。
+`course-lifecycle`、`classroom-lifecycle` 在 Course 或 Classroom 实际写入后暂停事务，核对删课与建班、删班与入班或发布的两种提交顺序，比较双回执和独立回读。核对建班的 `Course.coordinationSeq` 和入班、发布共用的 `Classroom.coordinationSeq`，确认纯协调不改变父记录 `__v` 及 `updatedAt`，回滚不留下计数。覆盖局部编辑、归档与删除竞争、重复归档时间及权限。前者用已有 `joinCode` 唯一索引制造真实碰撞，验证换码重试。后者核对发布资格交错、重复发布、首次移出、重入及历史关系对删除的限制。
 
 两套关闭自动建集合和索引，写前核对默认、命名事务及独立连接与事务提交能力。删班套件还要求已有 `classrooms`、`classroomtasks`、`courses`、`enrollments`、`sessions`、`tasks`、`users`。通过专属课程或班级回查丢失回执的子记录。
 
@@ -147,7 +147,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 
 `submission-edit` 核对同次保存保留首次提交事实和尝试编号、版本竞争与部分失败续行。交错截止、教师延期和评阅受理，覆盖亚秒迟交。对照相邻版本的两次 PATCH 回执、再次 GET 和独立 Mongo 回读。回执依赖异常或读取超时须核实事务回滚和在途请求收尾。教师反馈覆盖无标签创建与等价重试、非法标签在受理前拒绝、INFO 校验后清空与重复创建、带标签写入和严重级别切换的真实交错、文本与标签冲突区分、编辑省略与显式清空，以及正文与建议的合并、冲突及整笔拒绝。运行前须有 `(submissionId, source, severity, message)` 有序升序唯一索引，且旧五字段索引已退役。核对真实 E11000 键、同键并发创建、不同反馈编辑撞键及旧字段整笔拒绝。
 
-`classroom-task-submission-cooldown` 查同一学生与实例下正冷却并发单次受理及等待字段、零冷却独立编号、跨作用域隔离、窗口后重投及归档交错。区分 `submittedAt` 与 `createdAt`，查时间异常拒写、禁止迟交 403、非空删除 409，以及课堂实例删除或撤回与提交竞争的回执和终态。事务提交前注入回执读取失败时核对 HTTP 500、仅尝试一次、作品零新增及父实例不变。按学生与课堂实例找回无回执的提交。`learning-tasks.service.spec.ts` 补充目标编号冲突、三轮耗尽和无关 E11000 分流。
+`classroom-task-submission-cooldown` 查同一学生与实例下正冷却并发单次受理及等待字段、零冷却独立编号、跨作用域隔离、窗口后重投及归档交错。区分 `submittedAt` 与 `createdAt`，查时间异常拒写、禁止迟交 403、非空删除 409，以及课堂实例删除、撤回、关闭或截止设置与提交竞争的回执和终态。独立回读核对 `ClassroomTask.coordinationSeq` 仅累计已提交的协调写，编号碰撞重试不多计，纯协调保留业务版本及时间戳。事务提交前注入回执读取失败时核对 HTTP 500、仅尝试一次、作品零新增及父实例不变。按学生与课堂实例找回无回执的提交。`learning-tasks.service.spec.ts` 补充目标编号冲突、三轮耗尽和无关 E11000 分流。
 
 **仅冷却套件的索引准备。** 完成[认证前置](#51-认证与凭据生命周期)后，`prepareSubmissionIndex` 先对照 SubmissionSchema 核对现有 `(classroomTaskId, studentId, attemptNo)` 有序升序唯一索引及仅覆盖 ObjectId 课堂实例的部分过滤条件。已有合规定义时直接复用。仅缺失时逐一检查目标库中所有 `type=collection` 的集合，任一有文档即拒绝补建，单独确认 `submissions` 为空不够。全部为空且复查仍缺失，才按授权精确补建并回读。构建中、定义冲突或状态不明均停止，创建报错后即使读到索引仍报告未确认。不得擅自删除、替换、清库或全模型同步。该准备不证明生产索引状态。
 

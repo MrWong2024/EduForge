@@ -159,7 +159,7 @@ export class ClassroomsService {
                   _id: dto.courseId,
                   createdBy: teacherId,
                 },
-                { $inc: { __v: 1 } },
+                { $inc: { coordinationSeq: 1 } },
                 {
                   session,
                   maxTimeMS: transaction.remainingMs(),
@@ -631,7 +631,7 @@ export class ClassroomsService {
               ...scope,
               $expr: { $eq: ['$status', ClassroomStatus.Active] },
             },
-            { $inc: { __v: 1 } },
+            { $inc: { coordinationSeq: 1 } },
             {
               session,
               maxTimeMS: transaction.remainingMs(),

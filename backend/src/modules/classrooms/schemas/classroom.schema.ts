@@ -34,6 +34,9 @@ export class Classroom {
     enum: ClassroomStatus,
   })
   status!: ClassroomStatus;
+
+  @Prop({ type: Number, select: false })
+  coordinationSeq?: number;
 }
 
 export const ClassroomSchema = SchemaFactory.createForClass(Classroom);

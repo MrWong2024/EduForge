@@ -47,6 +47,9 @@ export class ClassroomTask {
 
   @Prop({ type: Types.ObjectId, ref: User.name, required: true })
   createdBy!: Types.ObjectId;
+
+  @Prop({ type: Number, select: false })
+  coordinationSeq?: number;
 }
 
 export const ClassroomTaskSchema = SchemaFactory.createForClass(ClassroomTask);

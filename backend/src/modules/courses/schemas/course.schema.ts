@@ -37,6 +37,9 @@ export class Course {
 
   @Prop({ type: Types.ObjectId, ref: User.name, required: true })
   createdBy!: Types.ObjectId;
+
+  @Prop({ type: Number, select: false })
+  coordinationSeq?: number;
 }
 
 export const CourseSchema = SchemaFactory.createForClass(Course);

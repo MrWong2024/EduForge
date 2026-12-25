@@ -2196,7 +2196,7 @@ describe('Submission classroom association contract (no database)', () => {
     expect(h.transactionConnection.startSession).toHaveBeenCalledTimes(1);
     expect(h.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
       { _id: h.ids.classroomTaskId },
-      { $inc: { __v: 1 } },
+      { $inc: { coordinationSeq: 1 } },
       expect.objectContaining({
         session,
         timestamps: false,
@@ -3044,6 +3044,8 @@ describe('Classroom submission attempt allocation (no database)', () => {
     });
     expect(h.submissionModel.create).toHaveBeenCalledTimes(3);
     expect(h.submissionModel.findOne).toHaveBeenCalledTimes(3);
+    expect(h.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledTimes(3);
+    expect(h.classroomTaskModel.findById).toHaveBeenCalledTimes(1);
   });
 
   it('checks cooldown once more after the third collision without attempting a fourth insert', async () => {

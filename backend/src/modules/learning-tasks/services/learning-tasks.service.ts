@@ -1962,12 +1962,12 @@ export class LearningTasksService {
     studentId: Types.ObjectId,
     transaction?: ClassroomTaskTransaction,
   ): Promise<ClassroomTaskDeadlineConfig> {
-    // Hold a write on the same document that the teacher deletes until the
-    // submission commits. The version key also works on documents lacking it.
+    // Coordinate with teacher writes on this instance until the submission
+    // commits, without advancing its business version or updatedAt.
     const query = transaction
       ? transaction.model(this.classroomTaskModel).findOneAndUpdate(
           { _id: classroomTaskId },
-          { $inc: { __v: 1 } },
+          { $inc: { coordinationSeq: 1 } },
           {
             session: transaction.session,
             maxTimeMS: transaction.remainingMs(),

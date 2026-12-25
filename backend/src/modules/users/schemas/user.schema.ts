@@ -54,6 +54,9 @@ export class User {
 
   @Prop({ type: String, trim: true })
   employeeNo?: string;
+
+  @Prop({ type: Number, select: false })
+  coordinationSeq?: number;
 }
 
 export const UserSchema = SchemaFactory.createForClass(User);

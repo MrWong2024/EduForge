@@ -109,6 +109,12 @@ type SubmissionRow = Row & {
   isLate: boolean;
   lateBySeconds: number;
 };
+type InstanceRow = Row & {
+  __v: number;
+  coordinationSeq?: number;
+  createdAt: Date;
+  dueAt?: Date;
+};
 type SubmissionResponse = {
   id: string;
   attemptNo: number;
@@ -140,7 +146,6 @@ type DirectJob = {
   taskId: Types.ObjectId;
   studentId: Types.ObjectId;
 };
-type ParentWriter = 'delete' | 'submit';
 type IndexRow = {
   name: string;
   key: Record<string, unknown>;
@@ -202,6 +207,11 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     if (!db) throw new Error('COOLDOWN_DATABASE_REQUIRED');
     return db;
   }
+  function independentDatabase(): mongo.Db {
+    if (!readbackConnection?.db)
+      throw new Error('COOLDOWN_READBACK_CONNECTION_REQUIRED');
+    return readbackConnection.db;
+  }
   const rows = (
     name: string,
     filter: mongo.Filter<Row>,
@@ -232,7 +242,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     instance: Instance,
     id: Types.ObjectId | null = studentId,
   ) =>
-    database()
+    independentDatabase()
       .collection<SubmissionRow>('submissions')
       .find(
         {
@@ -244,12 +254,40 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       .sort({ attemptNo: 1 })
       .toArray();
   const storedInstances = (instance: Instance) =>
-    rows('classroomtasks', {
-      _id: new Types.ObjectId(instance.classroomTaskId),
-    });
+    independentDatabase()
+      .collection<InstanceRow>('classroomtasks')
+      .find(
+        { _id: new Types.ObjectId(instance.classroomTaskId) },
+        { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+      )
+      .toArray();
+  async function freshParent(instance: Instance) {
+    const parents = await storedInstances(instance);
+    expect(parents).toHaveLength(1);
+    const [parent] = parents;
+    expect(parent).not.toHaveProperty('coordinationSeq');
+    expect(parent.__v).toBe(0);
+    expect(parent.createdAt).toBeInstanceOf(Date);
+    expect(parent.updatedAt).toBeInstanceOf(Date);
+    return parent;
+  }
+  async function stagedParent(
+    id: Types.ObjectId,
+    session?: mongo.ClientSession,
+  ) {
+    const txDb = transactionClassroomTaskModel.db.db;
+    if (!txDb || !session?.inTransaction())
+      throw new Error('MISSING_SUBMISSION_TRANSACTION');
+    return txDb
+      .collection<InstanceRow>('classroomtasks')
+      .findOne(
+        { _id: id },
+        { session, maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
+      );
+  }
   async function noJobs(): Promise<void> {
     expect(
-      await database()
+      await independentDatabase()
         .collection('aifeedbackjobs')
         .countDocuments(
           { studentId: { $in: studentIds } },
@@ -261,21 +299,17 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     instance: Instance,
     codes: readonly [string, string],
   ): Promise<request.Response[]> {
-    // Normal overlapping HTTP; await both terminal results before any assertion/cleanup.
-    const results = await Promise.allSettled(
-      codes.map((code) => submit(instance, code)),
+    return raceParentWrites(
+      instance,
+      () => submit(instance, codes[0]),
+      () => submit(instance, codes[1]),
     );
-    return results.map((result) => {
-      if (result.status !== 'fulfilled')
-        throw new Error('COOLDOWN_OVERLAPPING_HTTP_FAILED');
-      return result.value;
-    });
   }
-  async function raceDeleteAndSubmit(
+  async function raceParentWrites(
     instance: Instance,
-    first: ParentWriter,
-    codeText: string,
-  ): Promise<Record<ParentWriter, request.Response>> {
+    first: () => request.Test,
+    second: () => request.Test,
+  ): Promise<[request.Response, request.Response]> {
     const collection: {
       deleteOne: mongo.Collection['deleteOne'];
       findOneAndUpdate(
@@ -296,7 +330,6 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     const writeConflict = checkpoint();
     let winnerSession: mongo.ClientSession | undefined;
     async function observeParentWrite<Result>(
-      writer: ParentWriter,
       documentId: unknown,
       session: mongo.ClientSession | undefined,
       execute: () => Promise<Result>,
@@ -314,7 +347,6 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         result = await execute();
       } catch (error: unknown) {
         if (
-          writer !== first &&
           winnerSession &&
           session !== winnerSession &&
           error instanceof mongo.MongoServerError &&
@@ -323,7 +355,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
           writeConflict.signal();
         throw error;
       }
-      if (writer === first && !winnerSession) {
+      if (!winnerSession) {
         // Pause only after the real write succeeds, while its transaction owns the document.
         expect(wrote(result)).toBe(true);
         winnerSession = session;
@@ -336,7 +368,6 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       .spyOn(collection, 'deleteOne')
       .mockImplementation((filter, options) =>
         observeParentWrite(
-          'delete',
           filter?._id,
           options?.session,
           () => deleteOne(filter, options),
@@ -347,7 +378,6 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       .spyOn(collection, 'findOneAndUpdate')
       .mockImplementation((filter, update, options) =>
         observeParentWrite(
-          'submit',
           filter._id,
           options?.session,
           () => updateOne(filter, update, options),
@@ -355,27 +385,22 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         ),
       );
     const requests: Promise<request.Response>[] = [];
-    const send = (kind: ParentWriter) => {
-      const pending = (
-        kind === 'delete' ? remove(instance) : submit(instance, codeText)
-      ).then((response) => response);
+    const send = (write: () => request.Test) => {
+      const pending = write().then((response) => response);
       requests.push(pending);
       return pending;
     };
     try {
       const winner = send(first);
       await waitForWrite(holdingWrite.reached, winner, 'FIRST_PARENT_WRITE');
-      const loser = send(first === 'delete' ? 'submit' : 'delete');
+      const loser = send(second);
       await waitForWrite(
         writeConflict.reached,
         loser,
         'MONGO_PARENT_WRITE_CONFLICT',
       );
       releaseWrite.signal();
-      const [won, lost] = await Promise.all([winner, loser]);
-      return first === 'delete'
-        ? { delete: won, submit: lost }
-        : { delete: lost, submit: won };
+      return await Promise.all([winner, loser]);
     } finally {
       releaseWrite.signal();
       try {
@@ -390,6 +415,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     response: request.Response,
     codeText: string,
     stored: SubmissionRow[],
+    lateDueAt?: Date,
   ): void {
     expect(response.status).toBe(201);
     const body = response.body as SubmissionResponse;
@@ -402,8 +428,23 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     expect(row.content.codeText).toBe(codeText);
     expect(body.submittedAt).toBe(row.submittedAt.toISOString());
     expect(body.aiFeedbackStatus).toBe('NOT_REQUESTED');
-    expect(row.isLate).toBe(false);
-    expect(row.lateBySeconds).toBe(0);
+    expect(body).not.toHaveProperty('coordinationSeq');
+    expect(row).not.toHaveProperty('reviewStartedAt');
+    expect(row.isLate).toBe(lateDueAt !== undefined);
+    expect(row.lateBySeconds).toBe(
+      lateDueAt
+        ? Math.floor((row.submittedAt.getTime() - lateDueAt.getTime()) / 1000)
+        : 0,
+    );
+    expect(body).toMatchObject({
+      taskId: row.taskId.toHexString(),
+      classroomTaskId: row.classroomTaskId.toHexString(),
+      studentId: row.studentId.toHexString(),
+      isLate: row.isLate,
+      lateBySeconds: row.lateBySeconds,
+      reviewStartedAt: null,
+      editing: { canEdit: true },
+    });
   }
   function assertError(
     response: request.Response,
@@ -687,6 +728,10 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         .exec(),
     );
     readbackConnection = await openAuthTestConnection();
+    expect(readbackConnection.getClient()).not.toBe(connection.getClient());
+    expect(readbackConnection.getClient()).not.toBe(
+      transactionConnection.getClient(),
+    );
     const users = app.get<Model<User>>(getModelToken(User.name));
     const passwordHash = await hashPassword(password);
     for (const account of accounts)
@@ -1060,6 +1105,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       positiveCooldownMs,
     );
     const instance = await freshInstance('positive-overlap');
+    const parent = await freshParent(instance);
     const codes = ['const positiveA = 1;', 'const positiveB = 2;'] as const;
     const responses = await overlap(instance, codes);
     const stored = await storedSubmissions(instance);
@@ -1067,6 +1113,9 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     expect(responses.map(({ status }) => status).sort()).toEqual([201, 429]);
     expect(stored).toHaveLength(1);
     expect(stored[0].attemptNo).toBe(1);
+    expect(await storedInstances(instance)).toStrictEqual([
+      { ...parent, coordinationSeq: 1 },
+    ]);
     responses.forEach((response, index) => {
       if (response.status === 201)
         assertSuccess(response, codes[index], stored);
@@ -1077,15 +1126,50 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
   it('keeps sequential rejection and allocates attempt 2 after the existing fixture is outside the window', async () => {
     config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', positiveCooldownMs);
     const instance = await freshInstance('sequential');
+    const parent = await freshParent(instance);
+    const ownedInstance = {
+      _id: parent._id,
+      createdBy: teacherId,
+      __v: 0,
+    };
+    expect(
+      await runAuthTestWrite(
+        database(),
+        {
+          update: 'classroomtasks',
+          updates: [
+            { q: ownedInstance, u: { $set: { __v: 7 } }, multi: false },
+          ],
+        },
+        { collection: 'classroomtasks', filter: { _id: parent._id } },
+        5000,
+      ),
+    ).toMatchObject({ n: 1, nModified: 1 });
+    const original = { ...parent, __v: 7 };
+    expect(await storedInstances(instance)).toStrictEqual([original]);
     const first = await submit(instance, 'const sequentialFirst = 1;');
     const firstRows = await storedSubmissions(instance);
     assertSuccess(first, 'const sequentialFirst = 1;', firstRows);
     expect(firstRows.map(({ attemptNo }) => attemptNo)).toEqual([1]);
+    const once = { ...original, coordinationSeq: 1 };
+    expect(await storedInstances(instance)).toStrictEqual([once]);
+    const detail = await teacher
+      .get(instancePath(instance))
+      .timeout(httpTimeout)
+      .expect(200);
+    expect(detail.body).toMatchObject({ id: instance.classroomTaskId });
+    expect(detail.body).not.toHaveProperty('coordinationSeq');
+    await teacher
+      .patch(instancePath(instance))
+      .timeout(httpTimeout)
+      .send({ allowLate: false, coordinationSeq: 9 })
+      .expect(400);
     const rejected = await submit(instance, 'const sequentialRejected = 2;');
     const rejectedRows = await storedSubmissions(instance);
     logReadings('sequential-rejection', [rejected], rejectedRows);
     expect(rejectedRows).toEqual(firstRows);
     assertCooldown(rejected, instance);
+    expect(await storedInstances(instance)).toStrictEqual([once]);
     // Preserve the prior test's passage-of-window fixture adjustment, limited to
     // this exact committed record, without a five-minute sleep or a global clock.
     const ownedSubmission = {
@@ -1126,6 +1210,9 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       stored[0].createdAt.getTime() - agedSubmittedAt.getTime(),
     ).toBeGreaterThan(positiveCooldownMs);
     assertSuccess(next, 'const sequentialAfterWindow = 3;', stored);
+    expect(await storedInstances(instance)).toStrictEqual([
+      { ...original, coordinationSeq: 2 },
+    ]);
     await noJobs();
   });
 
@@ -1133,6 +1220,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', positiveCooldownMs);
     const instance = await freshInstance('corrupt-submitted-at');
     const firstCode = 'const cooldownInvalidFixture = 1;';
+    const parent = await freshParent(instance);
     const first = await submit(instance, firstCode);
     const initial = await storedSubmissions(instance);
     assertSuccess(first, firstCode, initial);
@@ -1162,6 +1250,9 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       message: 'Internal server error',
     });
     expect(denied.body).not.toHaveProperty('code');
+    expect(await storedInstances(instance)).toStrictEqual([
+      { ...parent, coordinationSeq: 1 },
+    ]);
     expect(await storedSubmissions(instance)).toEqual(corrupted);
 
     await teacher
@@ -1220,6 +1311,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         await createTemplate(`67-${admitted}`),
         classroom.id,
       );
+      const parent = await freshParent(target);
       await submit(target, 'const initialAttempt = 1;').expect(201);
       const db = readbackConnection?.db;
       if (!db) throw new Error('67 independent readback missing');
@@ -1343,6 +1435,9 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       const attempts = (await read()).map(({ attemptNo }) => attemptNo);
       expect(response.status).toBe(admitted ? 201 : 409);
       expect(attempts).toEqual(admitted ? [1, 2] : [1]);
+      expect(await storedInstances(target)).toStrictEqual([
+        { ...parent, coordinationSeq: admitted ? 2 : 1 },
+      ]);
       console.info('67 cooldown and archive ordering', {
         admitted,
         status: response.status,
@@ -1356,8 +1451,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     if (!app) throw new Error('COOLDOWN_APPLICATION_REQUIRED');
     const target = await freshInstance('response-read-rollback');
     const targetId = new Types.ObjectId(target.classroomTaskId);
-    const before = await storedInstances(target);
-    expect(before).toHaveLength(1);
+    const before = await freshParent(target);
     expect(await storedSubmissions(target, null)).toEqual([]);
     const submissions: Pick<mongo.Collection, 'insertOne'> =
       transactionSubmissionModel.collection;
@@ -1376,6 +1470,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     const attempts: { id: Types.ObjectId; session?: mongo.ClientSession }[] =
       [];
     const receiptReads: boolean[] = [];
+    const stagedParents: (InstanceRow | null)[] = [];
     const insertSpy = jest
       .spyOn(submissions, 'insertOne')
       .mockImplementation(async (document, options) => {
@@ -1386,6 +1481,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
           document._id instanceof Types.ObjectId
         ) {
           attempts.push({ id: document._id, session: options?.session });
+          stagedParents.push(await stagedParent(targetId, options?.session));
         }
         return inserted;
       });
@@ -1413,20 +1509,80 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       expect(response.body).toMatchObject({ message: 'Internal server error' });
       expect(attempts).toHaveLength(1);
       expect(receiptReads).toEqual([true]);
-      expect(await storedInstances(target)).toEqual(before);
+      expect(stagedParents).toStrictEqual([{ ...before, coordinationSeq: 1 }]);
+      expect(await storedInstances(target)).toStrictEqual([before]);
       expect(await storedSubmissions(target, null)).toEqual([]);
     } finally {
       readSpy.mockRestore();
       insertSpy.mockRestore();
     }
   });
+  it('counts only the committed retry after a controlled attempt index collision', async () => {
+    config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
+    const target = await freshInstance('attempt-collision');
+    const parent = await freshParent(target);
+    await submit(target, 'const original = 1;').expect(201);
+    const initial = await storedSubmissions(target);
+    expect(initial.map((row) => row.attemptNo)).toEqual([1]);
+    expect(await storedInstances(target)).toStrictEqual([
+      { ...parent, coordinationSeq: 1 },
+    ]);
+    const submissions: Pick<mongo.Collection, 'insertOne'> =
+      transactionSubmissionModel.collection;
+    const originalInsert = submissions.insertOne;
+    const insert = (...args: Parameters<typeof originalInsert>) =>
+      Reflect.apply(originalInsert, submissions, args);
+    const staged: (InstanceRow | null)[] = [];
+    const collisions: unknown[] = [];
+    const spy = jest
+      .spyOn(submissions, 'insertOne')
+      .mockImplementation(async (document, options) => {
+        if (
+          !(document.classroomTaskId instanceof Types.ObjectId) ||
+          !parent._id.equals(document.classroomTaskId)
+        )
+          return insert(document, options);
+        expect(document.attemptNo).toBe(2);
+        staged.push(await stagedParent(parent._id, options?.session));
+        if (staged.length !== 1) return insert(document, options);
+        // Reuse this fixture's occupied number once at the driver boundary.
+        // MongoDB enforces the real compound unique index and aborts the write.
+        try {
+          return await insert({ ...document, attemptNo: 1 }, options);
+        } catch (error) {
+          if (error instanceof mongo.MongoServerError && error.code === 11000)
+            collisions.push(error.keyPattern);
+          throw error;
+        }
+      });
+    const code = 'const retry = 2;';
+    try {
+      const response = await submit(target, code);
+      expect(collisions).toEqual([
+        { classroomTaskId: 1, studentId: 1, attemptNo: 1 },
+      ]);
+      const twice = { ...parent, coordinationSeq: 2 };
+      expect(staged).toStrictEqual([twice, twice]);
+      expect(await storedInstances(target)).toStrictEqual([twice]);
+      const after = await storedSubmissions(target);
+      expect(after.map((row) => row.attemptNo)).toEqual([1, 2]);
+      expect(after[0]).toStrictEqual(initial[0]);
+      assertSuccess(response, code, after);
+    } finally {
+      spy.mockRestore();
+    }
+  });
   it('allocates distinct attempts to zero-cooldown overlapping submissions and still accepts a consecutive submission', async () => {
     config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
     const instance = await freshInstance('zero-overlap');
+    const parent = await freshParent(instance);
     const codes = ['const zeroA = 1;', 'const zeroB = 2;'] as const;
     const responses = await overlap(instance, codes);
     const stored = await storedSubmissions(instance);
     logReadings('zero-overlap', responses, stored);
+    expect(await storedInstances(instance)).toStrictEqual([
+      { ...parent, coordinationSeq: 2 },
+    ]);
     expect(responses.map(({ status }) => status)).toEqual([201, 201]);
     expect(stored.map(({ attemptNo }) => attemptNo)).toEqual([1, 2]);
     responses.forEach((response, index) =>
@@ -1436,6 +1592,9 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     const after = await storedSubmissions(instance);
     expect(after.map(({ attemptNo }) => attemptNo)).toEqual([1, 2, 3]);
     assertSuccess(consecutive, 'const zeroConsecutive = 3;', after);
+    expect(await storedInstances(instance)).toStrictEqual([
+      { ...parent, coordinationSeq: 3 },
+    ]);
     await noJobs();
   });
   it('keeps cooldown independent for the same template in another classroom instance and for another student', async () => {
@@ -1556,7 +1715,9 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         settings: { allowLate: false },
       },
     );
+    const parent = await freshParent(instance);
     const response = await submit(instance, 'const forbiddenLate = 1;');
+    expect(await storedInstances(instance)).toStrictEqual([parent]);
     const stored = await storedSubmissions(instance);
     logReadings('late-forbidden', [response], stored);
     expect(stored).toEqual([]);
@@ -1737,13 +1898,21 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     'keeps consistent terminal state after MongoDB write contention when %s commits first',
     async (first) => {
       const target = await freshInstance(`delete-overlap-${first}`);
-      const before = await storedInstances(target);
-      expect(before).toHaveLength(1);
-      expect(before[0].status).toBe('ACTIVE');
-      expect(before[0].updatedAt).toBeInstanceOf(Date);
+      const before = await freshParent(target);
+      expect(before.status).toBe('ACTIVE');
       expect(await storedSubmissions(target, null)).toEqual([]);
       const code = 'const firstSubmission = 1;';
-      const responses = await raceDeleteAndSubmit(target, first, code);
+      const deletion = () => remove(target);
+      const creation = () => submit(target, code);
+      const [won, lost] = await raceParentWrites(
+        target,
+        first === 'delete' ? deletion : creation,
+        first === 'delete' ? creation : deletion,
+      );
+      const responses =
+        first === 'delete'
+          ? { delete: won, submit: lost }
+          : { delete: lost, submit: won };
       const parent = await storedInstances(target);
       const submissions = await storedSubmissions(target, null);
       console.info(
@@ -1772,7 +1941,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
           instancePath(target),
         );
         expect(parent).toHaveLength(1);
-        expect(parent[0].updatedAt).toEqual(before[0].updatedAt);
+        expect(parent).toStrictEqual([{ ...before, coordinationSeq: 1 }]);
         expect(submissions).toHaveLength(1);
         expect(submissions[0].studentId).toEqual(studentId);
         expect(submissions[0].classroomTaskId.toHexString()).toBe(
@@ -1784,16 +1953,26 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     },
   );
 
-  it.each(['recall', 'submit', 'close'] as const)(
-    'keeps the recall and parent writes consistent when %s wins',
-    async (first) => {
-      const target = await freshInstance(`recall-overlap-${first}`);
+  it.each([
+    ['RECALLED', 'teacher'],
+    ['RECALLED', 'submit'],
+    ['RECALLED', 'close'],
+    ['CLOSED', 'teacher'],
+    ['CLOSED', 'submit'],
+    ['settings', 'teacher'],
+    ['settings', 'submit'],
+  ] as const)(
+    'keeps %s and parent writes consistent when %s wins',
+    async (change, first) => {
+      const target = await freshInstance(`${change}-overlap-${first}`);
+      const before = await freshParent(target);
+      const dueAt = new Date(Date.now() - 60000);
       const targetId = new Types.ObjectId(target.classroomTaskId);
       const statusPath = `${instancePath(target)}/status`;
       const code = 'const firstSubmission = 1;';
       const waiting = checkpoint();
       const release = checkpoint();
-      const recallStarted = checkpoint();
+      const teacherStarted = checkpoint();
       const collections: {
         findOneAndUpdate(
           filter: mongo.Filter<mongo.Document>,
@@ -1825,13 +2004,16 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
               waiting.signal();
               await release.reached;
             }
+            if (first === 'teacher' && isSubmit) {
+              // Initial ACTIVE checks passed. Commit the teacher's change
+              // before the transaction takes its snapshot on the parent.
+              waiting.signal();
+              await release.reached;
+            }
             const pendingWrite = updateParent(filter, update, options);
-            if (first === 'submit' && isRecall) recallStarted.signal();
+            if (first === 'submit' && !isSubmit) teacherStarted.signal();
             const result = await pendingWrite;
-            if (
-              (first === 'recall' && isRecall) ||
-              (first === 'submit' && isSubmit)
-            ) {
+            if (first === 'submit' && isSubmit) {
               expect(result).not.toBeNull();
               waiting.signal();
               await release.reached;
@@ -1848,15 +2030,11 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       const changeStatus = (status: 'CLOSED' | 'RECALLED') =>
         send(teacher.patch(statusPath).timeout(httpTimeout).send({ status }));
       const firstRequest =
-        first === 'submit'
-          ? send(submit(target, code))
-          : changeStatus('RECALLED');
+        first === 'close'
+          ? changeStatus('RECALLED')
+          : send(submit(target, code));
       try {
-        await waitForWrite(
-          waiting.reached,
-          firstRequest,
-          'RECALL_PARENT_WRITE',
-        );
+        await waitForWrite(waiting.reached, firstRequest, 'PARENT_WRITE');
         if (first === 'close') {
           const closed = await changeStatus('CLOSED');
           expect(closed.status).toBe(200);
@@ -1879,51 +2057,81 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         }
 
         const overlapping =
-          first === 'submit'
-            ? changeStatus('RECALLED')
-            : send(submit(target, code));
+          change === 'settings'
+            ? send(
+                teacher
+                  .patch(instancePath(target))
+                  .timeout(httpTimeout)
+                  .send({ dueAt, allowLate: true }),
+              )
+            : changeStatus(change);
         if (first === 'submit') {
-          // The real recall write starts while the submission transaction holds the parent.
+          // Dispatch the teacher write while the submission owns the parent.
           await waitForWrite(
-            recallStarted.reached,
+            teacherStarted.reached,
             overlapping,
-            'RECALL_WRITE_AFTER_SUBMIT_LOCK',
+            'TEACHER_WRITE_AFTER_SUBMIT_LOCK',
           );
-          release.signal();
         } else {
-          // The recall write committed, while its HTTP response is still pending.
-          expect((await overlapping).status).toBe(409);
-          release.signal();
+          expect((await overlapping).status).toBe(200);
         }
-        const [recallResponse, submitResponse] = await Promise.all(
-          first === 'recall'
-            ? [firstRequest, overlapping]
-            : [overlapping, firstRequest],
-        );
+        release.signal();
+        const [submitResponse, teacherResponse] = await Promise.all([
+          firstRequest,
+          overlapping,
+        ]);
         const parent = await storedInstances(target);
         const submissions = await storedSubmissions(target, null);
         console.info(
           JSON.stringify({
-            stage: 'recall-submission-order',
+            stage: 'teacher-submission-order',
+            change,
             first,
-            recall: recallResponse.status,
+            teacher: teacherResponse.status,
             submit: submitResponse.status,
             status: parent[0]?.status,
+            coordinationSeq: parent[0]?.coordinationSeq,
+            late: submissions[0]?.isLate,
             submissions: submissions.length,
             attempts: submissions.map(({ attemptNo }) => attemptNo),
           }),
         );
-        expect(recallResponse.status).toBe(200);
-        expect(recallResponse.body).toMatchObject({ status: 'RECALLED' });
-        expect(parent).toMatchObject([{ status: 'RECALLED' }]);
-        if (first === 'recall') {
+        const status = change === 'settings' ? 'ACTIVE' : change;
+        expect(teacherResponse.status).toBe(200);
+        expect(teacherResponse.body).toMatchObject({
+          id: target.classroomTaskId,
+          status,
+        });
+        expect(teacherResponse.body).not.toHaveProperty('coordinationSeq');
+        expect(parent).toMatchObject([{ status, __v: before.__v }]);
+        if (change === 'settings') {
+          expect(teacherResponse.body).toMatchObject({
+            dueAt: dueAt.toISOString(),
+            settings: { allowLate: true },
+          });
+          expect(parent[0]).toMatchObject({
+            dueAt,
+            settings: { allowLate: true },
+          });
+        }
+        if (first === 'teacher' && change !== 'settings') {
           expect(submitResponse.status).toBe(409);
+          expect(submitResponse.body).toMatchObject({
+            message: '课堂任务已关闭，不能继续提交。',
+          });
+          expect(parent[0]).not.toHaveProperty('coordinationSeq');
           expect(submissions).toEqual([]);
         } else {
+          expect(parent[0].coordinationSeq).toBe(1);
           expect(submissions).toMatchObject([
             { classroomTaskId: targetId, studentId, attemptNo: 1 },
           ]);
-          assertSuccess(submitResponse, code, submissions);
+          assertSuccess(
+            submitResponse,
+            code,
+            submissions,
+            first === 'teacher' ? dueAt : undefined,
+          );
         }
       } finally {
         release.signal();

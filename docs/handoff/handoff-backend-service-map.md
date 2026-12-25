@@ -15,6 +15,7 @@
 
 - 成员关系：`Enrollment(role=STUDENT,status=ACTIVE)` 是唯一权威来源（Enrollment-only）。
 - 隔离键：课堂分析/报表/复盘/导出统一按 `classroomTaskId` 隔离，禁止用 `taskId` 做跨班兜底聚合。
+- `User`、`Course`、`Classroom` 和 `ClassroomTask` 的 `coordinationSeq` 是可缺省的内部事务计数。首次协调时由 `$inc` 创建并置为 1，此后每次递增 1。计数与同一事务中的关联写入共同提交或回滚。纯协调不改变父记录的 `updatedAt` 和 `__v`。`__v` 留作整条记录的业务版本，接入范围以各模块实际实现为准。
 
 Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追加 endpoint、DTO、前端或测试明细；已有专项 Owner 时优先引用。
 
@@ -58,12 +59,12 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: Session 创建、单个注销与按用户批量失效。
 - Upstream: `AuthService` 登录/注销，`UsersService` 改密，`PasswordResetService` 重置密码。
 - Downstream / Dependencies: 默认连接的 `UserModel`、`SessionModel`、共用 Mongo 事务执行器、`randomBytes` 与 SHA-256。
-- Consistency / State / Idempotency: 登录与改密迁入在事务内按用户 ID、active 状态和目标凭据版本执行 User 版本键协调写，保留 User 的 `updatedAt`。同一 Mongo 客户端及 session 内完成候选写入与裁剪。事务提交生效时会话正式计入额度，同账号同版本最多保留 5 个未过期会话。准入条件不满足时不创建或裁剪，其他事务也看不到未提交候选。改密先提交凭据版本 CAS，当前会话按既有过渡窗口随后迁入。注销先校验 token 格式，再按 hash 删除。
-- 登录在版本键协调写返回的 User 中校验本次回执所需的角色，再插入和裁剪 Session。发现角色损坏时回滚事务。
+- Consistency / State / Idempotency: 登录与改密迁入在事务内按用户 ID、active 状态和目标凭据版本递增 `User.coordinationSeq`。同一 Mongo 客户端及 session 内完成候选写入与裁剪。事务提交生效时会话正式计入额度，同账号同版本最多保留 5 个未过期会话。准入条件不满足时不创建或裁剪，其他事务也看不到未提交候选。改密先提交凭据版本 CAS，当前会话按既有过渡窗口随后迁入。注销先校验 token 格式，再按 hash 删除。
+- 登录在协调写返回的 User 中校验本次回执所需的角色，再插入和裁剪 Session。发现角色损坏时回滚事务。
 - Isolation: 按 `userId + credentialVersion` 隔离淘汰与清理。改密仅将指定当前 Session 从精确旧版本晋升到新版本，条件含 `_id/userId/旧版本/未过期`，不 upsert、不重建、不续期；其它旧凭据清理只处理 `< 新版本`。
-- Side Effects: 创建、晋升或删除会话；Service 初始化不主动执行索引 DDL，索引生命周期见 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理)。
+- Side Effects: 创建或晋升会话时在同一事务内协调 User。单独注销或清理旧会话不触发协调写。Service 初始化不主动执行索引 DDL，索引生命周期见 [Config Matrix](./handoff-backend-config-matrix.md#1-数据库连接串与索引治理)。
 - 配额裁剪在主节点事务快照中一次读取同用户、同目标凭据版本且未过期的全部候选。仅在超额时读取并核对用于排序的 `createdAt` 和 `updatedAt`，按 `updatedAt` 降序保留前 5 条。同毫秒时 `updatedAt > createdAt` 的候选优先，仍并列时按 `_id` 降序。两日期相等是合法状态。
-- 迁入通过精确条件原子更新源会话，根据匹配结果判断源记录是否命中。模型在迁入时更新 `updatedAt`。超额裁剪所用的排序时间损坏时走通用持久化异常。登录事务回滚候选写入、额度协调和裁剪。改密迁入事务回滚迁入、额度协调和裁剪，先行提交的密码与凭据版本仍有效，旧 Cookie 随凭据版本失效。
+- 迁入通过精确条件原子更新源会话，根据匹配结果判断源记录是否命中。模型在迁入时更新 Session 的 `updatedAt`。若已完成 User 协调写但源会话未命中，事务正常提交并返回 `false`，保留该次协调计数。超额裁剪所用的排序时间损坏时走通用持久化异常。登录事务回滚候选写入、额度协调和裁剪。改密迁入事务回滚迁入、额度协调和裁剪，先行提交的密码与凭据版本仍有效，旧 Cookie 随凭据版本失效。
 - Important Performance / Recovery: 后续登录仍可按正常额度淘汰迁入会话。登录 token 由 32 个随机字节生成，数据库保存不可逆 `tokenHash`。事务重试沿用候选 `_id` 和 hash。提交结果不明时只确认原事务。
 - SoT: `backend/src/modules/auth/services/session.service.ts`；`backend/src/modules/auth/schemas/session.schema.ts`。
 - Boundary / Non-responsibility: 不校验业务角色或课堂权限；会话有效期与 Cookie 配置见 [Config Matrix](./handoff-backend-config-matrix.md)。
@@ -126,7 +127,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 课程管理入口。
 - 完整课程、总览及包含课程分类的班级摘要直接投影 `courseLabel`，保留省略和“未分类”枚举。课程更新在原条件写中保护回执所需的未修改分类，允许显式覆盖或 `$unset` 清空。依赖摘要的班级写入在原事务内校验，失败时回滚。
 - Downstream / Dependencies: `CourseModel`、`ClassroomModel`、`UserModel`，删除复用既有课堂事务连接。
-- Consistency / State / Idempotency: `unique(createdBy,code)` 防重复课程。条件写按课程 ID、`createdBy` 和合法状态匹配，含基础字段的更新要求明确为 ACTIVE。首读和写失配后的单次复读均从 `primary` 核对实际存储状态。存在实际变化时一次应用全部显式字段，含显式清空分类。省略名称的纯归档保留并发改名。以写后文档构造回执，目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。条件写失配后若仍允许本次修改且目标值未满足，返回 409，不重放写入。删除在事务内先按课程 ID 和归属删除父文档，再用同一 session 检查全部班级引用，有引用即回滚。删除与 [Card 04](#service-card-04) 的建班协调写竞争同一 Course，遵循 [Card 07](#service-card-07) 的事务期限与重试规则。
+- Consistency / State / Idempotency: `unique(createdBy,code)` 防重复课程。条件写按课程 ID、`createdBy` 和合法状态匹配，含基础字段的更新要求明确为 ACTIVE。首读和写失配后的单次复读均从 `primary` 核对实际存储状态。存在实际变化时一次应用全部显式字段，含显式清空分类。省略名称的纯归档保留并发改名。以写后文档构造回执，目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。条件写失配后若仍允许本次修改且目标值未满足，返回 409，不重放写入。删除在事务内先按课程 ID 和归属删除父文档，再用同一 session 检查全部班级引用，有引用即回滚。删除与 [Card 04](#service-card-04) 的建班操作竞争同一 Course，后者写入 `Course.coordinationSeq`，遵循 [Card 07](#service-card-07) 的事务期限与重试规则。
 - Isolation: Service 内 `ensureTeacher` 校验及 `createdBy` 归属过滤；课程分类只是分类坐标，不是额外实体绑定。
 - Side Effects: 写入、更新或删除课程记录。
 - Important Performance / Recovery: 分页查询与计数并行；重复键转为受控业务拒绝，不绕过唯一约束。
@@ -140,16 +141,16 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 班级与班级统计入口。
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`EnrollmentModel`、`CourseModel`、`UserModel`、`EnrollmentService`，以及教师/学生看板、周报、过程性评价、导出、AI Learning Analytics 专用 Service。建班、删班与入班复用既有课堂事务连接。
 - Consistency / State / Idempotency:
-  - 建班在同一事务内按课程 ID 和作者递增 Course 的现有版本键，关闭该操作的时间戳更新。校验取回的课程摘要后才写入 Classroom，状态损坏时回滚事务。与 [Card 03](#service-card-03) 的课程删除竞争同一文档，遵循 [Card 07](#service-card-07) 的事务规则。
+  - 建班在同一事务内按课程 ID 和作者递增 `Course.coordinationSeq`，已归档课程仍可建班。校验取回的课程摘要后才写入 Classroom，状态损坏时回滚事务。与 [Card 03](#service-card-03) 的课程删除竞争同一文档，遵循 [Card 07](#service-card-07) 的事务规则。
   - joinCode 分配最多尝试 8 次。仅本轮 Classroom 插入明确命中 joinCode 唯一键且事务已结束时才换码开启新事务。提交结果不明时只按共用规则确认原事务。
   - 条件写按班级 ID、`teacherId` 和合法状态匹配，含名称的更新要求明确为 ACTIVE。首读和写失配后的单次复读均从 `primary` 核对实际存储状态。混合请求存在实际变化时一次应用全部显式字段，省略名称的纯归档保留并发改名。以写后文档构造回执，课程摘要按原入口读取。目标值已满足则沿用当前文档及 `updatedAt`，归档阻止资料更新返回 400，资源缺失返回 404。条件写失配后若仍允许本次修改且目标值未满足，返回 409，不重放写入。
   - 单项班级详情在命名连接的同一只读快照内串行读取班级、请求人角色、学生的 ACTIVE Enrollment 和返回的课程摘要。成员判定委托 EnrollmentService 并沿用该 session。教师 owner 仍可直接查看，沿用既有 403/404。
   - 删班在事务内按班级 ID 和归属删除 Classroom，再用同一 session 顺序检查 Enrollment 和 ClassroomTask 引用。任一关联都会回滚删除，包括 REMOVED 历史和任意任务状态。旧成员数组不参与判断。
-  - 入班先将加入码绑定到班级 ID，在事务内以同一 ID 与加入码校验班级明确为 ACTIVE，递增 Classroom 版本键并关闭该次时间戳更新，再由 EnrollmentService 在同一 session upsert。重复加入收敛到一条 ACTIVE 关系，保留首次 `joinedAt`，恢复已移除成员时清空 `removedAt`。
-  - 移出学生在同一快照事务内核对班级归属、构造班级回执并移出 Enrollment。回执所需的持久值损坏时成员关系保持原样。正常移出不推进班级的协调版本或时间戳。
-  - 删班、入班与 [Card 07](#service-card-07) 的发布协调写竞争同一 Classroom。入班与移出均不维护或回填旧成员数组。
+  - 入班先将加入码绑定到班级 ID，在事务内以同一 ID 与加入码校验班级明确为 ACTIVE，递增 `Classroom.coordinationSeq`，再由 EnrollmentService 在同一 session upsert。重复加入收敛到一条 ACTIVE 关系，保留首次 `joinedAt`，恢复已移除成员时清空 `removedAt`。
+  - 移出学生在同一快照事务内核对班级归属、构造班级回执并移出 Enrollment。回执所需的持久值损坏时成员关系保持原样。正常移出不改变班级的 `coordinationSeq` 或时间戳。
+  - 入班与 [Card 07](#service-card-07) 的发布共用 `Classroom.coordinationSeq`，与删班、归档竞争同一 Classroom。入班与移出均不维护或回填旧成员数组。
 - Isolation: Service 负责管理/加入角色及 `teacherId` 归属边界；成员判定委托 EnrollmentService。向统计 Service 委托前保留角色校验，下游按课堂任务隔离。
-- Side Effects: 班级管理写 Classroom，建班事务同时写 Course 版本键。入班写 Classroom 版本键和 Enrollment，移出只写 Enrollment。入班保留原 `Classroom.updatedAt`，统计委托本身不写业务数据。
+- Side Effects: 班级管理写 Classroom，建班事务同时协调 Course。入班协调 Classroom 并写 Enrollment，移出只写 Enrollment。统计委托本身不写业务数据。
 - Important Performance / Recovery: 班级列表按页批量查 Course，关联课程缺失不阻断班级读取。正式成员分页列表由 `EnrollmentService.listStudentsByClassroomPage` 按 `joinedAt` 降序、同一时间按 Enrollment 的 `_id` 降序分页，再按页批量查 User，避免 N+1。
 - SoT: `backend/src/modules/classrooms/services/classrooms.service.ts`；`backend/src/modules/classrooms/enrollments/services/enrollment.service.ts`；`backend/src/modules/classrooms/enrollments/schemas/enrollment.schema.ts`。
 - Boundary / Non-responsibility: 不在入口 Service 重算专用报表；公开生命周期与成员读取行为见 [API Map](./handoff-backend-api-map.md#classrooms)，公开数据见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#classrooms)。
@@ -190,9 +191,9 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 课堂任务管理、实例提交及实例聚合入口。
 - Downstream / Dependencies: `ClassroomModel`、`ClassroomTaskModel`、`TaskModel`、`SubmissionModel`、`AiFeedbackJobModel`、`FeedbackModel`、`UserModel`、`EnrollmentService`、`AiFeedbackJobService`、`LearningTasksService`、`AiContextReaderService`。
 - Consistency / State / Idempotency:
-  - 发布前在同一只读快照内检查班级 owner 和明确的 ACTIVE 状态，以及模板发布态与归属或共享资格。使用选出的 Task 形成候选 taskSnapshot，在发布写入前通过公共字段校验入口验证候选，并在事务外通过 AiContextReaderService 校验引用资料一次。写事务及其重试使用同一已选定的快照。写事务重验所属班级为 ACTIVE，递增 Classroom 版本键并关闭该次时间戳更新，再用同一 session 插入状态为 ACTIVE 的 ClassroomTask。与 [Card 04](#service-card-04) 的删班和入班竞争同一 Classroom。实例插入明确命中 `unique(classroomId,taskId)` 时按重复发布拒绝。
+  - 发布前在同一只读快照内检查班级 owner 和明确的 ACTIVE 状态，以及模板发布态与归属或共享资格。使用选出的 Task 形成候选 taskSnapshot，在发布写入前通过公共字段校验入口验证候选，并在事务外通过 AiContextReaderService 校验引用资料一次。写事务及其重试使用同一已选定的快照。写事务按班级 ID 和教师归属递增 `Classroom.coordinationSeq`，核实返回的班级仍为 ACTIVE 后才用同一 session 插入状态为 ACTIVE 的 ClassroomTask。与 [Card 04](#service-card-04) 的删班和入班竞争同一 Classroom。实例插入明确命中 `unique(classroomId,taskId)` 时按重复发布拒绝。
   - 新课堂发布从符合 [Task 写入值域](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family) 的来源模板读取难度构造快照。持久化快照的难度保留原字符串，包括合法空串。
-  - 实例配置更新与生命周期分开处理。状态写入匹配班级、实例和本次读取到的精确合法源状态。配置写入要求当时仍为 ACTIVE 或 CLOSED，因而可以与关闭交错。两类写入均在生效前校验冻结快照的公开教学投影，成功回执复用该投影，状态、设置和时间字段取同一次写入返回的文档。未命中时从主节点复读实例状态，按缺失、状态拒绝或写冲突分流。撤回与首次提交的父实例协调写竞争同一文档；状态更新不以关联作品为前置条件，保留的 RECALLED 实例仍占用同班模板唯一键。公开转换与竞争结果见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
+  - 实例配置更新与生命周期分开处理。状态写入匹配班级、实例和本次读取到的精确合法源状态。配置写入要求当时仍为 ACTIVE 或 CLOSED，因而可以与关闭交错。两类写入均在生效前校验冻结快照的公开教学投影，成功回执复用该投影，状态、设置和时间字段取同一次写入返回的文档。未命中时从主节点复读实例状态，按缺失、状态拒绝或写冲突分流。撤回、关闭及设置更新与提交的父实例协调写竞争同一文档；状态更新不以关联作品为前置条件，保留的 RECALLED 实例仍占用同班模板唯一键。公开转换与竞争结果见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 教师删除事务先按班级和实例主键写入父文档删除，再在同一 session 顺序检查 `Submission` 和 `AiFeedbackJob` 的直接引用。有任一引用即抛出业务冲突，回滚父文档删除。删除与 [Card 08](#service-card-08) 的提交协调写竞争同一 ClassroomTask。并发终态及公开错误见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
   - 复用课堂事务执行器的写入路径共用本节规则。每次事务调用从单调时钟计算 10 秒截止，事务体、明确可重试的尝试、提交和确认共用剩余量。到期不发起业务写入、新尝试或提交确认。在途提交明确成功时按成功处理。事务专池关闭驱动自适应重试，首次提交可能只带 `RetryableWriteError` 标签。应用按公开错误类型、标签和明确排除项判断，结果未知时只允许在预算内确认一次同一 session 的同一事务，不重跑事务体。
   - 事务使用同一数据库内的专用连接池。驱动公开会话 API 的收尾使用该池的有限连接、排队及 socket 阶段，并等待已发操作、必要的 abort 和 session 释放。10 秒约束应用发起操作的时间，完成收尾和 HTTP 返回可能晚于该截止。
@@ -202,7 +203,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 课堂任务列表、单项课堂任务详情与学生任务详情在各自的只读快照内核对有效成员、课堂和任务范围，读取返回的实例、发布时的题目快照。单项详情的角色与成员查询使用同一命名连接 session，沿用教师 owner 和既有 403/404。学生任务详情、学生看板和教师学习轨迹在各自的外层快照内串行读取相关尝试、Job 和反馈。
   - 教师课堂作品列表在命名连接的同一只读快照内串行读取班级和实例归属、ACTIVE Enrollment、作品分页与 total、学生公开资料、Job 和全来源反馈数。作品按 `submittedAt` 降序、同一时间按 `_id` 降序分页。关联读取限定当前页作品 ID，空页直接返回。并发更新后，在途响应可以交付自洽的旧视图，后续请求重新读取。
 - Isolation: 查询与统计按 `classroomTaskId`，成员全集来自 Enrollment ACTIVE；不得按底层 taskId 跨班兜底。模板状态不决定既有实例学生运行态。
-- Side Effects: 写 ClassroomTask，发布事务同时写 Classroom 版本键。学生提交委托 LearningTasksService 写 Submission，不创建 AI Job 或自动固定评阅版本。
+- Side Effects: 写 ClassroomTask，发布事务同时协调 Classroom，插入失败时一并回滚。学生提交委托 LearningTasksService 写 Submission，不创建 AI Job 或自动固定评阅版本。
 - Important Performance / Recovery: 列表用 aggregate 构造页数据与计数；模板发布者批量查 User。提交列表按页批量关联公开用户信息、job 状态及全来源 feedbackCount，缺失计数补零，避免 N+1。
 - SoT: `backend/src/modules/classrooms/classroom-tasks/services/classroom-tasks.service.ts`；`backend/src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema.ts`；`backend/src/modules/classrooms/enrollments/services/enrollment.service.ts`。
 - Boundary / Non-responsibility: 完整状态转换/拒绝与 participationStatus 的公开合同见 [API Map](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)，输入与返回数据见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#classroom-tasksclassrooms-子资源)。公开 settings 仅白名单投影 allowLate，不展开 Mongo Mixed 残留；participation 投影不计算截止、迟交或冷却；动作写入口仍是最终校验。
@@ -220,7 +221,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 模板承担资产管理，ClassroomTask 承担教学运行态。内容编辑不隐式改变状态，同状态输入忽略后继续编辑。重复发布保持幂等，归档不检查或级联 ClassroomTask 引用。归档是模板终态，作品写入经课堂实例进入；路由见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
   - 模板读取按当前教师及确切的共享标记构造范围，权限合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。分类为治理坐标，不作为 Course 外键或发布一致性约束。分类筛选与发布候选共用正式枚举和未分类的缺省匹配规则。
   - listTasks 按已认证教师与正式 scope 构造作者和可见性范围，并与 status、knowledgeModule、courseLabel、difficulty 取交集。列表与总数共用同一完整筛选，列表保留原排序与分页。显式难度按保存值精确匹配，省略难度时沿用其他条件确定的范围。查询值域见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
-  - Submission 的 classroomTaskId 在 Schema 与内部创建入口必填；attemptNo 分配、冷却及创建时的既有提交查询始终按 classroomTaskId + studentId。旧模板级提交写入口已退役。实例提交要求有发布快照，逐次保存源码与说明，模板当前状态不参与准入。提交事务用同一快照核对有效学生成员、班级和实例 ACTIVE，并按该视图的截止规则受理。该事务递增父 ClassroomTask 的现有版本键并插入 Submission，两次写入共同提交或回滚。父实例协调写保留原有的 `updatedAt`。
+  - Submission 的 classroomTaskId 在 Schema 与内部创建入口必填；attemptNo 分配、冷却及创建时的既有提交查询始终按 classroomTaskId + studentId。旧模板级提交写入口已退役。实例提交要求有发布快照，逐次保存源码与说明，模板当前状态不参与准入。提交事务用同一快照核对有效学生成员、班级和实例 ACTIVE，并按该视图的截止规则受理。该事务递增父实例的 `ClassroomTask.coordinationSeq` 并插入 Submission，两次写入共同提交或回滚。无事务的只读分支不递增计数。
   - 每轮编号冲突重读启动的事务有独立的 10 秒预算，遵循 [Card 07](#service-card-07) 的共同事务规则。POST 和 PATCH 的成功回执在暂存写入后、提交前生成。每条回执查询在派发时取写入事务的剩余量与同一取消信号。需要当前状态时，从主节点在写入快照外读取。到期停止派发并按事务规则回滚及释放会话。
   - 编号分配最多 3 轮。每轮从主节点先读同作用域的最高编号记录，仅无记录时从 1 分配。若最高编号非法或加 1 超出安全整数范围，终止并回滚。开启冷却时再读取最近 submittedAt。命中记录须有实际保存的有效日期，空结果按首次提交处理。分别在首条事务操作前和业务受理前采样应用时间。若迟交或冷却判断跨过边界，回滚并在原事务预算内重取全部受理条件。禁止迟交且已过截止时优先拒绝，再判断冷却。放行判断、submittedAt、isLate 与 lateBySeconds 使用同一时间，窗口等值允许提交，冷却关闭时跳过历史窗口查询。仅本轮 insert 已确认未成功且 E11000 的 keyPattern 精确命中现行 `{classroomTaskId:1,studentId:1,attemptNo:1}` 唯一键时在新事务中重读重判。未知提交结果、其它唯一键冲突及回执生成失败均不重试创建。首次提交回执在插入后、事务提交前按判定时刻计算编辑资格，坏值使本轮插入及父实例协调写一起回滚。三轮耗尽后停止写入，开启冷却时仅读取最新提交，仍优先核对截止，再返回 429 或提示刷新记录的 409。
   - 首提与后续提交保存作品，不创建 AI Job、不写 reviewStartedAt；无 Job 时返回 NOT_REQUESTED。手工申请在同一只读快照核对提交、实例与班级关联和发布快照。学生同时核对本人归属、有效成员和班级/实例运行态，教师沿用班级 ownership。合法受理后继续按作品版本固定评阅，并由 `ensureJobForSubmission` 幂等创建或返回已有 Job。
@@ -237,7 +238,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 完整详情、返回正文的列表与 AI Worker 在各自原查询中直接投影 `content.codeText` 和 `content.language`，校验实际读取的值为非空字符串。正文保留原空白，精简列表沿用原投影，全文替换 PATCH 以本次原子写返回的新正文生成回执。
   - 模板统计和共性问题各自在既有命名连接上开启一笔只读快照。作者、班级与实例范围、作品数、去重学生数及反馈均读取同一时点。模板统计在数据库内关联反馈，保留全来源标签和最多 5 项的口径。共性问题见 [Card 09](#service-card-09)。
 - Isolation: 学生只访问本人 Submission；单条读取及写入复用课堂关联上下文校验，教师管理权仅沿实例定位所属班级 owner。Schema required 不替代运行时异常数据保护，关联失败早于内容更新、评阅固定和关联写入；AI 明细仍在授权之后读取。教师默认提交列表与计数共同过滤当前 Enrollment ACTIVE，移除学生历史记录保留。模板级 list/stats 与 ReportsService 共用 teacherSubmissionScope，在分页/计数/去重/反馈聚合前限定自有班级中属于当前 Task 的实例及标量 ObjectId 关联；listMySubmissions 同样排除无关联和非法类型记录。
-- Side Effects: 写模板、课堂任务版本键、Submission、Feedback；正式手工申请委托 JobService 确保 Job。课堂提交冷却及 AI 执行参数见 [Config Matrix](./handoff-backend-config-matrix.md)。
+- Side Effects: 写模板、Submission、Feedback。仅创建作品时协调父课堂任务实例。正式手工申请委托 JobService 确保 Job。课堂提交冷却及 AI 执行参数见 [Config Matrix](./handoff-backend-config-matrix.md)。
 - Important Performance / Recovery: 列表筛选在数据库中组合执行；批量关联发布者与 Job 状态。发布候选复合索引分别以 `createdBy` 或 `visibility` 为前缀，后接 `status,courseLabel,knowledgeModule,updatedAt,createdAt`，支持本人及共享分支；模板列表另有 `{status:1,knowledgeModule:1,createdAt:-1}`。Submission 已移除无课堂关联的 `{taskId:1,studentId:1,attemptNo:1}` 唯一索引声明；本地 `eduforge_dev`、`eduforge_test`、`eduforge_browser_test` 和生产 `eduforge` 的对应旧索引均已完成定向清理，现行 `{classroomTaskId:1,studentId:1,attemptNo:1}` 唯一索引及其 ObjectId partial 条件、其他索引和集合元数据保持不变。编号重试耗尽安全拒绝。
 - SoT: `backend/src/modules/learning-tasks/services/learning-tasks.service.ts`；`backend/src/modules/learning-tasks/schemas/task.schema.ts`；`backend/src/modules/learning-tasks/schemas/submission.schema.ts`；`backend/src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/ai-review-summary.ts`。
 - Boundary / Non-responsibility: 公开生命周期、提交详情读源及 detail/list 内容暴露差异见 [API Map](./handoff-backend-api-map.md#learning-tasks)，字段/validation 见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#learning-tasks)；本 Service 不执行 Provider 推理，不用模板资产状态代替课堂运行态。

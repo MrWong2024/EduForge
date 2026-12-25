@@ -176,7 +176,7 @@ describe('Classroom Lifecycle (e2e)', () => {
 
   async function createClassroom(
     suffix: string,
-    extra: Partial<Pick<ClassroomRow, 'studentIds' | 'status'>> = {},
+    extra: Partial<Pick<ClassroomRow, 'studentIds' | 'status' | '__v'>> = {},
     omitStatus = false,
   ) {
     const classroom: ClassroomRow = {
@@ -234,6 +234,27 @@ describe('Classroom Lifecycle (e2e)', () => {
         dueAt,
         settings: { allowLate: false },
       });
+
+  async function expectRolledBackCoordination(
+    classroom: ClassroomRow,
+    post: (target: ClassroomRow) => request.Test,
+    status: number,
+  ) {
+    const writes = jest.spyOn(
+      transactionClassroomModel.collection,
+      'findOneAndUpdate',
+    );
+    try {
+      const response = await post(classroom).expect(status);
+      expect(writes).toHaveBeenCalledTimes(1);
+      await expect(writes.mock.results[0].value).resolves.toMatchObject({
+        _id: classroom._id,
+      });
+      return response;
+    } finally {
+      writes.mockRestore();
+    }
+  }
 
   function storedClassroom(classroomId: Types.ObjectId) {
     return readbackDatabase()
@@ -372,8 +393,8 @@ describe('Classroom Lifecycle (e2e)', () => {
 
   async function race(
     classroom: ClassroomRow,
-    writer: ChildWriter,
     first: ParentWriter,
+    second: ParentWriter,
   ) {
     const collection: {
       deleteOne: mongo.Collection['deleteOne'];
@@ -446,7 +467,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       .spyOn(collection, 'findOneAndUpdate')
       .mockImplementation((filter, update, options) =>
         observeWrite(
-          writer,
+          typeof filter.joinCode === 'string' ? 'join' : 'publish',
           filter._id,
           options?.session,
           () => findOneAndUpdate(filter, update, options),
@@ -469,7 +490,7 @@ describe('Classroom Lifecycle (e2e)', () => {
         winner,
         'FIRST_CLASSROOM_WRITE',
       );
-      const loser = send(first === 'delete' ? writer : 'delete');
+      const loser = send(second);
       await waitForCheckpoint(
         writeConflict.reached,
         loser,
@@ -477,9 +498,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       );
       releaseWrite.signal();
       const [won, lost] = await Promise.all([winner, loser]);
-      return first === 'delete'
-        ? { deleted: won, posted: lost, conflictCode }
-        : { deleted: lost, posted: won, conflictCode };
+      return { won, lost, conflictCode };
     } finally {
       releaseWrite.signal();
       try {
@@ -1295,11 +1314,12 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(await storedClassroom(classroom._id)).toEqual(classroom);
     expect(await storedEnrollments(classroom._id)).toEqual([]);
     expect(await storedTasks(classroom._id)).toEqual([]);
-    const { deleted, posted, conflictCode } = await race(
+    const { won, lost, conflictCode } = await race(
       classroom,
-      writer,
       first,
+      first === 'delete' ? writer : 'delete',
     );
+    const [deleted, posted] = first === 'delete' ? [won, lost] : [lost, won];
     const parent = await storedClassroom(classroom._id);
     const enrollments = await storedEnrollments(classroom._id);
     const tasks = await storedTasks(classroom._id);
@@ -1319,7 +1339,8 @@ describe('Classroom Lifecycle (e2e)', () => {
       expect(deleted.status).toBe(409);
       expect(deleted.body).toMatchObject(classroomNotEmpty);
       expect(posted.status).toBe(201);
-      expect(parent).toEqual({ ...classroom, __v: 1 });
+      expect(parent).toEqual({ ...classroom, coordinationSeq: 1 });
+      expect(posted.body).not.toHaveProperty('coordinationSeq');
       if (writer === 'join') {
         expect(enrollments).toHaveLength(1);
         expect(enrollments[0]).toMatchObject({
@@ -1381,9 +1402,95 @@ describe('Classroom Lifecycle (e2e)', () => {
     );
   });
 
+  it('shares the counter when publication retries after a join', async () => {
+    if (!app) throw new Error('CLASSROOM_LIFECYCLE_APP_REQUIRED');
+    const classroom = await createClassroom('join-publish', { __v: 7 });
+    expect(await storedClassroom(classroom._id)).toEqual(classroom);
+    const validate = jest.spyOn(
+      app.get(AiContextReaderService),
+      'validateForSave',
+    );
+    try {
+      const { won, lost, conflictCode } = await race(
+        classroom,
+        'join',
+        'publish',
+      );
+      expect(conflictCode).toBe(112);
+      expect(validate).toHaveBeenCalledTimes(1);
+      expect(won.status).toBe(201);
+      expect(won.body).toMatchObject({ id: classroom._id.toString() });
+      expect(won.body).not.toHaveProperty('coordinationSeq');
+      expect(lost.status).toBe(201);
+      expect(lost.body).not.toHaveProperty('coordinationSeq');
+      const receipt = lost.body as ClassroomTaskResponseDto;
+      expect(receipt.task).toMatchObject(taskContent);
+      expect(await storedEnrollments(classroom._id)).toMatchObject([
+        { classroomId: classroom._id, userId: studentId, status: 'ACTIVE' },
+      ]);
+      expect(await storedTasks(classroom._id)).toMatchObject([
+        {
+          _id: new Types.ObjectId(receipt.id),
+          classroomId: classroom._id,
+          taskId,
+          taskSnapshot: taskContent,
+        },
+      ]);
+      const parent = await storedClassroom(classroom._id);
+      expect(parent).toEqual({
+        ...classroom,
+        coordinationSeq: 2,
+      });
+      const detail = await fetch(classroom).expect(200);
+      expect(detail.body).not.toHaveProperty('coordinationSeq');
+      const forbidden = await teacherAgent
+        .patch(classroomPath(classroom))
+        .timeout(httpTimeout)
+        .send({ coordinationSeq: 77 })
+        .expect(400);
+      expect(forbidden.body).toMatchObject({
+        message: 'property coordinationSeq should not exist',
+      });
+      expect(await storedClassroom(classroom._id)).toEqual(parent);
+    } finally {
+      validate.mockRestore();
+    }
+  });
+
+  it.each(['join', 'publish'] as const)(
+    'preserves the committed %s when an in-flight archive writes second',
+    async (writer) => {
+      const classroom = await createClassroom(`archive-after-${writer}`);
+      const { first, second } = await interleaveClassroomUpdate(
+        classroom,
+        'archive',
+        () => (writer === 'join' ? join(classroom) : publish(classroom)),
+      );
+      expect(first.status).toBe(201);
+      expect(second.status).toBe(201);
+      expect(second.body).toMatchObject({ status: 'ARCHIVED' });
+      expect(second.body).not.toHaveProperty('coordinationSeq');
+      expect(await storedClassroom(classroom._id)).toMatchObject({
+        _id: classroom._id,
+        status: 'ARCHIVED',
+        coordinationSeq: 1,
+      });
+      expect(await storedEnrollments(classroom._id)).toMatchObject(
+        writer === 'join' ? [{ userId: studentId, status: 'ACTIVE' }] : [],
+      );
+      expect(await storedTasks(classroom._id)).toMatchObject(
+        writer === 'publish' ? [{ taskId, taskSnapshot: taskContent }] : [],
+      );
+    },
+  );
+
   it('keeps one enrollment and its joinedAt across repeated join, removal and rejoin', async () => {
     const classroom = await createClassroom('enrollment');
     await join(classroom).expect(201);
+    expect(await storedClassroom(classroom._id)).toEqual({
+      ...classroom,
+      coordinationSeq: 1,
+    });
     const [initial] = await storedEnrollments(classroom._id);
     expect(initial).toMatchObject({
       classroomId: classroom._id,
@@ -1392,6 +1499,8 @@ describe('Classroom Lifecycle (e2e)', () => {
     });
     expect(initial.joinedAt).toBeInstanceOf(Date);
     await join(classroom).expect(201);
+    const repeated = await storedClassroom(classroom._id);
+    expect(repeated).toEqual({ ...classroom, coordinationSeq: 2 });
     expect(await storedEnrollments(classroom._id)).toMatchObject([
       {
         _id: initial._id,
@@ -1403,6 +1512,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       classroomNotEmpty,
     );
     await removeStudent(classroom).expect(201);
+    expect(await storedClassroom(classroom._id)).toEqual(repeated);
     const removed = await storedEnrollments(classroom._id);
     expect(removed).toMatchObject([
       {
@@ -1416,6 +1526,10 @@ describe('Classroom Lifecycle (e2e)', () => {
       classroomNotEmpty,
     );
     await join(classroom).expect(201);
+    expect(await storedClassroom(classroom._id)).toEqual({
+      ...classroom,
+      coordinationSeq: 3,
+    });
     const rejoined = await storedEnrollments(classroom._id);
     expect(rejoined).toMatchObject([
       {
@@ -1452,6 +1566,15 @@ describe('Classroom Lifecycle (e2e)', () => {
           if (change === 'archived') {
             await archive(original).expect(201);
           } else {
+            // Pin the first transaction's view so that reassigning the code
+            // forces a real write conflict before the retry checks the scope.
+            const session = options?.session;
+            if (!session?.inTransaction()) throw new Error('JOIN_TX_REQUIRED');
+            const initial = await transactionClassroomModel.collection.findOne(
+              { _id: original._id },
+              { ...databaseRead(), session },
+            );
+            expect(initial?.joinCode).toBe(original.joinCode);
             const reply = await runAuthTestWrite(
               database(),
               {
@@ -1482,7 +1605,24 @@ describe('Classroom Lifecycle (e2e)', () => {
         });
       try {
         await join(original).expect(change === 'archived' ? 400 : 404);
-        expect(interleave).toHaveBeenCalledTimes(1);
+        const parent = await storedClassroom(original._id);
+        const alternative = await storedClassroom(other._id);
+        if (change === 'archived') {
+          expect(interleave).toHaveBeenCalledTimes(1);
+          expect(parent?.status).toBe(ClassroomStatus.Archived);
+        } else {
+          expect(interleave).toHaveBeenCalledTimes(2);
+          await expect(interleave.mock.results[0].value).rejects.toMatchObject({
+            code: 112,
+          });
+          expect(interleave.mock.calls[1][0]).toMatchObject({
+            _id: original._id,
+            joinCode: original.joinCode,
+          });
+          expect(alternative?.joinCode).toBe(original.joinCode);
+        }
+        expect(parent).not.toHaveProperty('coordinationSeq');
+        expect(alternative).not.toHaveProperty('coordinationSeq');
         expect(await storedEnrollments(original._id)).toEqual([]);
         expect(await storedEnrollments(other._id)).toEqual([]);
       } finally {
@@ -1507,7 +1647,8 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(before).toMatchObject({ createdAt, updatedAt: fixtureTime, __v: 0 });
     expect(await storedEnrollments(classroom._id)).toEqual([]);
 
-    const rejected = await join(classroom).expect(500);
+    expect(before).not.toHaveProperty('coordinationSeq');
+    const rejected = await expectRolledBackCoordination(classroom, join, 500);
     expect(rejected.body).toMatchObject({
       statusCode: 500,
       message: 'Internal server error',
@@ -1534,7 +1675,8 @@ describe('Classroom Lifecycle (e2e)', () => {
     expect(await storedClassroom(classroom._id)).toMatchObject({
       createdAt: new Date(0),
       updatedAt: fixtureTime,
-      __v: 1,
+      __v: 0,
+      coordinationSeq: 1,
     });
     expect(await storedEnrollments(classroom._id)).toHaveLength(1);
   });
@@ -2088,7 +2230,13 @@ describe('Classroom Lifecycle (e2e)', () => {
     const receipt = (await publish(classroom).expect(201))
       .body as ClassroomTaskResponseDto;
     const published = await storedClassroom(classroom._id);
-    expect((await publish(classroom).expect(400)).body).toMatchObject({
+    expect(published).toEqual({ ...classroom, coordinationSeq: 1 });
+    const duplicate = await expectRolledBackCoordination(
+      classroom,
+      publish,
+      400,
+    );
+    expect(duplicate.body).toMatchObject({
       message: 'Task already published to classroom',
     });
     expect(await storedClassroom(classroom._id)).toEqual(published);

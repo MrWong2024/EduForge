@@ -200,6 +200,30 @@ describe('Course Lifecycle (e2e)', () => {
       .send({ courseId, name });
   };
 
+  async function observeCourseCoordination(
+    courseId: string,
+    suffix: string,
+    status: number,
+    attempts = 1,
+  ) {
+    const writes = jest.spyOn(
+      transactionCourseModel.collection,
+      'findOneAndUpdate',
+    );
+    try {
+      const response = await buildClassroom(courseId, suffix).expect(status);
+      expect(writes).toHaveBeenCalledTimes(attempts);
+      for (const result of writes.mock.results) {
+        await expect(result.value).resolves.toMatchObject({
+          _id: new Types.ObjectId(courseId),
+        });
+      }
+      return response;
+    } finally {
+      writes.mockRestore();
+    }
+  }
+
   async function createCourse(
     suffix: string,
     overrides: {
@@ -691,6 +715,9 @@ describe('Course Lifecycle (e2e)', () => {
       .send({ status: 'ARCHIVED' })
       .expect(200);
     expect(archived.body).toMatchObject({ status: 'ARCHIVED' });
+    const before = await storedCourse(courseId);
+    expect(before?.__v).toBe(0);
+    expect(before).not.toHaveProperty('coordinationSeq');
     const created = await buildClassroom(courseId, 'archived-course').expect(
       201,
     );
@@ -698,6 +725,14 @@ describe('Course Lifecycle (e2e)', () => {
       status: 'ACTIVE',
       course: { id: courseId, status: 'ARCHIVED' },
     });
+    expect(created.body).not.toHaveProperty('coordinationSeq');
+    expect(created.body).not.toHaveProperty('course.coordinationSeq');
+    expect(await storedCourse(courseId)).toEqual({
+      ...before,
+      coordinationSeq: 1,
+    });
+    const detail = await get(courseId).expect(200);
+    expect(detail.body).not.toHaveProperty('coordinationSeq');
     const { id } = created.body as CreatedClassroomResponse;
     expect(await storedClassrooms(courseId)).toEqual([
       expect.objectContaining({
@@ -1385,10 +1420,12 @@ describe('Course Lifecycle (e2e)', () => {
 
     const beforeCreate = await storedCourse(courseId);
     expect(beforeCreate).toEqual(legacy);
-    const rejected = await buildClassroom(
+    expect(beforeCreate).not.toHaveProperty('coordinationSeq');
+    const rejected = await observeCourseCoordination(
       courseId,
       'without-course-status',
-    ).expect(500);
+      500,
+    );
     const error = rejected.body as Record<string, unknown>;
     expect(error).toMatchObject({
       statusCode: 500,
@@ -1453,9 +1490,10 @@ describe('Course Lifecycle (e2e)', () => {
       expect(await readType()).toBe(type);
       const before = await storedCourse(courseId);
       const classroomsBefore = await storedClassrooms(courseId);
+      expect(before?.coordinationSeq).toBe(1);
       const responses = [
         await patch(courseId, { name: 'Must not change' }).expect(500),
-        await buildClassroom(courseId, `label-blocked-${type}`).expect(500),
+        await observeCourseCoordination(courseId, `label-blocked-${type}`, 500),
       ];
       for (const response of responses) {
         expect(response.body).toMatchObject({
@@ -1488,6 +1526,14 @@ describe('Course Lifecycle (e2e)', () => {
 
   it('retries a real joinCode index collision with a fresh transaction and another code', async () => {
     const courseId = await createCourse('join-code');
+    const initial = await storedCourse(courseId);
+    expect(initial?.__v).toBe(0);
+    expect(initial).not.toHaveProperty('coordinationSeq');
+    const forbidden = await patch(courseId, { coordinationSeq: 1 }).expect(400);
+    expect(forbidden.body).toMatchObject({
+      message: 'property coordinationSeq should not exist',
+    });
+    expect(await storedCourse(courseId)).toEqual(initial);
     const firstResponse = await buildClassroom(courseId, 'first-code').expect(
       201,
     );
@@ -1499,6 +1545,7 @@ describe('Course Lifecycle (e2e)', () => {
     ).toBeNull();
     const before = await storedCourse(courseId);
     if (!before) throw new Error('COURSE_LIFECYCLE_PARENT_MISSING');
+    expect(before).toEqual({ ...initial, coordinationSeq: 1 });
     const generator = jest
       .spyOn(
         classroomsService as unknown as { generateJoinCode(): string },
@@ -1507,7 +1554,12 @@ describe('Course Lifecycle (e2e)', () => {
       .mockReturnValueOnce(first.joinCode)
       .mockReturnValueOnce(nextCode);
     try {
-      const retried = await buildClassroom(courseId, 'next-code').expect(201);
+      const retried = await observeCourseCoordination(
+        courseId,
+        'next-code',
+        201,
+        2,
+      );
       const second = retried.body as CreatedClassroomResponse;
       const rows = await storedClassrooms(courseId);
       expect(generator).toHaveBeenCalledTimes(2);
@@ -1526,7 +1578,7 @@ describe('Course Lifecycle (e2e)', () => {
       expect(rows).toHaveLength(2);
       expect(await storedCourse(courseId)).toEqual({
         ...before,
-        __v: (before.__v ?? 0) + 1,
+        coordinationSeq: 2,
       });
     } finally {
       generator.mockRestore();
@@ -1558,6 +1610,7 @@ describe('Course Lifecycle (e2e)', () => {
         expect(deleteBody).toMatchObject(courseNotEmpty);
         expect(responses.create.status).toBe(201);
         expect(course?.updatedAt).toEqual(before.updatedAt);
+        expect(course).toEqual({ ...before, coordinationSeq: 1 });
         expect(classrooms).toHaveLength(1);
         expect(created).toMatchObject({
           id: joined._id.toHexString(),

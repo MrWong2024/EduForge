@@ -393,6 +393,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     );
   const readStoredSubmission = (id: string) =>
     storedSubmissions().findOne({ _id: new Types.ObjectId(id) }, readOptions());
+  const readStoredParent = (id: string) =>
+    independentDatabase()
+      .collection<ClassroomTask & { __v: number }>(instances.collection.name)
+      .findOne({ _id: new Types.ObjectId(id) }, readOptions());
   const writeFirstFactsFixture = (
     id: string,
     update: mongo.UpdateFilter<mongo.Document>,
@@ -661,6 +665,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   it('replaces original text on the same attempt without changing first-submission facts or creating review records', async () => {
     const published = await publish();
     const created = await submit(published);
+    const parent = await readStoredParent(published.id);
+    expect(parent?.coordinationSeq).toBe(1);
     const before = await readStoredSubmission(created.id);
     expect(before?.contentRevision).toBe(0);
     expect(before).not.toHaveProperty('lastEditedAt');
@@ -728,6 +734,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .expect(200)
     ).body as Detail;
     expect(omittedNote.content.submissionNote).toBe('');
+    expect(await readStoredParent(published.id)).toStrictEqual(parent);
   });
 
   it('keeps submissions editable until an explicit review request', async () => {
@@ -1465,13 +1472,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const target = await publish();
       const existing = method === 'PATCH' ? await submit(target) : undefined;
       const classroomTaskId = new Types.ObjectId(target.id);
-      const readInstance = () =>
-        independentDatabase()
-          .collection<ClassroomTask & { __v?: number }>(
-            instances.collection.name,
-          )
-          .findOne({ _id: classroomTaskId }, readOptions());
-      const beforeInstance = await readInstance();
+      const beforeInstance = await readStoredParent(target.id);
+      expect(beforeInstance).not.toBeNull();
+      if (existing) expect(beforeInstance?.coordinationSeq).toBe(1);
+      else expect(beforeInstance).not.toHaveProperty('coordinationSeq');
       const beforeSubmission =
         existing && (await readStoredSubmission(existing.id));
       const scope = { classroomTaskId, studentId: userIds[1] };
@@ -1622,7 +1626,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .then((response) => response);
       try {
         const response = await pending;
-        const afterInstance = await readInstance();
+        const afterInstance = await readStoredParent(target.id);
         const afterSubmissions = await storedSubmissions()
           .find(scope, readOptions())
           .toArray();
@@ -1638,6 +1642,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           submissionCount: afterSubmissions.length,
           parentVersionBefore: beforeInstance?.__v,
           parentVersionAfter: afterInstance?.__v,
+          parentCoordinationBefore: beforeInstance?.coordinationSeq,
+          parentCoordinationAfter: afterInstance?.coordinationSeq,
         });
         expectPersistedDataError(response);
         expect(expired).toBe(true);
@@ -2750,7 +2756,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   );
 
   it('keeps admitted content fixed while allowing additional feedback and same-revision AI with existing-job idempotency', async () => {
-    const created = await submit(await publish());
+    const target = await publish();
+    const created = await submit(target);
+    const parent = await readStoredParent(target.id);
+    expect(parent?.coordinationSeq).toBe(1);
     await giveFeedback(created.id).expect(201);
     const firstPin = (await detail(student, created.id)).reviewStartedAt;
     const denied = await edit(created.id).expect(409);
@@ -2794,6 +2803,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     }
     expect(await jobs.countDocuments(filter)).toBe(1);
     expect((await detail(student, created.id)).reviewStartedAt).toBe(firstPin);
+    expect(await readStoredParent(target.id)).toStrictEqual(parent);
   });
 
   async function overlapFeedbackEdits(
@@ -3708,6 +3718,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   it('leaves both first and later submissions without jobs or review locks until manual admission', async () => {
     const published = await publish();
+    const parent = await readStoredParent(published.id);
+    expect(parent).not.toBeNull();
+    expect(parent).not.toHaveProperty('coordinationSeq');
     for (const attemptNo of [1, 2]) {
       const created = await submit(published);
       expect(created.attemptNo).toBe(attemptNo);
@@ -3718,6 +3731,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect((await raw(created.id))?.contentRevision).toBe(1);
       expect((await raw(created.id))?.attemptNo).toBe(attemptNo);
       await noReviewRecords(created.id);
+      expect(await readStoredParent(published.id)).toStrictEqual({
+        ...parent,
+        coordinationSeq: attemptNo,
+      });
     }
   });
 

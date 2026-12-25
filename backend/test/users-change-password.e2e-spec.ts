@@ -89,6 +89,11 @@ describe('Users change password (e2e)', () => {
   };
 
   type FixtureAccount = { id: Types.ObjectId; email: string };
+  type QuotaAccount = Omit<User, 'passwordHash'> & {
+    __v: number;
+    createdAt: Date;
+    updatedAt: Date;
+  };
   type FixtureSession = Session & {
     _id: Types.ObjectId;
     createdAt?: Date;
@@ -137,17 +142,18 @@ describe('Users change password (e2e)', () => {
       .toArray();
   }
 
-  async function readCredentialVersion(account: FixtureAccount) {
+  async function readQuotaAccount(account: FixtureAccount) {
     const row = await readback()
-      .collection<Pick<User, 'credentialVersion'>>(userModel.collection.name)
+      .collection<QuotaAccount>(userModel.collection.name)
       .findOne(
         { _id: account.id },
         {
-          projection: { _id: 0, credentialVersion: 1 },
+          projection: { passwordHash: 0 },
           signal: AbortSignal.timeout(5000),
         },
       );
-    return row?.credentialVersion;
+    if (!row) throw new Error('SESSION_LIMIT_ACCOUNT_REQUIRED');
+    return row;
   }
 
   async function readEffectiveSessions(
@@ -315,7 +321,10 @@ describe('Users change password (e2e)', () => {
       (row) => row.tokenHash === current.tokenHash,
     );
     expect(original?.credentialVersion).toBe(0);
-    expect(await readCredentialVersion(account)).toBe(0);
+    const before = await readQuotaAccount(account);
+    expect(before.credentialVersion).toBe(0);
+    if (before.coordinationSeq === undefined)
+      throw new Error('SESSION_LIMIT_LOGIN_COORDINATION_REQUIRED');
 
     const nextPassword = 'TeacherPass456!';
     await request(app.getHttpServer())
@@ -340,6 +349,7 @@ describe('Users change password (e2e)', () => {
       'tokenHash',
       'sessionId',
       'credentialVersion',
+      'coordinationSeq',
       'passwordResetRequestedAt',
     ]) {
       expect(Object.hasOwn(profileBody, field)).toBe(false);
@@ -349,7 +359,11 @@ describe('Users change password (e2e)', () => {
       .set('Cookie', other.cookie)
       .expect(401);
 
-    expect(await readCredentialVersion(account)).toBe(1);
+    expect(await readQuotaAccount(account)).toMatchObject({
+      credentialVersion: 1,
+      coordinationSeq: before.coordinationSeq + 1,
+      __v: before.__v,
+    });
     expect(
       (await readSessions(account)).map((row) => ({
         id: row._id,
@@ -383,6 +397,17 @@ describe('Users change password (e2e)', () => {
     const password = 'SyntheticLimit123!';
     const account = await createFixtureAccount(password);
     const other = await createFixtureAccount(password);
+    const seeded = await readback()
+      .collection(userModel.collection.name)
+      .updateOne(
+        { _id: account.id, __v: 0 },
+        { $set: { __v: 7 } },
+        { timeoutMS: 5000 },
+      );
+    expect(seeded.modifiedCount).toBe(1);
+    const before = await readQuotaAccount(account);
+    expect(before).toMatchObject({ __v: 7, credentialVersion: 0 });
+    expect(before).not.toHaveProperty('coordinationSeq');
     const now = Date.now();
     const tie = new Date(now - 60000);
     const labels = new Map<string, string>();
@@ -440,6 +465,10 @@ describe('Users change password (e2e)', () => {
       ]);
       const exactlyFull = await issue(account, password);
       labels.set(exactlyFull.tokenHash, 'login-first');
+      expect(await readQuotaAccount(account)).toStrictEqual({
+        ...before,
+        coordinationSeq: 1,
+      });
       expect(await effectiveLabels(account, 0, labels)).toEqual([
         'login-first',
         'oldest',
@@ -543,6 +572,10 @@ describe('Users change password (e2e)', () => {
         'tie-mid',
       ];
       expect(await effectiveLabels(account, 0, labels)).toEqual(retained);
+      expect(await readQuotaAccount(account)).toStrictEqual({
+        ...before,
+        coordinationSeq: 3,
+      });
       expect(await effectiveLabels(account, 1, labels)).toEqual([
         'other-version',
       ]);
@@ -646,9 +679,8 @@ describe('Users change password (e2e)', () => {
           finishServerOperation();
         }
       });
-    const clock = jest
-      .spyOn(sessionModel.base, 'now')
-      .mockReturnValue(admissionTime);
+    const clock = jest.spyOn(sessionModel.base, 'now');
+    let afterPasswordWrite: Awaited<ReturnType<typeof readQuotaAccount>>;
     if (forceMigrationTimeout) migrationEvents.push('HTTP dispatched');
     const changing = request(app.getHttpServer())
       .post('/api/users/me/change-password')
@@ -672,7 +704,13 @@ describe('Users change password (e2e)', () => {
         migrationEvents.push('HTTP client timed out');
         throw outcome.reason as Error;
       }
-      expect(await readCredentialVersion(account)).toBe(1);
+      afterPasswordWrite = await readQuotaAccount(account);
+      expect(afterPasswordWrite).toMatchObject({
+        credentialVersion: 1,
+        coordinationSeq: 2,
+        __v: 0,
+      });
+      clock.mockReturnValue(admissionTime);
       await request(app.getHttpServer())
         .get('/api/users/me')
         .set('Cookie', current.cookie)
@@ -688,6 +726,10 @@ describe('Users change password (e2e)', () => {
         'before-4',
         'before-5',
       ]);
+      expect(await readQuotaAccount(account)).toStrictEqual({
+        ...afterPasswordWrite,
+        coordinationSeq: 7,
+      });
       const freshRows = (await readSessions(account)).filter(
         (row) => row.credentialVersion === 1,
       );
@@ -733,7 +775,10 @@ describe('Users change password (e2e)', () => {
       'before-5',
       'promoted',
     ]);
-    expect(await readCredentialVersion(account)).toBe(1);
+    expect(await readQuotaAccount(account)).toStrictEqual({
+      ...afterPasswordWrite,
+      coordinationSeq: 8,
+    });
     const promoted = (await readSessions(account)).find(
       (row) => row.tokenHash === current.tokenHash,
     );
@@ -816,7 +861,12 @@ describe('Users change password (e2e)', () => {
     const readAccount = () =>
       readback()
         .collection<
-          Pick<User, 'credentialVersion' | 'passwordHash'> & { __v: number }
+          Pick<
+            User,
+            'credentialVersion' | 'passwordHash' | 'coordinationSeq'
+          > & {
+            __v: number;
+          }
         >(userModel.collection.name)
         .findOne(
           { _id: account.id },
@@ -825,6 +875,7 @@ describe('Users change password (e2e)', () => {
               _id: 0,
               credentialVersion: 1,
               passwordHash: 1,
+              coordinationSeq: 1,
               __v: 1,
             },
             signal: AbortSignal.timeout(5000),
@@ -833,7 +884,8 @@ describe('Users change password (e2e)', () => {
     const before = await readAccount();
     if (!before) throw new Error('SESSION_LIMIT_ACCOUNT_REQUIRED');
     expect(before.credentialVersion).toBe(0);
-    expect(before.__v).toBe(2);
+    expect(before.__v).toBe(0);
+    expect(before.coordinationSeq).toBe(2);
     const beforeSessions = await readSessionRows();
     const sourceBefore = beforeSessions.find((row) =>
       original._id.equals(row._id),
@@ -846,12 +898,40 @@ describe('Users change password (e2e)', () => {
     expect(targetBefore).toHaveLength(5);
     expect(targetBefore.some((row) => row.updatedAt === null)).toBe(true);
 
-    const response = await request(app.getHttpServer())
-      .post('/api/users/me/change-password')
-      .timeout({ response: 10000, deadline: 15000 })
-      .set('Cookie', current.cookie)
-      .send({ currentPassword: password, newPassword: next })
-      .expect(500);
+    const promote = sessionService.promoteCurrentSession.bind(
+      sessionService,
+    ) as SessionService['promoteCurrentSession'];
+    let afterPasswordWrite: QuotaAccount | undefined;
+    const migration = jest
+      .spyOn(sessionService, 'promoteCurrentSession')
+      .mockImplementationOnce(async (...args) => {
+        afterPasswordWrite = await readQuotaAccount(account);
+        return promote(...args);
+      });
+    const coordinate = jest.spyOn(userModel.collection, 'findOneAndUpdate');
+    const update = jest.spyOn(sessionModel.collection, 'updateOne');
+    let response: request.Response;
+    try {
+      response = await request(app.getHttpServer())
+        .post('/api/users/me/change-password')
+        .timeout({ response: 10000, deadline: 15000 })
+        .set('Cookie', current.cookie)
+        .send({ currentPassword: password, newPassword: next })
+        .expect(500);
+      expect(coordinate).toHaveBeenCalledTimes(1);
+      await expect(coordinate.mock.results[0].value).resolves.toMatchObject({
+        _id: account.id,
+      });
+      expect(update).toHaveBeenCalledTimes(1);
+      await expect(update.mock.results[0].value).resolves.toMatchObject({
+        matchedCount: 1,
+        modifiedCount: 1,
+      });
+    } finally {
+      update.mockRestore();
+      coordinate.mockRestore();
+      migration.mockRestore();
+    }
     const { timestamp, ...error } = response.body as Record<string, unknown>;
     expect(typeof timestamp).toBe('string');
     expect(error).toEqual({
@@ -864,6 +944,12 @@ describe('Users change password (e2e)', () => {
     if (!after) throw new Error('SESSION_LIMIT_ACCOUNT_REQUIRED');
     expect(after.credentialVersion).toBe(1);
     expect(after.__v).toBe(before.__v);
+    expect(after.coordinationSeq).toBe(2);
+    expect(afterPasswordWrite).toMatchObject({
+      credentialVersion: 1,
+      coordinationSeq: 2,
+    });
+    expect(await readQuotaAccount(account)).toStrictEqual(afterPasswordWrite);
     expect(await bcrypt.compare(next, after.passwordHash)).toBe(true);
     expect(await bcrypt.compare(password, after.passwordHash)).toBe(false);
     expect(await readSessionRows()).toEqual(beforeSessions);

@@ -221,7 +221,7 @@ describe('ClassroomsService createClassroom transaction', () => {
         _id: courseId.toString(),
         createdBy: teacherId,
       },
-      { $inc: { __v: 1 } },
+      { $inc: { coordinationSeq: 1 } },
       expect.objectContaining({ session: firstSession, timestamps: false }),
     );
     expect(updateCourse).toHaveBeenNthCalledWith(
@@ -230,7 +230,7 @@ describe('ClassroomsService createClassroom transaction', () => {
         _id: courseId.toString(),
         createdBy: teacherId,
       },
-      { $inc: { __v: 1 } },
+      { $inc: { coordinationSeq: 1 } },
       expect.objectContaining({ session: secondSession, timestamps: false }),
     );
     expect(firstSession.abortTransaction).toHaveBeenCalledTimes(1);
@@ -369,6 +369,15 @@ it('aborts the existing join coordination write if its response timestamp is mal
 
   expect(targetRead.select).toHaveBeenCalledWith('_id');
   expect(classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+  expect(classroomModel.findOneAndUpdate).toHaveBeenCalledWith(
+    {
+      _id: classroom._id,
+      joinCode: classroom.joinCode,
+      $expr: { $eq: ['$status', ClassroomStatus.Active] },
+    },
+    { $inc: { coordinationSeq: 1 } },
+    expect.objectContaining({ session, timestamps: false }),
+  );
   expect(enrollmentService.enrollStudent).not.toHaveBeenCalled();
   expect(session.abortTransaction).toHaveBeenCalledTimes(1);
   expect(session.commitTransaction).not.toHaveBeenCalled();

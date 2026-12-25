@@ -620,6 +620,17 @@ describe('ClassroomTasksService createClassroomTask transaction', () => {
       { archivePath: 'teacher/task.zip', entryPaths: ['chapter.md'] },
     ]);
     expect(harness.classroomModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+    for (const attempt of [1, 2]) {
+      expect(harness.classroomModel.findOneAndUpdate).toHaveBeenNthCalledWith(
+        attempt,
+        { _id: harness.ids.classroomId, teacherId: harness.ids.studentId },
+        { $inc: { coordinationSeq: 1 } },
+        expect.objectContaining({
+          session: harness.transactionSession,
+          timestamps: false,
+        }),
+      );
+    }
     expect(harness.transactionSession.abortTransaction).toHaveBeenCalledTimes(
       1,
     );

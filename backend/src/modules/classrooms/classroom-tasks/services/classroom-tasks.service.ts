@@ -443,7 +443,7 @@ export class ClassroomTasksService {
           .model(this.classroomModel)
           .findOneAndUpdate(
             { _id: classroomObjectId, teacherId },
-            { $inc: { __v: 1 } },
+            { $inc: { coordinationSeq: 1 } },
             {
               session,
               maxTimeMS: transaction.remainingMs(),

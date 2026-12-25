@@ -2911,8 +2911,13 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         },
       },
     );
-    const before = await instances.collection.findOne({ _id: objectId });
+    const readInstance = () =>
+      database()
+        .collection('classroomtasks')
+        .findOne({ _id: objectId }, dbOptions);
+    const before = await readInstance();
     expect(before).toMatchObject({ __v: 0 });
+    expect(before).not.toHaveProperty('coordinationSeq');
     const url = '/api/classrooms/' + classA.id + '/tasks';
     const detail = (await teacherA.get(url + '/' + instance.id).expect(200))
       .body as ClassroomTaskResponseDto;
@@ -2935,11 +2940,13 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       expect(settings).toEqual({ allowLate: true });
     }
     expect(mine.participationStatus.canRequestAiFeedback).toBe(true);
-    expect(await instances.collection.findOne({ _id: objectId })).toEqual(
-      before,
-    );
+    expect(await readInstance()).toStrictEqual(before);
     const created = await submit(studentA, classA, instance);
     expect(created.aiFeedbackStatus).toBe('NOT_REQUESTED');
+    const submitted = await readInstance();
+    expect(submitted).toStrictEqual({ ...before, coordinationSeq: 1 });
+    const visible = await teacherA.get(url + '/' + instance.id).expect(200);
+    expect(visible.body).not.toHaveProperty('coordinationSeq');
     expect((await getDetail(studentA, created.id)).aiReview.canRequest).toBe(
       true,
     );
@@ -2957,10 +2964,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         submissionId: new Types.ObjectId(created.id),
       }),
     ).toBe(1);
-    expect(await instances.collection.findOne({ _id: objectId })).toEqual({
-      ...before,
-      __v: 1,
-    });
+    expect(await readInstance()).toStrictEqual(submitted);
   });
 
   it('rejects corrupt snapshots without changing classroom or submission records and terminalizes claimed jobs', async () => {

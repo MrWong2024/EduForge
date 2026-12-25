@@ -16,7 +16,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { INestApplication } from '@nestjs/common';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { Test } from '@nestjs/testing';
-import mongoose, { Model, Types, type Connection, type mongo } from 'mongoose';
+import mongoose, { Model, Types, type Connection, mongo } from 'mongoose';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
@@ -209,7 +209,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       .findOne(
         { _id: user.id },
         {
-          projection: { __v: 1, updatedAt: 1, credentialVersion: 1 },
+          projection: { passwordHash: 0 },
           maxTimeMS: 5000,
           signal: AbortSignal.timeout(5000),
         },
@@ -634,9 +634,16 @@ describe('Authentication security (real HTTP and Mongo)', () => {
   it('uses only the session hash and exposes only public user fields, then logs out', async () => {
     if (!app) throw new Error('AUTH_TEST_APP_REQUIRED');
     const user = await makeUser();
+    const before = await readQuotaAccount(user);
+    expect(before).toMatchObject({ __v: 0, credentialVersion: 0 });
+    expect(before).not.toHaveProperty('coordinationSeq');
     const beforeLogin = Date.now();
     const response = await login(user).expect(201);
     const afterLogin = Date.now();
+    expect(await readQuotaAccount(user)).toStrictEqual({
+      ...before,
+      coordinationSeq: 1,
+    });
     const cookie = cookieFrom(response);
     const raw = cookie.slice('ef_session='.length);
     const session = await nativeSessions().findOne(
@@ -661,11 +668,13 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       'tokenHash',
       'sessionId',
       'credentialVersion',
+      'coordinationSeq',
       'passwordResetRequestedAt',
     ]) {
       expect(Object.hasOwn(publicResponse(response), key)).toBe(false);
     }
     const result = await probe(cookie).expect(200);
+    expect(publicResponse(result)).not.toHaveProperty('coordinationSeq');
     expect(Object.hasOwn(publicResponse(result), 'credentialVersion')).toBe(
       false,
     );
@@ -673,6 +682,130 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     const profile = jest.spyOn(app.get(UsersService), 'getMe');
     await probe(cookie).expect(401);
     expect(profile).not.toHaveBeenCalled();
+  });
+
+  it('serializes two logins from four effective sessions on the same User', async () => {
+    const user = await makeUser();
+    const other = await makeUser();
+    const now = Date.now();
+    const expiresAt = new Date(now + 3600000);
+    const originals = Array.from({ length: 4 }, (_, index) => {
+      const at = new Date(now - 60000 + index * 1000);
+      return quotaFixture(user.id, expiresAt, { createdAt: at, updatedAt: at });
+    });
+    const times = { createdAt: new Date(now), updatedAt: new Date(now) };
+    const excluded = [
+      quotaFixture(user.id, expiresAt, times, 1),
+      quotaFixture(other.id, expiresAt, times),
+    ];
+    await nativeSessions().insertMany([...originals, ...excluded], {
+      maxTimeMS: 5000,
+    });
+    const scope = { userId: user.id, credentialVersion: 0 };
+    const outside = { _id: { $in: excluded.map((row) => row._id) } };
+    const previous = await readQuotaSessions(scope);
+    const isolated = await readQuotaSessions(outside);
+    expect(previous).toHaveLength(4);
+    expect(isolated).toHaveLength(2);
+    const before = await readQuotaAccount(user);
+    expect(before).toMatchObject({ __v: 0, credentialVersion: 0 });
+    expect(before).not.toHaveProperty('coordinationSeq');
+
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = users.collection;
+    const write = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const firstWrite = barrier();
+    const conflict = barrier();
+    let winner: mongo.ClientSession | undefined;
+    let completedWrites = 0;
+    const observed = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementation(async (filter, update, options) => {
+        const { session } = options;
+        if (
+          !session?.inTransaction() ||
+          !(filter._id instanceof Types.ObjectId) ||
+          !filter._id.equals(user.id)
+        ) {
+          throw new Error('AUTH_TEST_QUOTA_TRANSACTION_REQUIRED');
+        }
+        let row: mongo.Document | null;
+        try {
+          row = await write(filter, update, options);
+        } catch (error) {
+          if (
+            winner &&
+            winner !== session &&
+            error instanceof mongo.MongoServerError &&
+            error.code === 112 &&
+            error.hasErrorLabel(mongo.MongoErrorLabel.TransientTransactionError)
+          ) {
+            await conflict.hold();
+          }
+          throw error;
+        }
+        if (!row) throw new Error('AUTH_TEST_QUOTA_MATCH_REQUIRED');
+        completedWrites++;
+        if (!winner) {
+          winner = session;
+          await firstWrite.hold();
+        }
+        return row;
+      });
+    const pending: Promise<request.Response>[] = [];
+    const start = () => {
+      const attempt = login(user)
+        .expect(201)
+        .then((response) => response);
+      pending.push(attempt);
+      void attempt.catch(() => undefined);
+      return attempt;
+    };
+    try {
+      const first = start();
+      await firstWrite.wait();
+      const second = start();
+      await conflict.wait();
+      expect(await readQuotaAccount(user)).toStrictEqual(before);
+      expect(await readQuotaSessions(scope)).toEqual(previous);
+      firstWrite.release();
+      const firstCookie = cookieFrom(await first);
+      expect(await readQuotaAccount(user)).toStrictEqual({
+        ...before,
+        coordinationSeq: 1,
+      });
+      conflict.release();
+      const secondCookie = cookieFrom(await second);
+      expect(completedWrites).toBe(2);
+      expect(await readQuotaAccount(user)).toStrictEqual({
+        ...before,
+        coordinationSeq: 2,
+      });
+      const retained = await readQuotaSessions({
+        ...scope,
+        expiresAt: { $gt: new Date() },
+      });
+      expect(retained).toHaveLength(5);
+      const oldest = originals[0]._id;
+      const remaining = previous.filter((row) => !oldest.equals(row._id));
+      expect(retained).toEqual(expect.arrayContaining(remaining));
+      expect(retained.some((row) => oldest.equals(row._id))).toBe(false);
+      expect(await readQuotaSessions(outside)).toEqual(isolated);
+      await probe(firstCookie).expect(200);
+      await probe(secondCookie).expect(200);
+    } finally {
+      firstWrite.release();
+      conflict.release();
+      await Promise.allSettled(pending);
+      observed.mockRestore();
+    }
   });
 
   it.each([
@@ -708,16 +841,28 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     const quota = await readQuotaAccount(user);
     expect(originalRows).toHaveLength(originals.length);
     expect(quota).toMatchObject({ __v: 0, credentialVersion: 0 });
+    expect(quota).not.toHaveProperty('coordinationSeq');
 
+    const write = jest.spyOn(users.collection, 'findOneAndUpdate');
+    const insert = jest.spyOn(sessions.collection, 'insertMany');
     const unauthorized = await login(user, 'wrong-synthetic-password').expect(
       401,
     );
     expect(unauthorized.headers['set-cookie'] === undefined).toBe(true);
+    expect(write).not.toHaveBeenCalled();
     const rejected = await login(user).expect(500);
     expect(rejected.headers['set-cookie'] === undefined).toBe(true);
     expectGenericServerError(rejected, '/api/auth/login');
+    expect(write).toHaveBeenCalledTimes(1);
+    await expect(write.mock.results[0].value).resolves.toMatchObject({
+      _id: user.id,
+    });
+    expect(insert).toHaveBeenCalledTimes(1);
+    await expect(insert.mock.results[0].value).resolves.toMatchObject({
+      insertedCount: 1,
+    });
     expect(await readQuotaSessions(scope)).toEqual(originalRows);
-    expect(await readQuotaAccount(user)).toEqual(quota);
+    expect(await readQuotaAccount(user)).toStrictEqual(quota);
   });
 
   it('admits a login while bad session times outside the quota scope remain untouched', async () => {
@@ -753,7 +898,8 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       }),
     ).toHaveLength(1);
     expect(await readQuotaAccount(user)).toMatchObject({
-      __v: 1,
+      __v: 0,
+      coordinationSeq: 1,
       credentialVersion: 0,
     });
   });
@@ -867,10 +1013,7 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       $unset: { roles: '' },
     });
     expect(corrupted.modifiedCount).toBe(1);
-    const quota = () =>
-      accounts.findOne(scope, {
-        projection: { __v: 1, updatedAt: 1, credentialVersion: 1, roles: 1 },
-      });
+    const quota = () => readQuotaAccount(user);
     const sessionsForUser = () =>
       db
         .collection(sessions.collection.name)
@@ -879,11 +1022,20 @@ describe('Authentication security (real HTTP and Mongo)', () => {
         .toArray();
     const before = await quota();
     const active = await sessionsForUser();
-    expect(before).toMatchObject({ __v: 5, credentialVersion: 0 });
+    expect(before).toMatchObject({
+      __v: 0,
+      coordinationSeq: 5,
+      credentialVersion: 0,
+    });
     expect(before).not.toHaveProperty('roles');
     expect(active).toHaveLength(5);
 
+    const write = jest.spyOn(users.collection, 'findOneAndUpdate');
     const correct = await login(user).expect(500);
+    expect(write).toHaveBeenCalledTimes(1);
+    await expect(write.mock.results[0].value).resolves.toMatchObject({
+      _id: user.id,
+    });
     expect(correct.headers['set-cookie']).toBeUndefined();
     expectGenericServerError(correct, '/api/auth/login');
     expect(await quota()).toEqual(before);
@@ -933,8 +1085,12 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     const accounts = db.collection(users.collection.name);
     const scope = { _id: user.id };
     const quota = () =>
-      accounts.findOne(scope, { projection: { __v: 1, updatedAt: 1 } });
+      accounts.findOne(scope, {
+        projection: { __v: 1, coordinationSeq: 1, updatedAt: 1 },
+      });
     const before = await quota();
+    expect(before).not.toHaveProperty('coordinationSeq');
+    const write = jest.spyOn(users.collection, 'findOneAndUpdate');
     const admit = sessionService.createUserSession.bind(
       sessionService,
     ) as typeof sessionService.createUserSession;
@@ -949,6 +1105,10 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       });
     const response = await login(user).expect(500);
     expect(interleave).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    await expect(write.mock.results[0].value).resolves.toMatchObject({
+      _id: user.id,
+    });
     expect(response.headers['set-cookie']).toBeUndefined();
     expectGenericServerError(response, '/api/auth/login');
     expect(await quota()).toEqual(before);
@@ -1497,7 +1657,12 @@ describe('Authentication security (real HTTP and Mongo)', () => {
     expect(result.deletedCount).toBe(1);
     expect(response.status).toBe(401);
     expect(await readQuotaSessions({ userId: second.id })).toEqual([]);
-    expect((await readQuotaAccount(second))?.credentialVersion).toBe(1);
+    // The User match committed even though the source Session was gone.
+    expect(await readQuotaAccount(second)).toMatchObject({
+      credentialVersion: 1,
+      coordinationSeq: 2,
+      __v: 0,
+    });
     await login(second, nextPassword).expect(201);
   });
 
@@ -1684,6 +1849,14 @@ describe('Authentication security (real HTTP and Mongo)', () => {
       .send({ credentialVersion: 50, passwordResetRequestedAt: null })
       .timeout({ deadline: 15000 })
       .expect(400);
+    const before = await readQuotaAccount(user);
+    await request(server())
+      .patch('/api/users/me')
+      .set('Cookie', cookie)
+      .send({ name: 'Synthetic', coordinationSeq: 50 })
+      .timeout({ deadline: 15000 })
+      .expect(400);
+    expect(await readQuotaAccount(user)).toStrictEqual(before);
     await login(user).expect(201);
     expect((await users.findById(user.id).exec())?.credentialVersion).toBe(0);
   });
