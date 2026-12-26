@@ -73,6 +73,7 @@ type CreatedTaskResponse = {
 
 type CreatedClassroomTaskResponse = {
   id: string;
+  version: number;
 };
 
 type CreatedSubmissionResponse = {
@@ -165,6 +166,8 @@ describe('Classrooms AI Metrics (e2e)', () => {
   let classroomBId = '';
   let classroomTaskAId = '';
   let classroomTaskBId = '';
+  let instanceA: CreatedClassroomTaskResponse;
+  let instanceB: CreatedClassroomTaskResponse;
   let classroomSyntheticId = '';
   let classroomTaskSyntheticId = '';
   let classroomRaceId = '';
@@ -232,7 +235,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
   const createSubmissionForClassroomTask = async (
     classroomId: string,
-    classroomTaskId: string,
+    { id: classroomTaskId, version }: CreatedClassroomTaskResponse,
     codeText: string,
   ) => {
     const created = await studentAgent
@@ -240,6 +243,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: version,
         content: {
           codeText,
           language: 'typescript',
@@ -428,17 +432,15 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .post(`/api/classrooms/${classroomAId}/tasks`)
       .send({ taskId, expectedTaskVersion })
       .expect(201);
-    classroomTaskAId = (
-      createdClassroomTaskA.body as CreatedClassroomTaskResponse
-    ).id;
+    instanceA = createdClassroomTaskA.body as CreatedClassroomTaskResponse;
+    classroomTaskAId = instanceA.id;
 
     const createdClassroomTaskB = await teacherAgent
       .post(`/api/classrooms/${classroomBId}/tasks`)
       .send({ taskId, expectedTaskVersion })
       .expect(201);
-    classroomTaskBId = (
-      createdClassroomTaskB.body as CreatedClassroomTaskResponse
-    ).id;
+    instanceB = createdClassroomTaskB.body as CreatedClassroomTaskResponse;
+    classroomTaskBId = instanceB.id;
 
     await studentAgent
       .post('/api/classrooms/join')
@@ -765,7 +767,8 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .post(`/api/classrooms/${classroomRaceId}/tasks`)
       .send({ taskId, expectedTaskVersion })
       .expect(201);
-    classroomTaskRaceId = (task.body as CreatedClassroomTaskResponse).id;
+    const raceInstance = task.body as CreatedClassroomTaskResponse;
+    classroomTaskRaceId = raceInstance.id;
     await studentAgent
       .post('/api/classrooms/join')
       .send({ joinCode: classroomBody.joinCode })
@@ -782,9 +785,8 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .post(`/api/classrooms/${classroomRaceControlId}/tasks`)
       .send({ taskId, expectedTaskVersion })
       .expect(201);
-    classroomTaskRaceControlId = (
-      otherTask.body as CreatedClassroomTaskResponse
-    ).id;
+    const controlInstance = otherTask.body as CreatedClassroomTaskResponse;
+    classroomTaskRaceControlId = controlInstance.id;
     await studentAgent
       .post('/api/classrooms/join')
       .send({ joinCode: otherClassroomBody.joinCode })
@@ -799,23 +801,23 @@ describe('Classrooms AI Metrics (e2e)', () => {
     };
     const first = await createRaceSubmission(
       classroomRaceId,
-      classroomTaskRaceId,
+      raceInstance,
       'export const metricFeedbackSource = 1;',
     );
     const historical = await createRaceSubmission(
       classroomRaceId,
-      classroomTaskRaceId,
+      raceInstance,
       'export const historicalMetricFeedback = true;',
     );
     // The latest attempt will have a successful review with an untagged ERROR.
     const second = await createRaceSubmission(
       classroomRaceId,
-      classroomTaskRaceId,
+      raceInstance,
       'export const metricFeedbackSource = 2;',
     );
     const foreign = await createRaceSubmission(
       classroomRaceControlId,
-      classroomTaskRaceControlId,
+      controlInstance,
       'export const foreignMetricFeedbackSource = true;',
     );
     raceSetupComplete = true;
@@ -1231,12 +1233,12 @@ describe('Classrooms AI Metrics (e2e)', () => {
     resetGuardsState();
     const submissionAId = await createSubmissionForClassroomTask(
       classroomAId,
-      classroomTaskAId,
+      instanceA,
       'function alphaMetric() { return "A"; }',
     );
     const submissionBId = await createSubmissionForClassroomTask(
       classroomBId,
-      classroomTaskBId,
+      instanceB,
       'const max=7;//TODO',
     );
     await studentAgent
@@ -1456,12 +1458,12 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
     const firstSubmissionId = await createSubmissionForClassroomTask(
       classroomAId,
-      classroomTaskAId,
+      instanceA,
       'function limitedMetricOne() { return "L1"; }',
     );
     const secondSubmissionId = await createSubmissionForClassroomTask(
       classroomAId,
-      classroomTaskAId,
+      instanceA,
       'function limitedMetricTwo() { return "L2"; }',
     );
     await studentAgent
@@ -1507,9 +1509,8 @@ describe('Classrooms AI Metrics (e2e)', () => {
       .post(`/api/classrooms/${classroomSyntheticId}/tasks`)
       .send({ taskId, expectedTaskVersion })
       .expect(201);
-    classroomTaskSyntheticId = (
-      classroomTask.body as CreatedClassroomTaskResponse
-    ).id;
+    const synthetic = classroomTask.body as CreatedClassroomTaskResponse;
+    classroomTaskSyntheticId = synthetic.id;
     await studentAgent
       .post('/api/classrooms/join')
       .send({ joinCode: classroomBody.joinCode })
@@ -1534,7 +1535,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     ) => {
       const submissionId = await createSubmissionForClassroomTask(
         classroomSyntheticId,
-        classroomTaskSyntheticId,
+        synthetic,
         `export const metricsFixture = ${submissionIds.length};`,
       );
       const now = new Date();

@@ -141,6 +141,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
   let courseId = '';
   let classroomId = '';
   let classroomTaskId = '';
+  let expectedClassroomTaskVersion: number;
   let taskId = '';
   const submissionIds: string[] = [];
 
@@ -312,6 +313,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
       .expect(201);
     const instance = createdClassroomTask.body as CreatedClassroomTaskResponse;
     classroomTaskId = instance.id;
+    expectedClassroomTaskVersion = instance.version;
     expect(instance.version).toBe(0);
 
     await studentAgent
@@ -380,6 +382,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function firstDetailAttempt() { return "first"; }',
           language: 'typescript',
@@ -433,6 +436,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function secondDetailAttempt() { return "second"; }',
           language: 'typescript',
@@ -526,7 +530,10 @@ describe('Classroom Student Task Detail (e2e)', () => {
         .post(
           `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
         )
-        .send({ content: { codeText, language: 'typescript' } })
+        .send({
+          expectedClassroomTaskVersion,
+          content: { codeText, language: 'typescript' },
+        })
         .expect(201);
       const { id } = result.body as CreatedSubmissionResponse;
       submissionIds.push(id);
@@ -712,6 +719,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'return "latest feedback consistency";',
           language: 'typescript',

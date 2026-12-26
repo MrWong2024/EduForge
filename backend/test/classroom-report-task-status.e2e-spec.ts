@@ -1068,6 +1068,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       student,
       `${classroomPath()}/tasks/${closedId}/submissions`,
       {
+        expectedClassroomTaskVersion: closed.version,
         content: { codeText: 'const answer = 42;', language: 'javascript' },
       },
     ).expect(201);
@@ -1469,9 +1470,10 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
         codeText: 'const answer = 42;',
         language: 'javascript',
       };
-      const submitted = await post(student, submissionsUrl, { content }).expect(
-        201,
-      );
+      const submitted = await post(student, submissionsUrl, {
+        expectedClassroomTaskVersion: start.version,
+        content,
+      }).expect(201);
       const work = submitted.body as { id: string; contentRevision: number };
       const submissionId = new Types.ObjectId(work.id);
       const submissionUrl = `/api/learning-tasks/submissions/${work.id}`;
@@ -1561,7 +1563,10 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
         `${instancePath(id)}/status`,
         'Recalled classroom tasks cannot be reopened or closed',
       );
-      await post(student, submissionsUrl, { content }).expect(409);
+      await post(student, submissionsUrl, {
+        expectedClassroomTaskVersion: receipt.version,
+        content,
+      }).expect(409);
       for (const agent of [teacher, student]) {
         const detail = await agent
           .get(submissionUrl)
@@ -1598,7 +1603,8 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     await post(student, '/api/classrooms/join', {
       joinCode: room.joinCode,
     }).expect(201);
-    const { id: onTimeTaskId } = await publish('on-time-report', room.id);
+    const onTime = await publish('on-time-report', room.id);
+    const onTimeTaskId = onTime.id;
     const lateStart = await publish('late-report', room.id, true);
     const lateTaskId = lateStart.id;
     const lateSaved = await patch(
@@ -1608,14 +1614,16 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     ).expect(200);
     const roomPath = `/api/classrooms/${room.id}`;
     const dashboardPath = `${roomPath}/dashboard`;
-    const submit = (id: string) =>
+    const submit = ({ id, version }: ClassroomTaskResponse) =>
       post(student, `${roomPath}/tasks/${id}/submissions`, {
+        expectedClassroomTaskVersion: version,
         content: { codeText: 'const report = true;', language: 'javascript' },
       }).expect(201);
-    expect((await submit(onTimeTaskId)).body).toMatchObject({
+    expect((await submit(onTime)).body).toMatchObject({
       isLate: false,
     });
-    const late = (await submit(lateTaskId)).body as { id: string };
+    const late = (await submit(lateSaved.body as ClassroomTaskResponse))
+      .body as { id: string };
     const filter = {
       _id: new Types.ObjectId(late.id),
       classroomTaskId: new Types.ObjectId(lateTaskId),
@@ -1725,7 +1733,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
   ])(
     'uses the persisted late setting in the $form case only when needed',
     async ({ form, settings, allowLate, status }) => {
-      const { id } = await publish(
+      const { id, version: expectedClassroomTaskVersion } = await publish(
         `late-settings-${form}`,
         classroomId,
         form === 'false' ? false : undefined,
@@ -1744,6 +1752,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
         );
       const submit = () =>
         post(student, `${path}/submissions`, {
+          expectedClassroomTaskVersion,
           content: { codeText: 'const a = 1;', language: 'javascript' },
         });
       await mutate(
@@ -1779,7 +1788,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
           await mutate({ $set: { dueAt: new Date(Date.now() + 3600000) } });
           const onTime = await submit().expect(201);
           expect(onTime.body).toMatchObject({ isLate: false });
-          const saved = onTime.body as { id: string; contentRevision: number };
+          const saved = onTime.body as { id: string; version: number };
           const beforeEdit = await rows('submissions', {
             classroomTaskId,
             studentId,
@@ -1790,7 +1799,8 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
             .patch(`/api/learning-tasks/submissions/${saved.id}`)
             .timeout(timeout)
             .send({
-              expectedRevision: saved.contentRevision,
+              expectedVersion: saved.version,
+              expectedClassroomTaskVersion,
               content: { codeText: 'const a = 2;', language: 'javascript' },
             })
             .expect(500);
@@ -1933,10 +1943,12 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     });
     await otherTeacher.get(dashboard).timeout(timeout).expect(404);
 
-    const { id: instanceId } = await publish('attempt-date-order', room.id);
+    const { id: instanceId, version: expectedClassroomTaskVersion } =
+      await publish('attempt-date-order', room.id);
     const instance = instancePath(instanceId, room.id);
     const classroomTaskId = new Types.ObjectId(instanceId);
     const firstResponse = await post(student, `${instance}/submissions`, {
+      expectedClassroomTaskVersion,
       content: { codeText: 'const value = 1;', language: 'javascript' },
     }).expect(201);
     const firstId = new Types.ObjectId(

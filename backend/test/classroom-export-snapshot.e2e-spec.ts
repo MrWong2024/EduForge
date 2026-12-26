@@ -180,12 +180,14 @@ describe('Classroom Export Snapshot (e2e)', () => {
   async function submit(
     classroomId: string,
     classroomTaskId: string,
+    expectedClassroomTaskVersion: number,
     agent = student,
   ) {
     const result = await post(
       agent,
       `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       {
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function snapshotLateSubmission() { return true; }',
           language: 'typescript',
@@ -412,7 +414,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
       { collection: 'classroomtasks', filter },
     );
     expect(fixtureWrite).toMatchObject({ n: 1 });
-    const submissionId = await submit(classroom.id, classroomTaskId);
+    const submissionId = await submit(classroom.id, classroomTaskId, version);
     await post(
       student,
       `/api/learning-tasks/submissions/${submissionId}/ai-feedback/request`,
@@ -485,7 +487,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
 
   it('11 keeps first late submission counts at the same snapshot time', async () => {
     const classroom = await createClassroom('late-read');
-    const { id: classroomTaskId } = await publish(
+    const { id: classroomTaskId, version } = await publish(
       classroom.id,
       await createTemplate('late-read'),
       new Date(Date.now() - 60_000).toISOString(),
@@ -535,7 +537,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
         barrier.reached,
         'Per-task submission aggregation was not reached',
       );
-      lateId = await submit(classroom.id, classroomTaskId);
+      lateId = await submit(classroom.id, classroomTaskId, version);
       const submission = await database()
         .collection<{ _id: Types.ObjectId; isLate: boolean }>('submissions')
         .findOne(
@@ -572,15 +574,20 @@ describe('Classroom Export Snapshot (e2e)', () => {
     expect(during).toEqual({ summary: 0, perTask: 0, assessment: 0 });
     expect(next).toEqual({ summary: 1, perTask: 1, assessment: 1 });
 
-    const { id: normalTaskId } = await publish(
+    const { id: normalTaskId, version: normalVersion } = await publish(
       classroom.id,
       await createTemplate('snapshot-window normal'),
     );
-    const normalId = await submit(classroom.id, normalTaskId);
+    const normalId = await submit(classroom.id, normalTaskId, normalVersion);
     const joined = await post(extraStudent, '/api/classrooms/join', {
       joinCode: classroom.joinCode,
     }).expect(201);
-    const removedId = await submit(classroom.id, normalTaskId, extraStudent);
+    const removedId = await submit(
+      classroom.id,
+      normalTaskId,
+      normalVersion,
+      extraStudent,
+    );
     await post(
       teacher,
       `/api/classrooms/${classroom.id}/students/${extraStudentId.toHexString()}/remove`,

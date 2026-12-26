@@ -76,7 +76,9 @@ const makeThenableQuery = (result: unknown) => {
   return { ...query, then };
 };
 
+const instanceVersion = 6;
 const submissionDto: CreateSubmissionDto = {
+  expectedClassroomTaskVersion: instanceVersion,
   content: {
     codeText: 'console.log("ok");',
     language: 'javascript',
@@ -112,6 +114,7 @@ const createHarness = (
   const submissionId = objectId();
   const submission = {
     _id: submissionId,
+    __v: 0,
     taskId,
     classroomTaskId,
     studentId: options.submissionStudentId ?? studentId,
@@ -132,6 +135,7 @@ const createHarness = (
   };
   const classroomTask = {
     _id: classroomTaskId,
+    __v: instanceVersion,
     classroomId,
     taskId,
     status: options.classroomTaskStatus ?? CLASSROOM_TASK_STATUS_ACTIVE,
@@ -176,7 +180,7 @@ const createHarness = (
       [Record<string, unknown>[], { session: SubmissionTestSession }]
     >(),
     findOneAndUpdate: jest.fn(() =>
-      makeQuery({ ...submission, reviewStartedAt: new Date() }),
+      makeQuery({ ...submission, __v: 1, reviewStartedAt: new Date() }),
     ),
   };
   const feedbackModel = {
@@ -1503,6 +1507,7 @@ describe('LearningTasksService student participation status gates', () => {
         taskId: harness.ids.taskId,
         classroomTaskId: harness.ids.classroomTaskId,
         studentId: harness.ids.studentId,
+        __v: 0,
         attemptNo: 1,
         submittedAt: new Date('2026-01-02T00:00:00.000Z'),
         createdAt: new Date('2026-01-02T00:00:00.000Z'),
@@ -1543,6 +1548,52 @@ describe('Student submission save receipt (no database)', () => {
     jest.useRealTimers();
   });
 
+  it.each([
+    ['missing', 404],
+    ['another student', 403],
+    ['reviewed', 409],
+    ['invalid', 409],
+    ['changed', 409],
+    ['unexplained', 500],
+    ['malformed version', 500],
+  ] as const)('classifies a missed PATCH: %s', async (reason, status) => {
+    const h = createHarness();
+    const row = {
+      ...h.submission,
+      ...(reason === 'another student' && { studentId: objectId() }),
+      ...(reason === 'reviewed' && { reviewStartedAt: new Date(), __v: 1 }),
+      ...(reason === 'invalid' && { lastEditIsLate: true }),
+      ...(reason === 'changed' && { __v: 1, contentRevision: 1 }),
+      ...(reason === 'malformed version' && { __v: [0] }),
+    };
+    const reread = makeQuery(reason === 'missing' ? null : row);
+    h.submissionModel.findById
+      .mockReturnValueOnce(makeQuery(h.submission))
+      .mockReturnValueOnce(reread);
+    h.submissionModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(null));
+    const result = h.service.updateSubmission(
+      h.ids.submissionId.toHexString(),
+      {
+        expectedVersion: h.submission.__v,
+        expectedClassroomTaskVersion: h.classroomTask.__v,
+        content: { ...submissionDto.content, codeText: 'changed' },
+      },
+      { id: h.ids.studentId.toHexString(), roles: [USER_ROLE_STUDENT] },
+    );
+    await expect(result).rejects.toMatchObject({ status });
+    if (status === 409) {
+      const code =
+        reason === 'reviewed'
+          ? 'SUBMISSION_REVIEW_STARTED'
+          : reason === 'invalid'
+            ? 'SUBMISSION_INVALID_STATE'
+            : 'RECORD_VERSION_CONFLICT';
+      await expect(result).rejects.toMatchObject({ response: { code } });
+    }
+    expect(reread.read).toHaveBeenCalledWith('primary');
+    expect(h.submissionModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+  });
+
   it('returns the saved content with editing eligibility from current classroom settings', async () => {
     const h = createHarness({
       dueAt: new Date(Date.now() - 2000),
@@ -1555,6 +1606,7 @@ describe('Student submission save receipt (no database)', () => {
     };
     const saved = {
       ...h.submission,
+      __v: 1,
       content,
       contentRevision: 1,
       lastEditedAt: new Date('2026-01-01T00:01:00.000Z'),
@@ -1564,11 +1616,19 @@ describe('Student submission save receipt (no database)', () => {
     h.classroomTaskModel.findById
       .mockReturnValueOnce(makeQuery(h.classroomTask))
       .mockReturnValueOnce(
-        makeQuery({ ...h.classroomTask, settings: { allowLate: false } }),
+        makeQuery({
+          ...h.classroomTask,
+          __v: instanceVersion + 1,
+          settings: { allowLate: false },
+        }),
       );
     const receipt = await h.service.updateSubmission(
       h.ids.submissionId.toHexString(),
-      { expectedRevision: 0, content },
+      {
+        expectedVersion: h.submission.__v,
+        expectedClassroomTaskVersion: h.classroomTask.__v,
+        content,
+      },
       { id: h.ids.studentId.toHexString(), roles: [USER_ROLE_STUDENT] },
     );
     expect(receipt).toMatchObject({
@@ -1577,6 +1637,8 @@ describe('Student submission save receipt (no database)', () => {
       attemptNo: 1,
       language: content.language,
       content,
+      version: 1,
+      classroomTaskVersion: instanceVersion + 1,
       contentRevision: 1,
       lastEditedAt: saved.lastEditedAt,
       lastEditIsLate: true,
@@ -1609,6 +1671,8 @@ describe('Student submission save receipt (no database)', () => {
 
       const saved = {
         ...h.submission,
+        __v: 1,
+        content: { ...submissionDto.content, codeText: 'changed' },
         contentRevision: 1,
         lastEditedAt: now,
         lastEditIsLate: false,
@@ -1698,7 +1762,11 @@ describe('Student submission save receipt (no database)', () => {
             )
           : h.service.updateSubmission(
               h.ids.submissionId.toHexString(),
-              { ...submissionDto, expectedRevision: 0 },
+              {
+                expectedClassroomTaskVersion: h.classroomTask.__v,
+                expectedVersion: h.submission.__v,
+                content: saved.content,
+              },
               { id: h.ids.studentId.toHexString(), roles: [USER_ROLE_STUDENT] },
             );
       const rejected = expect(request).rejects.toMatchObject({
@@ -1873,6 +1941,8 @@ describe('Submission with feedback (no database)', () => {
     expect(result.detail).toMatchObject({
       id: h.ids.submissionId.toString(),
       contentRevision: 0,
+      version: h.submission.__v,
+      classroomTaskVersion: instanceVersion,
       aiFeedbackStatus: expected.status,
       aiReview: { canRequest: expected.canRequest },
       editing: { canEdit: expected.canEdit },
@@ -2167,6 +2237,7 @@ describe('Submission classroom association contract (no database)', () => {
         {
           ...payload,
           _id: objectId(),
+          __v: 0,
           createdAt: new Date(),
           updatedAt: new Date(),
         },
@@ -2187,7 +2258,10 @@ describe('Submission classroom association contract (no database)', () => {
     const [, { session }] = h.submissionModel.create.mock.calls[0];
     expect(h.transactionConnection.startSession).toHaveBeenCalledTimes(1);
     expect(h.classroomTaskModel.findOneAndUpdate).toHaveBeenCalledWith(
-      { _id: h.ids.classroomTaskId },
+      {
+        _id: h.ids.classroomTaskId,
+        $expr: { $eq: ['$__v', instanceVersion] },
+      },
       { $inc: { coordinationSeq: 1 } },
       expect.objectContaining({
         session,
@@ -2879,6 +2953,7 @@ describe('Classroom submission attempt allocation (no database)', () => {
         {
           ...payload,
           _id: objectId(),
+          __v: 0,
           createdAt: new Date(),
           updatedAt: new Date(),
         },
@@ -3024,6 +3099,21 @@ describe('Classroom submission attempt allocation (no database)', () => {
       },
     });
     expect(h.submissionModel.create).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects an unexplained coordination miss before allocating any attempt', async () => {
+    const h = setup();
+    const reread = makeQuery(h.classroomTask);
+    const session = makeSubmissionTestSession();
+    h.transactionConnection.startSession.mockResolvedValueOnce(session);
+    h.classroomTaskModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(null));
+    h.classroomTaskModel.findById.mockReturnValueOnce(reread);
+    await expect(h.submit()).rejects.toMatchObject({ status: 500 });
+    expect(reread.session).toHaveBeenCalledWith(session);
+    expect(reread.setOptions).toHaveBeenCalledTimes(1);
+    expect(h.submissionModel.findOne).not.toHaveBeenCalled();
+    expect(h.submissionModel.create).not.toHaveBeenCalled();
+    expect(session.abortTransaction).toHaveBeenCalledTimes(1);
   });
 
   it('stops after three confirmed collisions and returns a plain conflict when cooldown is disabled', async () => {

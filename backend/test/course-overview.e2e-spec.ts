@@ -48,7 +48,7 @@ jest.setTimeout(30000);
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
 type CreatedTaskResponse = { id: string; version: number };
-type CreatedClassroomTaskResponse = { id: string };
+type CreatedClassroomTaskResponse = { id: string; version: number };
 type CreatedSubmissionResponse = { id: string; contentRevision: number };
 type ValidationErrorResponse = { message?: unknown };
 
@@ -126,6 +126,7 @@ describe('Course Overview (e2e)', () => {
   let classroomBId = '';
   let classroomCId = '';
   let classroomTaskAId = '';
+  let instanceA: CreatedClassroomTaskResponse;
   let classroomTaskASecondId = '';
   let classroomTaskBId = '';
   let classroomTaskCId = '';
@@ -495,15 +496,17 @@ describe('Course Overview (e2e)', () => {
           settings: { allowLate: true },
         })
         .expect(201);
-      return (response.body as CreatedClassroomTaskResponse).id;
+      return response.body as CreatedClassroomTaskResponse;
     };
     const pastDue = new Date(Date.now() - 60_000).toISOString();
     const primary = primaryPublication.body as CreatedTaskResponse;
     const secondary = secondaryPublication.body as CreatedTaskResponse;
-    classroomTaskAId = await publishTask(classroomAId, primary, pastDue);
-    classroomTaskBId = await publishTask(classroomBId, primary, pastDue);
-    classroomTaskASecondId = await publishTask(classroomAId, secondary);
-    classroomTaskCId = await publishTask(classroomCId, primary);
+    instanceA = await publishTask(classroomAId, primary, pastDue);
+    classroomTaskAId = instanceA.id;
+    const instanceB = await publishTask(classroomBId, primary, pastDue);
+    classroomTaskBId = instanceB.id;
+    classroomTaskASecondId = (await publishTask(classroomAId, secondary)).id;
+    classroomTaskCId = (await publishTask(classroomCId, primary)).id;
 
     const joinedA = await studentAAgent
       .post('/api/classrooms/join')
@@ -533,6 +536,7 @@ describe('Course Overview (e2e)', () => {
         `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceA.version,
         content: {
           codeText: 'function overviewAStudentOne() { return "A1"; }',
           language: 'typescript',
@@ -547,6 +551,7 @@ describe('Course Overview (e2e)', () => {
         `/api/classrooms/${classroomBId}/tasks/${classroomTaskBId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceB.version,
         content: {
           codeText: 'function overviewBStudentOne() { return "B1"; }',
           language: 'typescript',
@@ -561,6 +566,7 @@ describe('Course Overview (e2e)', () => {
         `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceA.version,
         content: {
           codeText: 'function overviewAStudentTwo() { return "A2"; }',
           language: 'typescript',
@@ -914,6 +920,7 @@ describe('Course Overview (e2e)', () => {
           `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/submissions`,
         )
         .send({
+          expectedClassroomTaskVersion: instanceA.version,
           content: {
             codeText: 'const overviewRevisedAnswer = 2;',
             language: 'typescript',
@@ -1087,9 +1094,8 @@ describe('Course Overview (e2e)', () => {
           .version,
       })
       .expect(201);
-    interleave.classroomTaskId = (
-      published.body as CreatedClassroomTaskResponse
-    ).id;
+    const raceInstance = published.body as CreatedClassroomTaskResponse;
+    interleave.classroomTaskId = raceInstance.id;
     await studentAAgent
       .post('/api/classrooms/join')
       .send({ joinCode: classroom.joinCode })
@@ -1229,6 +1235,7 @@ describe('Course Overview (e2e)', () => {
           `/api/classrooms/${classroom.id}/tasks/${interleave.classroomTaskId}/submissions`,
         )
         .send({
+          expectedClassroomTaskVersion: raceInstance.version,
           content: { codeText: 'const report53B = 1;', language: 'typescript' },
         })
         .timeout({ response: 5000, deadline: 6000 })

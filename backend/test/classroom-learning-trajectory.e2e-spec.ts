@@ -53,7 +53,7 @@ async function bounded<T>(work: Promise<T>, message: string) {
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
 type CreatedTaskResponse = { id: string; version: number };
-type CreatedClassroomTaskResponse = { id: string };
+type CreatedClassroomTaskResponse = { id: string; version: number };
 type CreatedSubmissionResponse = {
   contentRevision: number;
   id: string;
@@ -502,7 +502,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         dueAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       })
       .expect(201);
-    const { id: classroomTaskId } =
+    const { id: classroomTaskId, version: expectedClassroomTaskVersion } =
       createdClassroomTask.body as CreatedClassroomTaskResponse;
 
     for (const student of students) {
@@ -512,14 +512,12 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         .send({ joinCode })
         .expect(201);
     }
-    return { classroomId, classroomTaskId };
+    return { classroomId, classroomTaskId, expectedClassroomTaskVersion };
   }
 
   it('returns per-student trajectory with attempts, AI statuses and trend summary', async () => {
-    const { classroomId, classroomTaskId } = await createTrajectoryFixture(
-      'history',
-      [studentAAgent, studentBAgent],
-    );
+    const { classroomId, classroomTaskId, expectedClassroomTaskVersion } =
+      await createTrajectoryFixture('history', [studentAAgent, studentBAgent]);
     const fetch = (
       window?: '7d' | 'all',
       options?: Parameters<typeof fetchTrajectory>[3],
@@ -530,6 +528,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function trajectoryAttemptOne() { return "a1"; }',
           language: 'typescript',
@@ -545,6 +544,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function trajectoryAttemptTwo() { return "a2"; }',
           language: 'typescript',
@@ -560,6 +560,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function trajectoryAttemptThree() { return "a3"; }',
           language: 'typescript',
@@ -731,6 +732,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'const trajectoryB = true;',
           language: 'typescript',
@@ -824,6 +826,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       )
       .timeout(httpDeadline)
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'const trajectoryEmptyReview = true;',
           language: 'typescript',
@@ -852,17 +855,18 @@ describe('Classroom Learning Trajectory (e2e)', () => {
   });
 
   it('74 does not treat feedback for a superseded attempt as latest progress', async () => {
-    const { classroomId, classroomTaskId } = await createTrajectoryFixture(
-      'attempts',
-      [studentAAgent],
-    );
+    const { classroomId, classroomTaskId, expectedClassroomTaskVersion } =
+      await createTrajectoryFixture('attempts', [studentAAgent]);
     const submit = async (codeText: string) => {
       const result = await studentAAgent
         .post(
           `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
         )
         .timeout(httpDeadline)
-        .send({ content: { codeText, language: 'typescript' } })
+        .send({
+          expectedClassroomTaskVersion,
+          content: { codeText, language: 'typescript' },
+        })
         .expect(201);
       return result.body as CreatedSubmissionResponse;
     };
@@ -996,16 +1000,15 @@ describe('Classroom Learning Trajectory (e2e)', () => {
   });
 
   it('33B keeps a first AI feedback and its counts at one read point', async () => {
-    const { classroomId, classroomTaskId } = await createTrajectoryFixture(
-      'race',
-      [studentAAgent],
-    );
+    const { classroomId, classroomTaskId, expectedClassroomTaskVersion } =
+      await createTrajectoryFixture('race', [studentAAgent]);
     const submitted = await studentAAgent
       .post(
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .timeout(httpDeadline)
       .send({
+        expectedClassroomTaskVersion,
         content: { codeText: 'const first = 1;', language: 'typescript' },
       })
       .expect(201);

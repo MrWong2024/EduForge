@@ -4,6 +4,8 @@ import { SubmissionEditing } from './submission-response.dto';
 
 export class SubmissionDetailResponseDto {
   id!: string;
+  version!: number;
+  classroomTaskVersion!: number;
   taskId!: string;
   classroomTaskId!: string;
   studentId!: string;

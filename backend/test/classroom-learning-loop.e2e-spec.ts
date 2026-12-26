@@ -52,6 +52,7 @@ type CreatedTaskResponse = {
 
 type CreatedClassroomTaskResponse = {
   id: string;
+  version: number;
   taskId: string;
 };
 
@@ -458,6 +459,7 @@ describe('Classroom Learning Loop (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: classroomTaskBody.version,
         content: {
           codeText: 'function quicksort(arr) { return arr; }',
           language: 'typescript',

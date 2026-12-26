@@ -76,7 +76,7 @@ async function waitForBarrier<T>(
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
 type CreatedTaskResponse = { id: string; version: number };
-type CreatedClassroomTaskResponse = { id: string };
+type CreatedClassroomTaskResponse = { id: string; version: number };
 type ReviewPackResponse = {
   window: string;
   overview: {
@@ -413,24 +413,26 @@ describe('Classroom Review Pack (e2e)', () => {
           .version,
       })
       .expect(201);
+    const { id, version: expectedClassroomTaskVersion } =
+      createdClassroomTask.body as CreatedClassroomTaskResponse;
     return {
       taskId: new Types.ObjectId(taskId),
-      classroomTaskId: new Types.ObjectId(
-        (createdClassroomTask.body as CreatedClassroomTaskResponse).id,
-      ),
+      classroomTaskId: new Types.ObjectId(id),
+      expectedClassroomTaskVersion,
     };
   };
 
   it('ranks and limits review-pack samples, then deduplicates across tag groups', async () => {
     const db = independentConnection.db;
     if (!db || !app) throw new Error('Missing review pack connections');
-    const { classroomTaskId } =
+    const { classroomTaskId, expectedClassroomTaskVersion } =
       await publishClassroomTask(sampleScopeTaskTitle);
     const taskPath = `/api/classrooms/${classroomId}/tasks/${classroomTaskId.toHexString()}`;
     const submission = (
       await studentAAgent
         .post(`${taskPath}/submissions`)
         .send({
+          expectedClassroomTaskVersion,
           content: { codeText: 'const answer = 19;', language: 'typescript' },
         })
         .timeout({ deadline: 18000 })
@@ -548,10 +550,8 @@ describe('Classroom Review Pack (e2e)', () => {
       .post('/api/classrooms/join')
       .send({ joinCode: created.joinCode })
       .expect(201);
-    const { classroomTaskId, taskId } = await publishClassroomTask(
-      snapshotTaskTitle,
-      created.id,
-    );
+    const { classroomTaskId, taskId, expectedClassroomTaskVersion } =
+      await publishClassroomTask(snapshotTaskTitle, created.id);
     const studentId = new Types.ObjectId(studentAId);
     const scoped = { classroomTaskId };
     const options = { readPreference: 'primary', timeoutMS: 5000 } as const;
@@ -657,6 +657,7 @@ describe('Classroom Review Pack (e2e)', () => {
         await studentAAgent
           .post(`${base}/submissions`)
           .send({
+            expectedClassroomTaskVersion,
             content: { codeText: 'const answer = 53;', language: 'typescript' },
           })
           .timeout({ deadline: 5000 })

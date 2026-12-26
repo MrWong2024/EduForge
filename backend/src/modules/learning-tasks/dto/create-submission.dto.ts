@@ -8,6 +8,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Type } from 'class-transformer';
+import { IsRecordVersion } from '../../../common/dto/expected-version.dto';
 
 export class SubmissionContentDto {
   @IsString()
@@ -36,6 +37,9 @@ class SubmissionMetaDto {
 }
 
 export class CreateSubmissionDto {
+  @IsRecordVersion()
+  expectedClassroomTaskVersion!: number;
+
   @IsDefined()
   @IsObject()
   @ValidateNested()

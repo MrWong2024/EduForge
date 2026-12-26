@@ -54,6 +54,7 @@ type CreatedClassroomResponse = {
 
 type CreatedClassroomTaskResponse = {
   id: string;
+  version: number;
   taskId: string;
 };
 
@@ -168,6 +169,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   let courseId = '';
   let classroomId = '';
   let classroomTaskId = '';
+  let expectedClassroomTaskVersion: number;
   let taskId = '';
   let fixtureWritesAllowed = false;
 
@@ -379,6 +381,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
     const classroomTaskBody =
       createdClassroomTask.body as CreatedClassroomTaskResponse;
     classroomTaskId = classroomTaskBody.id;
+    expectedClassroomTaskVersion = classroomTaskBody.version;
 
     await studentAgent
       .post('/api/classrooms/join')
@@ -571,6 +574,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
           `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
         )
         .send({
+          expectedClassroomTaskVersion,
           content: {
             codeText: `console.log(${index});`,
             language: 'typescript',
@@ -642,6 +646,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
             `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
           )
           .send({
+            expectedClassroomTaskVersion,
             content: {
               codeText: `console.log("${label}")`,
               language: 'typescript',

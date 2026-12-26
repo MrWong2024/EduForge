@@ -48,10 +48,12 @@ type CreatedTaskResponse = {
 
 type CreatedClassroomTaskResponse = {
   id: string;
+  version: number;
 };
 
 type CreatedSubmissionResponse = {
   id: string;
+  version: number;
   attemptNo: number;
   contentRevision: number;
   aiFeedbackStatus: string;
@@ -72,6 +74,7 @@ type SubmissionListItem = {
 
 type SubmissionDetailResponse = {
   id: string;
+  version: number;
   aiFeedbackStatus: string;
   aiReview: {
     usage: {
@@ -104,6 +107,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
   let courseId = '';
   let classroomId = '';
   let classroomTaskId = '';
+  let expectedClassroomTaskVersion: number;
   let taskId = '';
   let fixtureWritesAllowed = false;
   const submissionIds: string[] = [];
@@ -282,6 +286,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     const classroomTaskBody =
       createdClassroomTask.body as CreatedClassroomTaskResponse;
     classroomTaskId = classroomTaskBody.id;
+    expectedClassroomTaskVersion = classroomTaskBody.version;
 
     await studentAgent
       .post('/api/classrooms/join')
@@ -364,6 +369,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function firstAttemptPolicy() { return 1; }',
           language: 'typescript',
@@ -381,6 +387,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function secondAttemptPolicy() { return 2; }',
           language: 'typescript',
@@ -420,7 +427,8 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     const editedResponse = await studentAgent
       .patch('/api/learning-tasks/submissions/' + secondBody.id)
       .send({
-        expectedRevision: secondBody.contentRevision,
+        expectedVersion: secondBody.version,
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function secondAttemptPolicy() { return 3; }',
           language: 'typescript',
@@ -431,6 +439,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     expect(edited.id).toBe(secondBody.id);
     expect(edited.attemptNo).toBe(2);
     expect(edited.contentRevision).toBe(secondBody.contentRevision + 1);
+    expect(edited.version).toBe(secondBody.version + 1);
     const firstRequest = await teacherAgent
       .post(
         '/api/learning-tasks/submissions/' +
@@ -475,10 +484,12 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     const secondDetailAfterRequest = await studentAgent
       .get(`/api/learning-tasks/submissions/${secondBody.id}`)
       .expect(200);
-    expect(
-      (secondDetailAfterRequest.body as SubmissionDetailResponse)
-        .aiFeedbackStatus,
-    ).toBe('PENDING');
+    const fixed = secondDetailAfterRequest.body as SubmissionDetailResponse;
+    expect(fixed).toMatchObject({
+      aiFeedbackStatus: 'PENDING',
+      version: edited.version + 1,
+      contentRevision: edited.contentRevision,
+    });
 
     const mineAfterRequest = await studentAgent
       .get(`/api/learning-tasks/tasks/${taskId}/submissions/mine`)
@@ -489,11 +500,16 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       secondBody.id,
     );
     expect(secondAfterRequest?.aiFeedbackStatus).toBe('PENDING');
+    expect(secondAfterRequest).toMatchObject({
+      version: fixed.version,
+      contentRevision: edited.contentRevision,
+    });
 
     await studentAgent
       .patch('/api/learning-tasks/submissions/' + secondBody.id)
       .send({
-        expectedRevision: edited.contentRevision,
+        expectedVersion: fixed.version,
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'cannot replace admitted work',
           language: 'typescript',
@@ -547,6 +563,10 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     const detailBody =
       secondDetailAfterProcess.body as SubmissionDetailResponse;
     expect(detailBody.aiFeedbackStatus).toBe('SUCCEEDED');
+    expect(detailBody).toMatchObject({
+      version: fixed.version,
+      contentRevision: edited.contentRevision,
+    });
     expect(detailBody.aiReview.usage).toMatchObject({
       reservedRequests: 0,
       reportedRequests: 0,

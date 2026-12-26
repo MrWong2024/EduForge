@@ -238,7 +238,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           instance.id +
           '/submissions',
       )
-      .send({ content, meta: { aiUsageDeclaration: 'Brainstorming only' } })
+      .send({
+        expectedClassroomTaskVersion: instance.version,
+        content,
+        meta: { aiUsageDeclaration: 'Brainstorming only' },
+      })
       .expect(201);
     return res.body as SubmissionResponseDto;
   };
@@ -2223,7 +2227,16 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     async (entry) => {
       const selected = await createTemplate(teacherA);
       const template = selected.id;
-      const instance = await publish(teacherA, classA, selected);
+      let instance = await publish(teacherA, classA, selected);
+      // Distinguish template 0, classroom task 3, reviewed work 2 and content 1.
+      for (const allowLate of [false, true, false]) {
+        const changed = await teacherA
+          .patch(`/api/classrooms/${classA.id}/tasks/${instance.id}`)
+          .send({ expectedVersion: instance.version, allowLate })
+          .expect(200);
+        instance = changed.body as ClassroomTaskResponseDto;
+      }
+      expect([selected.version, instance.version]).toEqual([0, 3]);
       const initialContent = {
         codeText: 'const revision = "A";',
         language: 'typescript',
@@ -2235,6 +2248,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         submissionNote: 'edited source',
       };
       const created = await submit(studentA, classA, instance, initialContent);
+      expect(created).toMatchObject({ version: 0, contentRevision: 0 });
       const submissionId = new Types.ObjectId(created.id);
       const submissionUrl = `/api/learning-tasks/submissions/${created.id}`;
       const scope = {
@@ -2270,11 +2284,20 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           ? (response.body as SubmissionResponseDto[])
           : page.items;
         expect(rows).toHaveLength(1);
+        for (const key of [
+          '__v',
+          'classroomTaskVersion',
+          'coordinationSeq',
+          'taskSnapshot',
+          'aiContextRefs',
+        ])
+          expect(rows[0]).not.toHaveProperty(key);
         const {
           id,
           taskId,
           classroomTaskId,
           studentId,
+          version,
           contentRevision,
           reviewStartedAt,
           aiFeedbackStatus,
@@ -2285,6 +2308,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           taskId,
           classroomTaskId,
           studentId,
+          version,
           contentRevision,
           reviewStartedAt,
           aiFeedbackStatus,
@@ -2294,6 +2318,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       const before = await readRow();
       expect(before).toEqual({
         ...rowIdentity,
+        version: 0,
         contentRevision: 0,
         reviewStartedAt: null,
         aiFeedbackStatus: 'NOT_REQUESTED',
@@ -2331,6 +2356,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
             expect(rows).toMatchObject([
               {
                 _id: submissionId,
+                __v: 0,
                 contentRevision: 0,
                 content: initialContent,
               },
@@ -2350,10 +2376,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           return ensureJob(submission);
         });
       const inFlight = readRow();
-      const requestAi = async () =>
+      const requestAi = async (expectedRevision: number) =>
         studentA
           .post(`${submissionUrl}/ai-feedback/request`)
-          .send({ expectedRevision: 1 })
+          .send({ expectedRevision })
           .timeout({ response: 12000, deadline: 15000 })
           .ok(() => true);
       let aiRequest: ReturnType<typeof requestAi> | undefined;
@@ -2361,17 +2387,25 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         await listBarrier.waitUntilHeld(inFlight);
         const patch = await studentA
           .patch(submissionUrl)
-          .send({ expectedRevision: 0, content: editedContent })
+          .send({
+            expectedVersion: created.version,
+            expectedClassroomTaskVersion: instance.version,
+            content: editedContent,
+          })
           .expect(200);
         expect(patch.body).toMatchObject({
           ...rowIdentity,
+          version: 1,
+          classroomTaskVersion: instance.version,
           contentRevision: 1,
           reviewStartedAt: null,
           aiFeedbackStatus: 'NOT_REQUESTED',
           content: editedContent,
         });
 
-        aiRequest = requestAi();
+        aiRequest = requestAi(
+          (patch.body as SubmissionDetailResponseDto).contentRevision,
+        );
         await jobBarrier.waitUntilHeld(aiRequest, (response) => {
           const body = response.body as { message?: unknown } | null;
           const message =
@@ -2389,6 +2423,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           dbOptions,
         );
         expect(pinned).toMatchObject({
+          __v: 2,
           contentRevision: 1,
           content: editedContent,
         });
@@ -2400,6 +2435,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         const fixedWithoutJob = await readRow();
         expect(fixedWithoutJob).toEqual({
           ...rowIdentity,
+          version: 2,
           contentRevision: 1,
           reviewStartedAt: pinned.reviewStartedAt.toISOString(),
           aiFeedbackStatus: 'NOT_REQUESTED',
@@ -2433,11 +2469,27 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         expect(persisted).toMatchObject({
           _id: submissionId,
           ...scope,
+          __v: 2,
           contentRevision: 1,
           reviewStartedAt: pinned.reviewStartedAt,
           content: editedContent,
         });
         expect(job).toMatchObject({ status: AiFeedbackJobStatus.Pending });
+        const versions = {
+          ...rowIdentity,
+          version: 2,
+          contentRevision: 1,
+          classroomTaskVersion: 3,
+          content: editedContent,
+        };
+        for (const agent of [studentA, teacherA]) {
+          const detail = await getDetail(agent, created.id);
+          expect(detail).toMatchObject(versions);
+          const combined = await agent
+            .get(`${submissionUrl}/with-feedback`)
+            .expect(200);
+          expect(combined.body).toMatchObject({ detail: versions });
+        }
         console.info('64 template submission row interleave', {
           entry,
           patchHttpStatus: patch.status,
@@ -2704,6 +2756,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       submittedAt: new Date(),
       createdAt: new Date(),
       updatedAt: new Date(),
+      __v: 0,
       contentRevision: 0,
       content: {
         codeText: 'invalid association fixture',
@@ -2972,7 +3025,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           .expect(500),
         await studentA
           .post(url + '/submissions')
-          .send({ content: { codeText: code, language: 'typescript' } })
+          .send({
+            expectedClassroomTaskVersion: instance.version,
+            content: { codeText: code, language: 'typescript' },
+          })
           .timeout(deadline)
           .expect(500),
       ];
@@ -3164,6 +3220,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       await studentA
         .post(url)
         .send({
+          expectedClassroomTaskVersion: instance.version,
           content: {
             codeText: code,
             language: 'typescript',
@@ -3239,7 +3296,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     for (const { input, declaration } of valid) {
       const response = await studentA
         .post(url)
-        .send({ content, ...input })
+        .send({
+          expectedClassroomTaskVersion: instance.version,
+          content,
+          ...input,
+        })
         .expect(201);
       const receipt = response.body as SubmissionResponseDto;
       const submissionId = new Types.ObjectId(receipt.id);
@@ -3311,7 +3372,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       [],
       [{ aiUsageDeclaration: 'array' }],
     ]) {
-      await studentA.post(url).send({ content, meta }).expect(400);
+      await studentA
+        .post(url)
+        .send({ expectedClassroomTaskVersion: instance.version, content, meta })
+        .expect(400);
     }
     expect(await snapshot()).toEqual(before);
   });
@@ -3499,12 +3563,16 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
             .expect(500),
           await studentA
             .post(instanceUrl + '/submissions')
-            .send({ content: { codeText: code, language: 'typescript' } })
+            .send({
+              expectedClassroomTaskVersion: instance.version,
+              content: { codeText: code, language: 'typescript' },
+            })
             .expect(500),
           await studentA
             .patch(submissionUrl)
             .send({
-              expectedRevision: 0,
+              expectedVersion: saved.version,
+              expectedClassroomTaskVersion: instance.version,
               content: { codeText: 'edit rejected', language: 'typescript' },
             })
             .expect(500),

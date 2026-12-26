@@ -93,6 +93,7 @@ type ReviewEndpoint = {
 };
 type Submitted = {
   id: string;
+  version: number;
   attemptNo: number;
   contentRevision: number;
   submittedAt: string;
@@ -468,6 +469,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
             `/api/classrooms/${classroomId.toString()}/tasks/${instance.id}/submissions`,
           )
           .send({
+            expectedClassroomTaskVersion: instance.version,
             content: {
               codeText: 'const version = "A";',
               language: 'typescript',
@@ -479,7 +481,14 @@ describe('Classroom AI learning analytics (e2e)', () => {
       expect(submitted).toMatchObject({ attemptNo: 1, contentRevision: 0 });
       return submitted;
     };
-    return { classroomId, classroomTaskId, taskId, base, joinAndSubmit };
+    return {
+      classroomId,
+      classroomTaskId,
+      classroomTaskVersion: instance.version,
+      taskId,
+      base,
+      joinAndSubmit,
+    };
   };
 
   const completeFirstReview = async (
@@ -2360,7 +2369,10 @@ describe('Classroom AI learning analytics (e2e)', () => {
               instance.id +
               '/submissions',
           )
-          .send({ content: { codeText, language: 'typescript' } })
+          .send({
+            expectedClassroomTaskVersion: instance.version,
+            content: { codeText, language: 'typescript' },
+          })
           .expect(201)
       ).body as Submitted;
       createdSubmissionIds.push(new Types.ObjectId(body.id));
@@ -2373,6 +2385,22 @@ describe('Classroom AI learning analytics (e2e)', () => {
         .post('/api/learning-tasks/submissions/' + id + '/ai-feedback/request')
         .send({ expectedRevision: revision })
         .expect(200);
+    const unedited = await rawTaskFacts(instance.id);
+    const unchanged = await activeStudentAgent
+      .patch('/api/learning-tasks/submissions/' + baseline.id)
+      .send({
+        expectedVersion: baseline.version,
+        expectedClassroomTaskVersion: instance.version,
+        content: { codeText: 'const baseline = 1;', language: 'typescript' },
+      })
+      .expect(200);
+    expect(unchanged.body).toMatchObject({
+      version: 0,
+      contentRevision: 0,
+      lastEditedAt: null,
+      lastEditIsLate: null,
+    });
+    expect(await rawTaskFacts(instance.id)).toEqual(unedited);
     await requestAi(baseline.id, baseline.contentRevision);
     const completedAt = new Date();
     // Synthetic statistics input only; no Provider execution is claimed.
@@ -2406,11 +2434,34 @@ describe('Classroom AI learning analytics (e2e)', () => {
       submissionId: new Types.ObjectId(baseline.id),
       severity: FeedbackSeverity.Error,
     });
+    const fixedOnly = await rawTaskFacts(instance.id);
+    expect(fixedOnly.submissions).toContainEqual(
+      expect.objectContaining({
+        _id: new Types.ObjectId(baseline.id),
+        __v: baseline.version + 1,
+        contentRevision: 0,
+        reviewStartedAt: expect.any(Date) as unknown,
+      }),
+    );
+    const baselinePoint = (await analysisForTask(instance.id)).detail
+      .taskPoints[0];
+    expect(baselinePoint).toMatchObject({
+      attemptsCount: 2,
+      postFeedbackRevised: false,
+      postFeedbackResubmitted: false,
+      latestRevision: {
+        submissionId: baseline.id,
+        contentRevision: 0,
+        lastEditedAt: null,
+        contentVersionAt: baseline.submittedAt,
+      },
+    });
     const edited = (
       await activeStudentAgent
         .patch('/api/learning-tasks/submissions/' + older.id)
         .send({
-          expectedRevision: older.contentRevision,
+          expectedVersion: older.version,
+          expectedClassroomTaskVersion: instance.version,
           content: {
             codeText: 'const revised = 2;',
             language: 'typescript',
@@ -2422,6 +2473,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
     expect(edited.id).toBe(older.id);
     expect(edited.attemptNo).toBe(1);
     expect(edited.contentRevision).toBe(1);
+    expect(edited.version).toBe(older.version + 1);
     expect(edited.lastEditedAt).toEqual(expect.any(String));
     expect(new Date(edited.lastEditedAt!).getTime()).toBeGreaterThan(
       completedAt.getTime(),
@@ -2430,7 +2482,8 @@ describe('Classroom AI learning analytics (e2e)', () => {
     await activeStudentAgent
       .patch('/api/learning-tasks/submissions/' + older.id)
       .send({
-        expectedRevision: edited.contentRevision,
+        expectedVersion: edited.version,
+        expectedClassroomTaskVersion: instance.version,
         content: {
           codeText: 'cannot replace admitted version',
           language: 'typescript',
@@ -2443,6 +2496,14 @@ describe('Classroom AI learning analytics (e2e)', () => {
       severity: FeedbackSeverity.Info,
     });
     const before = await rawTaskFacts(instance.id);
+    expect(before.submissions).toContainEqual(
+      expect.objectContaining({
+        _id: new Types.ObjectId(older.id),
+        __v: edited.version + 1,
+        contentRevision: 1,
+        lastEditedAt: new Date(edited.lastEditedAt!),
+      }),
+    );
     const { overview, students, detail } = await analysisForTask(instance.id);
     expect(await rawTaskFacts(instance.id)).toEqual(before);
     const point = detail.taskPoints[0];
@@ -2916,7 +2977,8 @@ describe('Classroom AI learning analytics (e2e)', () => {
         await activeStudentAgent
           .patch(`/api/learning-tasks/submissions/${original.id}`)
           .send({
-            expectedRevision: 0,
+            expectedVersion: original.version,
+            expectedClassroomTaskVersion: fixture.classroomTaskVersion,
             content: {
               codeText: 'const version = "B";',
               language: 'typescript',

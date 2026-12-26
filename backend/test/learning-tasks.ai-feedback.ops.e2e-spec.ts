@@ -386,13 +386,15 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
           .version,
       })
       .expect(201);
-    classroomTaskId = (instance.body as { id: string }).id;
+    const publishedInstance = instance.body as { id: string; version: number };
+    classroomTaskId = publishedInstance.id;
     await studentAgent
       .post('/api/classrooms/join')
       .send({ joinCode: room.joinCode })
       .expect(201);
 
     const submissionPayload = {
+      expectedClassroomTaskVersion: publishedInstance.version,
       content: {
         codeText: 'TODO: stub',
         language: 'typescript',
@@ -659,6 +661,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
   let courseId = '',
     classroomId = '',
     classroomTaskId = '';
+  let expectedClassroomTaskVersion: number;
   let taskId = '';
   const submissionIds: string[] = [];
 
@@ -803,7 +806,9 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
           .version,
       })
       .expect(201);
-    classroomTaskId = (instance.body as { id: string }).id;
+    const publishedInstance = instance.body as { id: string; version: number };
+    classroomTaskId = publishedInstance.id;
+    expectedClassroomTaskVersion = publishedInstance.version;
     await studentAgent
       .post('/api/classrooms/join')
       .send({ joinCode: room.joinCode })
@@ -857,6 +862,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'TODO: refine this worker-path sample',
           language: 'typescript',
@@ -898,6 +904,11 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
     const detailAfter = await waitForDetailStatus(submissionId, 'SUCCEEDED');
     expect(detailAfter).toBeTruthy();
     expect(detailAfter?.aiFeedbackStatus).toBe('SUCCEEDED');
+    expect(detailAfter).toMatchObject({
+      version: 1,
+      classroomTaskVersion: expectedClassroomTaskVersion,
+      contentRevision: 0,
+    });
     expect(detailAfter?.content?.codeText).toContain('worker-path');
 
     const feedbackList = await studentAgent
@@ -917,6 +928,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion,
         content: {
           codeText: 'function untouchedSubmission() { return true; }',
           language: 'typescript',
@@ -943,7 +955,10 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
         .post(
           `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
         )
-        .send({ content: { codeText, language: 'typescript' } })
+        .send({
+          expectedClassroomTaskVersion,
+          content: { codeText, language: 'typescript' },
+        })
         .expect(201);
       const submission = response.body as CreatedSubmissionResponse;
       submissionIds.push(submission.id);

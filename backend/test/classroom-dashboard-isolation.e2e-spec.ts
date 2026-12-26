@@ -48,6 +48,7 @@ type CreatedTaskResponse = {
 
 type CreatedClassroomTaskResponse = {
   id: string;
+  version: number;
   taskId: string;
 };
 
@@ -356,6 +357,7 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
         `/api/classrooms/${classroomABody.id}/tasks/${classroomTaskABody.id}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: classroomTaskABody.version,
         content: {
           codeText: 'function isolatedA() { return true; }',
           language: 'typescript',
@@ -370,6 +372,7 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
         `/api/classrooms/${classroomBBody.id}/tasks/${classroomTaskBBody.id}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: classroomTaskBBody.version,
         content: {
           codeText: 'function isolatedB() { return true; }',
           language: 'typescript',
@@ -438,6 +441,7 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
         `/api/classrooms/${classroomABody.id}/tasks/${classroomTaskABody.id}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: classroomTaskABody.version,
         content: {
           codeText: 'function otherStudentInA() { return true; }',
           language: 'typescript',

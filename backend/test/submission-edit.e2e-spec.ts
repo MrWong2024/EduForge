@@ -46,6 +46,8 @@ jest.setTimeout(90000);
 type Agent = ReturnType<typeof request.agent>;
 type Resource = { id: string; joinCode?: string };
 type Detail = Resource & {
+  version: number;
+  classroomTaskVersion: number;
   taskId: string;
   classroomTaskId: string;
   attemptNo: number;
@@ -61,6 +63,10 @@ type Detail = Resource & {
   content: { language: string; codeText: string; submissionNote: string };
 };
 type Published = Resource & { taskId: string; version: number };
+type Receipt = Omit<Detail, 'language' | 'classroomTaskVersion'>;
+type ReviewStart = Pick<Detail, 'id' | 'contentRevision'>;
+type EditStart = Pick<Detail, 'id' | 'version'> &
+  ({ instance: Published } | { classroomTaskVersion: number });
 type FeedbackReceipt = Omit<FeedbackResponseDto, 'createdAt' | 'updatedAt'> & {
   createdAt: string;
   updatedAt: string;
@@ -268,27 +274,44 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     instanceIds.push(published.id);
     return published;
   };
-  const submit = async (instance: Published, content = original) =>
-    (
-      await student
-        .post(instanceUrl(instance.id) + '/submissions')
-        .send({
-          content,
-          meta: { aiUsageDeclaration: 'Synthetic test only' },
-        })
-        .expect(201)
-    ).body as Detail;
+  const submit = async (instance: Published, content = original) => {
+    const response = await student
+      .post(instanceUrl(instance.id) + '/submissions')
+      .send({
+        expectedClassroomTaskVersion: instance.version,
+        content,
+        meta: { aiUsageDeclaration: 'Synthetic test only' },
+      })
+      .expect(201);
+    expect(response.body).toMatchObject({
+      classroomTaskId: instance.id,
+      version: 0,
+      contentRevision: 0,
+      reviewStartedAt: null,
+      lastEditedAt: null,
+      lastEditIsLate: null,
+      aiFeedbackStatus: 'NOT_REQUESTED',
+      status: 'SUBMITTED',
+    });
+    expect(response.body).not.toHaveProperty('classroomTaskVersion');
+    expect(response.text).not.toMatch(
+      /"(__v|coordinationSeq|taskSnapshot|aiContextRefs)":/,
+    );
+    return { ...(response.body as Receipt), instance };
+  };
   const detail = async (agent: Agent, id: string) =>
     (await agent.get(submissionUrl(id)).expect(200)).body as Detail;
-  const edit = (
-    id: string,
-    expectedRevision = 0,
-    content = changed,
-    agent = student,
-  ) => agent.patch(submissionUrl(id)).send({ expectedRevision, content });
+  const editVersions = (start: EditStart) => ({
+    expectedVersion: start.version,
+    expectedClassroomTaskVersion:
+      'instance' in start ? start.instance.version : start.classroomTaskVersion,
+  });
+  const edit = (start: EditStart, content = changed, agent = student) =>
+    agent
+      .patch(submissionUrl(start.id))
+      .send({ ...editVersions(start), content });
   const giveFeedback = (
-    id: string,
-    expectedRevision = 0,
+    { id, contentRevision }: ReviewStart,
     payload: Omit<typeof reviewPayload, 'suggestion' | 'scoreHint'> & {
       suggestion?: string | null;
       scoreHint?: number | null;
@@ -296,11 +319,31 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   ) =>
     teacher
       .post(submissionUrl(id) + '/feedback')
-      .send({ expectedRevision, ...payload });
-  const askAi = (id: string, expectedRevision = 0, agent = teacher) =>
+      .send({ expectedRevision: contentRevision, ...payload });
+  const askAi = ({ id, contentRevision }: ReviewStart, agent = teacher) =>
     agent
       .post(submissionUrl(id) + '/ai-feedback/request')
-      .send({ expectedRevision });
+      .send({ expectedRevision: contentRevision });
+
+  function expectVersionConflict(response: request.Response) {
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      statusCode: 409,
+      timestamp: expect.any(String) as unknown,
+      path: expect.any(String) as unknown,
+      code: 'RECORD_VERSION_CONFLICT',
+      message: '记录版本不一致，请核对最新内容后再操作。',
+    });
+  }
+
+  function expectStaleReview(response: request.Response) {
+    expect(response.status).toBe(409);
+    expect(response.body).toMatchObject({
+      statusCode: 409,
+      code: 'SUBMISSION_REVISION_CONFLICT',
+      message: '作品内容已变化，请查看最新提交并核对草稿后明确继续。',
+    });
+  }
 
   async function runSubmissionRace(
     id: string,
@@ -350,12 +393,19 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         }
         return result;
       });
+    // Only the fault injection needs a committed edit with its receipt in flight.
+    // Dispatching the review sooner could pin the work and prevent that commit.
+    let saving: Promise<request.Response> | undefined;
     const controlled =
-      (label: string, operation: () => request.Test) => async () => {
+      (label: 'A' | 'B', operation: () => request.Test) => async () => {
+        if (label === 'B') await pause.wait(saving);
         events.push(label + ' dispatched');
         try {
-          await send(operation);
-          await pause.wait();
+          if (label === 'A') {
+            saving = send(operation).then((response) => response);
+            return await saving;
+          }
+          await send(operation).expect(409);
           throw new Error('SUBMISSION_EDIT_E2E_CONTROLLED_COMPANION_FAILURE');
         } finally {
           events.push(label + ' ended');
@@ -388,9 +438,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       signal: AbortSignal.timeout(5000),
     }) as const;
   const storedSubmissions = () =>
-    independentDatabase().collection<Submission & WithTimestamps>(
-      submissions.collection.name,
-    );
+    independentDatabase().collection<
+      Submission & WithTimestamps & { __v: number }
+    >(submissions.collection.name);
   const readStoredSubmission = (id: string) =>
     storedSubmissions().findOne({ _id: new Types.ObjectId(id) }, readOptions());
   const readStoredParent = (id: string) =>
@@ -575,12 +625,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       'student',
     ] satisfies User['roles']) {
       const email = namespace + '-' + agents.length + '@example.invalid';
-      const user = await users.create({
+      const _id = new Types.ObjectId();
+      userIds.push(_id);
+      await users.create({
+        _id,
         email,
         passwordHash: await bcrypt.hash('12345678', 10),
         roles: [role],
       });
-      userIds.push(user._id);
+
       const agent = request
         .agent(app.getHttpServer())
         .timeout({ response: 10000, deadline: 15000 });
@@ -665,9 +718,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
               submissions: [submissions.collection.name, ownSubmissions],
               instances: [
                 instances.collection.name,
-                { _id: idScope(instanceIds) },
+                {
+                  $or: [
+                    { _id: idScope(instanceIds) },
+                    { createdBy: userIds[0] },
+                  ],
+                },
               ],
-              tasks: [tasks.collection.name, { _id: idScope(taskIds) }],
+              tasks: [tasks.collection.name, { createdBy: userIds[0] }],
               enrollments: [
                 enrollments.collection.name,
                 { classroomId: ownedClassrooms },
@@ -726,7 +784,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       content: original,
     });
     expect(await raw(created.id)).toEqual(before);
-    const saved = (await edit(created.id).expect(200)).body as Detail;
+    const saved = (await edit(created).expect(200)).body as Detail;
+    expect(saved).toMatchObject({
+      version: 1,
+      classroomTaskVersion: published.version,
+    });
     expect(saved.id).toBe(created.id);
     expect(saved.attemptNo).toBe(1);
     expect(saved.contentRevision).toBe(1);
@@ -739,6 +801,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(after).toMatchObject({
       _id: before?._id,
       attemptNo: 1,
+      __v: 1,
       contentRevision: 1,
       content: changed,
     });
@@ -768,45 +831,316 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       await student
         .patch(submissionUrl(created.id))
         .send({
-          expectedRevision: 1,
+          ...editVersions(saved),
           content: { codeText: original.codeText, language: original.language },
         })
         .expect(200)
     ).body as Detail;
+    expect(omittedNote).toMatchObject({
+      version: 2,
+      contentRevision: 2,
+      classroomTaskVersion: published.version,
+    });
     expect(omittedNote.content.submissionNote).toBe('');
+    const edited = await readStoredSubmission(created.id);
+    expect(edited).toMatchObject({ __v: 2, contentRevision: 2 });
+    const firstReview = await giveFeedback(omittedNote).expect(201);
+    const pinned = await readStoredSubmission(created.id);
+    expect(pinned?.reviewStartedAt).toBeInstanceOf(Date);
+    expect(pinned).toEqual({
+      ...edited,
+      __v: 3,
+      updatedAt: pinned?.updatedAt,
+      reviewStartedAt: pinned?.reviewStartedAt,
+    });
+    const fixed = await detail(teacher, created.id);
+    expect(fixed).toMatchObject({
+      content: omittedNote.content,
+      version: 3,
+      contentRevision: 2,
+      reviewStartedAt: pinned?.reviewStartedAt?.toISOString(),
+    });
+    const duplicate = await giveFeedback(fixed).expect(201);
+    expect(duplicate.body).toEqual(firstReview.body);
+    await giveFeedback(fixed, {
+      ...reviewPayload,
+      message: 'Another review',
+    }).expect(201);
+    await teacher
+      .patch(
+        submissionUrl(created.id) +
+          '/feedback/' +
+          (firstReview.body as Resource).id,
+      )
+      .send({
+        suggestion: 'Revised',
+        expected: { suggestion: reviewPayload.suggestion },
+      })
+      .expect(200);
+    await askAi(fixed, student).expect(200);
+    for (const agent of [student, teacher]) {
+      const combined = await agent
+        .get(submissionUrl(created.id) + '/with-feedback')
+        .expect(200);
+      expect(combined.body).toMatchObject({
+        detail: { version: 3, contentRevision: 2 },
+      });
+      expect((combined.body as { feedback: unknown[] }).feedback).toHaveLength(
+        2,
+      );
+      expect((await detail(agent, created.id)).version).toBe(3);
+    }
+    expect(await readStoredSubmission(created.id)).toEqual(pinned);
     expect(await readStoredParent(published.id)).toStrictEqual(parent);
+  });
+
+  it('compares exact content and never writes on an unchanged save or an old ABA request', async () => {
+    const created = await submit(await publish());
+    const parent = await readStoredParent(created.instance.id);
+    const initial = await readStoredSubmission(created.id);
+    if (!initial) throw new Error('Missing net-change fixture');
+    let start = await detail(student, created.id);
+    const checkUnchanged = async (same: Detail) => {
+      const prior = await readStoredSubmission(created.id);
+      const writes = [transactionSubmissions, submissions].map((model) =>
+        jest.spyOn(model.collection, 'findOneAndUpdate'),
+      );
+      try {
+        const response = await edit(same, same.content).expect(200);
+        expect(response.body).toEqual(same);
+        for (const write of writes) expect(write).not.toHaveBeenCalled();
+      } finally {
+        for (const write of writes) write.mockRestore();
+      }
+      expect(await readStoredSubmission(created.id)).toEqual(prior);
+    };
+    await checkUnchanged(start);
+    const code = { ...original, codeText: ' A\t\r\n  复核😀 \n' };
+    const language = { ...code, language: '  Eclectic/CODE+😀  ' };
+    const note = { ...language, submissionNote: '' };
+    for (const content of [code, language, note, original]) {
+      const previous = start;
+      const saved = await edit(previous, content).expect(200);
+      start = saved.body as Detail;
+      expect(start).toMatchObject({
+        content,
+        version: previous.version + 1,
+        contentRevision: previous.contentRevision + 1,
+        classroomTaskVersion: created.instance.version,
+        lastEditIsLate: false,
+      });
+      expect(start.lastEditedAt).toEqual(expect.any(String));
+      const after = await readStoredSubmission(created.id);
+      expect(after).toEqual({
+        ...initial,
+        content,
+        __v: start.version,
+        contentRevision: start.contentRevision,
+        lastEditedAt: new Date(start.lastEditedAt!),
+        lastEditIsLate: false,
+        updatedAt: after?.updatedAt,
+      });
+      if (content === note) {
+        const identical = await student
+          .patch(submissionUrl(start.id))
+          .send({
+            ...editVersions(start),
+            content: { language: note.language, codeText: note.codeText },
+          })
+          .expect(200);
+        expect(identical.body).toEqual(start);
+        expect(await readStoredSubmission(start.id)).toEqual(after);
+      }
+    }
+    await checkUnchanged(start);
+    const restored = await readStoredSubmission(created.id);
+    expectVersionConflict(await edit(created, original));
+    expectVersionConflict(await edit(created, changed));
+    expect(await readStoredSubmission(created.id)).toEqual(restored);
+    expect(await readStoredParent(created.instance.id)).toEqual(parent);
+    await noReviewRecords(created.id);
+  });
+
+  it('keeps a missing optional note absent on an equivalent empty-note edit', async () => {
+    const created = await submit(await publish(), {
+      ...original,
+      submissionNote: '',
+    });
+    expect(
+      await writeFirstFactsFixture(created.id, {
+        $unset: { 'content.submissionNote': '' },
+      }),
+    ).toMatchObject({ modifiedCount: 1 });
+    const before = await readStoredSubmission(created.id);
+    const start = await detail(student, created.id);
+    expect(start.content.submissionNote).toBe('');
+    const same = await edit(start, start.content).expect(200);
+    expect(same.body).toEqual(start);
+    expect(await readStoredSubmission(created.id)).toEqual(before);
+    await noReviewRecords(created.id);
+  });
+
+  it('projects independent template, classroom, submission and content versions on each authorized response', async () => {
+    const published = await publish();
+    const updated = await teacher
+      .patch(instanceUrl(published.id))
+      .send({ allowLate: false, expectedVersion: published.version })
+      .expect(200);
+    const instance = updated.body as Published;
+    const source = await teacher
+      .get('/api/learning-tasks/tasks/' + published.taskId)
+      .expect(200);
+    expect(source.body).toMatchObject({ version: 0 });
+    expect(instance.version).toBe(1);
+    const created = await submit(instance);
+    const baseline = await edit(created).expect(200);
+    const edited = await edit(baseline.body as Detail, original).expect(200);
+    expect(edited.body).toMatchObject({ version: 2, contentRevision: 2 });
+    expect(
+      await writeFirstFactsFixture(created.id, { $set: { __v: 7 } }),
+    ).toMatchObject({ modifiedCount: 1 });
+    const before = await readStoredSubmission(created.id);
+    const path = submissionUrl(created.id);
+    const list =
+      '/api/learning-tasks/tasks/' + published.taskId + '/submissions';
+    for (const agent of [teacher, student]) {
+      const one = await agent.get(path).expect(200);
+      const combined = await agent.get(path + '/with-feedback').expect(200);
+      const page = await agent
+        .get(agent === student ? list + '/mine' : list)
+        .expect(200);
+      const items =
+        agent === student
+          ? (page.body as Receipt[])
+          : (page.body as { items: Receipt[] }).items;
+      expect(items).toMatchObject([
+        { id: created.id, version: 7, contentRevision: 2 },
+      ]);
+      expect(one.body).toMatchObject({
+        id: created.id,
+        version: 7,
+        classroomTaskVersion: 1,
+        contentRevision: 2,
+      });
+      expect(combined.body).toEqual({
+        detail: one.body as Detail,
+        feedback: [],
+      });
+      for (const response of [one, combined, page]) {
+        expect(response.text).not.toMatch(
+          /"(__v|coordinationSeq|taskSnapshot|aiContextRefs)":/,
+        );
+      }
+    }
+    const start = await detail(student, created.id);
+    expect(await readStoredSubmission(created.id)).toEqual(before);
+    const saved = await edit(start).expect(200);
+    expect(saved.body).toMatchObject({
+      content: changed,
+      version: 8,
+      contentRevision: 3,
+      classroomTaskVersion: 1,
+    });
+    expect(saved.text).not.toMatch(
+      /"(__v|coordinationSeq|taskSnapshot|aiContextRefs)":/,
+    );
+    expect(await readStoredSubmission(created.id)).toMatchObject({
+      __v: 8,
+      contentRevision: 3,
+    });
+    await giveFeedback(saved.body as Detail).expect(201);
+    expect(await readStoredSubmission(created.id)).toMatchObject({
+      __v: 9,
+      contentRevision: 3,
+    });
+    expect(await detail(student, created.id)).toMatchObject({
+      version: 9,
+      contentRevision: 3,
+      classroomTaskVersion: 1,
+    });
   });
 
   it('keeps submissions editable until an explicit review request', async () => {
     const created = await submit(await publish());
-    await edit(created.id).expect(200);
+    await edit(created).expect(200);
     await noReviewRecords(created.id);
   });
 
   it('rejects non-owner and teacher writes and invalid DTOs without changing any content', async () => {
     const created = await submit(await publish());
     const before = await raw(created.id);
-    await edit(created.id, 0, changed, teacher).expect(403);
-    await edit(created.id, 0, changed, otherStudent).expect(403);
+    await edit(created, changed, teacher).expect(403);
+    await edit(created, changed, otherStudent).expect(403);
+    const versions = editVersions(created);
+    const path = submissionUrl(created.id);
+    const valid = { ...versions, content: changed };
+    await request(app.getHttpServer()).patch(path).send(valid).expect(401);
+    const switched = await student
+      .patch(path)
+      .set('X-Expected-User-Id', userIds[2].toHexString())
+      .send(valid)
+      .expect(409);
+    expect(switched.body).toMatchObject({ code: 'PAGE_ACCOUNT_MISMATCH' });
+    await student
+      .patch(path)
+      .query(versions)
+      .send({ content: changed })
+      .expect(400);
+    for (const key of ['expectedVersion', 'expectedClassroomTaskVersion']) {
+      for (const value of [
+        undefined,
+        null,
+        '0',
+        [],
+        {},
+        false,
+        true,
+        -1,
+        0.5,
+        Number.MAX_SAFE_INTEGER + 1,
+      ]) {
+        const bad = await student
+          .patch(path)
+          .send({ ...valid, [key]: value })
+          .expect(400);
+        expect(bad.body).toHaveProperty(
+          'message',
+          expect.stringContaining(key),
+        );
+      }
+      expectVersionConflict(
+        await student
+          .patch(path)
+          .send({ ...valid, [key]: Number.MAX_SAFE_INTEGER }),
+      );
+    }
+    const legacy = {
+      expectedRevision: created.contentRevision,
+      content: changed,
+    };
     const invalid = [
       { content: changed },
-      ...[null, '0', -1, 0.5].map((expectedRevision) => ({
-        expectedRevision,
-        content: changed,
-      })),
-      { expectedRevision: 0 },
-      { expectedRevision: 0, content: null },
-      { expectedRevision: 0, content: {} },
-      { expectedRevision: 0, content: { ...changed, submissionNote: null } },
+      legacy,
+      { ...versions, ...legacy },
+      { ...versions },
+      { ...versions, content: null },
+      { ...versions, content: {} },
+      { ...versions, content: { ...changed, submissionNote: null } },
       {
-        expectedRevision: 0,
+        ...versions,
         content: { ...changed, submissionNote: '😀'.repeat(20001) },
       },
-      { expectedRevision: 0, content: { ...changed, language: 1 } },
-      { expectedRevision: 0, content: { ...changed, codeText: null } },
-      { expectedRevision: 0, content: { ...changed, codeText: '' } },
-      { expectedRevision: 0, content: { ...changed, language: '' } },
+      { ...versions, content: { ...changed, language: 1 } },
+      { ...versions, content: { ...changed, codeText: null } },
+      { ...versions, content: { ...changed, codeText: '' } },
+      { ...versions, content: { ...changed, language: '' } },
       ...[
+        '__v',
+        'version',
+        'classroomTaskVersion',
+        'coordinationSeq',
+        'expectedTaskVersion',
+        'updatedAt',
         'studentId',
         'taskId',
         'classroomTaskId',
@@ -823,12 +1157,12 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         'createdAt',
         'meta',
       ].map((key) => ({
-        expectedRevision: 0,
+        ...versions,
         content: changed,
         [key]: key === 'meta' ? {} : 1,
       })),
       {
-        expectedRevision: 0,
+        ...versions,
         content: { ...changed, studentId: userIds[1].toString() },
       },
     ];
@@ -839,7 +1173,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     }
     const unicode = { ...changed, submissionNote: '😀'.repeat(20000) };
     expect(
-      ((await edit(created.id, 0, unicode).expect(200)).body as Detail).content,
+      ((await edit(created, unicode).expect(200)).body as Detail).content,
     ).toEqual(unicode);
   });
 
@@ -866,7 +1200,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     ]) {
       await student
         .post(instanceUrl(published.id) + '/submissions')
-        .send({ content })
+        .send({ content, expectedClassroomTaskVersion: published.version })
         .expect(400);
       expect(await readOwnedCounts()).toEqual(before);
     }
@@ -882,7 +1216,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   it('validates review DTOs and business tags before fixing the content', async () => {
     const created = await submit(await publish());
     const before = await raw(created.id);
-    for (const value of [undefined, null, '0', -1, 0.5]) {
+    for (const value of [
+      undefined,
+      null,
+      '0',
+      -1,
+      0.5,
+      true,
+      [],
+      {},
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
       const expected = value === undefined ? {} : { expectedRevision: value };
       await teacher
         .post(submissionUrl(created.id) + '/feedback')
@@ -893,13 +1237,31 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .send(expected)
         .expect(400);
     }
+    for (const field of ['expectedVersion', 'expectedClassroomTaskVersion']) {
+      const extra = {
+        expectedRevision: created.contentRevision,
+        [field]: created.version,
+      };
+      await teacher
+        .post(submissionUrl(created.id) + '/feedback')
+        .send({ ...reviewPayload, ...extra })
+        .expect(400);
+      await student
+        .post(submissionUrl(created.id) + '/ai-feedback/request')
+        .send(extra)
+        .expect(400);
+    }
     await teacher
       .post(submissionUrl(created.id) + '/feedback')
-      .send({ ...reviewPayload, expectedRevision: 0, tags: ['invalid-tag'] })
+      .send({
+        ...reviewPayload,
+        expectedRevision: created.contentRevision,
+        tags: ['invalid-tag'],
+      })
       .expect(400);
     await otherStudent
       .post(submissionUrl(created.id) + '/ai-feedback/request')
-      .send({ expectedRevision: 0 })
+      .send({ expectedRevision: created.contentRevision })
       .expect(403);
     expect(await raw(created.id)).toEqual(before);
     await noReviewRecords(created.id);
@@ -941,7 +1303,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(await readStoredSubmission(created.id)).toStrictEqual(before);
     await noReviewRecords(created.id);
 
-    const first = await giveFeedback(created.id).expect(201);
+    const first = await giveFeedback(created).expect(201);
     const [stored] = await readFeedback(created.id);
     expect(first.body).toMatchObject({
       ...reviewPayload,
@@ -980,7 +1342,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       'a\r\nb',
     ];
     for (const message of messages) {
-      const receipt = await giveFeedback(created.id, created.contentRevision, {
+      const receipt = await giveFeedback(created, {
         ...reviewPayload,
         message,
       }).expect(201);
@@ -998,8 +1360,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         ? reviewPayload
         : { ...reviewPayload, suggestion: 'Alternative', scoreHint: 0 };
       const [a, b] = await runConcurrentOperations([
-        () => giveFeedback(created.id, created.contentRevision),
-        () => giveFeedback(created.id, created.contentRevision, second),
+        () => giveFeedback(created),
+        () => giveFeedback(created, second),
       ]);
       const records = await readFeedback(created.id);
       expect(records).toHaveLength(1);
@@ -1041,7 +1403,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   it('allows only one of two teacher edits to move to the same key', async () => {
     const created = await submit(await publish());
     for (const message of ['First', 'Second']) {
-      await giveFeedback(created.id, created.contentRevision, {
+      await giveFeedback(created, {
         ...reviewPayload,
         message,
       }).expect(201);
@@ -1219,7 +1581,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
     it('retains problem tags across WARN and ERROR but clears them on every explicit INFO edit', async () => {
       const created = await submit(await publish());
-      const first = await giveFeedback(created.id, created.contentRevision, {
+      const first = await giveFeedback(created, {
         ...reviewPayload,
         severity: FeedbackSeverity.Error,
         tags: [' Naming ', 'naming'],
@@ -1227,12 +1589,12 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect(first.body).toMatchObject({ severity: FeedbackSeverity.Error });
       const id = await checkTags(created.id, first, ['naming']);
       const target = submissionUrl(created.id) + '/feedback/' + id;
-      const retry = await giveFeedback(created.id, created.contentRevision, {
+      const retry = await giveFeedback(created, {
         ...reviewPayload,
         severity: FeedbackSeverity.Error,
       }).expect(201);
       expect(retry.body).toEqual(first.body);
-      await giveFeedback(created.id, created.contentRevision, {
+      await giveFeedback(created, {
         ...reviewPayload,
         severity: FeedbackSeverity.Error,
         tags: [],
@@ -1273,7 +1635,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
     it('distinguishes label conflicts from mismatched text and rejects the whole INFO edit', async () => {
       const created = await submit(await publish());
-      const first = await giveFeedback(created.id, created.contentRevision, {
+      const first = await giveFeedback(created, {
         ...reviewPayload,
         severity: FeedbackSeverity.Info,
       }).expect(201);
@@ -1317,9 +1679,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     it('keeps both records intact when clearing tags and switching to INFO would collide', async () => {
       const created = await submit(await publish());
       const url = submissionUrl(created.id) + '/feedback';
-      const first = await giveFeedback(created.id).expect(201);
+      const first = await giveFeedback(created).expect(201);
       const id = await checkTags(created.id, first, ['naming']);
-      const second = await giveFeedback(created.id, created.contentRevision, {
+      const second = await giveFeedback(created, {
         ...reviewPayload,
         severity: FeedbackSeverity.Info,
       }).expect(201);
@@ -1377,7 +1739,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       'checks severity at write time for overlapping PATCH requests ($label)',
       async ({ first, second, final }) => {
         const created = await submit(await publish());
-        const initialResponse = await giveFeedback(created.id).expect(201);
+        const initialResponse = await giveFeedback(created).expect(201);
         const initial = initialResponse.body as FeedbackReceipt;
         expect(initial).toMatchObject(reviewPayload);
         await checkTags(created.id, initialResponse, ['naming']);
@@ -1417,10 +1779,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         });
         expect(before).not.toHaveProperty('reviewStartedAt');
         const edited = await submit(await publish());
-        const first = await giveFeedback(
-          edited.id,
-          edited.contentRevision,
-        ).expect(201);
+        const first = await giveFeedback(edited).expect(201);
         const id = await checkTags(edited.id, first, ['naming']);
         const target = submissionUrl(edited.id) + '/feedback/' + id;
         const originalFeedback = await readFeedback(edited.id);
@@ -1488,7 +1847,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         allowLate: false,
       })
       .expect(200);
-    await edit(created.id).expect(403);
+    await edit(created).expect(403);
     expect((await detail(student, created.id)).editing.reason).toBe(
       'DEADLINE_PASSED',
     );
@@ -1501,7 +1860,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         allowLate: true,
       })
       .expect(200);
-    const saved = (await edit(created.id).expect(200)).body as Detail;
+    expectVersionConflict(await edit(created));
+    expect(await raw(created.id)).toEqual(before);
+    const eligible = await detail(student, created.id);
+    const saved = (await edit(eligible).expect(200)).body as Detail;
     expect(saved.lastEditIsLate).toBe(true);
     expect(Date.parse(saved.lastEditedAt!)).toBeGreaterThan(
       Date.parse(created.submittedAt),
@@ -1510,6 +1872,61 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(saved.lateBySeconds).toBe(0);
     expect((await raw(created.id))?.submittedAt).toEqual(before?.submittedAt);
   });
+
+  it.each([
+    { offsetMs: 0, allowLate: false, status: 200, lastEditIsLate: false },
+    { offsetMs: 1, allowLate: true, status: 200, lastEditIsLate: true },
+    { offsetMs: 1, allowLate: false, status: 403, lastEditIsLate: null },
+  ])(
+    'returns $status for PATCH at deadline + $offsetMs ms with allowLate=$allowLate',
+    async ({ offsetMs, allowLate, status, lastEditIsLate }) => {
+      const instance = await publish();
+      const dueAt = new Date(Date.now() + 60_000);
+      const configured = await teacher
+        .patch(instanceUrl(instance.id))
+        .send({ expectedVersion: instance.version, dueAt, allowLate })
+        .expect(200);
+      const created = await submit(configured.body as Published);
+      const before = await readStoredSubmission(created.id);
+      if (!before) throw new Error('Missing deadline fixture');
+      const admittedAt = new Date(dueAt.getTime() + offsetMs);
+      freezeSubmissionClock(admittedAt.getTime());
+      try {
+        const response = await edit(created).expect(status);
+        const stored = await readStoredSubmission(created.id);
+        if (status === 403) {
+          expect(await detail(student, created.id)).toMatchObject({
+            editing: { canEdit: false, reason: 'DEADLINE_PASSED' },
+          });
+          expect(stored).toEqual(before);
+        } else {
+          const facts = {
+            content: changed,
+            contentRevision: 1,
+            lastEditIsLate,
+            isLate: false,
+            lateBySeconds: 0,
+          };
+          expect(response.body).toMatchObject({
+            ...facts,
+            version: 1,
+            classroomTaskVersion: created.instance.version,
+            lastEditedAt: admittedAt.toISOString(),
+            submittedAt: created.submittedAt,
+          });
+          expect(stored).toMatchObject({
+            ...facts,
+            __v: 1,
+            lastEditedAt: admittedAt,
+            submittedAt: before.submittedAt,
+          });
+        }
+        await noReviewRecords(created.id);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
 
   it.each(['POST', 'PATCH'] as const)(
     'stops dispatching %s receipt reads at the transaction deadline',
@@ -1662,10 +2079,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       for (const client of clients) client.on('commandStarted', watchCommand);
       const pending = (
         existing
-          ? edit(existing.id)
-          : student
-              .post(instanceUrl(target.id) + '/submissions')
-              .send({ content: original })
+          ? edit(existing)
+          : student.post(instanceUrl(target.id) + '/submissions').send({
+              content: original,
+              expectedClassroomTaskVersion: target.version,
+            })
       )
         .timeout({ response: 15000, deadline: 20000 })
         .then((response) => response);
@@ -1729,7 +2147,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const admittedAt = Date.now();
     const dueAt = admittedAt + 5_000;
     const eligibilityAt = dueAt + 1_000;
-    await teacher
+    const configured = await teacher
       .patch(instanceUrl(target.id))
       .send({
         expectedVersion: target.version,
@@ -1762,7 +2180,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     freezeSubmissionClock(admittedAt);
     const pending = student
       .post(instanceUrl(target.id) + '/submissions')
-      .send({ content: original })
+      .send({
+        content: original,
+        expectedClassroomTaskVersion: (configured.body as Published).version,
+      })
       .then((response) => response);
     try {
       await pause.wait(pending);
@@ -1773,7 +2194,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       pause.release();
       const response = await pending;
       expect(response.status).toBe(201);
-      const receipt = response.body as Detail;
+      const receipt = response.body as Receipt;
       const current = await detail(student, receipt.id);
       const stored = await storedSubmissions()
         .find(scope, readOptions())
@@ -1891,7 +2312,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         watchWrite(transactionSubmissions.collection),
       ];
       freezeSubmissionClock(admittedAt);
-      const pending = edit(created.id).then((response) => response);
+      const admitted = { ...created, instance: configured.body as Published };
+      const pending = edit(admitted).then((response) => response);
       try {
         await pause.wait(pending);
         const beforeCommit =
@@ -1981,6 +2403,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         expect(current.editing).toMatchObject(editing);
         expect(receipt).toMatchObject({
           id: created.id,
+          version: created.version + 1,
+          classroomTaskVersion:
+            (configured.body as Published).version +
+            (change === 'teacher setting' ? 1 : 0),
           attemptNo: 1,
           content: changed,
           contentRevision: 1,
@@ -1998,7 +2424,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   );
 
   it.each([false, true])(
-    '60 saves on time when the deadline is extended during admission (allowLate: %s)',
+    '60 rejects a stale instance when the deadline is extended across admission (allowLate: %s)',
     async (allowLate) => {
       const target = await publish();
       const created = await submit(target);
@@ -2028,7 +2454,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         pause,
       );
       freezeSubmissionClock(beforeCutoff);
-      const pending = edit(created.id, 0, changed).then((response) => response);
+      const admitted = { ...created, instance: configured.body as Published };
+      const pending = edit(admitted).then((response) => response);
       let response: request.Response;
       try {
         await pause.wait(pending);
@@ -2042,7 +2469,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           .expect(200);
         jest.setSystemTime(afterOldCutoff);
         pause.release();
-        response = await pending;
+        expectVersionConflict(await pending);
+        expect(await read()).toEqual(before);
+        const reopened = await detail(student, created.id);
+        expect(reopened).toMatchObject({
+          classroomTaskVersion: admitted.instance.version + 1,
+          version: created.version,
+          editing: { canEdit: true },
+        });
+        response = await edit(reopened);
       } finally {
         pause.release();
         await Promise.allSettled([pending]);
@@ -2104,7 +2539,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       );
       const pending = student
         .post(path + '/submissions')
-        .send({ content: original })
+        .send({
+          content: original,
+          expectedClassroomTaskVersion: (configured.body as Published).version,
+        })
         .then((result) => result);
       let response: request.Response;
       try {
@@ -2143,7 +2581,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       } else {
         expect(response.status).toBe(403);
         expect(after).toEqual([]);
-        expect(await submit(target)).toMatchObject({
+        const refreshed = await student.get(path).expect(200);
+        expect(await submit(refreshed.body as Published)).toMatchObject({
           attemptNo: 1,
           isLate: false,
         });
@@ -2178,7 +2617,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         (query) => matchesId(query.getFilter()._id, target.id),
         pause,
       );
-      const pending = askAi(created.id, 0, student).then((result) => result);
+      const pending = askAi(created, student).then((result) => result);
       let response: request.Response;
       try {
         await pause.wait(pending);
@@ -2214,7 +2653,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         expect(foundJobs).toMatchObject([
           { ...jobFilter, studentId: userIds[1], status: 'PENDING' },
         ]);
-        const retry = await askAi(created.id, 0, student).expect(200);
+        const retry = await askAi(created, student).expect(200);
         expect(retry.body).toEqual(response.body);
         expect(await storedJobs.countDocuments(jobFilter, readOptions())).toBe(
           1,
@@ -2307,7 +2746,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           getClassroomTaskTransactionModel(transactionConnection, instances),
         ),
       ];
-      const pending = edit(created.id, 0, changed).then((result) => result);
+      const pending = edit(created, changed).then((result) => result);
       let response: request.Response;
       try {
         await waitForRequestCheckpoint(
@@ -2336,10 +2775,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         expect(response.status).toBe(200);
         expect(response.body).toMatchObject({
           content: changed,
+          version: created.version + 1,
+          classroomTaskVersion: published.version + 1,
+          editing: { canEdit: false, reason: 'CLASSROOM_TASK_CLOSED' },
           contentRevision: 1,
           lastEditIsLate: false,
         });
         expect(after).toMatchObject({
+          __v: created.version + 1,
           content: changed,
           contentRevision: 1,
           lastEditIsLate: false,
@@ -2372,7 +2815,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const created = await submit(published);
     const before = await raw(created.id);
     await removeOwnerStudent();
-    await edit(created.id).expect(403);
+    await edit(created).expect(403);
     expect(await raw(created.id)).toEqual(before);
     expect((await detail(student, created.id)).id).toBe(created.id);
     const prompt = await requestOwnerRejoin();
@@ -2381,7 +2824,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .patch(instanceUrl(published.id) + '/status')
       .send({ status: 'CLOSED', expectedVersion: published.version })
       .expect(200);
-    await edit(created.id).expect(403);
+    await edit(created).expect(403);
     expect(await raw(created.id)).toEqual(before);
     const second = await submit(await publish());
     const secondBefore = await raw(second.id);
@@ -2391,7 +2834,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .expect(200);
     const archivedVersion = (archived.body as { version: number }).version;
     expect(archivedVersion).toBe(classroom.version + 1);
-    await edit(second.id).expect(403);
+    await edit(second).expect(403);
     expect(await raw(second.id)).toEqual(secondBefore);
     expect((await detail(student, second.id)).id).toBe(second.id);
     const restored = await teacher
@@ -2427,7 +2870,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         { _id: new Types.ObjectId(instance.id) },
         scenario.mutation,
       );
-      const denied = await edit(saved.id).expect(scenario.status);
+      const denied = await edit(saved).expect(scenario.status);
       if (scenario.message)
         expect((denied.body as { message: string }).message).toBe(
           scenario.message,
@@ -2453,7 +2896,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         scenario.mutation,
       );
       const invalidBefore = await raw(invalid.id);
-      const denied = await edit(invalid.id).expect(scenario.status);
+      const denied = await edit(invalid).expect(scenario.status);
       expect((denied.body as { message: string }).message).toBe(
         scenario.message,
       );
@@ -2471,12 +2914,18 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     try {
       await student
         .post(instanceUrl(published.id) + '/submissions')
-        .send({ content: original })
+        .send({
+          content: original,
+          expectedClassroomTaskVersion: published.version,
+        })
         .expect(429);
-      await edit(first.id).expect(200);
+      await edit(first).expect(200);
       await student
         .post(instanceUrl(published.id) + '/submissions')
-        .send({ content: original })
+        .send({
+          content: original,
+          expectedClassroomTaskVersion: published.version,
+        })
         .expect(429);
       expect(
         await submissions.countDocuments({
@@ -2491,6 +2940,223 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     }
   });
 
+  // The first request has finished admission. Its actual database command
+  // is held until the competing request has committed on the same record.
+  async function delaySubmissionWrite(
+    model: Model<Submission>,
+    id: string,
+    delayed: () => request.Test,
+    winner: () => request.Test,
+  ) {
+    const checkpoint = requestPause('Submission conditional write');
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = model.collection;
+    const write = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const spy = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (filter, update, options) => {
+        expect(matchesId(filter._id, id)).toBe(true);
+        await checkpoint.hold();
+        return write(filter, update, options);
+      });
+    const pending = delayed().then((response) => response);
+    try {
+      await checkpoint.wait(pending);
+      const first = await winner();
+      const committed = await readStoredSubmission(id);
+      checkpoint.release();
+      const second = await pending;
+      expect(await readStoredSubmission(id)).toEqual(committed);
+      return { first, second, committed };
+    } finally {
+      checkpoint.release();
+      await Promise.allSettled([pending]);
+      spy.mockRestore();
+    }
+  }
+
+  const newCode = { ...original, codeText: changed.codeText };
+  const newNote = { ...original, submissionNote: changed.submissionNote };
+  it.each([
+    ['different code', newCode, { ...newCode, codeText: 'another value' }],
+    ['same target', newCode, newCode],
+    ['code and note', newCode, newNote],
+    ['language and code', { ...original, language: changed.language }, newCode],
+    ['multiple fields and one field', changed, newNote],
+  ] as const)(
+    'rejects the delayed same-version write for %s',
+    async (_, firstContent, secondContent) => {
+      const created = await submit(await publish());
+      const before = await readStoredSubmission(created.id);
+      const parent = await readStoredParent(created.instance.id);
+      const { first, second, committed } = await delaySubmissionWrite(
+        transactionSubmissions,
+        created.id,
+        () => edit(created, secondContent),
+        () => edit(created, firstContent),
+      );
+      expect(first.status).toBe(200);
+      expect(first.body).toMatchObject({
+        content: firstContent,
+        version: 1,
+        contentRevision: 1,
+        classroomTaskVersion: created.instance.version,
+      });
+      expectVersionConflict(second);
+      expect(committed).toMatchObject({
+        __v: 1,
+        contentRevision: 1,
+        content: firstContent,
+        attemptNo: created.attemptNo,
+        submittedAt: before?.submittedAt,
+        lastEditedAt: new Date((first.body as Detail).lastEditedAt!),
+      });
+      expect(committed).not.toHaveProperty('reviewStartedAt');
+      expect(await detail(student, created.id)).toEqual(first.body);
+      expect(await readStoredParent(created.instance.id)).toEqual(parent);
+      await noReviewRecords(created.id);
+    },
+  );
+
+  const reviewKinds = ['teacher feedback', 'teacher AI', 'student AI'] as const;
+  it.each(reviewKinds)(
+    'protects both possible orders of student edit and %s admission',
+    async (kind) => {
+      for (const saveFirst of [true, false]) {
+        const created = await submit(await publish());
+        const parent = await readStoredParent(created.instance.id);
+        const before = await readStoredSubmission(created.id);
+        const teacherFeedback = kind === 'teacher feedback';
+        const review = () =>
+          teacherFeedback
+            ? giveFeedback(created)
+            : askAi(created, kind === 'student AI' ? student : teacher);
+        const save = () => edit(created);
+        const { first, second, committed } = await delaySubmissionWrite(
+          saveFirst && !teacherFeedback ? submissions : transactionSubmissions,
+          created.id,
+          saveFirst ? review : save,
+          saveFirst ? save : review,
+        );
+        expect(first.status).toBe(!saveFirst && teacherFeedback ? 201 : 200);
+        expect(committed).toMatchObject({
+          __v: 1,
+          contentRevision: saveFirst ? 1 : 0,
+          content: saveFirst ? changed : original,
+          attemptNo: created.attemptNo,
+          submittedAt: before?.submittedAt,
+          isLate: before?.isLate,
+          lateBySeconds: before?.lateBySeconds,
+          createdAt: before?.createdAt,
+          meta: before?.meta,
+        });
+        expect(parent).toMatchObject({
+          __v: created.instance.version,
+          coordinationSeq: 1,
+        });
+        expect(await readStoredParent(created.instance.id)).toEqual(parent);
+        if (saveFirst) {
+          expectStaleReview(second);
+          expect(committed).not.toHaveProperty('reviewStartedAt');
+          await noReviewRecords(created.id);
+        } else {
+          expect(second.status).toBe(409);
+          expect(second.body).toMatchObject({
+            message:
+              '本次提交已进入评阅，不能再修改作品；草稿仍保留，请核对提交详情。',
+          });
+          expect(second.body).not.toHaveProperty('code');
+          expect(committed?.reviewStartedAt).toBeInstanceOf(Date);
+          expect(committed).not.toHaveProperty('lastEditedAt');
+          expect(committed).not.toHaveProperty('lastEditIsLate');
+          const filter = { submissionId: new Types.ObjectId(created.id) };
+          expect(
+            await independentDatabase()
+              .collection(feedback.collection.name)
+              .countDocuments(filter, readOptions()),
+          ).toBe(teacherFeedback ? 1 : 0);
+          expect(
+            await independentDatabase()
+              .collection(jobs.collection.name)
+              .countDocuments(filter, readOptions()),
+          ).toBe(teacherFeedback ? 0 : 1);
+        }
+      }
+    },
+  );
+
+  it.each(['feedback', 'AI'])(
+    'pins once when a second AI request wins before %s fixes the same revision',
+    async (kind) => {
+      const created = await submit(await publish());
+      const { first, second, committed } = await delaySubmissionWrite(
+        kind === 'feedback' ? transactionSubmissions : submissions,
+        created.id,
+        () => (kind === 'feedback' ? giveFeedback(created) : askAi(created)),
+        () => askAi(created, student),
+      );
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(kind === 'feedback' ? 201 : 200);
+      expect(committed).toMatchObject({
+        content: original,
+        __v: 1,
+        contentRevision: 0,
+      });
+      expect(committed?.reviewStartedAt).toBeInstanceOf(Date);
+      const filter = { submissionId: new Types.ObjectId(created.id) };
+      expect(
+        await independentDatabase()
+          .collection(feedback.collection.name)
+          .countDocuments(filter, readOptions()),
+      ).toBe(kind === 'feedback' ? 1 : 0);
+      const actualJobs = await independentDatabase()
+        .collection(jobs.collection.name)
+        .find(filter, readOptions())
+        .toArray();
+      expect(actualJobs).toHaveLength(1);
+      const jobId = actualJobs[0]._id.toHexString();
+      expect(first.body).toMatchObject({ jobId });
+      if (kind === 'AI') expect(second.body).toMatchObject({ jobId });
+    },
+  );
+
+  it('keeps simultaneous edits and student AI requests mutually exclusive', async () => {
+    const created = await submit(await publish());
+    const [save, review] = await runConcurrentOperations([
+      () => edit(created),
+      () => askAi(created, student),
+    ]);
+    const stored = await readStoredSubmission(created.id);
+    expect(stored).toMatchObject({ __v: 1, attemptNo: 1 });
+    if (save.status === 200) {
+      expectStaleReview(review);
+      expect(stored).toMatchObject({ content: changed, contentRevision: 1 });
+      expect(stored).not.toHaveProperty('reviewStartedAt');
+      await noReviewRecords(created.id);
+    } else {
+      expect(save.status).toBe(409);
+      expect(save.body).not.toHaveProperty('code');
+      expect(review.status).toBe(200);
+      expect(stored).toMatchObject({ content: original, contentRevision: 0 });
+      expect(stored?.reviewStartedAt).toBeInstanceOf(Date);
+      expect(
+        await independentDatabase()
+          .collection(jobs.collection.name)
+          .countDocuments(
+            { submissionId: new Types.ObjectId(created.id) },
+            readOptions(),
+          ),
+      ).toBe(1);
+    }
+  });
+
   it('allows only one student save for a shared revision and preserves the winning payload', async () => {
     const created = await submit(await publish());
     const alternative = {
@@ -2501,20 +3167,16 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const responses = await runSubmissionRace(
       created.id,
       'two saves',
-      () => edit(created.id),
-      () => edit(created.id, 0, alternative),
+      () => edit(created),
+      () => edit(created, alternative),
     );
     expect(responses.map((r) => r.status).sort()).toEqual([200, 409]);
     const winner = responses[0].status === 200 ? changed : alternative;
     const final = await detail(student, created.id);
     expect(final.contentRevision).toBe(1);
     expect(final.content).toEqual(winner);
-    const conflict = responses.find((r) => r.status === 409)!.body as object;
-    expect(conflict).toMatchObject({
-      statusCode: 409,
-      code: 'SUBMISSION_REVISION_CONFLICT',
-      message: '作品内容已变化，请查看最新提交并核对草稿后明确继续。',
-    });
+    expect(final.version).toBe(created.version + 1);
+    expectVersionConflict(responses.find((r) => r.status === 409)!);
     await noReviewRecords(created.id);
   });
 
@@ -2547,11 +3209,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     let pendingAI: Promise<request.Response> | undefined;
     try {
       await read.wait(pendingGet);
-      await edit(created.id).expect(200);
-      pendingAI = askAi(created.id, 1, student).then((result) => result);
+      const saved = await edit(created).expect(200);
+      pendingAI = askAi(saved.body as Detail, student).then((result) => result);
       await createJob.wait(pendingAI);
       const fixed = await stored.findOne({ _id: id }, readOptions());
-      expect(fixed).toMatchObject({ content: changed, contentRevision: 1 });
+      expect(fixed).toMatchObject({
+        content: changed,
+        contentRevision: 1,
+        __v: 2,
+      });
       if (!fixed?.reviewStartedAt) throw new Error('Expected review pin');
       const reviewStartedAt = fixed.reviewStartedAt.toISOString();
       expect(
@@ -2561,6 +3227,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect(beforeJob).toMatchObject({
         content: changed,
         contentRevision: 1,
+        version: 2,
+        classroomTaskVersion: created.instance.version,
         reviewStartedAt,
         aiFeedbackStatus: 'NOT_REQUESTED',
         editing: { canEdit: false, reason: 'REVIEW_STARTED' },
@@ -2584,6 +3252,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         id: created.id,
         content: original,
         contentRevision: 0,
+        version: 0,
+        classroomTaskVersion: created.instance.version,
         reviewStartedAt: null,
         aiFeedbackStatus: 'NOT_REQUESTED',
         editing: { canEdit: true, reason: null },
@@ -2593,6 +3263,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         id: created.id,
         content: changed,
         contentRevision: 1,
+        version: 2,
+        classroomTaskVersion: created.instance.version,
         reviewStartedAt,
         aiFeedbackStatus: 'PENDING',
         editing: { canEdit: false, reason: 'REVIEW_STARTED' },
@@ -2673,7 +3345,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         }
         return result;
       });
-    const pending = edit(created.id, 0, payloadA).then((result) => result);
+    const pending = edit(created, payloadA).then((result) => result);
     let responseA: request.Response;
     let responseB: request.Response;
     let firstWritten: mongo.WithId<Submission> | null;
@@ -2682,6 +3354,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       firstWritten = await read();
       expect(firstWritten).toMatchObject({
         content: payloadA,
+        __v: 1,
         contentRevision: 1,
         lastEditIsLate: false,
       });
@@ -2695,7 +3368,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           allowLate: true,
         })
         .expect(200);
-      responseB = await edit(created.id, afterA.contentRevision, payloadB);
+      const current = await detail(student, created.id);
+      expect(current.version).toBe(afterA.version);
+      expect(current.classroomTaskVersion).toBe(published.version + 1);
+      responseB = await edit(current, payloadB);
       expect(responseB.status).toBe(200);
       pause.release();
       responseA = await pending;
@@ -2714,6 +3390,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       _id: submissionId,
       attemptNo: created.attemptNo,
       content: payloadB,
+      __v: 2,
       contentRevision: 2,
       lastEditIsLate: true,
     });
@@ -2729,6 +3406,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       language: payloadA.language,
       content: payloadA,
       contentRevision: 1,
+      version: 1,
+      classroomTaskVersion: published.version,
       lastEditedAt: firstWritten?.lastEditedAt?.toISOString(),
       lastEditIsLate: false,
     };
@@ -2738,6 +3417,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       language: payloadB.language,
       content: payloadB,
       contentRevision: 2,
+      version: 2,
+      classroomTaskVersion: published.version + 1,
       lastEditedAt: terminal?.lastEditedAt?.toISOString(),
       lastEditIsLate: true,
     };
@@ -2778,9 +3459,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   it('rejects old feedback and AI revisions after a student save without pinning or creating associated records', async () => {
     const created = await submit(await publish());
     await detail(teacher, created.id);
-    await edit(created.id).expect(200);
-    await giveFeedback(created.id).expect(409);
-    await askAi(created.id).expect(409);
+    await edit(created).expect(200);
+    expectStaleReview(await giveFeedback(created));
+    expectStaleReview(await askAi(created));
+    expectStaleReview(await askAi(created, student));
     expect((await detail(student, created.id)).reviewStartedAt).toBeNull();
     expect((await detail(student, created.id)).content).toEqual(changed);
     await noReviewRecords(created.id);
@@ -2793,14 +3475,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const [save, review] = await runSubmissionRace(
         created.id,
         'save and ' + kind,
-        () => edit(created.id),
-        () =>
-          kind === 'feedback' ? giveFeedback(created.id) : askAi(created.id),
+        () => edit(created),
+        () => (kind === 'feedback' ? giveFeedback(created) : askAi(created)),
       );
       const final = await detail(student, created.id);
+      expect(final.version).toBe(created.version + 1);
       const filter = { submissionId: new Types.ObjectId(created.id) };
       if (save.status === 200) {
-        expect(review.status).toBe(409);
+        expectStaleReview(review);
         expect(final.contentRevision).toBe(1);
         expect(final.content).toEqual(changed);
         expect(final.reviewStartedAt).toBeNull();
@@ -2825,20 +3507,22 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const created = await submit(target);
     const parent = await readStoredParent(target.id);
     expect(parent?.coordinationSeq).toBe(1);
-    await giveFeedback(created.id).expect(201);
+    await giveFeedback(created).expect(201);
+    const pinned = await readStoredSubmission(created.id);
+    expect(pinned).toMatchObject({ __v: 1, contentRevision: 0 });
     const firstPin = (await detail(student, created.id)).reviewStartedAt;
-    const denied = await edit(created.id).expect(409);
+    const denied = await edit(created).expect(409);
     expect(denied.body).toMatchObject({
       statusCode: 409,
       message:
         '本次提交已进入评阅，不能再修改作品；草稿仍保留，请核对提交详情。',
     });
     expect(denied.body).not.toHaveProperty('code');
-    await giveFeedback(created.id, 0, {
+    await giveFeedback(created, {
       ...reviewPayload,
       message: 'Additional feedback.',
     }).expect(201);
-    const firstJob = (await askAi(created.id).expect(200)).body as {
+    const firstJob = (await askAi(created).expect(200)).body as {
       jobId: string;
     };
     const filter = { submissionId: new Types.ObjectId(created.id) };
@@ -2857,17 +3541,23 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         },
       });
       const existing = await jobs.findOne(filter).lean().exec();
-      const repeated = (await askAi(created.id).expect(200)).body as {
+      const repeated = (await askAi(created).expect(200)).body as {
         jobId: string;
         status: string;
       };
       expect(repeated).toMatchObject({ jobId: firstJob.jobId, status });
       expect(await jobs.findOne(filter).lean().exec()).toEqual(existing);
-      await askAi(created.id, 1).expect(409);
-      await askAi(created.id, 0, otherStudent).expect(403);
+      expectStaleReview(
+        await askAi({
+          ...created,
+          contentRevision: created.contentRevision + 1,
+        }),
+      );
+      await askAi(created, otherStudent).expect(403);
     }
     expect(await jobs.countDocuments(filter)).toBe(1);
     expect((await detail(student, created.id)).reviewStartedAt).toBe(firstPin);
+    expect(await readStoredSubmission(created.id)).toEqual(pinned);
     expect(await readStoredParent(target.id)).toStrictEqual(parent);
   });
 
@@ -2957,7 +3647,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const created = await submit(await publish());
     const url = submissionUrl(created.id) + '/feedback';
     const initial = (
-      await giveFeedback(created.id, 0, {
+      await giveFeedback(created, {
         ...reviewPayload,
         message: '旧正文',
         severity: FeedbackSeverity.Info,
@@ -3042,7 +3732,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const initialMessage = '  初始正文\r\n\t详情\r\n  ';
       const initialSuggestion = '  初始建议\r\n\t详情\r\n  ';
       const { id } = (
-        await giveFeedback(submission.id, 0, {
+        await giveFeedback(submission, {
           ...reviewPayload,
           message: initialMessage,
           suggestion: initialSuggestion,
@@ -3113,7 +3803,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   it('rejects every field of a conflicting teacher feedback patch and saves after reviewing the latest text', async () => {
     const submission = await submit(await publish());
     const listUrl = submissionUrl(submission.id) + '/feedback';
-    const { id } = (await giveFeedback(submission.id).expect(201))
+    const { id } = (await giveFeedback(submission).expect(201))
       .body as FeedbackReceipt;
     const patchUrl = listUrl + '/' + id;
     const updatedSuggestion = '  已保存建议\r\n\t保留原样\r\n  ';
@@ -3238,7 +3928,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const submission = await submit(await publish());
       const listUrl = submissionUrl(submission.id) + '/feedback';
       const { id } = (
-        await giveFeedback(submission.id, 0, {
+        await giveFeedback(submission, {
           ...reviewPayload,
           suggestion: kind === 'empty' ? '' : reviewPayload.suggestion,
         }).expect(201)
@@ -3301,7 +3991,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   it('rejects expectations without a patch and rejects invalid expected text values', async () => {
     const submission = await submit(await publish());
-    const { id } = (await giveFeedback(submission.id).expect(201))
+    const { id } = (await giveFeedback(submission).expect(201))
       .body as FeedbackReceipt;
     const url = submissionUrl(submission.id) + '/feedback/' + id;
     await teacher
@@ -3321,7 +4011,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
   it('requires the stored teacher feedback author and preserves explicit clears and same-value saves', async () => {
     const created = await submit(await publish());
     const url = submissionUrl(created.id) + '/feedback';
-    const initial = (await giveFeedback(created.id).expect(201))
+    const initial = (await giveFeedback(created).expect(201))
       .body as FeedbackReceipt;
     const id = new Types.ObjectId(initial.id);
     const scope = { _id: id, submissionId: new Types.ObjectId(created.id) };
@@ -3343,7 +4033,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(changedAuthor.modifiedCount).toBe(1);
     const mismatchedAuthor = await feedback.collection.findOne(scope);
     await teacher.patch(target).send({ suggestion: 'denied' }).expect(403);
-    const conflict = await giveFeedback(created.id).expect(409);
+    const conflict = await giveFeedback(created).expect(409);
     expect(conflict.body).toMatchObject({
       message: '已有反馈与本次内容不同，请核对反馈列表后再继续。',
     });
@@ -3366,7 +4056,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(missingAuthor).not.toHaveProperty('createdBy');
     const invalidResponses = [
       await teacher.patch(target).send({ suggestion: 'denied' }),
-      await giveFeedback(created.id),
+      await giveFeedback(created),
     ];
     for (const response of invalidResponses) expectPersistedDataError(response);
     expect(await persistedFeedback.findOne(scope, readOptions())).toEqual(
@@ -3470,7 +4160,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   it('returns genuine epoch feedback dates and rejects bad timestamps before a write commits', async () => {
     const created = await submit(await publish());
-    const initial = (await giveFeedback(created.id).expect(201))
+    const initial = (await giveFeedback(created).expect(201))
       .body as FeedbackReceipt;
     const filter = {
       _id: new Types.ObjectId(initial.id),
@@ -3531,7 +4221,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .patch(`${url}/${initial.id}`)
         .send({ suggestion: 'Rejected change' }),
     );
-    expectPersistedDataError(await giveFeedback(created.id));
+    expectPersistedDataError(await giveFeedback(created));
     await otherStudent.get(url).expect(403);
     expect(await collection.findOne(filter, readOptions())).toEqual(prior);
     expect(await readStoredSubmission(created.id)).toEqual(submissionBefore);
@@ -3612,9 +4302,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       suggestion: 'B19 suggestion B.',
       tags: ['readability'],
     };
-    const a = (await giveFeedback(created.id, 0, payloadA).expect(201))
+    const a = (await giveFeedback(created, payloadA).expect(201))
       .body as Resource;
-    const b = (await giveFeedback(created.id, 0, payloadB).expect(201))
+    const b = (await giveFeedback(created, payloadB).expect(201))
       .body as Resource;
     expect(a.id).not.toBe(b.id);
 
@@ -3760,7 +4450,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect((await detail(student, created.id)).editing.reason).toBe(
         'REVIEW_STARTED',
       );
-      await edit(created.id).expect(409);
+      await edit(created).expect(409);
       expect(await raw(created.id)).toEqual(before);
     }
     for (const source of Object.values(FeedbackSource)) {
@@ -3776,7 +4466,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect((await detail(student, created.id)).editing.reason).toBe(
         'REVIEW_STARTED',
       );
-      await edit(created.id).expect(409);
+      await edit(created).expect(409);
       expect(await raw(created.id)).toEqual(before);
     }
   });
@@ -3792,7 +4482,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect((await raw(created.id))?.reviewStartedAt).toBeUndefined();
       expect((await detail(student, created.id)).editing.canEdit).toBe(true);
       await noReviewRecords(created.id);
-      await edit(created.id).expect(200);
+      await edit(created).expect(200);
       expect((await raw(created.id))?.contentRevision).toBe(1);
       expect((await raw(created.id))?.attemptNo).toBe(attemptNo);
       await noReviewRecords(created.id);
@@ -3813,16 +4503,18 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         new Error('Synthetic associated feedback write failure'),
       );
     try {
-      await giveFeedback(created.id, 0, payload).expect(500);
+      await giveFeedback(created, payload).expect(500);
     } finally {
       spy.mockRestore();
     }
     const fixed = await detail(student, created.id);
+    const afterFailure = await readStoredSubmission(created.id);
+    expect(afterFailure).toMatchObject({ __v: 1, contentRevision: 0 });
     expect(fixed.editing.reason).toBe('REVIEW_STARTED');
     expect(fixed.reviewStartedAt).toEqual(expect.any(String));
     await noReviewRecords(created.id);
-    await edit(created.id).expect(409);
-    const accepted = (await giveFeedback(created.id, 0, payload).expect(201))
+    await edit(created).expect(409);
+    const accepted = (await giveFeedback(created, payload).expect(201))
       .body as Resource;
     const feedbackList = await teacher
       .get(submissionUrl(created.id) + '/feedback')
@@ -3835,21 +4527,21 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         }),
       ]),
     );
-    const retried = await giveFeedback(created.id, 0, {
+    const retried = await giveFeedback(created, {
       ...payload,
       suggestion: null,
       scoreHint: null,
     }).expect(201);
     expect(retried.body).toEqual(accepted);
-    await giveFeedback(created.id, 0, {
+    await giveFeedback(created, {
       ...payload,
       suggestion: '',
     }).expect(409);
-    await giveFeedback(created.id, 0, {
+    await giveFeedback(created, {
       ...payload,
       scoreHint: 0,
     }).expect(409);
-    await giveFeedback(created.id, 0, {
+    await giveFeedback(created, {
       ...payload,
       tags: ['readability'],
     }).expect(409);
@@ -3871,6 +4563,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(saved).not.toHaveProperty('suggestion');
     expect(saved).not.toHaveProperty('scoreHint');
     expect(saved).not.toHaveProperty('expectedRevision');
+    expect(await readStoredSubmission(created.id)).toEqual(afterFailure);
   });
 
   it('retains admission after AI Job failure and permits a deliberate same-revision request to complete it', async () => {
@@ -3881,15 +4574,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         new Error('Synthetic associated Job write failure'),
       );
     try {
-      await askAi(created.id).expect(500);
+      await askAi(created).expect(500);
     } finally {
       spy.mockRestore();
     }
     const fixed = await detail(student, created.id);
+    const afterFailure = await readStoredSubmission(created.id);
+    expect(afterFailure).toMatchObject({ __v: 1, contentRevision: 0 });
     expect(fixed.editing.reason).toBe('REVIEW_STARTED');
     await noReviewRecords(created.id);
-    await edit(created.id).expect(409);
-    await askAi(created.id).expect(200);
+    await edit(created).expect(409);
+    await askAi(created).expect(200);
     expect(
       await jobs.countDocuments({
         submissionId: new Types.ObjectId(created.id),
@@ -3898,6 +4593,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect((await detail(student, created.id)).reviewStartedAt).toBe(
       fixed.reviewStartedAt,
     );
+    expect(await readStoredSubmission(created.id)).toEqual(afterFailure);
   });
 
   it('reconciles a write that persisted before an uncertain feedback or AI response without creating duplicates', async () => {
@@ -3930,11 +4626,13 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         return insertOne(document, options);
       });
     try {
-      await giveFeedback(created.id).expect(500);
+      await giveFeedback(created).expect(500);
     } finally {
       feedbackSpy.mockRestore();
       restoreCommit?.();
     }
+    const pinned = await readStoredSubmission(created.id);
+    expect(pinned).toMatchObject({ __v: 1, contentRevision: 0 });
     const observed = (
       await teacher.get(submissionUrl(created.id) + '/feedback').expect(200)
     ).body as Resource[];
@@ -3947,9 +4645,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       createdBy: userIds[0],
     });
     expect(observed[0]).toMatchObject(reviewPayload);
-    const retry = (await giveFeedback(created.id).expect(201)).body as Resource;
+    const retry = (await giveFeedback(created).expect(201)).body as Resource;
     expect(retry.id).toBe(observed[0].id);
     expect(await readFeedback(created.id)).toStrictEqual(committed);
+    expect(await readStoredSubmission(created.id)).toEqual(pinned);
     expect((await detail(student, created.id)).editing.reason).toBe(
       'REVIEW_STARTED',
     );
@@ -3965,19 +4664,22 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         throw new Error('Synthetic AI response lost after persistence');
       });
     try {
-      await askAi(aiSubmission.id).expect(500);
+      await askAi(aiSubmission).expect(500);
     } finally {
       jobSpy.mockRestore();
     }
+    const pinnedAi = await readStoredSubmission(aiSubmission.id);
+    expect(pinnedAi).toMatchObject({ __v: 1, contentRevision: 0 });
     const existing = await jobs
       .findOne({ submissionId: new Types.ObjectId(aiSubmission.id) })
       .lean()
       .exec();
     expect(existing).not.toBeNull();
-    const aiRetry = (await askAi(aiSubmission.id).expect(200)).body as {
+    const aiRetry = (await askAi(aiSubmission).expect(200)).body as {
       jobId: string;
     };
     expect(aiRetry.jobId).toBe(existing!._id.toString());
+    expect(await readStoredSubmission(aiSubmission.id)).toEqual(pinnedAi);
     expect(
       await jobs.countDocuments({
         submissionId: new Types.ObjectId(aiSubmission.id),
@@ -3997,15 +4699,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       scoreHint: 0,
     };
     const updatedMessage = '已修改教师反馈 B';
-    const initial = (await giveFeedback(created.id, 0, payload).expect(201))
+    const initial = (await giveFeedback(created, payload).expect(201))
       .body as FeedbackReceipt;
     expect(initial).toMatchObject({ suggestion: '', scoreHint: 0 });
-    const reordered = await giveFeedback(created.id, 0, {
+    const reordered = await giveFeedback(created, {
       ...payload,
       tags: ['readability', 'naming'],
     }).expect(201);
     expect(reordered.body).toEqual(initial);
-    const otherPayload = await giveFeedback(created.id, 0, {
+    const otherPayload = await giveFeedback(created, {
       ...payload,
       suggestion: '同一复合键，不同建议',
     }).expect(409);
@@ -4064,9 +4766,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         return findOne(filter, options);
       });
 
-    const post = giveFeedback(created.id, 0, payload).then(
-      (response) => response,
-    );
+    const post = giveFeedback(created, payload).then((response) => response);
     let response: request.Response;
     try {
       await waitForRequestCheckpoint(
@@ -4129,7 +4829,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   it('does not reinterpret an unrelated duplicate-key failure as a successful feedback retry', async () => {
     const created = await submit(await publish());
-    await giveFeedback(created.id).expect(201);
+    await giveFeedback(created).expect(201);
     const before = await feedback
       .findOne({ submissionId: new Types.ObjectId(created.id) })
       .lean()
@@ -4146,7 +4846,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .spyOn(transactionFeedback, 'create')
       .mockRejectedValueOnce(unrelated);
     try {
-      await giveFeedback(created.id).expect(500);
+      await giveFeedback(created).expect(500);
     } finally {
       spy.mockRestore();
     }
@@ -4167,7 +4867,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       .spyOn(jobs, 'create')
       .mockRejectedValueOnce(new Error('Synthetic manual job write failure'));
     try {
-      await askAi(created.id, 0, student).expect(500);
+      await askAi(created, student).expect(500);
     } finally {
       spy.mockRestore();
     }
@@ -4175,8 +4875,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       'REVIEW_STARTED',
     );
     await noReviewRecords(created.id);
-    await edit(created.id).expect(409);
-    await askAi(created.id, 0, student).expect(200);
+    await edit(created).expect(409);
+    await askAi(created, student).expect(200);
     expect(
       await jobs.countDocuments({
         submissionId: new Types.ObjectId(created.id),
@@ -4193,7 +4893,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     async ({ latenessMs, isLate, lateBySeconds }) => {
       const instance = await publish();
       const now = Date.now();
-      await teacher
+      const configured = await teacher
         .patch(instanceUrl(instance.id))
         .send({
           expectedVersion: instance.version,
@@ -4208,7 +4908,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       };
       freezeSubmissionClock(now);
       try {
-        const created = await submit(instance);
+        const created = await submit(configured.body as Published);
         expect(created).toMatchObject(responseFacts);
         expect(await readStoredSubmission(created.id)).toMatchObject(
           firstFacts,
@@ -4216,7 +4916,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         expect(await detail(student, created.id)).toMatchObject(responseFacts);
         expect(await detail(teacher, created.id)).toMatchObject(responseFacts);
         jest.setSystemTime(now + 6000);
-        const edited = await edit(created.id).expect(200);
+        const edited = await edit(created).expect(200);
         expect(edited.body).toMatchObject({
           ...responseFacts,
           contentRevision: 1,
@@ -4255,7 +4955,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     };
     expect(await detail(student, created.id)).toMatchObject(expected);
     expect(await detail(teacher, created.id)).toMatchObject(expected);
-    expect((await edit(created.id).expect(200)).body).toMatchObject(expected);
+    expect((await edit(created).expect(200)).body).toMatchObject(expected);
     expect(await readStoredSubmission(created.id)).toMatchObject({
       createdAt: before.createdAt,
       submittedAt: epoch,
@@ -4275,12 +4975,12 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     ]) {
       await student
         .post(instanceUrl(instance.id) + '/submissions')
-        .send({ content })
+        .send({ content, expectedClassroomTaskVersion: instance.version })
         .expect(400);
-      await edit(created.id, 0, content).expect(400);
+      await edit(created, content).expect(400);
     }
     const saved = { ...blank, codeText: '\r\n  \t', language: '\n ' };
-    expect((await edit(created.id, 0, saved).expect(200)).body).toMatchObject({
+    expect((await edit(created, saved).expect(200)).body).toMatchObject({
       language: saved.language,
       content: saved,
       contentRevision: 1,
@@ -4357,7 +5057,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       await student
         .get(submissionUrl(new Types.ObjectId().toString()))
         .expect(404);
-      const receipt = await edit(created.id).timeout(httpTimeout).expect(200);
+      const receipt = await edit(created).timeout(httpTimeout).expect(200);
       expect(receipt.body).toMatchObject({
         id: created.id,
         attemptNo: 1,
@@ -4390,9 +5090,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     });
     const bad = await readStoredSubmission(created.id);
     expect(bad).toMatchObject({ content: original, contentRevision: 0 });
-    expectPersistedDataError(await edit(created.id));
+    expectPersistedDataError(await edit(created));
     await otherStudent.get(submissionUrl(created.id)).expect(403);
-    await edit(created.id, 0, changed, otherStudent).expect(403);
+    await edit(created, changed, otherStudent).expect(403);
     expect(await readStoredSubmission(created.id)).toEqual(bad);
     await noReviewRecords(created.id);
   });
@@ -4401,8 +5101,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const created = await submit(await publish());
     const before = await readStoredSubmission(created.id);
     if (!before) throw new Error('New submission was not stored');
-    await giveFeedback(created.id).expect(201);
-    await askAi(created.id).expect(200);
+    await giveFeedback(created).expect(201);
+    await askAi(created).expect(200);
     const stored = await readStoredSubmission(created.id);
     expect(stored).toMatchObject({
       submittedAt: before.submittedAt,
@@ -4421,12 +5121,12 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(before).not.toHaveProperty('contentRevision');
     expect(before).not.toHaveProperty('reviewStartedAt');
     await otherStudent.get(submissionUrl(created.id)).expect(403);
-    await edit(created.id, 0, changed, otherStudent).expect(403);
+    await edit(created, changed, otherStudent).expect(403);
     expect(await readStoredSubmission(created.id)).toEqual(before);
 
-    const edited = await edit(created.id);
-    const reviewed = await giveFeedback(created.id);
-    const requested = await askAi(created.id);
+    const edited = await edit(created);
+    const reviewed = await giveFeedback(created);
+    const requested = await askAi(created);
     for (const response of [edited, reviewed, requested])
       expectPersistedDataError(response);
     expect(await readStoredSubmission(created.id)).toEqual(before);
@@ -4447,6 +5147,93 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     );
   });
 
+  it('rejects missing, malformed and unsafe submission versions on every dependent operation', async () => {
+    const created = await submit(await publish());
+    const path = submissionUrl(created.id);
+    const list = '/api/learning-tasks/tasks/' + created.taskId + '/submissions';
+    for (const value of [
+      undefined,
+      null,
+      '0',
+      [0],
+      {},
+      false,
+      -1,
+      0.5,
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      expect(
+        await writeFirstFactsFixture(
+          created.id,
+          value === undefined
+            ? { $unset: { __v: '' } }
+            : { $set: { __v: value } },
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      const corrupt = await readStoredSubmission(created.id);
+      await otherStudent.get(path).expect(403);
+      await edit(created, changed, otherStudent).expect(403);
+      for (const send of [
+        () => student.get(path),
+        () => teacher.get(path + '/with-feedback'),
+        () => student.get(list + '/mine'),
+        () => teacher.get(list),
+        () => edit(created),
+        () => giveFeedback(created),
+        () => askAi(created),
+      ]) {
+        expectPersistedDataError(await send());
+      }
+      expect(await readStoredSubmission(created.id)).toEqual(corrupt);
+      await noReviewRecords(created.id);
+    }
+  });
+
+  it('accepts a no-op at the maximum business version without allowing a partial edit or pin', async () => {
+    const created = await submit(await publish());
+    const version = Number.MAX_SAFE_INTEGER;
+    expect(
+      await writeFirstFactsFixture(created.id, { $set: { __v: version } }),
+    ).toMatchObject({ modifiedCount: 1 });
+    const before = await readStoredSubmission(created.id);
+    const current = await detail(student, created.id);
+    expect(current).toMatchObject({ version, contentRevision: 0 });
+    expectVersionConflict(await edit(created, original));
+    expectVersionConflict(await edit(created, changed));
+    const same = await edit(current, original).expect(200);
+    expect(same.body).toEqual(current);
+    expectPersistedDataError(await edit(current));
+    expectPersistedDataError(await giveFeedback(current));
+    expectPersistedDataError(await askAi(current));
+    expect(await readStoredSubmission(created.id)).toEqual(before);
+    await noReviewRecords(created.id);
+  });
+
+  it('continues reviewing an already pinned submission at the maximum business version', async () => {
+    const created = await submit(await publish());
+    const maximum = Number.MAX_SAFE_INTEGER;
+    expect(
+      await writeFirstFactsFixture(created.id, { $set: { __v: maximum - 1 } }),
+    ).toMatchObject({ modifiedCount: 1 });
+    const seen = await detail(teacher, created.id);
+    const initial = await giveFeedback(seen).expect(201);
+    const pinned = await readStoredSubmission(created.id);
+    expect(pinned).toMatchObject({ __v: maximum, contentRevision: 0 });
+    expect(pinned?.reviewStartedAt).toBeInstanceOf(Date);
+    expect((await giveFeedback(seen).expect(201)).body).toEqual(initial.body);
+    await giveFeedback(seen, {
+      ...reviewPayload,
+      message: 'Review again',
+    }).expect(201);
+    await askAi(seen).expect(200);
+    expect(await readStoredSubmission(created.id)).toEqual(pinned);
+    expect(await detail(student, created.id)).toMatchObject({
+      version: maximum,
+      contentRevision: 0,
+      editing: { reason: 'REVIEW_STARTED' },
+    });
+  });
+
   it('returns the legal maximum revision and rejects an edit that would overflow it', async () => {
     const created = await submit(await publish());
     const revision = Number.MAX_SAFE_INTEGER;
@@ -4460,7 +5247,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       contentRevision: revision,
       editing: { canEdit: false, reason: 'INVALID_STATE' },
     });
-    expectInvalidSubmissionState(await edit(created.id, revision));
+    expectInvalidSubmissionState(await edit(created));
     expect(await readStoredSubmission(created.id)).toEqual(before);
     await noReviewRecords(created.id);
   });
@@ -4502,9 +5289,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           );
         }
       }
-      const responses = [await edit(created.id)];
+      const responses = [await edit(created)];
       if (!('lastEditIsLate' in fields)) {
-        responses.push(await giveFeedback(created.id), await askAi(created.id));
+        responses.push(await giveFeedback(created), await askAi(created));
       }
       for (const response of responses) {
         if (invalidRevision) expectPersistedDataError(response);

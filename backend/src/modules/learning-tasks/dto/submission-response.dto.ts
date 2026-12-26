@@ -9,6 +9,7 @@ export type SubmissionEditing = {
 
 export class SubmissionResponseDto {
   id!: string;
+  version!: number;
   taskId!: string;
   classroomTaskId!: string;
   studentId!: string;

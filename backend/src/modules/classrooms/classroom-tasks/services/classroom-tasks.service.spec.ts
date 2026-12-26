@@ -471,6 +471,7 @@ const getMyTaskDetailCompletionStatus = async (
 };
 
 const submissionDto = {
+  expectedClassroomTaskVersion: 4,
   content: {
     codeText: 'console.log("ok");',
     language: 'javascript',

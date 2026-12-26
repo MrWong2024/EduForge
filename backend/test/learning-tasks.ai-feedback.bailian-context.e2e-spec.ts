@@ -64,6 +64,7 @@ type CreatedTaskResponse = {
 };
 
 type TemplateReceipt = CreatedTaskResponse & { version: number };
+type InstanceReceipt = Pick<ClassroomTaskResponseDto, 'id' | 'version'>;
 
 type ReferenceTaskEvidence = {
   _id: Types.ObjectId;
@@ -259,8 +260,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
   const classroomIds: string[] = [],
     instanceIds: string[] = [],
     submissionIds: string[] = [];
-  let classroomTaskAId = '',
-    classroomTaskBId = '';
+  let instanceA: InstanceReceipt;
+  let instanceB: InstanceReceipt;
   let taskId = '';
   let submissionId = '';
   let previousWorkerEnabled: string | undefined;
@@ -318,14 +319,17 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     submissionNote = '完整说明',
     target = {
       classroomId: classroomIds[0],
-      classroomTaskId: classroomTaskAId,
+      instance: instanceA,
     },
   ) => {
     const res = await studentAgent
       .post(
-        `/api/classrooms/${target.classroomId}/tasks/${target.classroomTaskId}/submissions`,
+        `/api/classrooms/${target.classroomId}/tasks/${target.instance.id}/submissions`,
       )
-      .send({ content: { codeText, language: 'javascript', submissionNote } })
+      .send({
+        expectedClassroomTaskVersion: target.instance.version,
+        content: { codeText, language: 'javascript', submissionNote },
+      })
       .expect(201);
     const id = (res.body as CreatedSubmissionResponse).id;
     submissionIds.push(id);
@@ -475,21 +479,22 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       .post('/api/classrooms/' + classroomIds[0] + '/tasks')
       .send({ taskId: id, expectedTaskVersion })
       .expect(201);
-    const instance = (response.body as CreatedTaskResponse).id;
-    instanceIds.push(instance);
+    const instance = response.body as InstanceReceipt;
+    instanceIds.push(instance.id);
     expect(response.body).toMatchObject({ version: 0, taskId: id });
     return instance;
   };
-  const submitContext = async (instance: string) => {
+  const submitContext = async (instance: InstanceReceipt) => {
     const response = await studentAgent
       .post(
         '/api/classrooms/' +
           classroomIds[0] +
           '/tasks/' +
-          instance +
+          instance.id +
           '/submissions',
       )
       .send({
+        expectedClassroomTaskVersion: instance.version,
         content: {
           codeText: 'STUDENT_ZIP_CODE',
           language: 'cpp',
@@ -834,6 +839,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         .send({ code: fixtureNamespace, name: 'Context course', term: '2026' })
         .expect(201);
       courseId = (course.body as CreatedTaskResponse).id;
+      const instances: InstanceReceipt[] = [];
       for (let index = 0; index < 2; index += 1) {
         const classroom = await teacherAgent
           .post('/api/classrooms')
@@ -861,9 +867,11 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
           .post('/api/classrooms/' + body.id + '/tasks')
           .send({ taskId, expectedTaskVersion: template.version })
           .expect(201);
-        instanceIds.push((instance.body as CreatedTaskResponse).id);
+        const publishedInstance = instance.body as InstanceReceipt;
+        instanceIds.push(publishedInstance.id);
+        instances.push(publishedInstance);
       }
-      [classroomTaskAId, classroomTaskBId] = instanceIds;
+      [instanceA, instanceB] = instances;
       await teacherAgent
         .post('/api/learning-tasks/tasks/' + taskId + '/archive')
         .send({ expectedVersion: template.version })
@@ -1238,10 +1246,11 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         '/api/classrooms/' +
           classroomIds[0] +
           '/tasks/' +
-          classroomTaskAId +
+          instanceA.id +
           '/submissions',
       )
       .send({
+        expectedClassroomTaskVersion: instanceA.version,
         content: {
           codeText:
             'function solveQuadratic(a: number, b: number, c: number) { return [a, b, c]; }' +
@@ -1434,7 +1443,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       taskPoints: { classroomTaskId: string; latestRevision: unknown }[];
     };
     expect(
-      taskPoints.find((point) => point.classroomTaskId === classroomTaskAId),
+      taskPoints.find((point) => point.classroomTaskId === instanceA.id),
     ).toMatchObject({
       latestRevision: { submissionId, model: configuredModel },
     });
@@ -1448,10 +1457,11 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         '/api/classrooms/' +
           classroomIds[1] +
           '/tasks/' +
-          classroomTaskBId +
+          instanceB.id +
           '/submissions',
       )
       .send({
+        expectedClassroomTaskVersion: instanceB.version,
         content: {
           codeText,
           language,
@@ -1556,7 +1566,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       // Keep these reviews out of task A's per-minute claim scenarios.
       const id = await submitAndRequest(code, '标签验证', {
         classroomId: classroomIds[1],
-        classroomTaskId: classroomTaskBId,
+        instance: instanceB,
       });
       expect(await processOwned(1)).toEqual({
         processed: 1,
@@ -1652,7 +1662,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         expect(Number(config.get(key))).toBe(max);
         const id = await submitAndRequest('const list = [];', name, {
           classroomId: classroomIds[1],
-          classroomTaskId: classroomTaskBId,
+          instance: instanceB,
         });
         expect(await processOwned(1)).toEqual({
           processed: 1,
@@ -2234,7 +2244,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       ]);
       const id = await submitAndRequest('const reservation = 1;', '重复预留', {
         classroomId: classroomIds[1],
-        classroomTaskId: classroomTaskBId,
+        instance: instanceB,
       });
       for (let attempt = 0; attempt < earlierRequests; attempt += 1) {
         expect(await processOwned(1)).toMatchObject({ failed: 1 });
@@ -3068,7 +3078,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
   it('sends multiple exact files in the actual HTTP model request from the frozen instance and hides references in member responses', async () => {
     clearCapturedPayloads();
     const { id, version } = await contextTask();
-    const instance = await publishContext(id, version);
+    const publication = await publishContext(id, version);
+    const instance = publication.id;
     const database = independentConnection.db;
     if (!database) throw new Error('Missing snapshot verification database');
     const instances = database.collection<ClassroomTask & { __v: number }>(
@@ -3180,7 +3191,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         readOnly: false,
       },
     });
-    const submission = await submitContext(instance);
+    const submission = await submitContext(publication);
     await requestContext(submission);
     expect(await processOwned(1)).toMatchObject({ succeeded: 1 });
     expect(getCapturedPayloads()).toHaveLength(1);

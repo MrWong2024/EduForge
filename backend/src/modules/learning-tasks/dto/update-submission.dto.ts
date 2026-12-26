@@ -1,20 +1,14 @@
 import { Type } from 'class-transformer';
+import { IsDefined, IsObject, ValidateNested } from 'class-validator';
 import {
-  IsDefined,
-  IsInt,
-  IsObject,
-  Max,
-  Min,
-  ValidateNested,
-} from 'class-validator';
+  ExpectedVersionDto,
+  IsRecordVersion,
+} from '../../../common/dto/expected-version.dto';
 import { SubmissionContentDto } from './create-submission.dto';
 
-export class UpdateSubmissionDto {
-  @IsDefined()
-  @IsInt()
-  @Min(0)
-  @Max(Number.MAX_SAFE_INTEGER)
-  expectedRevision!: number;
+export class UpdateSubmissionDto extends ExpectedVersionDto {
+  @IsRecordVersion()
+  expectedClassroomTaskVersion!: number;
 
   @IsDefined()
   @IsObject()

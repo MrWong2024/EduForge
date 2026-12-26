@@ -142,14 +142,20 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 - `learning-tasks` 查模板范围、版本传参、权限、版本边界及异常、筛选分页、退役查询和路由拒绝、师生发布提交与反馈。它和 `submission-edit` 使用既有用户、会话、课程、班级、成员、模板、课堂任务、作品、反馈及 Job 集合，不能依赖启动时补建。
 - `teaching-resource-write-contract` 用操作起点版本比较课程、班级、模板的写入回执、详情 GET 和独立 Mongo 终态。非法资料和状态用合法版本核对拒绝原因。模板覆盖净变化、原文、分类省略与清空、有序引用和自由结构量规字面值。通过屏障交错同版 PATCH、发布与归档，核对同字段、不同字段和相同新值均只有一次实际编辑成功，失败方整笔拒绝。以状态和版本区分竞争结果，核对首次发布时间、更新时间及版本增量。
 - `classroom-text-task-contract` 查候选模板自身版本、共享及私有可见性、分类优先和分页前过滤、难度四状态及师生投影。在服务端选定快照前交错内容变化、改后复原、转私有及归档，区分版本冲突和独立资格拒绝，核对未读 ZIP、实例零新增及班级未写入。以不相等的模板和实例版本核对发布、读写回执与独立 Mongo 回读。编辑及归档源模板后核对实例的冻结内容、量规、资料引用和运行资格，公开实例隐藏内部引用和模板版本。`classroom-student-task-detail` 对照发布回执核对 `classroomTask.version`，嵌套 `task` 不附版本。`task-difficulty-validation.spec.ts` 用 DTO 与内存模型验省略和非法值。资料竞争与请求内容见 [ZIP 专项](#zip-资料证据与夹具)。
-- `classroom-task-deadline` 核对发布及两种 PATCH 的 Body、删除 Query 的版本绑定、权限与版本异常，以及无截止、显式清空、恰好截止、迟交和纪元时间。异常夹具不扩展[当前数据契约](../database-conventions.md#当前数据契约与存量对齐)。
+- `classroom-task-deadline` 核对发布及两种 PATCH 的 Body、删除 Query 的版本绑定、权限与版本异常，以及无截止、显式清空、恰好截止、迟交和纪元时间。作品 POST 另查关联版本严格校验、拒绝其他版本字段、鉴权与页面账号、持久化版本损坏及最大实例版本不递增。异常夹具不扩展[当前数据契约](../database-conventions.md#当前数据契约与存量对齐)。
 - `classroom-report-task-status` 核对设置净变化、缺省与显式值、无变化不写、关闭、重开和撤回。通过真实条件更新屏障交错同版同值、同字段和不同字段修改、设置与状态双向竞争及改后复原。对照双方回执和独立回读，核对状态拒绝与版本冲突分流、每次实际写入仅递增一次及失败方无写入。`classroom-tasks.service.spec.ts` 补充核对原子条件、无变化等待后的版本复查、未命中分流和删除的同一 session。
 
 ### 5.4 作品提交、编辑与反馈
 
-`submission-edit` 核对同次保存保留首次提交事实和尝试编号、版本竞争与部分失败续行。交错截止、教师延期和评阅受理，覆盖亚秒迟交。对照相邻版本的两次 PATCH 回执、再次 GET 和独立 Mongo 回读。回执依赖异常或读取超时须核实事务回滚和在途请求收尾。教师反馈覆盖无标签创建与等价重试、非法标签在受理前拒绝、INFO 校验后清空与重复创建、带标签写入和严重级别切换的真实交错、文本与标签冲突区分、编辑省略与显式清空，以及正文与建议的合并、冲突及整笔拒绝。运行前须有 `(submissionId, source, severity, message)` 有序升序唯一索引，且旧五字段索引已退役。核对真实 E11000 键、同键并发创建、不同反馈编辑撞键及旧字段整笔拒绝。
+实库套件按文件独立进程串行执行，分别核验[实际连接](#32-实际连接核验)、事务及所需索引。先确定合成账号、班级、实例和学生范围，覆盖无回执作品及关联反馈、Job。待并发请求和事务收尾后按归属清理并独立回读。仅在隔离夹具中构造损坏、上限及历史状态。合法请求从发布回执、正式 GET 或前次成功回执显式传递操作起点版本。不得从数据库取最新值补齐、自动刷新或统一写死。负向用例保留其他合法参数，单独核实拒绝原因。
 
-`classroom-task-submission-cooldown` 查同一学生与实例下正冷却并发单次受理及等待字段、零冷却独立编号、跨作用域隔离、窗口后重投及归档交错。区分 `submittedAt` 与 `createdAt`，查时间异常拒写、禁止迟交 403，以及课堂实例删除、撤回、关闭或截止设置与提交竞争的回执和终态。事务删除对照实际 ID 与删除前版本，核对修改和删除的先后次序、重复删除、作品或独立 Job 引用引起的 `409 CLASSROOM_TASK_NOT_EMPTY` 和回滚。独立回读核对 `ClassroomTask.coordinationSeq` 仅累计已提交的协调写，编号碰撞重试不多计，纯协调保留业务版本及时间戳，学生提交前取得的教师编辑版本继续有效。事务提交前注入回执读取失败时核对 HTTP 500、仅尝试一次、作品零新增及父实例不变。按学生与课堂实例找回无回执的提交。`learning-tasks.service.spec.ts` 补充目标编号冲突、三轮耗尽和无关 E11000 分流。
+- `classroom-text-task-contract` 与 `submission-edit` 用可区分的模板、实例、作品和内容版本对照正式提交、模板下师生列表、独立与组合详情、编辑回执及独立 Mongo 回读。核实版本归属和内部字段不外露。
+- `submission-edit` 核对 PATCH 必填 `expectedVersion` 和 `expectedClassroomTaskVersion`，拒绝单用或混用 `expectedRevision`。首提作品业务版本与内容版本从 `(0, 0)` 开始，两次实际修改依次为 `(1, 1)`、`(2, 2)`，首次评阅为 `(3, 2)`，继续评阅保持 `(3, 2)`。另用两个版本不同的历史夹具验证分别递增。对照原文净变化、缺省说明、无变化零写入、独立上限、首次提交事实及较早尝试可编辑且不影响新尝试冷却。
+- 同版作品交错修改相同目标、不同字段和不同内容，并覆盖改后复原，核实旧版均返回 `409 RECORD_VERSION_CONFLICT`。交错课堂规则变化、成员变化、跨截止重取与教师延期，区分已受理编辑和重新受理仍须匹配原实例版本。覆盖亚秒迟交。对照两次 PATCH 的迟到回执、再次 GET 和独立回读，回执依赖异常或超时核实回滚及在途请求收尾。
+- 教师新增反馈和师生申请 AI 仍提交 `expectedRevision`。在真实条件写入前后交错学生保存与两种评阅，学生保存先成功则旧内容评阅返回 `409 SUBMISSION_REVISION_CONFLICT`，评阅先成功则保存按已进入评阅阻断。核实同内容并发评阅只固定一次，重复评阅保留首次时间、`updatedAt` 及两个版本，反馈插入或 Job 创建失败后显式续行且不开放编辑。
+- 教师反馈覆盖无标签创建与等价重试、非法标签在受理前拒绝、INFO 校验后清空与重复创建、带标签写入和严重级别切换的真实交错、文本与标签冲突区分、编辑省略与显式清空，以及正文与建议的合并、冲突及整笔拒绝。运行前须有 `(submissionId, source, severity, message)` 有序升序唯一索引，且旧五字段索引已退役。核对真实 E11000 键、同键并发创建、不同反馈编辑撞键及旧字段整笔拒绝。
+
+`classroom-task-submission-cooldown` 查同一学生与实例下正冷却并发单次受理及等待字段、零冷却独立编号、跨作用域隔离、窗口后重投及归档交错。区分 `submittedAt` 与 `createdAt`，查时间异常拒写、禁止迟交 403，以及课堂实例删除、撤回、关闭或设置与提交竞争的回执和终态。教师先改设置仍允许提交时旧请求返回 `409 RECORD_VERSION_CONFLICT`，优先于冷却。按新规则允许迟交时，用正式复读的实例版本重新提交并核对迟交事实。核对跨截止边界的快照重取、编号冲突后重试及三轮耗尽后复核均保留原实例版本。事务删除对照实际 ID 与删除前版本，核对修改和删除的先后次序、重复删除、作品或独立 Job 引用引起的 `409 CLASSROOM_TASK_NOT_EMPTY` 和回滚。独立回读核对 `ClassroomTask.coordinationSeq` 仅累计已提交的协调写，编号碰撞重试不多计，纯协调保留业务版本及时间戳，学生提交前取得的教师编辑版本继续有效。事务提交前注入回执读取失败时核对 HTTP 500、仅尝试一次、作品零新增及父实例不变。按学生与课堂实例找回无回执的提交。`learning-tasks.service.spec.ts` 补充目标编号冲突、三轮耗尽和无关 E11000 分流。
 
 **仅冷却套件的索引准备。** 完成[认证前置](#51-认证与凭据生命周期)后，`prepareSubmissionIndex` 先对照 SubmissionSchema 核对现有 `(classroomTaskId, studentId, attemptNo)` 有序升序唯一索引及仅覆盖 ObjectId 课堂实例的部分过滤条件。已有合规定义时直接复用。仅缺失时逐一检查目标库中所有 `type=collection` 的集合，任一有文档即拒绝补建，单独确认 `submissions` 为空不够。全部为空且复查仍缺失，才按授权精确补建并回读。构建中、定义冲突或状态不明均停止，创建报错后即使读到索引仍报告未确认。不得擅自删除、替换、清库或全模型同步。该准备不证明生产索引状态。
 
@@ -165,7 +171,7 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 | `classroom-task-submissions` 的 `50` 组 | 旧 Job 读取后原子提交成功状态和首条反馈，核对作品列表、轨迹、学生详情、看板和组合详情的同一读取时点。成员移出前后的列表过滤、总数及仍在班对照见 `classroom-dashboard`。 |
 | `classroom-learning-trajectory`、`classroom-student-task-detail` | 最新尝试趋势、旧作迟到反馈归属、教师反馈优先及历史预览上限。模板统计与共性问题的读取交错用 `classroom-text-task-contract`。 |
 | `classroom-dashboard`、`classroom-dashboard-isolation`、`classrooms.ai-metrics` | 教师端发布、迟交、移出与归档建议，学生端最新尝试、历史过滤、同毫秒排序及可见班级分页，跨班隔离。指标用受控 Processor 结算，对照时间窗、均值、无标签和多标签计数，并与复盘包对照来源范围。教师 INFO 计入混合反馈总量和严重程度，不进入问题标签或典型样例。带标签教师问题反馈进入混合统计，排除在 AI 专属指标之外。核对无标签 AI ERROR 参与严重程度及学生分组，且不进入标签样例。 |
-| `classroom-ai-learning-analytics` | 正式提交、编辑与手动申请后的组合读取、授权、筛选分页和只读副作用。用正式候选选择结果构造自有反馈，独立回读并对照问题负荷、过程性评价及风险等级。完成夹具不证明模型实际生成行为。`ai-learning-analytics.service.spec.ts` 用手算时间线核对[配对、缺证及空值聚合](./handoff-backend-service-map.md#service-card-08i)。 |
+| `classroom-ai-learning-analytics` | 正式提交、编辑与手动申请后的组合读取、授权、筛选分页和只读副作用。以业务版本与内容版本不同的作品复核内容形成时间和配对，核实无变化编辑与单纯评阅固定不制造新内容。用正式候选选择结果构造自有反馈，独立回读并对照问题负荷、过程性评价及风险等级。完成夹具不证明模型实际生成行为。`ai-learning-analytics.service.spec.ts` 用手算时间线核对[配对、缺证及空值聚合](./handoff-backend-service-map.md#service-card-08i)。 |
 
 ### 5.6 AI Job、Worker 与 Provider
 
@@ -175,8 +181,8 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 
 | E2E 入口 | 实际走过的机制 |
 |---|---|
-| `learning-tasks.ai-feedback.trigger-policy` | 提交和同次编辑不自动入队，师生手动申请后直接调用 Processor，核对关联和终态。 |
-| `learning-tasks.ai-feedback.ops`、`learning-tasks.ai-feedback.ops.debug-off` | 分组验证正式 Debug/Ops 路由开关、角色、关闭时 404 和手动 process-once。定时组验证 stub Worker 从 PENDING 到成功、详情与反馈，及 `app.close()` 等待已认领项、下一项仍待处理。不能外推为宿主强停结果。 |
+| `learning-tasks.ai-feedback.trigger-policy` | 提交和同次编辑不自动入队，师生手动申请后直接调用 Processor，核对关联、终态及作品版本保持。 |
+| `learning-tasks.ai-feedback.ops`、`learning-tasks.ai-feedback.ops.debug-off` | 分组验证正式 Debug/Ops 路由开关、角色、关闭时 404 和手动 process-once。定时组验证 stub Worker 从 PENDING 到成功、详情与反馈、作品业务版本与内容版本保持，及 `app.close()` 等待已认领项、下一项仍待处理。不能外推为宿主强停结果。 |
 | `learning-tasks.ai-feedback.guards` | 本机 HTTP 替身和并发 `processOnce` 验证执行槽、条数上限及本地限流后的失败与延后。队列及在途数归零后再清除限流状态。 |
 | `learning-tasks.ai-feedback.bailian-context` | 正式提交后携实际 `expectedRevision` 手动申请。关闭定时 Worker，使用本地 HTTP 百炼替身，直接调用 Processor，另有用例手动触发一次 Worker 的 `tick(1)`。对照反馈 GET 和独立回读，核实全量候选选择、同键保留、INFO 去标签、WARN 和 ERROR 保留具体标签或无标签。以事务外读取和独立 Mongo 回读验证反馈与 Job 原子提交或回滚、认领与账本失配零调用、重试、预留、usage 未知及历史终态不变。 |
 

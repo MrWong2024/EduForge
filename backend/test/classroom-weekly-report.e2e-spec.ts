@@ -440,6 +440,7 @@ describe('Classroom Weekly Report (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: version,
         content: {
           codeText: 'function weeklyReportCheck() { return "ok"; }',
           language: 'typescript',
@@ -475,6 +476,9 @@ describe('Classroom Weekly Report (e2e)', () => {
     const removedSubmission = await removedStudentAgent
       .post(`${classroomTaskPath}/submissions`)
       .send({
+        expectedClassroomTaskVersion: (
+          shifted.body as CreatedClassroomTaskResponse
+        ).version,
         content: {
           codeText: 'const historicalAttempt = true;',
           language: 'typescript',
@@ -815,12 +819,19 @@ describe('Classroom Weekly Report (e2e)', () => {
       .toArray();
     expect(taskDatesRead).toEqual(taskDates);
 
-    const submit = async (classroomTaskId: string) => {
+    const submit = async ({
+      classroomTaskId,
+      version,
+    }: {
+      classroomTaskId: string;
+      version: number;
+    }) => {
       const response = await studentAgent
         .post(
           `/api/classrooms/${fixture.classroomId}/tasks/${classroomTaskId}/submissions`,
         )
         .send({
+          expectedClassroomTaskVersion: version,
           content: {
             codeText: 'const weeklyTags = true;',
             language: 'typescript',
@@ -831,8 +842,8 @@ describe('Classroom Weekly Report (e2e)', () => {
         (response.body as CreatedSubmissionResponse).id,
       );
     };
-    const selectedSubmissionId = await submit(fixture.classroomTaskId);
-    const olderTaskSubmissionId = await submit(older.classroomTaskId);
+    const selectedSubmissionId = await submit(fixture);
+    const olderTaskSubmissionId = await submit(older);
     type DatedFeedbackFixture = Feedback & { createdAt: Date };
     const uncountedFeedback: DatedFeedbackFixture[] = [
       {
@@ -1086,6 +1097,7 @@ describe('Classroom Weekly Report (e2e)', () => {
           `/api/classrooms/${fixture.classroomId}/tasks/${fixture.classroomTaskId}/submissions`,
         )
         .send({
+          expectedClassroomTaskVersion: fixture.version,
           content: {
             codeText: 'const weeklyRace = true;',
             language: 'typescript',

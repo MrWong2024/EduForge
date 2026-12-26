@@ -48,7 +48,7 @@ jest.setTimeout(30000);
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
 type CreatedTaskResponse = { id: string; version: number };
-type CreatedClassroomTaskResponse = { id: string };
+type CreatedClassroomTaskResponse = { id: string; version: number };
 type CreatedSubmissionResponse = { id: string; attemptNo: number };
 type ClassroomTaskSubmissionListResponse = {
   items: Array<{
@@ -147,6 +147,8 @@ describe('Classroom Task Submissions List (e2e)', () => {
   let classroomBId = '';
   let classroomTaskAId = '';
   let classroomTaskBId = '';
+  let instanceA: CreatedClassroomTaskResponse;
+  let instanceB: CreatedClassroomTaskResponse;
   let taskId = '';
   let submissionAId = '';
   let submissionAInClassBId = '';
@@ -317,9 +319,8 @@ describe('Classroom Task Submissions List (e2e)', () => {
           .version,
       })
       .expect(201);
-    classroomTaskAId = (
-      createdClassroomTaskA.body as CreatedClassroomTaskResponse
-    ).id;
+    instanceA = createdClassroomTaskA.body as CreatedClassroomTaskResponse;
+    classroomTaskAId = instanceA.id;
 
     const createdClassroomTaskB = await ownerTeacherAgent
       .post(`/api/classrooms/${classroomBId}/tasks`)
@@ -329,9 +330,8 @@ describe('Classroom Task Submissions List (e2e)', () => {
           .version,
       })
       .expect(201);
-    classroomTaskBId = (
-      createdClassroomTaskB.body as CreatedClassroomTaskResponse
-    ).id;
+    instanceB = createdClassroomTaskB.body as CreatedClassroomTaskResponse;
+    classroomTaskBId = instanceB.id;
 
     await studentAAgent
       .post('/api/classrooms/join')
@@ -351,6 +351,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
         `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceA.version,
         content: {
           codeText: 'function classA() { return "A"; }',
           language: 'typescript',
@@ -367,6 +368,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
         `/api/classrooms/${classroomBId}/tasks/${classroomTaskBId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceB.version,
         content: {
           codeText: 'function classBByStudentA() { return "AB"; }',
           language: 'typescript',
@@ -383,6 +385,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
         `/api/classrooms/${classroomBId}/tasks/${classroomTaskBId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceB.version,
         content: {
           codeText: 'function classB() { return "B"; }',
           language: 'typescript',
@@ -620,7 +623,10 @@ describe('Classroom Task Submissions List (e2e)', () => {
     const listUrl = instanceUrl + '/submissions';
     const second = await studentAAgent
       .post(listUrl)
-      .send({ content: { codeText: 'return 2;', language: 'unknown' } })
+      .send({
+        expectedClassroomTaskVersion: instanceB.version,
+        content: { codeText: 'return 2;', language: 'unknown' },
+      })
       .expect(201);
     const latest = second.body as CreatedSubmissionResponse;
     interleavedSubmissionIds.push(latest.id);
@@ -647,6 +653,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
         `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceA.version,
         content: {
           codeText: 'function classASecondAttempt() { return "A2"; }',
           language: 'typescript',
@@ -695,6 +702,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
         `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceA.version,
         content: {
           codeText: 'function classAThirdAttempt() { return "A3"; }',
           language: 'typescript',
@@ -931,6 +939,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
           `/api/classrooms/${classroomAId}/tasks/${classroomTaskAId}/submissions`,
         )
         .send({
+          expectedClassroomTaskVersion: instanceA.version,
           content: {
             language: 'typescript',
             codeText: 'function race() { return 50; }',

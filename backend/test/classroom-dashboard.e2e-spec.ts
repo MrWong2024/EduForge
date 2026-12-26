@@ -996,7 +996,10 @@ describe('Classroom Dashboards (e2e)', () => {
         .post(
           `/api/classrooms/${classroom.id}/tasks/${instance.id}/submissions`,
         )
-        .send({ content: { codeText: 'return 52;', language: 'typescript' } })
+        .send({
+          expectedClassroomTaskVersion: instance.version,
+          content: { codeText: 'return 52;', language: 'typescript' },
+        })
         .timeout({ deadline: 6000 })
         .expect(201);
       submissionHttpStatus = submission.status;
@@ -1177,6 +1180,7 @@ describe('Classroom Dashboards (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: classroomTaskBody.version,
         content: {
           codeText: 'function dashboardLab() { return true; }',
           language: 'typescript',
@@ -1298,15 +1302,17 @@ describe('Classroom Dashboards (e2e)', () => {
       content: { codeText: 'return 4;', language: 'typescript' },
     });
 
-    const { id: pendingTaskId } = await createAdditionalTask(
-      'Pending dashboard lab',
-    );
+    const pendingTask = await createAdditionalTask('Pending dashboard lab');
+    const pendingTaskId = pendingTask.id;
     const { id: emptyTaskId } = await createAdditionalTask(
       'Empty dashboard lab',
     );
     const pendingResponse = await studentAgent
       .post(`/api/classrooms/${classroomId}/tasks/${pendingTaskId}/submissions`)
-      .send({ content: { codeText: 'return 1;', language: 'typescript' } })
+      .send({
+        expectedClassroomTaskVersion: pendingTask.version,
+        content: { codeText: 'return 1;', language: 'typescript' },
+      })
       .expect(201);
     const pending = pendingResponse.body as CreatedSubmissionResponse;
     const pendingSubmissionId = new Types.ObjectId(pending.id);
@@ -1757,7 +1763,10 @@ describe('Classroom Dashboards (e2e)', () => {
     const createAttempt = async (codeText: string) => {
       const result = await studentAgent
         .post(`${path}/submissions`)
-        .send({ content: { codeText, language: 'typescript' } })
+        .send({
+          expectedClassroomTaskVersion: instance.version,
+          content: { codeText, language: 'typescript' },
+        })
         .timeout({ deadline: 5000 })
         .expect(201);
       const attempt = result.body as CreatedSubmissionResponse;
@@ -1992,6 +2001,7 @@ describe('Classroom Dashboards (e2e)', () => {
           `/api/classrooms/${classroom.id}/tasks/${instance.id}/submissions`,
         )
         .send({
+          expectedClassroomTaskVersion: instance.version,
           content: {
             codeText: 'const completion = 71;',
             language: 'typescript',

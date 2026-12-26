@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { type Connection, Model, Types } from 'mongoose';
+import { type Connection, Model, mongo, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import { configureApp } from '../src/app.setup';
 import request from 'supertest';
@@ -25,6 +25,7 @@ type CreatedTaskResponse = { id: string; version: number };
 type CreatedClassroomTaskResponse = { id: string; version: number };
 type CreatedSubmissionResponse = {
   id: string;
+  version: number;
   isLate: boolean;
   lateBySeconds: number;
 };
@@ -529,6 +530,190 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     ).toEqual([]);
   });
 
+  it('accepts only the original classroom task version in the submission body', async () => {
+    const { classroomTaskId, version } = await createPublishedClassroomTask();
+    const path = `${instancePath(classroomTaskId)}/submissions`;
+    const content = { codeText: 'submit', language: 'typescript' };
+    const before = await readInstance(classroomTaskId);
+    const submit = (agent = studentAgent) =>
+      agent.post(path).timeout(writeTimeout);
+    for (const value of [
+      undefined,
+      null,
+      String(version),
+      true,
+      false,
+      -1,
+      0.1,
+      [version],
+      { value: version },
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      const invalid = await submit()
+        .send({ content, expectedClassroomTaskVersion: value })
+        .expect(400);
+      expect(invalid.body).toMatchObject({
+        message: expect.stringContaining(
+          'expectedClassroomTaskVersion',
+        ) as unknown,
+      });
+    }
+    const payload = { content, expectedClassroomTaskVersion: version };
+    await submit()
+      .query({ expectedClassroomTaskVersion: version })
+      .send({ content })
+      .expect(400);
+    for (const key of [
+      'expectedVersion',
+      'expectedRevision',
+      'expectedTaskVersion',
+      'version',
+      'classroomTaskVersion',
+      'contentRevision',
+      '__v',
+      'coordinationSeq',
+      'attemptNo',
+      'studentId',
+      'submittedAt',
+      'reviewStartedAt',
+    ]) {
+      const rejected = await submit()
+        .send({ ...payload, [key]: version })
+        .expect(400);
+      expect(rejected.body).toMatchObject({
+        message: expect.stringContaining(key) as unknown,
+      });
+    }
+    for (const expectedClassroomTaskVersion of [version, version + 1]) {
+      const body = { content, expectedClassroomTaskVersion };
+      await submit(request.agent(app.getHttpServer())).send(body).expect(401);
+      await submit(teacherAgent).send(body).expect(403);
+      const mismatch = await submit()
+        .set('X-Expected-User-Id', teacherId.toHexString())
+        .send(body)
+        .expect(409);
+      expect(mismatch.body).toMatchObject({ code: 'PAGE_ACCOUNT_MISMATCH' });
+    }
+    expectVersionConflict(
+      await submit().send({
+        content,
+        expectedClassroomTaskVersion: Number.MAX_SAFE_INTEGER,
+      }),
+    );
+    expect(await readInstance(classroomTaskId)).toEqual(before);
+    const scope = { classroomTaskId: new Types.ObjectId(classroomTaskId) };
+    for (const name of ['submissions', 'aifeedbackjobs']) {
+      expect(
+        await readbackDatabase()
+          .collection(name)
+          .countDocuments(scope, readOptions()),
+      ).toBe(0);
+    }
+  });
+
+  it('accepts a current maximum classroom version without advancing it', async () => {
+    const { classroomTaskId } = await createPublishedClassroomTask();
+    const path = instancePath(classroomTaskId);
+    const maximum = Number.MAX_SAFE_INTEGER;
+    expect(
+      await readbackDatabase()
+        .collection('classroomtasks')
+        .updateOne(
+          instanceFilter(classroomTaskId),
+          { $set: { __v: maximum } },
+          { timeoutMS: 5000 },
+        ),
+    ).toMatchObject({ modifiedCount: 1 });
+    const before = await readInstance(classroomTaskId);
+    const mine = await studentAgent
+      .get(`${path}/my-task-detail`)
+      .timeout(writeTimeout)
+      .expect(200);
+    const { classroomTask } = mine.body as {
+      classroomTask: CreatedClassroomTaskResponse;
+    };
+    expect(classroomTask).toMatchObject({
+      id: classroomTaskId,
+      version: maximum,
+    });
+    const response = await studentAgent
+      .post(`${path}/submissions`)
+      .timeout(writeTimeout)
+      .send({
+        content: { codeText: 'maximum', language: 'typescript' },
+        expectedClassroomTaskVersion: classroomTask.version,
+      })
+      .expect(201);
+    expect(response.body).toMatchObject({
+      classroomTaskId,
+      version: 0,
+      contentRevision: 0,
+      attemptNo: 1,
+    });
+    expect(await readInstance(classroomTaskId)).toEqual({
+      ...before,
+      coordinationSeq: 1,
+    });
+    expect(
+      await readbackDatabase()
+        .collection('submissions')
+        .findOne(
+          {
+            _id: new Types.ObjectId(
+              (response.body as CreatedSubmissionResponse).id,
+            ),
+            classroomTaskId: new Types.ObjectId(classroomTaskId),
+            studentId,
+          },
+          readOptions(),
+        ),
+    ).toMatchObject({ __v: 0, contentRevision: 0, attemptNo: 1 });
+  });
+
+  it('rolls back a submission when an equal Decimal128 matches the numeric version condition', async () => {
+    const { classroomTaskId, version } = await createPublishedClassroomTask();
+    const filter = instanceFilter(classroomTaskId);
+    const instances = readbackDatabase().collection('classroomtasks');
+    const original = await readInstance(classroomTaskId);
+    const decimal = mongo.Decimal128.fromString(String(version));
+    try {
+      expect(
+        await instances.updateOne(
+          { ...filter, __v: version },
+          { $set: { __v: decimal } },
+          { timeoutMS: 5000 },
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      const before = await instances.findOne(
+        { ...filter, $expr: { $eq: ['$__v', version] } },
+        readOptions(),
+      );
+      expect(before).toEqual({ ...original, __v: decimal });
+      expectPersistenceError(
+        await studentAgent
+          .post(`${instancePath(classroomTaskId)}/submissions`)
+          .timeout(writeTimeout)
+          .send({
+            expectedClassroomTaskVersion: version,
+            content: { codeText: 'invalid instance', language: 'typescript' },
+          }),
+      );
+      expect(await readInstance(classroomTaskId)).toEqual(before);
+      expect(
+        await readbackDatabase()
+          .collection('submissions')
+          .countDocuments({ classroomTaskId: filter._id }, readOptions()),
+      ).toBe(0);
+    } finally {
+      await instances.updateOne(
+        { ...filter, __v: { $type: 'decimal', $eq: decimal } },
+        { $set: { __v: version } },
+        { timeoutMS: 5000 },
+      );
+      expect(await readInstance(classroomTaskId)).toEqual(original);
+    }
+  });
+
   it('rejects missing and malformed persisted versions on dependent paths without repairs', async () => {
     const { classroomTaskId, version } = await createPublishedClassroomTask();
     const path = instancePath(classroomTaskId);
@@ -558,6 +743,11 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
           () => teacherAgent.get(path),
           () => studentAgent.get(`${path}/my-task-detail`),
           () =>
+            studentAgent.post(`${path}/submissions`).send({
+              expectedClassroomTaskVersion: version,
+              content: { codeText: 'invalid instance', language: 'typescript' },
+            }),
+          () =>
             teacherAgent
               .patch(path)
               .send({ expectedVersion, allowLate: false }),
@@ -571,6 +761,14 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
         }
         expect(await readInstance(classroomTaskId)).toEqual(before);
       }
+      expect(
+        await readbackDatabase()
+          .collection('submissions')
+          .countDocuments(
+            { classroomTaskId: new Types.ObjectId(classroomTaskId) },
+            readOptions(),
+          ),
+      ).toBe(0);
     } finally {
       await instances.updateOne(
         filter,
@@ -804,7 +1002,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     expect(before?.dueAt).toBe(false);
     const rejectedSubmit = await studentAgent
       .post(`${taskUrl}/submissions`)
-      .send({ content });
+      .send({ content, expectedClassroomTaskVersion: version });
     expect(rejectedSubmit.status).toBe(500);
     expect(await submissions.countDocuments(submissionScope)).toBe(0);
     expect(await tasks.findOne(task)).toEqual(before);
@@ -814,9 +1012,12 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       .send({ expectedVersion: version, dueAt: new Date(0).toISOString() })
       .expect(200);
     expect(await tasks.findOne(task)).toMatchObject({ dueAt: new Date(0) });
+    const expectedClassroomTaskVersion = (
+      epoch.body as CreatedClassroomTaskResponse
+    ).version;
     const accepted = await studentAgent
       .post(`${taskUrl}/submissions`)
-      .send({ content })
+      .send({ content, expectedClassroomTaskVersion })
       .expect(201);
     const saved = accepted.body as CreatedSubmissionResponse;
     expect(saved).toMatchObject({ isLate: true });
@@ -829,7 +1030,8 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       .patch(`/api/learning-tasks/submissions/${saved.id}`)
       .send({
         content: { ...content, codeText: 'should not be saved' },
-        expectedRevision: 0,
+        expectedVersion: saved.version,
+        expectedClassroomTaskVersion,
       })
       .expect(500);
     expect(await submissions.findOne(savedFilter)).toEqual(beforeEdit);
@@ -891,7 +1093,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   it('treats submission at the exact deadline as on time', async () => {
     const deadline = new Date(Date.now() + 60_000);
     deadline.setUTCMilliseconds(123);
-    const { classroomTaskId } = await createPublishedClassroomTask({
+    const { classroomTaskId, version } = await createPublishedClassroomTask({
       dueAt: deadline.toISOString(),
       allowLate: false,
     });
@@ -931,6 +1133,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       const response = await studentAgent
         .post(url)
         .send({
+          expectedClassroomTaskVersion: version,
           content: { codeText: 'at the cutoff', language: 'typescript' },
         })
         .expect(201);
@@ -962,6 +1165,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${noDueTask.classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: noDueTask.version,
         content: {
           codeText: 'function onTimeWithoutDue() { return 1; }',
           language: 'typescript',
@@ -981,6 +1185,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${allowLateTask.classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: allowLateTask.version,
         content: {
           codeText: 'function lateAllowed() { return 2; }',
           language: 'typescript',
@@ -1010,6 +1215,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${denyLateTask.classroomTaskId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: denyLateTask.version,
         content: {
           codeText: 'function lateDenied() { return 3; }',
           language: 'typescript',

@@ -1253,13 +1253,15 @@ describe('LearningTasks (e2e)', () => {
       .post('/api/classrooms/' + classroomId + '/tasks')
       .send({ taskId, expectedTaskVersion: publishedBody.version })
       .expect(201);
-    classroomTaskId = (instance.body as { id: string }).id;
+    const publishedInstance = instance.body as { id: string; version: number };
+    classroomTaskId = publishedInstance.id;
     await studentAgent
       .post('/api/classrooms/join')
       .send({ joinCode: room.joinCode })
       .expect(201);
 
     const submissionPayload = {
+      expectedClassroomTaskVersion: publishedInstance.version,
       content: {
         codeText: 'function quicksort(arr) { return arr; }',
         language: 'typescript',
@@ -1278,6 +1280,8 @@ describe('LearningTasks (e2e)', () => {
     submissionId = submissionBody.id;
     expect(submissionBody.attemptNo).toBe(1);
     expect(submissionBody.aiFeedbackStatus).toBe('NOT_REQUESTED');
+    const initialVersion = { version: 0, contentRevision: 0 };
+    expect(submissionBody).toMatchObject(initialVersion);
     expect(
       await persistedSubmissions.findOne(assignmentScope, {
         signal: AbortSignal.timeout(5000),
@@ -1286,6 +1290,8 @@ describe('LearningTasks (e2e)', () => {
       _id: new Types.ObjectId(submissionId),
       classroomTaskId: new Types.ObjectId(classroomTaskId),
       attemptNo: 1,
+      __v: 0,
+      contentRevision: 0,
     });
     const teacherList = await teacherAgent
       .get(`${templatePath}/submissions`)
@@ -1297,9 +1303,11 @@ describe('LearningTasks (e2e)', () => {
       .expect(200);
     expect(teacherList.body).toMatchObject({
       total: 1,
-      items: [{ id: submissionId }],
+      items: [{ id: submissionId, ...initialVersion }],
     });
-    expect(studentList.body).toMatchObject([{ id: submissionId }]);
+    expect(studentList.body).toMatchObject([
+      { id: submissionId, ...initialVersion },
+    ]);
 
     const teacherDetail = await teacherAgent
       .get(`/api/learning-tasks/submissions/${submissionId}`)
@@ -1325,6 +1333,12 @@ describe('LearningTasks (e2e)', () => {
     expect(studentDetailBody.id).toBe(submissionId);
     expect(studentDetailBody.studentId).toBe(studentId);
     expect(studentDetailBody.classroomTaskId).toBe(classroomTaskId);
+    for (const detail of [teacherDetailBody, studentDetailBody]) {
+      expect(detail).toMatchObject({
+        ...initialVersion,
+        classroomTaskVersion: publishedInstance.version,
+      });
+    }
 
     const invalidFeedbackPayload = {
       source: 'TEACHER',

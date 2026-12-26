@@ -72,7 +72,7 @@ const readFixtureOptions = () => ({
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
 type CreatedTaskResponse = { id: string; version: number };
-type CreatedClassroomTaskResponse = { id: string };
+type CreatedClassroomTaskResponse = { id: string; version: number };
 type CreatedSubmissionResponse = {
   contentRevision: number;
   id: string;
@@ -485,9 +485,9 @@ describe('Classroom Process Assessment (e2e)', () => {
         expectedTaskVersion: (publishedA.body as CreatedTaskResponse).version,
       })
       .expect(201);
-    classroomTaskAId = (
-      createdClassroomTaskA.body as CreatedClassroomTaskResponse
-    ).id;
+    const instanceA =
+      createdClassroomTaskA.body as CreatedClassroomTaskResponse;
+    classroomTaskAId = instanceA.id;
     const createdClassroomTaskB = await teacherAgent
       .post(`/api/classrooms/${classroomId}/tasks`)
       .send({
@@ -495,9 +495,9 @@ describe('Classroom Process Assessment (e2e)', () => {
         expectedTaskVersion: (publishedB.body as CreatedTaskResponse).version,
       })
       .expect(201);
-    classroomTaskBId = (
-      createdClassroomTaskB.body as CreatedClassroomTaskResponse
-    ).id;
+    const instanceB =
+      createdClassroomTaskB.body as CreatedClassroomTaskResponse;
+    classroomTaskBId = instanceB.id;
 
     await studentAAgent
       .post('/api/classrooms/join')
@@ -513,6 +513,7 @@ describe('Classroom Process Assessment (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskAId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceA.version,
         content: {
           codeText: 'function paA1() { return 1; }',
           language: 'typescript',
@@ -526,6 +527,7 @@ describe('Classroom Process Assessment (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskBId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceB.version,
         content: {
           codeText: 'function paB1() { return 2; }',
           language: 'typescript',
@@ -556,6 +558,7 @@ describe('Classroom Process Assessment (e2e)', () => {
         `/api/classrooms/${classroomId}/tasks/${classroomTaskAId}/submissions`,
       )
       .send({
+        expectedClassroomTaskVersion: instanceA.version,
         content: {
           codeText: 'function paA2() { return 3; }',
           language: 'typescript',
@@ -1026,9 +1029,8 @@ describe('Classroom Process Assessment (e2e)', () => {
       })
       .timeout(httpTimeout)
       .expect(201);
-    const classroomTask = (
-      classroomTaskResponse.body as CreatedClassroomTaskResponse
-    ).id;
+    const { id: classroomTask, version: expectedClassroomTaskVersion } =
+      classroomTaskResponse.body as CreatedClassroomTaskResponse;
     overlapFixtures.classroomTasks.push(classroomTask);
     await studentAAgent
       .post('/api/classrooms/join')
@@ -1039,7 +1041,10 @@ describe('Classroom Process Assessment (e2e)', () => {
       .post(
         `/api/classrooms/${classroom.id}/tasks/${classroomTask}/submissions`,
       )
-      .send({ content: { codeText: 'return 1;', language: 'typescript' } })
+      .send({
+        expectedClassroomTaskVersion,
+        content: { codeText: 'return 1;', language: 'typescript' },
+      })
       .timeout(httpTimeout)
       .expect(201);
     const submission = submitted.body as CreatedSubmissionResponse;
