@@ -66,7 +66,7 @@ async function withinDeadline<T>(promise: Promise<T>, label: string) {
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
 type CreatedTaskResponse = { id: string; version: number };
-type CreatedClassroomTaskResponse = { id: string };
+type CreatedClassroomTaskResponse = { id: string; version: number };
 type CreatedSubmissionResponse = {
   contentRevision: number;
   id: string;
@@ -96,7 +96,12 @@ type SubmissionDetailItem = {
 };
 type MyTaskDetailResponse = {
   classroom: { id: string; name: string; courseId: string };
-  classroomTask: { id: string; classroomId: string; taskId: string };
+  classroomTask: {
+    id: string;
+    classroomId: string;
+    taskId: string;
+    version: number;
+  };
   task: { id: string; title: string; status: string };
   me: { studentId: string };
   submissions: SubmissionDetailItem[];
@@ -290,7 +295,7 @@ describe('Classroom Student Task Detail (e2e)', () => {
       .expect(201);
     taskId = (createdTask.body as CreatedTaskResponse).id;
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({
         expectedVersion: (createdTask.body as CreatedTaskResponse).version,
@@ -299,11 +304,15 @@ describe('Classroom Student Task Detail (e2e)', () => {
 
     const createdClassroomTask = await teacherAgent
       .post(`/api/classrooms/${classroomId}/tasks`)
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
-    classroomTaskId = (
-      createdClassroomTask.body as CreatedClassroomTaskResponse
-    ).id;
+    const instance = createdClassroomTask.body as CreatedClassroomTaskResponse;
+    classroomTaskId = instance.id;
+    expect(instance.version).toBe(0);
 
     await studentAgent
       .post('/api/classrooms/join')
@@ -443,6 +452,13 @@ describe('Classroom Student Task Detail (e2e)', () => {
       .expect(200);
     const detailAfterSecondBody =
       detailAfterSecond.body as MyTaskDetailResponse;
+    expect(detailAfterSecondBody.classroomTask).toMatchObject({
+      id: classroomTaskId,
+      classroomId,
+      taskId,
+      version: 0,
+    });
+    expect(detailAfterSecondBody.task).not.toHaveProperty('version');
     const secondAttemptBeforeRequest = findAttempt(
       detailAfterSecondBody.submissions,
       2,

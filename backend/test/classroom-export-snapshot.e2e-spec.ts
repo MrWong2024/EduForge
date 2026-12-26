@@ -45,6 +45,7 @@ const extraStudentId = new Types.ObjectId();
 
 type Agent = ReturnType<typeof request.agent>;
 type CreatedResource = { id: string };
+type VersionedResource = CreatedResource & { version: number };
 type CreatedClassroom = CreatedResource & { joinCode: string };
 type AssessmentRow = {
   studentId: string;
@@ -135,32 +136,33 @@ describe('Classroom Export Snapshot (e2e)', () => {
     return response.body as SnapshotResponse;
   }
 
-  async function createTemplate(scenario: string): Promise<string> {
+  async function createTemplate(scenario: string) {
     const result = await post(teacher, '/api/learning-tasks/tasks', {
       title: `${namespace} ${scenario}`,
       description: 'Snapshot aggregation task.',
       knowledgeModule: 'snapshot',
       status: 'DRAFT',
     }).expect(201);
-    const { id: taskId, version } = result.body as CreatedResource & {
-      version: number;
-    };
-    await post(teacher, `/api/learning-tasks/tasks/${taskId}/publish`, {
-      expectedVersion: version,
-    }).expect(201);
-    return taskId;
+    const { id: taskId, version } = result.body as VersionedResource;
+    const published = await post(
+      teacher,
+      `/api/learning-tasks/tasks/${taskId}/publish`,
+      { expectedVersion: version },
+    ).expect(201);
+    return published.body as VersionedResource;
   }
 
   async function publish(
     classroomId: string,
-    taskId: string,
+    template: VersionedResource,
     dueAt?: string,
-  ): Promise<string> {
+  ) {
     const result = await post(teacher, `/api/classrooms/${classroomId}/tasks`, {
-      taskId,
+      taskId: template.id,
+      expectedTaskVersion: template.version,
       ...(dueAt ? { dueAt, settings: { allowLate: true } } : {}),
     }).expect(201);
-    return (result.body as CreatedResource).id;
+    return result.body as VersionedResource;
   }
 
   async function createClassroom(scenario: string) {
@@ -387,7 +389,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
     await post(extraStudent, '/api/classrooms/join', {
       joinCode: classroom.joinCode,
     }).expect(201);
-    const classroomTaskId = await publish(
+    const { id: classroomTaskId, version } = await publish(
       classroom.id,
       await createTemplate('projection'),
       new Date(Date.now() - 60_000).toISOString(),
@@ -457,7 +459,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
     await teacher
       .patch(`/api/classrooms/${classroom.id}/tasks/${classroomTaskId}`)
       .timeout(timeout)
-      .send({ allowLate: false })
+      .send({ allowLate: false, expectedVersion: version })
       .expect(200);
     const withoutPerTask = await getSnapshot(classroom.id)
       .query({ includePerTask: 'false', limitStudents: 2, limitAssessment: 1 })
@@ -483,7 +485,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
 
   it('11 keeps first late submission counts at the same snapshot time', async () => {
     const classroom = await createClassroom('late-read');
-    const classroomTaskId = await publish(
+    const { id: classroomTaskId } = await publish(
       classroom.id,
       await createTemplate('late-read'),
       new Date(Date.now() - 60_000).toISOString(),
@@ -570,7 +572,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
     expect(during).toEqual({ summary: 0, perTask: 0, assessment: 0 });
     expect(next).toEqual({ summary: 1, perTask: 1, assessment: 1 });
 
-    const normalTaskId = await publish(
+    const { id: normalTaskId } = await publish(
       classroom.id,
       await createTemplate('snapshot-window normal'),
     );
@@ -811,11 +813,11 @@ describe('Classroom Export Snapshot (e2e)', () => {
 
   it('11 keeps task scope consistent when a classroom task is published during export', async () => {
     const classroom = await createClassroom('task-scope');
-    const firstTaskId = await publish(
+    const { id: firstTaskId } = await publish(
       classroom.id,
       await createTemplate('task-scope first'),
     );
-    const nextTemplateId = await createTemplate('task-scope second');
+    const nextTemplate = await createTemplate('task-scope second');
     const barrier = readBarrier();
     let held = false;
     const originalExec = Object.getOwnPropertyDescriptor(
@@ -852,7 +854,7 @@ describe('Classroom Export Snapshot (e2e)', () => {
         barrier.reached,
         'Snapshot task list read was not reached',
       );
-      nextTaskId = await publish(classroom.id, nextTemplateId);
+      nextTaskId = (await publish(classroom.id, nextTemplate)).id;
       const task = await database()
         .collection('classroomtasks')
         .findOne(

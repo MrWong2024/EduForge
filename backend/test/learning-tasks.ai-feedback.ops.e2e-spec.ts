@@ -359,7 +359,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
     const taskBody = createdTask.body as CreatedTaskResponse;
     taskId = taskBody.id;
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({ expectedVersion: taskBody.version })
       .expect(201);
@@ -380,7 +380,11 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
     classroomId = room.id;
     const instance = await teacherAgent
       .post('/api/classrooms/' + classroomId + '/tasks')
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     classroomTaskId = (instance.body as { id: string }).id;
     await studentAgent
@@ -770,7 +774,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
       .expect(201);
 
     taskId = (createdTask.body as CreatedTaskResponse).id;
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({
         expectedVersion: (createdTask.body as CreatedTaskResponse).version,
@@ -793,7 +797,11 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
     classroomId = room.id;
     const instance = await teacherAgent
       .post('/api/classrooms/' + classroomId + '/tasks')
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     classroomTaskId = (instance.body as { id: string }).id;
     await studentAgent

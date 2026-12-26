@@ -156,24 +156,26 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 
 | DTO | 字段合同 |
 | --- | --- |
-| `CreateClassroomTaskDto` | 必填 `taskId`（MongoId）。省略 `dueAt` 表示无截止。接受无符号四位年 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，以及能忠实解析的日期时间（Z、明确偏移或按现有本地时区解释）。无效日历日期、年内日序、周日期、带符号四位年及会被宽松解析为其他时刻的写法返回 400。可选 `settings` 为对象，仅接受 `allowLate?`（Boolean），数组返回 400。省略 settings 或传 {} 时 allowLate 默认 true，显式 false 保留。`settings.maxAttempts` 与 `settings.aiFeedbackMode` 已退役，夹带任何值（包括 null）均由严格白名单返回 400。不保存默认策略或替代字段。发布请求不能指定 taskSnapshot。 |
-| `UpdateClassroomTaskDto` | 至少提交 `dueAt?` 或 `allowLate?` 一个扁平字段。省略 `dueAt` 保留原值，null 或空白字符串清空，其他值沿用发布的日期校验。`allowLate` 接受 Boolean，null 不合法。空 PATCH 返回 400。不接受 `taskId/classroomId/publishedAt/createdBy/status/taskSnapshot/aiFeedbackMode/maxAttempts` 或 nested `settings`。退役的 maxAttempts 包括 null 均返回 400，与合法字段混用也整单拒绝。 |
-| `UpdateClassroomTaskStatusDto` | 必填 `status`，`IsIn` 值域 `ACTIVE \| CLOSED \| RECALLED`。允许值不等同于允许状态转换，见 API Owner。 |
+| `CreateClassroomTaskDto` | 必填 `taskId`（MongoId）和 `expectedTaskVersion`，后者取所选 Task 或发布候选项的 `version`。不传班级或新实例版本。省略 `dueAt` 表示无截止。接受无符号四位年 `YYYY`、`YYYY-MM`、`YYYY-MM-DD`，以及能忠实解析的日期时间（Z、明确偏移或按现有本地时区解释）。无效日历日期、年内日序、周日期、带符号四位年及会被宽松解析为其他时刻的写法返回 400。可选 `settings` 为对象，仅接受 `allowLate?`（Boolean），数组返回 400。省略 settings 或传 {} 时 allowLate 默认 true，显式 false 保留。`settings.maxAttempts` 与 `settings.aiFeedbackMode` 已退役，夹带任何值（包括 null）均由严格白名单返回 400。不保存默认策略或替代字段。发布请求不能指定 taskSnapshot。 |
+| `UpdateClassroomTaskDto` | 必填实例 `expectedVersion`，另须在 `dueAt` 和 `allowLate` 中至少提交一个扁平字段。省略 `dueAt` 保留原值，null 或空白字符串清空，其他值沿用发布的日期校验。`allowLate` 接受 Boolean，null 不合法。空 PATCH 或只有版本均返回 400。不接受 `taskId/classroomId/publishedAt/createdBy/status/taskSnapshot/aiFeedbackMode/maxAttempts` 或 nested `settings`。退役的 maxAttempts 包括 null 均返回 400，与合法字段混用也整单拒绝。 |
+| `UpdateClassroomTaskStatusDto` | 必填实例 `expectedVersion` 和 `status`，`IsIn` 值域 `ACTIVE \| CLOSED \| RECALLED`。允许值不等同于允许状态转换，见 API Owner。 |
+| `ExpectedVersionQueryDto` | 删除通过完整 Query 接收实例 `expectedVersion`，仅允许单个规范十进制文本。仅在 Body 提供无效。成功返回 `{ok:true,id,version}`，其中 ID 和版本来自删除前的实例。 |
 | [QueryClassroomTaskDto](../../backend/src/modules/classrooms/classroom-tasks/dto/query-classroom-task.dto.ts) | 分页校验；可选 `status` 使用 `TaskStatus`（`DRAFT \| PUBLISHED \| ARCHIVED`），不要误当为实例状态筛选枚举。 |
 
-更新的扁平 `allowLate` 在返回数据中位于 `settings`；清空截止时间示例：
+发布和两种 PATCH 的 Body 版本均为非负安全整数 JSON 数字。更新的扁平 `allowLate` 在返回数据中位于 `settings`。请求示例按前次成功回执的实例版本衔接。
 
-```json
-{"dueAt": null}
-```
+- 发布 `POST`，模板版本为 5，返回实例版本 0。`{"taskId":"64a000000000000000000001","expectedTaskVersion":5,"dueAt":"2030-06-30"}`
+- 清空截止时间 `PATCH`，返回实例版本 1。`{"expectedVersion":0,"dueAt":null}`
+- 关闭 `PATCH …/status`，返回实例版本 2。`{"expectedVersion":1,"status":"CLOSED"}`
+- 删除空实例 `DELETE …/:classroomTaskId?expectedVersion=2`，返回 `{"ok":true,"id":"64b000000000000000000002","version":2}`。
 
-完整课堂实例的成功 HTTP 回包为 `{id,classroomId,taskId,status,publishedAt,dueAt?,settings,createdBy,createdAt,updatedAt,taskPublisher,task}`。`ClassroomTaskResponseDto` 将 `settings` 静态声明为可选，实际回包始终提供该对象。
+完整课堂实例的成功 HTTP 回包为 `{id,version,classroomId,taskId,status,publishedAt,dueAt?,settings,createdBy,createdAt,updatedAt,taskPublisher,task}`。`ClassroomTaskResponseDto.version` 必返，来自 `ClassroomTask.__v`，新实例为 0。DTO 将 `settings` 静态声明为可选，实际回包始终提供该对象。
 
 - HTTP `publishedAt` 为日期字符串。完整实例和学生任务详情在无截止时省略 `dueAt`。看板及导出中约定的无截止 `null` 由持久化缺省得到。存储的 `publishedAt` 与已提供的 `dueAt` 均为 JavaScript 可表示的标量 BSON Date，设置 PATCH 清空以 `$unset` 移除截止字段。
 
 - 普通列表、详情和 my-task-detail 的实例状态来自持久化的 `ACTIVE | CLOSED | RECALLED`。新发布写入 `ACTIVE`。
 - 完整实例成功回包中的 `taskPublisher` 仅投影 `{id,name?}`。没有可用姓名时仍返回模板发布者的 `{id}`。`ClassroomTaskResponseDto` 的可选和 nullable 声明比实际回包更宽。
-- `task={title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`。教学字段来自发布快照，`status` 仍为当前模板资产状态。公开投影省略内部资料引用。
+- `task={title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`。教学字段来自发布快照，`status` 仍为当前模板资产状态。嵌套教学内容不含模板版本或内部资料引用。
 - 持久化 `settings` 可缺省，存在时须为 BSON 对象。`allowLate` 可缺省，存在时须为 BSON 布尔。完整课堂实例和学生任务详情的公开 `settings` 仅白名单投影 `allowLate`。缺少公开 `allowLate` 时返回 `settings: {}`，显式 `false` 原值保留。合法省略时按允许迟交处理，发布省略时默认写入 `true`，教师设置更新使用扁平布尔参数。GET 不回填、不清理、不更新时间戳。
 - 发布候选的 Query / response 与 Task 模板 family 共用，见[发布候选模板](#发布候选模板)。
 
@@ -216,7 +218,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 
 顶层返回 `{classroom,classroomTask,task,me,submissions,latest,completionStatus,participationStatus}`：
 
-- `classroom={id,name,courseId,status}`；`classroomTask={id,classroomId,taskId,status,publishedAt,dueAt?,settings}`（`settings` 必返，沿用[完整实例的公开投影](#classroomtask-dto--response-family)）；`task={id,title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`；`me={studentId}`。
+- `classroom={id,name,courseId,status}`；`classroomTask={id,version,classroomId,taskId,status,publishedAt,dueAt?,settings}`（`version` 为实例自身版本，`settings` 必返，沿用[完整实例的公开投影](#classroomtask-dto--response-family)）；`task={id,title,description,knowledgeModule,courseLabel?,difficulty?,rubric?,status}`；`me={studentId}`。
 - `submissions[]`：`{id,attemptNo,createdAt,aiFeedbackStatus,feedbackSummary,feedbackItems?}`。
 - `latest`：`{submissionId,attemptNo,aiFeedbackStatus,feedbackSummary,feedbackItems?} | null`；未提交时为 null。
 - `feedbackSummary={totalItems,topTags,severityBreakdown}`，只统计 AI 反馈；`topTags` 为 `{tag,count}[]`；`severityBreakdown={INFO,WARN,ERROR}`。空摘要为总量 0、tags 空数组、三类严重程度计数 0。

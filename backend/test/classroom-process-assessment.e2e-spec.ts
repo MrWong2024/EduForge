@@ -465,13 +465,13 @@ describe('Classroom Process Assessment (e2e)', () => {
       .expect(201);
     taskBId = (createdTaskB.body as CreatedTaskResponse).id;
 
-    await teacherAgent
+    const publishedA = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskAId}/publish`)
       .send({
         expectedVersion: (createdTaskA.body as CreatedTaskResponse).version,
       })
       .expect(201);
-    await teacherAgent
+    const publishedB = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskBId}/publish`)
       .send({
         expectedVersion: (createdTaskB.body as CreatedTaskResponse).version,
@@ -482,6 +482,7 @@ describe('Classroom Process Assessment (e2e)', () => {
       .post(`/api/classrooms/${classroomId}/tasks`)
       .send({
         taskId: taskAId,
+        expectedTaskVersion: (publishedA.body as CreatedTaskResponse).version,
       })
       .expect(201);
     classroomTaskAId = (
@@ -491,6 +492,7 @@ describe('Classroom Process Assessment (e2e)', () => {
       .post(`/api/classrooms/${classroomId}/tasks`)
       .send({
         taskId: taskBId,
+        expectedTaskVersion: (publishedB.body as CreatedTaskResponse).version,
       })
       .expect(201);
     classroomTaskBId = (
@@ -1008,7 +1010,7 @@ describe('Classroom Process Assessment (e2e)', () => {
       .expect(201);
     const task = (taskResponse.body as CreatedTaskResponse).id;
     overlapFixtures.tasks.push(task);
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${task}/publish`)
       .send({
         expectedVersion: (taskResponse.body as CreatedTaskResponse).version,
@@ -1017,7 +1019,11 @@ describe('Classroom Process Assessment (e2e)', () => {
       .expect(201);
     const classroomTaskResponse = await teacherAgent
       .post(`/api/classrooms/${classroom.id}/tasks`)
-      .send({ taskId: task })
+      .send({
+        taskId: task,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .timeout(httpTimeout)
       .expect(201);
     const classroomTask = (

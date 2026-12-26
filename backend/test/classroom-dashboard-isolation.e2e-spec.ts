@@ -313,14 +313,18 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
     const taskBody = createdTask.body as CreatedTaskResponse;
     taskId = taskBody.id;
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({ expectedVersion: taskBody.version })
       .expect(201);
 
     const classroomTaskA = await teacherAgent
       .post(`/api/classrooms/${classroomABody.id}/tasks`)
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     const classroomTaskABody =
       classroomTaskA.body as CreatedClassroomTaskResponse;
@@ -328,7 +332,11 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
 
     const classroomTaskB = await teacherAgent
       .post(`/api/classrooms/${classroomBBody.id}/tasks`)
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     const classroomTaskBBody =
       classroomTaskB.body as CreatedClassroomTaskResponse;

@@ -345,7 +345,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
     const taskBody = createdTask.body as CreatedTaskResponse;
     taskId = taskBody.id;
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({ expectedVersion: taskBody.version })
       .expect(201);
@@ -370,7 +370,11 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
 
     const createdClassroomTask = await teacherAgent
       .post(`/api/classrooms/${classroomId}/tasks`)
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     const classroomTaskBody =
       createdClassroomTask.body as CreatedClassroomTaskResponse;

@@ -160,6 +160,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
   let courseId = '';
   let taskId = '';
+  let expectedTaskVersion: number;
   let classroomAId = '';
   let classroomBId = '';
   let classroomTaskAId = '';
@@ -416,14 +417,16 @@ describe('Classrooms AI Metrics (e2e)', () => {
     const taskBody = createdTask.body as CreatedTaskResponse;
     taskId = taskBody.id;
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({ expectedVersion: taskBody.version })
       .expect(201);
+    expectedTaskVersion = (publishedTemplate.body as CreatedTaskResponse)
+      .version;
 
     const createdClassroomTaskA = await teacherAgent
       .post(`/api/classrooms/${classroomAId}/tasks`)
-      .send({ taskId })
+      .send({ taskId, expectedTaskVersion })
       .expect(201);
     classroomTaskAId = (
       createdClassroomTaskA.body as CreatedClassroomTaskResponse
@@ -431,7 +434,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
     const createdClassroomTaskB = await teacherAgent
       .post(`/api/classrooms/${classroomBId}/tasks`)
-      .send({ taskId })
+      .send({ taskId, expectedTaskVersion })
       .expect(201);
     classroomTaskBId = (
       createdClassroomTaskB.body as CreatedClassroomTaskResponse
@@ -760,7 +763,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     raceJoinCodes.push(classroomBody.joinCode);
     const task = await teacherAgent
       .post(`/api/classrooms/${classroomRaceId}/tasks`)
-      .send({ taskId })
+      .send({ taskId, expectedTaskVersion })
       .expect(201);
     classroomTaskRaceId = (task.body as CreatedClassroomTaskResponse).id;
     await studentAgent
@@ -777,7 +780,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     raceJoinCodes.push(otherClassroomBody.joinCode);
     const otherTask = await teacherAgent
       .post(`/api/classrooms/${classroomRaceControlId}/tasks`)
-      .send({ taskId })
+      .send({ taskId, expectedTaskVersion })
       .expect(201);
     classroomTaskRaceControlId = (
       otherTask.body as CreatedClassroomTaskResponse
@@ -1502,7 +1505,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
     classroomSyntheticId = classroomBody.id;
     const classroomTask = await teacherAgent
       .post(`/api/classrooms/${classroomSyntheticId}/tasks`)
-      .send({ taskId })
+      .send({ taskId, expectedTaskVersion })
       .expect(201);
     classroomTaskSyntheticId = (
       classroomTask.body as CreatedClassroomTaskResponse

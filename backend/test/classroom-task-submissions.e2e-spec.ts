@@ -302,7 +302,7 @@ describe('Classroom Task Submissions List (e2e)', () => {
       .expect(201);
     taskId = (createdTask.body as CreatedTaskResponse).id;
 
-    await ownerTeacherAgent
+    const publishedTemplate = await ownerTeacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({
         expectedVersion: (createdTask.body as CreatedTaskResponse).version,
@@ -311,7 +311,11 @@ describe('Classroom Task Submissions List (e2e)', () => {
 
     const createdClassroomTaskA = await ownerTeacherAgent
       .post(`/api/classrooms/${classroomAId}/tasks`)
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     classroomTaskAId = (
       createdClassroomTaskA.body as CreatedClassroomTaskResponse
@@ -319,7 +323,11 @@ describe('Classroom Task Submissions List (e2e)', () => {
 
     const createdClassroomTaskB = await ownerTeacherAgent
       .post(`/api/classrooms/${classroomBId}/tasks`)
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     classroomTaskBId = (
       createdClassroomTaskB.body as CreatedClassroomTaskResponse

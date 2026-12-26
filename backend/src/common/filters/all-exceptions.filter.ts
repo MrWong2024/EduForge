@@ -105,7 +105,10 @@ export class AllExceptionsFilter implements ExceptionFilter {
       }
     }
 
-    const path = String(httpAdapter.getRequestUrl(request));
+    const url = String(httpAdapter.getRequestUrl(request));
+    // DELETE carries the caller's expected version in the query string.
+    const path =
+      code === 'RECORD_VERSION_CONFLICT' ? url.split('?', 1)[0] : url;
 
     httpAdapter.reply(
       response,

@@ -486,7 +486,7 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       .expect(201);
     const { id: taskId, version } = createdTask.body as CreatedTaskResponse;
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post('/api/learning-tasks/tasks/' + taskId + '/publish')
       .timeout(httpDeadline)
       .send({ expectedVersion: version })
@@ -497,6 +497,8 @@ describe('Classroom Learning Trajectory (e2e)', () => {
       .timeout(httpDeadline)
       .send({
         taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
         dueAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
       })
       .expect(201);

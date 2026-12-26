@@ -74,6 +74,7 @@ type CreatedTaskResponse = {
 
 type CreatedClassroomTaskResponse = {
   id: string;
+  version: number;
   taskId: string;
 };
 
@@ -269,13 +270,17 @@ describe('Classroom Dashboards (e2e)', () => {
       .expect(201);
     const template = response.body as CreatedTaskResponse;
     ownedTaskIds.push(new Types.ObjectId(template.id));
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${template.id}/publish`)
       .send({ expectedVersion: template.version })
       .expect(201);
     const published = await teacherAgent
       .post(`/api/classrooms/${targetClassroomId}/tasks`)
-      .send({ taskId: template.id })
+      .send({
+        taskId: template.id,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     const instance = published.body as CreatedClassroomTaskResponse;
     ownedInstanceIds.push(new Types.ObjectId(instance.id));
@@ -717,7 +722,7 @@ describe('Classroom Dashboards (e2e)', () => {
       expect(taskIdsRead).toEqual([]);
       const publication = await teacherAgent
         .post(`/api/classrooms/${raceClassroom.id}/tasks`)
-        .send({ taskId: template.id })
+        .send({ taskId: template.id, expectedTaskVersion: template.version })
         .timeout({ deadline: 6000 })
         .expect(201);
       published = publication.body as CreatedClassroomTaskResponse;
@@ -865,6 +870,7 @@ describe('Classroom Dashboards (e2e)', () => {
       .post(`/api/classrooms/${classroom.id}/tasks`)
       .send({
         taskId: template.id,
+        expectedTaskVersion: template.version,
         dueAt: oldDate.toISOString(),
         settings: { allowLate: true },
       })
@@ -1126,7 +1132,7 @@ describe('Classroom Dashboards (e2e)', () => {
     taskId = taskBody.id;
     ownedTaskIds.push(new Types.ObjectId(taskId));
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({ expectedVersion: taskBody.version })
       .expect(201);
@@ -1135,6 +1141,8 @@ describe('Classroom Dashboards (e2e)', () => {
       .post(`/api/classrooms/${classroomId}/tasks`)
       .send({
         taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
         dueAt: new Date(Date.now() + 12 * 60 * 60 * 1000).toISOString(),
         settings: {
           allowLate: true,
@@ -1499,18 +1507,23 @@ describe('Classroom Dashboards (e2e)', () => {
       taskId = createdTaskBody.id;
       ownedTaskIds.push(new Types.ObjectId(taskId));
 
-      await teacherAgent
+      const publishedTemplate = await teacherAgent
         .post(`/api/learning-tasks/tasks/${taskId}/publish`)
         .send({ expectedVersion: createdTaskBody.version })
         .expect(201);
 
       const createdClassroomTask = await teacherAgent
         .post(`/api/classrooms/${classroomId}/tasks`)
-        .send({ taskId })
+        .send({
+          taskId,
+          expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+            .version,
+        })
         .expect(201);
       const createdClassroomTaskBody =
         createdClassroomTask.body as CreatedClassroomTaskResponse;
       classroomTaskId = createdClassroomTaskBody.id;
+      expect(createdClassroomTaskBody.version).toBe(0);
       ownedInstanceIds.push(new Types.ObjectId(classroomTaskId));
 
       const joined = await studentAgent
@@ -1537,6 +1550,7 @@ describe('Classroom Dashboards (e2e)', () => {
         const taskDetail = await agent.get(taskPath).expect(200);
         expect(taskDetail.body).toMatchObject({
           id: classroomTaskId,
+          version: createdClassroomTaskBody.version,
           taskId,
           task: { title: 'RBAC Task' },
           taskPublisher: { id: teacherId.toHexString() },
@@ -1544,7 +1558,7 @@ describe('Classroom Dashboards (e2e)', () => {
         const list = await agent.get(`${classroomsPath}/tasks`).expect(200);
         expect(list.body).toMatchObject({
           total: 1,
-          items: [{ id: classroomTaskId }],
+          items: [{ id: classroomTaskId, version: 0 }],
         });
       }
       await teacherAgent
@@ -1556,7 +1570,7 @@ describe('Classroom Dashboards (e2e)', () => {
       const detailPath = `${classroomsPath}/tasks/${classroomTaskId}/my-task-detail`;
       const detail = await studentAgent.get(detailPath).expect(200);
       expect(detail.body).toMatchObject({
-        classroomTask: { id: classroomTaskId },
+        classroomTask: { id: classroomTaskId, version: 0 },
         participationStatus: { reason: 'ACTIVE', canSubmit: true },
       });
       await outsiderAgent.get(detailPath).expect(403);

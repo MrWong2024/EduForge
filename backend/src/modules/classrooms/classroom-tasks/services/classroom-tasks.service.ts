@@ -3,11 +3,17 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
+  InternalServerErrorException,
   NotFoundException,
 } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
 import { requirePersistedDate } from '../../../../common/persistence/persisted-date';
-import { requirePersistedRecordVersion } from '../../../../common/persistence/record-version';
+import {
+  assertRecordVersion,
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../../../../common/persistence/record-version';
 import {
   persistedClassroomTaskDueAtProjection,
   readClassroomTaskDueAt,
@@ -114,13 +120,10 @@ type ClassroomTaskDates = { publishedAt?: unknown; dueAt?: unknown };
 type ClassroomTaskWithMeta = Omit<
   ClassroomTask,
   'publishedAt' | 'dueAt' | 'taskSnapshot'
-> & { taskSnapshot: unknown } & ClassroomTaskDates &
+> & { taskSnapshot: unknown; __v?: unknown } & ClassroomTaskDates &
   WithId &
   WithTimestamps;
 type ClassroomTaskReceiptSource = Omit<ClassroomTaskWithMeta, 'taskSnapshot'>;
-type ClassroomTaskInsertReceipt = ClassroomTaskReceiptSource & {
-  updatedAt: Date;
-};
 type ClassroomTaskPublicSource = Omit<
   ClassroomTaskReceiptSource,
   keyof ClassroomTaskDates | keyof WithTimestamps
@@ -133,6 +136,7 @@ type ClassroomTaskPublicRead = ClassroomTaskPublicSource & {
 type StudentTaskDetailLean = Pick<
   ClassroomTaskPublicRead,
   | '_id'
+  | '__v'
   | 'classroomId'
   | 'taskId'
   | 'taskSnapshot'
@@ -152,7 +156,7 @@ type ClassroomOwnerLean = Pick<Classroom, 'teacherId'> & WithId;
 type ClassroomTaskOwnerLean = Pick<ClassroomTask, 'classroomId'> & WithId;
 type PublisherSummary = { id: string; name?: string };
 type PublisherUserLean = Pick<User, 'name'> & WithId;
-type TaskWithMeta = Task & WithId & WithTimestamps;
+type TaskWithMeta = Task & WithId & WithTimestamps & { __v?: unknown };
 type PublishableTaskTemplateAgg = Pick<
   Task,
   | 'title'
@@ -248,6 +252,7 @@ type SubmissionDetailItem = {
 type LatestSubmissionFeedback = CompletionFeedback &
   Pick<Feedback, 'message' | 'suggestion' | 'tags'>;
 const classroomTaskReceiptProjection = {
+  __v: 1,
   _id: 1,
   classroomId: 1,
   taskId: 1,
@@ -420,6 +425,10 @@ export class ClassroomTasksService {
         if (task.status !== TaskStatus.Published) {
           throw new BadRequestException('Task must be published');
         }
+        assertRecordVersion(
+          requirePersistedRecordVersion(task.__v),
+          dto.expectedTaskVersion,
+        );
         return {
           task,
           candidateSnapshot: snapshotTask(restoreProjectedRubric(task)),
@@ -483,7 +492,7 @@ export class ClassroomTasksService {
             { session },
           );
           return this.toCheckedClassroomTaskReceipt(
-            instance.toObject<ClassroomTaskInsertReceipt>(),
+            instance.toObject<ClassroomTaskReceiptSource>(),
             task,
             candidateSnapshot,
           );
@@ -525,6 +534,7 @@ export class ClassroomTasksService {
     classroomId: string,
     classroomTaskId: string,
     teacherId: string,
+    expectedVersion: number,
   ) {
     await this.ensureTeacher(teacherId);
     const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
@@ -546,16 +556,31 @@ export class ClassroomTasksService {
       this.classroomTaskTransactionConnection,
       async (transaction) => {
         const { session } = transaction;
+        const model = transaction.model(this.classroomTaskModel);
+        const identity = {
+          _id: classroomTaskObjectId,
+          classroomId: classroomObjectId,
+        };
+        const target = await model
+          .findOne(identity)
+          .select('_id __v')
+          .session(session)
+          .setOptions(transaction.readOptions())
+          .lean<WithId & { __v?: unknown }>()
+          .exec();
+        if (!target) throw new NotFoundException('Classroom task not found');
+        const version = requirePersistedRecordVersion(target.__v);
+        assertRecordVersion(version, expectedVersion);
+
         // Deleting the parent competes with the parent write made by submission.
-        const { deletedCount } = await transaction
-          .model(this.classroomTaskModel)
+        const result = await model
           .deleteOne(
-            { _id: classroomTaskObjectId, classroomId: classroomObjectId },
+            { ...identity, ...recordVersionFilter(expectedVersion) },
             { session, maxTimeMS: transaction.remainingMs() },
           )
           .exec();
-        if (deletedCount === 0) {
-          throw new NotFoundException('Classroom task not found');
+        if (!result.acknowledged || result.deletedCount !== 1) {
+          throw new InternalServerErrorException();
         }
 
         const scope = { classroomTaskId: classroomTaskObjectId };
@@ -579,7 +604,7 @@ export class ClassroomTasksService {
           });
         }
 
-        return { ok: true };
+        return { ok: true, id: target._id.toString(), version };
       },
     );
   }
@@ -590,114 +615,11 @@ export class ClassroomTasksService {
     dto: UpdateClassroomTaskDto,
     teacherId: string,
   ) {
-    await this.ensureTeacher(teacherId);
-
-    const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
-    const classroomTaskObjectId = this.parseObjectId(
+    return this.patchClassroomTask(
+      classroomId,
       classroomTaskId,
-      'classroomTaskId',
-    );
-    const teacherObjectId = new Types.ObjectId(teacherId);
-
-    const classroom = await this.classroomModel
-      .findOne({ _id: classroomObjectId, teacherId: teacherObjectId })
-      .select('_id')
-      .lean<ClassroomOwnerLean>()
-      .exec();
-    if (!classroom) {
-      throw new NotFoundException('Classroom not found');
-    }
-
-    const scope = {
-      _id: classroomTaskObjectId,
-      classroomId: classroomObjectId,
-    };
-    const classroomTask = await this.classroomTaskModel
-      .findOne(scope)
-      .select(classroomTaskResponseProjection)
-      .lean<ClassroomTaskWithMeta>()
-      .exec();
-    if (!classroomTask) {
-      throw new NotFoundException('Classroom task not found');
-    }
-
-    this.assertSettingsEditable(this.readTaskStatus(classroomTask.status));
-
-    const hasDueAt = dto.dueAt !== undefined;
-    const hasAllowLate = dto.allowLate !== undefined;
-    if (!hasDueAt && !hasAllowLate) {
-      throw new BadRequestException('At least one updatable field is required');
-    }
-    const taskSnapshot = readProjectedPublicClassroomTaskSnapshot(
-      classroomTask.taskSnapshot,
-    );
-    this.requireTaskPatchFields(classroomTask, {
-      includeAllowLate: !hasAllowLate,
-      includeDueAt: !hasDueAt,
-    });
-
-    const setPatch: Record<string, unknown> = {};
-    const unsetPatch: Record<string, 1> = {};
-
-    if (hasDueAt) {
-      if (dto.dueAt === null || dto.dueAt === undefined) {
-        unsetPatch.dueAt = 1;
-      } else {
-        setPatch.dueAt = new Date(dto.dueAt);
-      }
-    }
-    if (hasAllowLate) {
-      setPatch['settings.allowLate'] = dto.allowLate;
-    }
-
-    const updatePatch: {
-      $set?: Record<string, unknown>;
-      $unset?: Record<string, 1>;
-    } = {};
-    if (Object.keys(setPatch).length > 0) {
-      updatePatch.$set = setPatch;
-    }
-    if (Object.keys(unsetPatch).length > 0) {
-      updatePatch.$unset = unsetPatch;
-    }
-
-    const updatedClassroomTask = await this.classroomTaskModel
-      .findOneAndUpdate(
-        {
-          ...scope,
-          $expr: {
-            $in: [
-              '$status',
-              [CLASSROOM_TASK_STATUS_ACTIVE, CLASSROOM_TASK_STATUS_CLOSED],
-            ],
-          },
-        },
-        updatePatch,
-        { returnDocument: 'after' },
-      )
-      .select(classroomTaskReceiptProjection)
-      .lean<ClassroomTaskPublicSource>()
-      .exec();
-    if (!updatedClassroomTask) {
-      const current = await this.readAfterTaskWriteMiss(scope);
-      this.assertSettingsEditable(current.status);
-      throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
-    }
-
-    const task = await this.taskModel
-      .findById(updatedClassroomTask.taskId)
-      .select('createdBy status')
-      .lean<ClassroomTaskTemplateMetadata>()
-      .exec();
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    return this.toClassroomTaskResponse(
-      updatedClassroomTask,
-      task,
-      taskSnapshot,
-      updatedClassroomTask.settings?.allowLate,
+      dto,
+      teacherId,
     );
   }
 
@@ -707,95 +629,138 @@ export class ClassroomTasksService {
     dto: UpdateClassroomTaskStatusDto,
     teacherId: string,
   ) {
-    await this.ensureTeacher(teacherId);
-
-    const classroomObjectId = this.parseObjectId(classroomId, 'classroomId');
-    const classroomTaskObjectId = this.parseObjectId(
+    return this.patchClassroomTask(
+      classroomId,
       classroomTaskId,
-      'classroomTaskId',
-    );
-    const teacherObjectId = new Types.ObjectId(teacherId);
-
-    const classroom = await this.classroomModel
-      .findOne({
-        _id: classroomObjectId,
-        teacherId: teacherObjectId,
-      })
-      .select('_id')
-      .lean<ClassroomOwnerLean>()
-      .exec();
-    if (!classroom) {
-      throw new NotFoundException('Classroom not found');
-    }
-
-    const scope = {
-      _id: classroomTaskObjectId,
-      classroomId: classroomObjectId,
-    };
-    const classroomTask = await this.classroomTaskModel
-      .findOne(scope)
-      .select(classroomTaskResponseProjection)
-      .lean<ClassroomTaskWithMeta>()
-      .exec();
-    if (!classroomTask) {
-      throw new NotFoundException('Classroom task not found');
-    }
-
-    const currentStatus = this.readTaskStatus(classroomTask.status);
-    const targetStatus = dto.status;
-    this.assertStatusTransition(currentStatus, targetStatus);
-    const taskSnapshot = readProjectedPublicClassroomTaskSnapshot(
-      classroomTask.taskSnapshot,
-    );
-    this.requireTaskPatchFields(classroomTask);
-
-    const updatedClassroomTask = await this.classroomTaskModel
-      .findOneAndUpdate(
-        {
-          ...scope,
-          $expr: { $eq: ['$status', currentStatus] },
-        },
-        { $set: { status: targetStatus } },
-        { returnDocument: 'after' },
-      )
-      .select(classroomTaskReceiptProjection)
-      .lean<ClassroomTaskPublicSource>()
-      .exec();
-    if (!updatedClassroomTask) {
-      const current = await this.readAfterTaskWriteMiss(scope);
-      this.assertStatusTransition(current.status, targetStatus);
-      throw new ConflictException('课堂任务状态已变化，请刷新后再操作。');
-    }
-
-    const task = await this.taskModel
-      .findById(updatedClassroomTask.taskId)
-      .select('createdBy status')
-      .lean<ClassroomTaskTemplateMetadata>()
-      .exec();
-    if (!task) {
-      throw new NotFoundException('Task not found');
-    }
-
-    return this.toClassroomTaskResponse(
-      updatedClassroomTask,
-      task,
-      taskSnapshot,
-      updatedClassroomTask.settings?.allowLate,
+      dto,
+      teacherId,
     );
   }
 
-  private async readAfterTaskWriteMiss(scope: {
-    _id: Types.ObjectId;
-    classroomId: Types.ObjectId;
-  }) {
-    const task = await this.classroomTaskModel
-      .findOne(scope)
-      .read('primary')
-      .select('status')
-      .lean<Pick<ClassroomTask, 'status'>>()
+  private async patchClassroomTask(
+    classroomId: string,
+    classroomTaskId: string,
+    dto: UpdateClassroomTaskDto | UpdateClassroomTaskStatusDto,
+    teacherId: string,
+  ) {
+    await this.ensureTeacher(teacherId);
+    const scope = {
+      classroomId: this.parseObjectId(classroomId, 'classroomId'),
+      _id: this.parseObjectId(classroomTaskId, 'classroomTaskId'),
+    };
+    const classroom = await this.classroomModel
+      .findOne({
+        _id: scope.classroomId,
+        teacherId: new Types.ObjectId(teacherId),
+      })
+      .select('_id')
+      .lean<WithId>()
       .exec();
-    if (!task) throw new NotFoundException('Classroom task not found');
-    return task;
+    if (!classroom) throw new NotFoundException('Classroom not found');
+
+    const { expectedVersion } = dto;
+    const readCurrent = async () => {
+      const current = await this.classroomTaskModel
+        .findOne(scope)
+        .read('primary')
+        .select(classroomTaskResponseProjection)
+        .lean<ClassroomTaskWithMeta>()
+        .exec();
+      if (!current) throw new NotFoundException('Classroom task not found');
+
+      const status = this.readTaskStatus(current.status);
+      if ('status' in dto) {
+        this.assertStatusTransition(status, dto.status);
+      } else {
+        this.assertSettingsEditable(status);
+        if (dto.dueAt === undefined && dto.allowLate === undefined) {
+          throw new BadRequestException(
+            'At least one updatable field is required',
+          );
+        }
+      }
+      const content = readProjectedPublicClassroomTaskSnapshot(
+        current.taskSnapshot,
+      );
+      this.requireTaskPatchFields(current, {
+        includeDueAt: 'status' in dto || dto.dueAt === undefined,
+        includeAllowLate: 'status' in dto || dto.allowLate === undefined,
+      });
+      assertRecordVersion(
+        requirePersistedRecordVersion(current.__v),
+        expectedVersion,
+      );
+      return { current, content };
+    };
+
+    const { current, content } = await readCurrent();
+    const set: Record<string, unknown> = {};
+    let clearDueAt = false;
+    if ('status' in dto) {
+      set.status = dto.status;
+    } else {
+      if (dto.dueAt === null) {
+        clearDueAt = current.dueAt !== undefined;
+      } else if (dto.dueAt !== undefined) {
+        const dueAt = new Date(dto.dueAt);
+        if (
+          !(current.dueAt instanceof Date) ||
+          current.dueAt.getTime() !== dueAt.getTime()
+        ) {
+          set.dueAt = dueAt;
+        }
+      }
+      if (
+        dto.allowLate !== undefined &&
+        dto.allowLate !== current.settings?.allowLate
+      ) {
+        set['settings.allowLate'] = dto.allowLate;
+      }
+    }
+
+    const task = await this.taskModel
+      .findById(current.taskId)
+      .select('createdBy status')
+      .lean<ClassroomTaskTemplateMetadata>()
+      .exec();
+    if (!task) throw new NotFoundException('Task not found');
+
+    const hasSet = Object.keys(set).length > 0;
+    if (!hasSet && !clearDueAt) {
+      // The metadata read may have overlapped an edit or deletion.
+      const fresh = await readCurrent();
+      return this.toCheckedClassroomTaskReceipt(
+        fresh.current,
+        task,
+        fresh.content,
+      );
+    }
+
+    nextRecordVersion(expectedVersion);
+    const updated = await this.classroomTaskModel
+      .findOneAndUpdate(
+        {
+          ...scope,
+          $and: [
+            { $expr: { $eq: ['$status', current.status] } },
+            recordVersionFilter(expectedVersion),
+          ],
+        },
+        {
+          ...(hasSet && { $set: set }),
+          ...(clearDueAt && { $unset: { dueAt: 1 } }),
+          $inc: { __v: 1 },
+        },
+        { returnDocument: 'after' },
+      )
+      .select(classroomTaskReceiptProjection)
+      .lean<ClassroomTaskReceiptSource>()
+      .exec();
+    if (!updated) {
+      await readCurrent();
+      throw new InternalServerErrorException();
+    }
+    return this.toCheckedClassroomTaskReceipt(updated, task, content);
   }
 
   private requireTaskPatchFields(
@@ -1687,6 +1652,7 @@ export class ClassroomTasksService {
       .session(snapshot.session)
       .setOptions(snapshot.readOptions())
       .select({
+        __v: 1,
         classroomId: 1,
         taskId: 1,
         taskSnapshot: publicClassroomTaskSnapshotProjection,
@@ -1809,6 +1775,7 @@ export class ClassroomTasksService {
       },
       classroomTask: {
         id: classroomTask._id.toString(),
+        version: requirePersistedRecordVersion(classroomTask.__v),
         classroomId: classroomTask.classroomId.toString(),
         taskId: classroomTask.taskId.toString(),
         status: classroomTaskStatus,
@@ -2393,7 +2360,7 @@ export class ClassroomTasksService {
   }
 
   private toCheckedClassroomTaskReceipt(
-    classroomTask: ClassroomTaskInsertReceipt,
+    classroomTask: ClassroomTaskReceiptSource,
     task: ClassroomTaskTemplateMetadata,
     teachingContent: PublicTaskContent,
   ): ClassroomTaskResponseDto {
@@ -2406,6 +2373,10 @@ export class ClassroomTasksService {
         createdAt: requirePersistedDate(
           classroomTask.createdAt,
           'ClassroomTask.createdAt',
+        ),
+        updatedAt: requirePersistedDate(
+          classroomTask.updatedAt,
+          'ClassroomTask.updatedAt',
         ),
       },
       task,
@@ -2423,6 +2394,7 @@ export class ClassroomTasksService {
   ): ClassroomTaskResponseDto {
     return {
       id: classroomTask._id.toString(),
+      version: requirePersistedRecordVersion(classroomTask.__v),
       classroomId: classroomTask.classroomId.toString(),
       taskId: classroomTask.taskId.toString(),
       status: classroomTask.status,

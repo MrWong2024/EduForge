@@ -400,14 +400,18 @@ describe('Classroom Review Pack (e2e)', () => {
       .expect(201);
     const { id: taskId, version } = createdTask.body as CreatedTaskResponse;
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({ expectedVersion: version })
       .expect(201);
 
     const createdClassroomTask = await teacherAgent
       .post(`/api/classrooms/${targetClassroomId}/tasks`)
-      .send({ taskId })
+      .send({
+        taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     return {
       taskId: new Types.ObjectId(taskId),

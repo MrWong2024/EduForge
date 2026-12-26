@@ -60,7 +60,7 @@ type Detail = Resource & {
   editing: { canEdit: boolean; reason: string | null; message: string | null };
   content: { language: string; codeText: string; submissionNote: string };
 };
-type Published = Resource & { taskId: string };
+type Published = Resource & { taskId: string; version: number };
 type FeedbackReceipt = Omit<FeedbackResponseDto, 'createdAt' | 'updatedAt'> & {
   createdAt: string;
   updatedAt: string;
@@ -254,13 +254,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           visibility: 'PRIVATE',
         })
         .expect(201)
-    ).body as Resource;
+    ).body as Resource & { version: number };
     taskIds.push(task.id);
     const published = (
       await teacher
         .post('/api/classrooms/' + classroom.id + '/tasks')
         .send({
           taskId: task.id,
+          expectedTaskVersion: task.version,
         })
         .expect(201)
     ).body as Published;
@@ -1479,9 +1480,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const created = await submit(published);
     const before = await raw(created.id);
     const overdueAt = new Date(Date.now() - 60000).toISOString();
-    await teacher
+    const restricted = await teacher
       .patch(instanceUrl(published.id))
       .send({
+        expectedVersion: published.version,
         dueAt: overdueAt,
         allowLate: false,
       })
@@ -1493,7 +1495,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(await raw(created.id)).toEqual(before);
     await teacher
       .patch(instanceUrl(published.id))
-      .send({ dueAt: overdueAt, allowLate: true })
+      .send({
+        expectedVersion: (restricted.body as Published).version,
+        dueAt: overdueAt,
+        allowLate: true,
+      })
       .expect(200);
     const saved = (await edit(created.id).expect(200)).body as Detail;
     expect(saved.lastEditIsLate).toBe(true);
@@ -1725,7 +1731,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const eligibilityAt = dueAt + 1_000;
     await teacher
       .patch(instanceUrl(target.id))
-      .send({ dueAt: new Date(dueAt), allowLate: false })
+      .send({
+        expectedVersion: target.version,
+        dueAt: new Date(dueAt),
+        allowLate: false,
+      })
       .expect(200);
 
     const scope = {
@@ -1829,9 +1839,13 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         classroomTaskId: new Types.ObjectId(target.id),
         studentId: userIds[1],
       };
-      await teacher
+      const configured = await teacher
         .patch(path)
-        .send({ dueAt: new Date(dueAt), allowLate: isLate })
+        .send({
+          expectedVersion: target.version,
+          dueAt: new Date(dueAt),
+          allowLate: isLate,
+        })
         .expect(200);
 
       const pause = requestPause(
@@ -1886,7 +1900,13 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
             : undefined;
         jest.setSystemTime(eligibilityAt);
         if (change === 'teacher setting') {
-          await teacher.patch(path).send({ allowLate: false }).expect(200);
+          await teacher
+            .patch(path)
+            .send({
+              expectedVersion: (configured.body as Published).version,
+              allowLate: false,
+            })
+            .expect(200);
         }
         if (change === 'invalid setting') {
           const database = independentDatabase();
@@ -1987,9 +2007,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const newDueAt = new Date(beforeCutoff + 60_000);
       const afterOldCutoff = beforeCutoff + 30_000;
       const path = instanceUrl(target.id);
-      await teacher
+      const configured = await teacher
         .patch(path)
-        .send({ dueAt: oldDueAt, allowLate })
+        .send({ expectedVersion: target.version, dueAt: oldDueAt, allowLate })
         .expect(200);
 
       const stored = independentDatabase().collection<Submission>(
@@ -2014,7 +2034,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         await pause.wait(pending);
         await teacher
           .patch(path)
-          .send({ dueAt: newDueAt, allowLate })
+          .send({
+            expectedVersion: (configured.body as Published).version,
+            dueAt: newDueAt,
+            allowLate,
+          })
           .expect(200);
         jest.setSystemTime(afterOldCutoff);
         pause.release();
@@ -2051,7 +2075,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const target = await publish();
       const path = instanceUrl(target.id);
       const dueAt = new Date(Date.now() + (eligible ? 60_000 : -60_000));
-      await teacher.patch(path).send({ dueAt, allowLate: false }).expect(200);
+      const configured = await teacher
+        .patch(path)
+        .send({ expectedVersion: target.version, dueAt, allowLate: false })
+        .expect(200);
       const stored = independentDatabase().collection<Submission>(
         submissions.collection.name,
       );
@@ -2086,7 +2113,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         if (!eligible) {
           await teacher
             .patch(path)
-            .send({ dueAt: new Date(Date.now() + 60_000), allowLate: false })
+            .send({
+              expectedVersion: (configured.body as Published).version,
+              dueAt: new Date(Date.now() + 60_000),
+              allowLate: false,
+            })
             .expect(200);
         }
         pause.release();
@@ -2156,7 +2187,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         } else {
           await teacher
             .patch(instanceUrl(target.id) + '/status')
-            .send({ status: 'CLOSED' })
+            .send({ status: 'CLOSED', expectedVersion: target.version })
             .expect(200);
           const prompt = await requestOwnerRejoin();
           await confirmOwnerRejoin(prompt);
@@ -2286,7 +2317,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         );
         await teacher
           .patch(instanceUrl(published.id) + '/status')
-          .send({ status: 'CLOSED' })
+          .send({ status: 'CLOSED', expectedVersion: published.version })
           .expect(200);
         if (!initiallyActive) {
           const prompt = await requestOwnerRejoin();
@@ -2348,7 +2379,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     await confirmOwnerRejoin(prompt);
     await teacher
       .patch(instanceUrl(published.id) + '/status')
-      .send({ status: 'CLOSED' })
+      .send({ status: 'CLOSED', expectedVersion: published.version })
       .expect(200);
     await edit(created.id).expect(403);
     expect(await raw(created.id)).toEqual(before);
@@ -2658,7 +2689,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect(afterA).toMatchObject({ id: created.id, contentRevision: 1 });
       await teacher
         .patch(instanceUrl(published.id))
-        .send({ dueAt: '2000-01-01T00:00:00.000Z', allowLate: true })
+        .send({
+          expectedVersion: published.version,
+          dueAt: '2000-01-01T00:00:00.000Z',
+          allowLate: true,
+        })
         .expect(200);
       responseB = await edit(created.id, afterA.contentRevision, payloadB);
       expect(responseB.status).toBe(200);
@@ -4160,7 +4195,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const now = Date.now();
       await teacher
         .patch(instanceUrl(instance.id))
-        .send({ dueAt: new Date(now - latenessMs), allowLate: true })
+        .send({
+          expectedVersion: instance.version,
+          dueAt: new Date(now - latenessMs),
+          allowLate: true,
+        })
         .expect(200);
       const firstFacts = { submittedAt: new Date(now), isLate, lateBySeconds };
       const responseFacts = {

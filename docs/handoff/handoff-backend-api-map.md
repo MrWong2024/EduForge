@@ -165,13 +165,15 @@ Notes:
 Notes:
 
 - 管理、提交列表、轨迹、复盘和 AI metrics 入口要求 teacher owner；普通任务列表/详情允许 owner teacher 或当前 Enrollment ACTIVE 学生。实例必须属于路径所指班级。
-- 发布候选查询仅 owner teacher 可读，非 owner 返回 `404`；仅返回当前教师可见的已发布模板（自己私有、自己共享、他人共享），排除当前班级已发布过的模板。每项 `version` 来自该模板。课堂发布仍以 `taskId` 选择模板，沿用现有请求和发布资格校验。字段见 [DTO 发布候选](./handoff-backend-dto-cheatsheet.md#发布候选模板)；课程分类优先与排序见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)，索引见 [08](./handoff-backend-service-map.md#service-card-08)。
-- 发布需校验教师拥有班级且班级可发布，模板为 PUBLISHED 且属于该教师或共享可见；已知 ID 不能绕过可见性，他人不可见模板返回 404。服务端发布前校验候选快照，确认坏数据时返回通用 `500`。发布时保存教学内容，模板之后编辑/归档不改写实例；发布和更新均不接受 AI 策略字段，普通 PATCH 继续拒绝快照等禁止字段。外链文字被保存，不保证外部文件内容固定。
+- 发布候选查询仅 owner teacher 可读，非 owner 返回 `404`；仅返回当前教师可见的已发布模板（自己私有、自己共享、他人共享），排除当前班级已发布过的模板。每项 `version` 来自该模板。字段见 [DTO 发布候选](./handoff-backend-dto-cheatsheet.md#发布候选模板)；课程分类优先与排序见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)，索引见 [08](./handoff-backend-service-map.md#service-card-08)。
+- 发布 POST 的 Body 必填 `taskId` 和所选模板的 `expectedTaskVersion`，无需提供班级或新实例版本。班级非本人所有、模板不存在或不可见时返回 `404`。班级已归档或可见模板非 PUBLISHED 时返回 `400`。以服务端选定合法模板快照的读取时点核验版本。选定前模板仍有发布资格但版本已变，即使内容复原也返回 `409 RECORD_VERSION_CONFLICT`，不读取 ZIP 或写入。选定后模板编辑、归档或可见性变化不替换该快照。写事务仍复核班级归属和 ACTIVE 状态。同班同模板首次并发发布仅一次 `201`，重复发布返回 `400`，已撤回的实例仍占用该位置。
+- 服务端发布前校验候选快照，确认坏数据时返回通用 `500`。发布时保存教学内容，模板之后编辑/归档不改写实例；发布和更新均不接受 AI 策略字段，普通 PATCH 继续拒绝快照等禁止字段。外链文字被保存，不保证外部文件内容固定。
 - 新实例默认 ACTIVE。关闭（`ACTIVE -> CLOSED`）停止新提交，保留作品和反馈，实例仍可纳入过程性评价。恢复提交（`CLOSED -> ACTIVE`）沿用原截止时间和迟交设置，能否提交仍由提交入口按实际规则判定。
 - ACTIVE 或 CLOSED 均可撤回为 RECALLED，包括已有作品的实例。撤回停止新提交，保留作品、反馈和 AI Job，历史记录沿用既有读取权限。过程性评价排除该实例及其贡献；周报仍按既有活动时间口径统计，聚合边界见 [Service Card 08G](./handoff-backend-service-map.md#service-card-08g) 和 [08B](./handoff-backend-service-map.md#service-card-08b)。RECALLED 是生命周期终态，状态 PATCH 拒绝后续流转（`400`）。
-- 实例配置 PATCH 与状态 PATCH 分离，发布参数仅在 ACTIVE/CLOSED 可编辑。重复提交当前实例状态返回 `400`。输入和返回字段见 [DTO ClassroomTask](./handoff-backend-dto-cheatsheet.md#classroomtask-dto--response-family)。
-- 教师对同一实例的配置或状态竞争写入使用条件更新。写前校验冻结快照及回执所需的现有数据，成功返回 `200`，日期和迟交设置来自同次更新的写后文档。条件未命中后按原班级范围从主节点复读实例状态。实例不存在时返回 `404`。状态拒绝该操作时沿用 `400`，仍允许时返回普通 `409` 并提示刷新后再操作。服务端不自动重试，不增加业务错误码。
-- 删除要求教师是路径中班级的 owner，且实例属于该班级。班级不可见、实例不存在或实例与班级不匹配时返回 `404`。ACTIVE、CLOSED、RECALLED 实例无直接关联记录时均可删除，成功返回 `200` 和 `{ ok: true }`，保留班级、源模板及其他班级的同模板实例。只要有 `Submission` 或 `AiFeedbackJob` 的 `classroomTaskId` 指向该实例，就返回 `409` 和 `code=CLASSROOM_TASK_NOT_EMPTY`，实例及关联记录全部保留。删除不级联，也不触发撤回。成功后再次删除或向该实例提交返回 `404`。
+- 发布、列表项、详情、配置和状态 PATCH 的完整实例均含实例自身的 `version`，新实例为 0。两个 PATCH 分别接收设置和状态，Body 均须提交操作起点的实例 `expectedVersion`。配置仅在 ACTIVE/CLOSED 可编辑，至少提供 `dueAt` 或 `allowLate`。版本匹配且设置无净变化时返回 `200`，版本和 `updatedAt` 不变。实际更新一次递增一个版本，`200` 回执含写后的状态、日期、设置及版本。输入和返回字段见 [DTO ClassroomTask](./handoff-backend-dto-cheatsheet.md#classroomtask-dto--response-family)。
+- 发布、配置、状态和删除的预期版本缺失或非法返回 `400`。教师管理时班级不可见、实例不存在或不属于指定班级返回 `404`。重复当前状态、撤回后改设置或变更状态均返回 `400`。操作仍允许但版本已变时返回 `409 RECORD_VERSION_CONFLICT`，消息为「记录版本不一致，请核对最新内容后再操作。」依赖的持久化版本损坏、需要递增但已达上限或无法解释的条件写入未命中返回通用 `500`。
+- 同版设置竞争即使修改不同字段或目标相同，也只有一次实际更新成功。设置与关闭或恢复提交竞争时，先写入者 `200`，后者版本冲突。先改设置再按旧版撤回、先关闭再按旧版撤回均返回 `409`，先撤回再关闭或改设置返回 `400`。两次同版关闭或撤回同一实例时，重复操作返回 `400`。
+- 删除须在 Query 提交实例 `expectedVersion`。ACTIVE、CLOSED、RECALLED 均可按版本删除。编辑先成功时旧版删除返回 `409 RECORD_VERSION_CONFLICT`。该版本冲突的错误 `path` 不含查询串，不回显预期版本。版本匹配后，如有 `Submission` 或 `AiFeedbackJob` 的 `classroomTaskId` 指向该实例，则返回 `409 CLASSROOM_TASK_NOT_EMPTY`，实例及关联记录全部保留。无直接引用时返回 `200 { ok: true, id, version }`，取删除前版本。删除不级联，也不触发撤回，保留班级、源模板及其他班级的同模板实例。删除先成功时，在途修改、重复删除或向该实例提交返回 `404`。
 - 教师删除与学生首次提交竞争同一空的 ACTIVE 实例时，删除先提交则 DELETE `200`、POST `404`，实例与作品均不存在。学生先提交则 POST `201`、DELETE `409`（`CLASSROOM_TASK_NOT_EMPTY`），实例保留，且该学生恰有一条 `attemptNo=1` 的作品。事务内的父实例写入见 [Service Card 07](./handoff-backend-service-map.md#service-card-07) 和 [08](./handoff-backend-service-map.md#service-card-08)。
 - 教师撤回与学生首次提交竞争同一空的 ACTIVE 实例时，撤回先写入则 PATCH `200`、POST `409`，终态 RECALLED 且无作品。学生先提交则 POST `201`、PATCH `200`，终态 RECALLED 并保留一条 `attemptNo=1` 的作品。
 - 课堂提交要求班级 ACTIVE、实例 ACTIVE、学生 Enrollment ACTIVE，且实例已保存发布快照；无需关联模板仍为 PUBLISHED，模板归档不拒绝既有实例提交。有截止时间、禁止迟交且已超过截止时间时，返回 `403`，`code=LATE_SUBMISSION_NOT_ALLOWED`。
@@ -179,7 +181,7 @@ Notes:
 - 同一 studentId + classroomTaskId 在冷却窗口内重复提交返回 `429`，`code=SUBMISSION_COOLDOWN_ACTIVE`，并提供重试时间提示；配置与默认窗口见 [Config Matrix](./handoff-backend-config-matrix.md)，提示数据见 [DTO Submission](./handoff-backend-dto-cheatsheet.md#submission-request--response-family)。
 - 实例提交列表非 owner 返回 `404`；严格按 classroomTaskId 读取，默认只包含当前 ACTIVE 学生的 submissions，total 与 items 的成员范围一致。默认提交时间倒序及实现见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)；公开列表、全来源 feedbackCount 与详情内容暴露区别见 DTO Submission。
 - 实例提交列表、学习轨迹和学生任务详情的作品 AI 状态与反馈派生字段使用同一批次的读取时点。实例提交列表和学习轨迹尝试明细的 `feedbackCount` 计入所有来源。学习轨迹的严重度、标签及趋势来自 AI 反馈，关闭尝试明细仍返回最新状态和趋势。学生任务详情的摘要与预览来自 AI 反馈，最新作品的完成态优先采用教师反馈。
-- my-task-detail 为 student only，仍要求 Enrollment ACTIVE。participationStatus 只提供状态层只读信号，原因优先级为 `CLASSROOM_NOT_ACTIVE > CLASSROOM_TASK_NOT_ACTIVE > ACTIVE`；模板状态只供展示，不决定学生运行态。该信号不计算截止、迟交或冷却；不能替代动作入口的最终校验；字段及反馈预览合同见 [DTO My-task-detail](./handoff-backend-dto-cheatsheet.md#my-task-detail--ai-feedback-summary-family)。
+- my-task-detail 为 student only，仍要求 Enrollment ACTIVE。`classroomTask.version` 为实例自身版本。participationStatus 只提供状态层只读信号，原因优先级为 `CLASSROOM_NOT_ACTIVE > CLASSROOM_TASK_NOT_ACTIVE > ACTIVE`；模板状态只供展示，不决定学生运行态。该信号不计算截止、迟交或冷却；不能替代动作入口的最终校验；字段及反馈预览合同见 [DTO My-task-detail](./handoff-backend-dto-cheatsheet.md#my-task-detail--ai-feedback-summary-family)。
 - Learning trajectory 覆盖当前 ACTIVE 学生，包括未提交学生；Review pack 提供该实例的问题标签和严重程度分布、典型问题样例与完整学生分层。两者均支持资源范围内无时间下界的读取，兼容窗口、返回形状和安全暴露分别见 [DTO Trajectory](./handoff-backend-dto-cheatsheet.md#learning-trajectory) / [Review pack](./handoff-backend-dto-cheatsheet.md#review-pack)；内部聚合/样例选择见 [Service Card 08E](./handoff-backend-service-map.md#service-card-08efeature-learning-trajectory-z4) / [08F](./handoff-backend-service-map.md#service-card-08f)。
 - AI metrics 的 jobs 与 feedback 均严格按 classroomTaskId 隔离，不跨班；独立窗口集合与 nullable 延迟等公开数据见 [DTO AI Metrics](./handoff-backend-dto-cheatsheet.md#ai-metrics)，内部指标实现见 [Service Card 11](./handoff-backend-service-map.md#service-card-11)。
 
@@ -212,7 +214,7 @@ Notes:
 - 普通 PATCH 不承担生命周期变更：status 与当前状态不同时返回 `400 Task template status must be changed through lifecycle actions`；相同时忽略该字段并继续编辑其它内容。ARCHIVED 模板普通更新返回 `400 Archived tasks cannot be updated`。
 - 编辑、发布和归档须在 Body 提交操作起点的 `expectedVersion`，缺失或非法返回 `400`。先核实权限和独立状态，合法版本不匹配时整笔拒绝，返回 `409 RECORD_VERSION_CONFLICT`，消息为「记录版本不一致，请核对最新内容后再操作。」服务端不重放请求。
 - PATCH 成功返回 `200`，发布和归档成功返回 `201`。实际编辑、首次发布和归档各递增一次版本。版本匹配的无净变化 PATCH 保持 `version` 和 `updatedAt`。
-- 创建、版本匹配的 PATCH（含无净变化）、草稿实际发布和课堂发布均校验最终生效的 ZIP 引用。显式 `[]` 清空时无需读取原 ZIP。DTO 非法和缺失/损坏/不可读/不支持/超限资料返回 400，使用引用/条目序号及安全原因，不暴露系统路径；不保存部分编辑、不创建无效实例。已确认版本冲突、同版重复发布和归档均不读取 ZIP。已授权请求读取所依赖的持久化字段发现坏值时返回通用 `500`，写入前即拒绝。配置及公开投影见 [DTO ZIP 资料引用](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。
+- 创建、版本匹配的 PATCH（含无净变化）、草稿实际发布和课堂发布均校验最终生效的 ZIP 引用。显式 `[]` 清空时无需读取原 ZIP。DTO 非法和缺失/损坏/不可读/不支持/超限资料返回 400，使用引用/条目序号及安全原因，不暴露系统路径；不保存部分编辑、不创建无效实例。读取前已确认版本冲突、同版重复发布模板和归档模板均不读取 ZIP。课堂实例重复发布在插入时判断。已授权请求读取所依赖的持久化字段发现坏值时返回通用 `500`，写入前即拒绝。配置及公开投影见 [DTO ZIP 资料引用](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。
 - publish 要求 `teacher` 或 `admin` 且为模板作者。DRAFT 可发布，PUBLISHED 仅在版本匹配时幂等返回当前模板，保留首次 `publishedAt`，不修改 `updatedAt` 或版本。ARCHIVED 返回 `400 Archived task templates cannot be published`。
 - archive 要求 `teacher` 或 `admin` 且为模板作者。仅 PUBLISHED 可归档，其余返回 `400 Only published task templates can be archived`。被 ClassroomTask 引用仍可归档，不影响已发布实例运行。
 - 同版编辑先成功时，另一次编辑、草稿发布或已发布模板归档返回版本冲突。不同字段、相同目标值及 ZIP 校验期间的并发变化均不能绕过版本校验。

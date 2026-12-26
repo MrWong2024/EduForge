@@ -456,7 +456,7 @@ describe('Course Overview (e2e)', () => {
       .expect(201);
     taskId = (createdTask.body as CreatedTaskResponse).id;
 
-    await teacherAgent
+    const primaryPublication = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({
         expectedVersion: (createdTask.body as CreatedTaskResponse).version,
@@ -474,7 +474,7 @@ describe('Course Overview (e2e)', () => {
       .expect(201);
     secondaryTaskId = (secondaryTask.body as CreatedTaskResponse).id;
 
-    await teacherAgent
+    const secondaryPublication = await teacherAgent
       .post(`/api/learning-tasks/tasks/${secondaryTaskId}/publish`)
       .send({
         expectedVersion: (secondaryTask.body as CreatedTaskResponse).version,
@@ -483,20 +483,27 @@ describe('Course Overview (e2e)', () => {
 
     const publishTask = async (
       classroomId: string,
-      taskId: string,
+      template: CreatedTaskResponse,
       dueAt?: string,
     ) => {
       const response = await teacherAgent
         .post(`/api/classrooms/${classroomId}/tasks`)
-        .send({ taskId, dueAt, settings: { allowLate: true } })
+        .send({
+          taskId: template.id,
+          expectedTaskVersion: template.version,
+          dueAt,
+          settings: { allowLate: true },
+        })
         .expect(201);
       return (response.body as CreatedClassroomTaskResponse).id;
     };
     const pastDue = new Date(Date.now() - 60_000).toISOString();
-    classroomTaskAId = await publishTask(classroomAId, taskId, pastDue);
-    classroomTaskBId = await publishTask(classroomBId, taskId, pastDue);
-    classroomTaskASecondId = await publishTask(classroomAId, secondaryTaskId);
-    classroomTaskCId = await publishTask(classroomCId, taskId);
+    const primary = primaryPublication.body as CreatedTaskResponse;
+    const secondary = secondaryPublication.body as CreatedTaskResponse;
+    classroomTaskAId = await publishTask(classroomAId, primary, pastDue);
+    classroomTaskBId = await publishTask(classroomBId, primary, pastDue);
+    classroomTaskASecondId = await publishTask(classroomAId, secondary);
+    classroomTaskCId = await publishTask(classroomCId, primary);
 
     const joinedA = await studentAAgent
       .post('/api/classrooms/join')
@@ -1066,7 +1073,7 @@ describe('Course Overview (e2e)', () => {
       })
       .expect(201);
     interleave.templateId = (createdTask.body as CreatedTaskResponse).id;
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${interleave.templateId}/publish`)
       .send({
         expectedVersion: (createdTask.body as CreatedTaskResponse).version,
@@ -1074,7 +1081,11 @@ describe('Course Overview (e2e)', () => {
       .expect(201);
     const published = await teacherAgent
       .post(`/api/classrooms/${classroom.id}/tasks`)
-      .send({ taskId: interleave.templateId })
+      .send({
+        taskId: interleave.templateId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
+      })
       .expect(201);
     interleave.classroomTaskId = (
       published.body as CreatedClassroomTaskResponse

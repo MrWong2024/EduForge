@@ -1251,7 +1251,7 @@ describe('LearningTasks (e2e)', () => {
     classroomId = room.id;
     const instance = await teacherAgent
       .post('/api/classrooms/' + classroomId + '/tasks')
-      .send({ taskId })
+      .send({ taskId, expectedTaskVersion: publishedBody.version })
       .expect(201);
     classroomTaskId = (instance.body as { id: string }).id;
     await studentAgent

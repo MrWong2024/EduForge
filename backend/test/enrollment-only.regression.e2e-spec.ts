@@ -703,13 +703,16 @@ describe('Enrollment Only Regression Lock (e2e)', () => {
         status: 'PUBLISHED',
       })
       .expect(201);
-    const { id: taskId } = template.body as { id: string };
+    const { id: taskId, version: expectedTaskVersion } = template.body as {
+      id: string;
+      version: number;
+    };
     expect(await taskModel.exists(ownedTemplate)).toEqual({
       _id: new Types.ObjectId(taskId),
     });
     const published = await teacherAgent
       .post(`/api/classrooms/${classroomId}/tasks`)
-      .send({ taskId })
+      .send({ taskId, expectedTaskVersion })
       .expect(201);
     const { id: classroomTaskId } = published.body as { id: string };
 

@@ -65,7 +65,7 @@ async function waitFor<T>(operation: Promise<T>, message: string): Promise<T> {
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
 type CreatedTaskResponse = { id: string; version: number };
-type CreatedClassroomTaskResponse = { id: string };
+type CreatedClassroomTaskResponse = { id: string; version: number };
 type CreatedSubmissionResponse = { id: string };
 
 type WeeklyReportJob = Pick<
@@ -386,7 +386,7 @@ describe('Classroom Weekly Report (e2e)', () => {
       .expect(201);
     const taskId = (createdTask.body as CreatedTaskResponse).id;
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({
         expectedVersion: (createdTask.body as CreatedTaskResponse).version,
@@ -397,20 +397,21 @@ describe('Classroom Weekly Report (e2e)', () => {
       .post(`/api/classrooms/${classroomId}/tasks`)
       .send({
         taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
         dueAt,
       })
       .expect(201);
-    const classroomTaskId = (
-      createdClassroomTask.body as CreatedClassroomTaskResponse
-    ).id;
-    return { classroomTaskId, taskId };
+    const { id: classroomTaskId, version } =
+      createdClassroomTask.body as CreatedClassroomTaskResponse;
+    return { classroomTaskId, taskId, version };
   };
 
   it('uses a single active roster for weekly progress and carries it into the snapshot', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(studentAgent, studentEmail, studentPassword);
     const dueAt = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
-    const { classroomId, classroomTaskId, taskId, joinCode } =
+    const { classroomId, classroomTaskId, taskId, joinCode, version } =
       await publishFixture('ROSTER', dueAt);
 
     const emptyReport = await teacherAgent
@@ -464,9 +465,12 @@ describe('Classroom Weekly Report (e2e)', () => {
       .send({ joinCode })
       .expect(201);
     const classroomTaskPath = `/api/classrooms/${classroomId}/tasks/${classroomTaskId}`;
-    await teacherAgent
+    const shifted = await teacherAgent
       .patch(classroomTaskPath)
-      .send({ dueAt: new Date(Date.now() - 10 * 60 * 1000).toISOString() })
+      .send({
+        expectedVersion: version,
+        dueAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
+      })
       .expect(200);
     const removedSubmission = await removedStudentAgent
       .post(`${classroomTaskPath}/submissions`)
@@ -480,7 +484,13 @@ describe('Classroom Weekly Report (e2e)', () => {
     const removedSubmissionId = (
       removedSubmission.body as CreatedSubmissionResponse
     ).id;
-    await teacherAgent.patch(classroomTaskPath).send({ dueAt }).expect(200);
+    await teacherAgent
+      .patch(classroomTaskPath)
+      .send({
+        expectedVersion: (shifted.body as CreatedClassroomTaskResponse).version,
+        dueAt,
+      })
+      .expect(200);
     await teacherAgent
       .post(
         `/api/classrooms/${classroomId}/students/${removedStudentId}/remove`,

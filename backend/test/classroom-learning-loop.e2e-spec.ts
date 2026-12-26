@@ -422,7 +422,7 @@ describe('Classroom Learning Loop (e2e)', () => {
     const taskBody = createdTask.body as CreatedTaskResponse;
     taskId = registerReceipt('task', taskBody.id);
 
-    await teacherAgent
+    const publishedTemplate = await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
       .send({ expectedVersion: taskBody.version })
       .expect(201);
@@ -431,6 +431,8 @@ describe('Classroom Learning Loop (e2e)', () => {
       .post(`/api/classrooms/${classroomId}/tasks`)
       .send({
         taskId,
+        expectedTaskVersion: (publishedTemplate.body as CreatedTaskResponse)
+          .version,
         dueAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
         settings: {
           allowLate: false,

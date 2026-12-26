@@ -429,16 +429,16 @@ describe('Classroom AI learning analytics (e2e)', () => {
           visibility: 'PRIVATE',
         })
         .expect(201)
-    ).body as { id: string };
+    ).body as { id: string; version: number };
     createdTaskIds.push(new Types.ObjectId(task.id));
     const instance = (
       await teacherAgent
         .post('/api/classrooms/' + targetClassroom.toString() + '/tasks')
-        .send({ taskId: task.id })
+        .send({ taskId: task.id, expectedTaskVersion: task.version })
         .expect(201)
-    ).body as { id: string };
+    ).body as { id: string; version: number };
     createdClassroomTaskIds.push(new Types.ObjectId(instance.id));
-    return { taskId: task.id, id: instance.id };
+    return { taskId: task.id, id: instance.id, version: instance.version };
   };
 
   const createReadRaceFixture = async (name: string) => {
@@ -2304,7 +2304,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
           recalled.id +
           '/status',
       )
-      .send({ status: 'RECALLED' })
+      .send({ status: 'RECALLED', expectedVersion: recalled.version })
       .expect(200);
     await teacherAgent
       .patch(
@@ -2314,7 +2314,7 @@ describe('Classroom AI learning analytics (e2e)', () => {
           closed.id +
           '/status',
       )
-      .send({ status: 'CLOSED' })
+      .send({ status: 'CLOSED', expectedVersion: closed.version })
       .expect(200);
     const base =
       '/api/classrooms/' + classroomId.toString() + '/ai-learning-analytics';

@@ -24,7 +24,7 @@ describe('AllExceptionsFilter', () => {
     enrollmentVersion: 1,
   };
 
-  function capture(error: unknown) {
+  function capture(error: unknown, url = '/synthetic') {
     const adapter = new ExpressAdapter();
     const adapterHost = new HttpAdapterHost();
     adapterHost.httpAdapter = adapter;
@@ -33,12 +33,27 @@ describe('AllExceptionsFilter', () => {
       .mockImplementation(() => undefined);
     const response = {};
     const context = new ExecutionContextHost([
-      { originalUrl: '/synthetic', url: '/synthetic' },
+      { originalUrl: url, url },
       response,
     ]);
     new AllExceptionsFilter(adapterHost).catch(error, context);
     return { reply, response };
   }
+
+  it.each([
+    ['RECORD_VERSION_CONFLICT', '/synthetic'],
+    ['CLASSROOM_TASK_NOT_EMPTY', '/synthetic?expectedVersion=3'],
+  ])('projects the request path for %s', (code, path) => {
+    const { reply, response } = capture(
+      new ConflictException({ code, message: 'public message' }),
+      '/synthetic?expectedVersion=3',
+    );
+    expect(reply).toHaveBeenCalledWith(
+      response,
+      expect.objectContaining({ code, path }),
+      409,
+    );
+  });
 
   it.each([
     new Error('synthetic internal detail'),

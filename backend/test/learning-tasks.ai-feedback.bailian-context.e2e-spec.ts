@@ -18,6 +18,8 @@ import { App } from 'supertest/types';
 import { Course } from '../src/modules/courses/schemas/course.schema';
 import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
+import { ClassroomTasksService } from '../src/modules/classrooms/classroom-tasks/services/classroom-tasks.service';
+import type { ClassroomTaskResponseDto } from '../src/modules/classrooms/classroom-tasks/dto/classroom-task-response.dto';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { Session } from '../src/modules/auth/schemas/session.schema';
@@ -253,7 +255,6 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
   let setResponses: (responses: MockResponse[]) => void;
 
   let contextRoot = '';
-  const contextTaskIds: string[] = [];
   let courseId = '';
   const classroomIds: string[] = [],
     instanceIds: string[] = [],
@@ -391,6 +392,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     const handlers = [
       jest.spyOn(service, 'updateTask'),
       jest.spyOn(service, 'publishTask'),
+      jest.spyOn(app.get(ClassroomTasksService), 'createClassroomTask'),
     ];
     let release!: () => void;
     let reached!: () => void;
@@ -429,6 +431,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         }
       });
     return {
+      validations: spy,
       waitUntilValidated: () => withinDeadline(validated, 5000),
       release,
       waitForRequests: async () => {
@@ -464,17 +467,17 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       })
       .expect(201);
     const template = response.body as TemplateReceipt;
-    contextTaskIds.push(template.id);
     expect(template.version).toBe(0);
     return template;
   };
-  const publishContext = async (id: string) => {
+  const publishContext = async (id: string, expectedTaskVersion: number) => {
     const response = await teacherAgent
       .post('/api/classrooms/' + classroomIds[0] + '/tasks')
-      .send({ taskId: id })
+      .send({ taskId: id, expectedTaskVersion })
       .expect(201);
     const instance = (response.body as CreatedTaskResponse).id;
     instanceIds.push(instance);
+    expect(response.body).toMatchObject({ version: 0, taskId: id });
     return instance;
   };
   const submitContext = async (instance: string) => {
@@ -856,7 +859,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         }
         const instance = await teacherAgent
           .post('/api/classrooms/' + body.id + '/tasks')
-          .send({ taskId })
+          .send({ taskId, expectedTaskVersion: template.version })
           .expect(201);
         instanceIds.push((instance.body as CreatedTaskResponse).id);
       }
@@ -925,6 +928,12 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         const ownedSubmissions = owned(submissionIds);
         const ownedClassrooms = owned(classroomIds);
         const ownedUsers = { $in: users.map((user) => user._id) };
+        // Recover an instance or template even when its HTTP receipt was lost.
+        const ownedTemplates = { createdBy: ownedUsers };
+        const ownedInstances = {
+          classroomId: ownedClassrooms,
+          createdBy: ownedUsers,
+        };
         // Recover submissions whose creation response never reached the agent.
         const unrecorded = await database
           .collection(submissionModel.collection.name)
@@ -942,8 +951,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
           [Feedback.name, { submissionId: ownedSubmissions }],
           [AiFeedbackJob.name, { submissionId: ownedSubmissions }],
           [Submission.name, { _id: ownedSubmissions }],
-          [ClassroomTask.name, { _id: owned(instanceIds) }],
-          [Task.name, { _id: owned([taskId, ...contextTaskIds]) }],
+          [ClassroomTask.name, ownedInstances],
+          [Task.name, ownedTemplates],
           [Enrollment.name, { classroomId: ownedClassrooms }],
           [Classroom.name, { _id: ownedClassrooms }],
           [Course.name, { _id: owned([courseId]) }],
@@ -1723,8 +1732,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       })
       .expect(201);
     const { id, version } = template.body as TemplateReceipt;
-    contextTaskIds.push(id);
-    const instance = await publishContext(id);
+    const instance = await publishContext(id, version);
     const rubricB = { criterion: 'Template rubric after publication' };
     const revised = await teacherAgent
       .patch('/api/learning-tasks/tasks/' + id)
@@ -2717,7 +2725,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       });
       await teacherAgent
         .post('/api/classrooms/' + classroomIds[0] + '/tasks')
-        .send({ taskId: published })
+        .send({ taskId: published, expectedTaskVersion: current })
         .expect(400);
       expect(
         await app
@@ -2954,10 +2962,113 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     }
   });
 
+  it('freezes the selected ZIP and teaching content once while a replacement wins before insertion', async () => {
+    const { id, version } = await contextTask();
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing classroom publication readback');
+    const scope = { taskId: new Types.ObjectId(id) };
+    const classes = db.collection<Classroom & { __v: number; updatedAt: Date }>(
+      'classrooms',
+    );
+    const parent = (classroom: string) =>
+      classes.findOne(
+        { _id: new Types.ObjectId(classroom) },
+        { timeoutMS: 5000 },
+      );
+    const [first, second] = classroomIds;
+    const before = await parent(first);
+    const beforeSecond = await parent(second);
+    if (!before || !beforeSecond) throw new Error('Missing owned classroom');
+    const instances = db.collection('classroomtasks');
+    const barrier = holdValidatedReferences();
+    const publish = (target: string) =>
+      teacherAgent
+        .post('/api/classrooms/' + target + '/tasks')
+        .timeout({ response: 12000, deadline: 15000 })
+        .send({ taskId: id, expectedTaskVersion: version });
+    const pending = publish(first).then((response) => response);
+    const settled = Promise.allSettled([pending]);
+    try {
+      await barrier.waitUntilValidated();
+      const edited = await teacherAgent
+        .patch('/api/learning-tasks/tasks/' + id)
+        .timeout({ response: 5000, deadline: 10000 })
+        .send({
+          expectedVersion: version,
+          description: 'Replacement requirements',
+          difficulty: 'hard',
+          rubric: { criterion: 'Replacement rubric' },
+          aiContextRefs: replacementRefs,
+        })
+        .expect(200);
+      expect(edited.body).toMatchObject({ version: version + 1 });
+      expect(await parent(first)).toEqual(before);
+      expect(await instances.countDocuments(scope, { timeoutMS: 5000 })).toBe(
+        0,
+      );
+      barrier.release();
+      const result = await pending;
+      expect(result.status).toBe(201);
+      const receipt = result.body as ClassroomTaskResponseDto;
+      instanceIds.push(receipt.id);
+      const selected = {
+        title: 'ZIP task',
+        description: 'ZIP_REQUIREMENTS',
+        knowledgeModule: 'zip-context',
+        rubric: { criterion: 'ZIP_RUBRIC' },
+      };
+      expect(receipt).toMatchObject({
+        version: 0,
+        taskId: id,
+        status: 'ACTIVE',
+        classroomId: first,
+      });
+      expect(receipt.task).toEqual({ ...selected, status: 'PUBLISHED' });
+      const stale = await publish(second).expect(409);
+      expect(stale.body).toMatchObject({
+        code: 'RECORD_VERSION_CONFLICT',
+        message: '记录版本不一致，请核对最新内容后再操作。',
+      });
+      expect(barrier.validations.mock.calls).toEqual([
+        [refs],
+        [replacementRefs],
+      ]);
+      const rows = await instances.find(scope, { timeoutMS: 5000 }).toArray();
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        _id: new Types.ObjectId(receipt.id),
+        classroomId: new Types.ObjectId(first),
+        __v: 0,
+      });
+      expect(rows[0].taskSnapshot).toEqual({
+        ...selected,
+        aiContextRefs: refs,
+      });
+      expect(await parent(first)).toEqual({
+        ...before,
+        coordinationSeq: (before.coordinationSeq ?? 0) + 1,
+      });
+      expect(await parent(second)).toEqual(beforeSecond);
+      expect(await readReferenceTask(id)).toMatchObject({
+        __v: version + 1,
+        aiContextRefs: replacementRefs,
+        description: 'Replacement requirements',
+      });
+    } finally {
+      barrier.release();
+      try {
+        await settled;
+        await barrier.waitForRequests();
+      } finally {
+        barrier.restore();
+      }
+    }
+  });
+
   it('sends multiple exact files in the actual HTTP model request from the frozen instance and hides references in member responses', async () => {
     clearCapturedPayloads();
     const { id, version } = await contextTask();
-    const instance = await publishContext(id);
+    const instance = await publishContext(id, version);
     const database = independentConnection.db;
     if (!database) throw new Error('Missing snapshot verification database');
     const instances = database.collection<ClassroomTask & { __v: number }>(
@@ -2996,7 +3107,10 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     expect(await readInstance()).toEqual(frozen);
     await teacherAgent
       .post('/api/classrooms/' + classroomIds[0] + '/tasks')
-      .send({ taskId: id })
+      .send({
+        taskId: id,
+        expectedTaskVersion: (revised.body as TemplateReceipt).version,
+      })
       .expect(400);
     expect(await readInstance()).toEqual(frozen);
     const archived = await teacherAgent
@@ -3019,16 +3133,29 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     expect(await readInstance()).toEqual(frozen);
     const base = '/api/classrooms/' + classroomIds[0] + '/tasks';
     for (const [agent, path] of [
+      [teacherAgent, base],
       [teacherAgent, base + '/' + instance],
       [studentAgent, base],
       [studentAgent, base + '/' + instance],
       [studentAgent, base + '/' + instance + '/my-task-detail'],
     ] as const) {
-      const response = await agent.get(path).expect(200);
+      const response = await agent
+        .get(path)
+        .query(path === base ? { limit: 100 } : {})
+        .expect(200);
+      const mine = path.endsWith('/my-task-detail');
+      const row =
+        path === base
+          ? (response.body as { items: ClassroomTaskResponseDto[] }).items.find(
+              (item) => item.id === instance,
+            )
+          : (response.body as ClassroomTaskResponseDto);
+      expect(row).toHaveProperty(mine ? 'classroomTask.version' : 'version', 0);
+      expect(row).not.toHaveProperty('task.version');
       const json = JSON.stringify(response.body);
       for (const hidden of [
         '"__v"',
-        '"version"',
+        '"coordinationSeq"',
         'aiContextRefs',
         'book/teacher.zip',
         'teacher/guide.md',
@@ -3092,8 +3219,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
 
   it('keeps saved work when manually requested materials disappear', async () => {
     clearCapturedPayloads();
-    const { id } = await contextTask();
-    const instance = await publishContext(id);
+    const { id, version } = await contextTask();
+    const instance = await publishContext(id, version);
     const submission = await submitContext(instance);
     await requestContext(submission);
     const pending = await aiFeedbackJobModel
@@ -3156,10 +3283,10 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
 
   it('uses the existing complete messages budget when references push an otherwise small submission over it', async () => {
     clearCapturedPayloads();
-    const { id } = await contextTask([
+    const { id, version } = await contextTask([
       { archivePath: 'book/student.zip', entryPaths: ['limit.txt'] },
     ]);
-    const instance = await publishContext(id);
+    const instance = await publishContext(id, version);
     const submission = await submitContext(instance);
     await requestContext(submission);
     expect(await processOwned(1)).toMatchObject({ dead: 1 });

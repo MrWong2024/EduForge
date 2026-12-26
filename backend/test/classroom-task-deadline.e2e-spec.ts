@@ -3,33 +3,26 @@ import {
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
+import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { isDeepStrictEqual } from 'node:util';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
 import { type Connection, Model, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
-import cookieParser from 'cookie-parser';
+import { configureApp } from '../src/app.setup';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { User } from '../src/modules/users/schemas/user.schema';
-import { Session } from '../src/modules/auth/schemas/session.schema';
-import { Course } from '../src/modules/courses/schemas/course.schema';
-import { Classroom } from '../src/modules/classrooms/schemas/classroom.schema';
-import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
-import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
-import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
-import { Submission } from '../src/modules/learning-tasks/schemas/submission.schema';
-import { AiFeedbackJob } from '../src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema';
 
 jest.setTimeout(30000);
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
 type CreatedTaskResponse = { id: string; version: number };
-type CreatedClassroomTaskResponse = { id: string };
+type CreatedClassroomTaskResponse = { id: string; version: number };
 type CreatedSubmissionResponse = {
   id: string;
   isLate: boolean;
@@ -47,28 +40,19 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   let databaseVerified = false;
   let independentConnection: Connection | undefined;
   let userModel: Model<User>;
-  let sessionModel: Model<Session>;
-  let courseModel: Model<Course>;
-  let classroomModel: Model<Classroom>;
-  let classroomTaskModel: Model<ClassroomTask>;
-  let enrollmentModel: Model<Enrollment>;
-  let taskModel: Model<Task>;
-  let submissionModel: Model<Submission>;
-  let aiFeedbackJobModel: Model<AiFeedbackJob>;
   let teacherAgent: ReturnType<typeof request.agent>;
+  let otherTeacher: ReturnType<typeof request.agent>;
   let studentAgent: ReturnType<typeof request.agent>;
-
-  let teacherId = '';
-  let studentId = '';
   let courseId = '';
   let classroomId = '';
 
-  const createdTaskIds: string[] = [];
-  const createdClassroomTaskIds: string[] = [];
-  const createdSubmissionIds: string[] = [];
-
-  const teacherEmail = `teacher.deadline.${Date.now()}@example.com`;
-  const studentEmail = `student.deadline.${Date.now()}@example.com`;
+  // Establish ownership before any request, including writes with lost receipts.
+  const teacherId = new Types.ObjectId();
+  const otherTeacherId = new Types.ObjectId();
+  const studentId = new Types.ObjectId();
+  const otherTeacherEmail = `other.deadline.${otherTeacherId.toHexString()}@example.com`;
+  const teacherEmail = `teacher.deadline.${teacherId.toHexString()}@example.com`;
+  const studentEmail = `student.deadline.${studentId.toHexString()}@example.com`;
   const teacherPassword = 'TeacherPass123!';
   const studentPassword = 'StudentPass123!';
 
@@ -79,12 +63,11 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   ) => {
     await agent
       .post('/api/auth/login')
+      .timeout(writeTimeout)
       .send({ email, password })
       .expect((res) => {
         if (![200, 201].includes(res.status)) {
-          throw new Error(
-            `Unexpected login status ${res.status}, body=${JSON.stringify(res.body)}`,
-          );
+          throw new Error(`Unexpected login status ${res.status}`);
         }
       });
   };
@@ -92,6 +75,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   const createPublishedTemplate = async () => {
     const createdTask = await teacherAgent
       .post('/api/learning-tasks/tasks')
+      .timeout(writeTimeout)
       .send({
         title: `Deadline Task ${Date.now()}-${Math.random()}`,
         description: 'Deadline rule test task.',
@@ -99,30 +83,30 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
         status: 'DRAFT',
       })
       .expect(201);
-    const taskId = (createdTask.body as CreatedTaskResponse).id;
-    createdTaskIds.push(taskId);
-
-    await teacherAgent
-      .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({
-        expectedVersion: (createdTask.body as CreatedTaskResponse).version,
-      })
+    const { id, version } = createdTask.body as CreatedTaskResponse;
+    const published = await teacherAgent
+      .post(`/api/learning-tasks/tasks/${id}/publish`)
+      .timeout(writeTimeout)
+      .send({ expectedVersion: version })
       .expect(201);
-
-    return taskId;
+    expect(published.body).toMatchObject({ id, version: version + 1 });
+    return published.body as CreatedTaskResponse;
   };
 
   const createPublishedClassroomTask = async (options?: {
     dueAt?: string;
     allowLate?: boolean;
   }) => {
-    const taskId = await createPublishedTemplate();
+    const { id: taskId, version: expectedTaskVersion } =
+      await createPublishedTemplate();
     const payload: {
       taskId: string;
+      expectedTaskVersion: number;
       dueAt?: string;
       settings?: { allowLate: boolean };
     } = {
       taskId,
+      expectedTaskVersion,
     };
     if (options?.dueAt) {
       payload.dueAt = options.dueAt;
@@ -133,14 +117,18 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
 
     const createdClassroomTask = await teacherAgent
       .post(`/api/classrooms/${classroomId}/tasks`)
+      .timeout(writeTimeout)
       .send(payload)
       .expect(201);
-    const classroomTaskId = (
-      createdClassroomTask.body as CreatedClassroomTaskResponse
-    ).id;
-    createdClassroomTaskIds.push(classroomTaskId);
-
-    return { taskId, classroomTaskId };
+    const { id: classroomTaskId, version } =
+      createdClassroomTask.body as CreatedClassroomTaskResponse;
+    expect(createdClassroomTask.body).toMatchObject({
+      taskId,
+      classroomId,
+      status: 'ACTIVE',
+      version: 0,
+    });
+    return { taskId, classroomTaskId, version };
   };
 
   const readbackDatabase = () => {
@@ -185,17 +173,17 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       .toArray();
 
   const observePublication = async (fields: Record<string, unknown>) => {
-    const taskId = await createPublishedTemplate();
+    const { id: taskId, version: expectedTaskVersion } =
+      await createPublishedTemplate();
     const parentBefore = await readClassroomParent();
     const response = await teacherAgent
       .post(`/api/classrooms/${classroomId}/tasks`)
       .timeout(writeTimeout)
-      .send({ ...fields, taskId });
+      .send({ ...fields, taskId, expectedTaskVersion });
     const rows = await readClassroomTasks({
       classroomId: new Types.ObjectId(classroomId),
       taskId: new Types.ObjectId(taskId),
     });
-    createdClassroomTaskIds.push(...rows.map((row) => row._id.toHexString()));
     const parentAfter = await readClassroomParent();
     return {
       response,
@@ -206,12 +194,13 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
 
   const patchDeadline = (
     classroomTaskId: string,
+    expectedVersion: number,
     fields: { dueAt: string | null; allowLate?: boolean },
   ) =>
     teacherAgent
       .patch(`/api/classrooms/${classroomId}/tasks/${classroomTaskId}`)
       .timeout(writeTimeout)
-      .send(fields);
+      .send({ expectedVersion, ...fields });
 
   beforeAll(async () => {
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
@@ -221,57 +210,43 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
-    app.setGlobalPrefix('api');
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        transform: true,
-        forbidNonWhitelisted: true,
-      }),
-    );
-    app.use(cookieParser());
+    configureApp(app);
     independentConnection = await openAuthTestConnection();
     await assertReportSnapshotE2eConnections(app, independentConnection);
-    databaseVerified = true;
     await app.init();
 
     teacherAgent = request.agent(app.getHttpServer());
+    otherTeacher = request.agent(app.getHttpServer());
     studentAgent = request.agent(app.getHttpServer());
 
     userModel = app.get(getModelToken(User.name));
-    sessionModel = app.get(getModelToken(Session.name));
-    courseModel = app.get(getModelToken(Course.name));
-    classroomModel = app.get(getModelToken(Classroom.name));
-    classroomTaskModel = app.get(getModelToken(ClassroomTask.name));
-    enrollmentModel = app.get(getModelToken(Enrollment.name));
-    taskModel = app.get(getModelToken(Task.name));
-    submissionModel = app.get(getModelToken(Submission.name));
-    aiFeedbackJobModel = app.get(getModelToken(AiFeedbackJob.name));
-
+    databaseVerified = true;
     const [teacherHash, studentHash] = await Promise.all([
       bcrypt.hash(teacherPassword, 10),
       bcrypt.hash(studentPassword, 10),
     ]);
 
-    const teacherObjectId = new Types.ObjectId();
-    const studentObjectId = new Types.ObjectId();
-    teacherId = teacherObjectId.toString();
-    studentId = studentObjectId.toString();
-
     await userModel.create({
-      _id: teacherObjectId,
+      _id: teacherId,
       email: teacherEmail,
       passwordHash: teacherHash,
       roles: ['teacher'],
     });
     await userModel.create({
-      _id: studentObjectId,
+      _id: otherTeacherId,
+      email: otherTeacherEmail,
+      passwordHash: teacherHash,
+      roles: ['teacher'],
+    });
+    await userModel.create({
+      _id: studentId,
       email: studentEmail,
       passwordHash: studentHash,
       roles: ['student'],
     });
 
     await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(otherTeacher, otherTeacherEmail, teacherPassword);
     await login(studentAgent, studentEmail, studentPassword);
 
     const createdCourse = await teacherAgent
@@ -301,99 +276,34 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   });
 
   const cleanupOwnedFixtures = async () => {
-    const cleanup: Record<string, () => unknown> = {};
-    if (createdSubmissionIds.length > 0) {
-      cleanup.jobs = () =>
-        aiFeedbackJobModel
-          .deleteMany({
-            submissionId: {
-              $in: createdSubmissionIds.map((id) => new Types.ObjectId(id)),
-            },
-          })
-          .exec();
-      cleanup.submissions = () =>
-        submissionModel
-          .deleteMany({
-            _id: {
-              $in: createdSubmissionIds.map((id) => new Types.ObjectId(id)),
-            },
-          })
-          .exec();
-    }
-    if (createdClassroomTaskIds.length > 0) {
-      cleanup.classroomTasks = () =>
-        classroomTaskModel
-          .deleteMany({
-            _id: {
-              $in: createdClassroomTaskIds.map((id) => new Types.ObjectId(id)),
-            },
-          })
-          .exec();
-    }
-    if (createdTaskIds.length > 0) {
-      cleanup.tasks = () =>
-        taskModel
-          .deleteMany({
-            _id: { $in: createdTaskIds.map((id) => new Types.ObjectId(id)) },
-          })
-          .exec();
-    }
-    if (classroomId) {
-      cleanup.enrollments = () =>
-        enrollmentModel
-          .deleteMany({
-            classroomId: new Types.ObjectId(classroomId),
-          })
-          .exec();
-      cleanup.classroom = () =>
-        classroomModel
-          .deleteOne({ _id: new Types.ObjectId(classroomId) })
-          .exec();
-    }
-    if (courseId) {
-      cleanup.course = () =>
-        courseModel.deleteOne({ _id: new Types.ObjectId(courseId) }).exec();
-    }
-    const userIds = [teacherId, studentId]
-      .filter(Boolean)
-      .map((id) => new Types.ObjectId(id));
-    if (userIds.length > 0) {
-      cleanup.sessions = () =>
-        sessionModel.deleteMany({ userId: { $in: userIds } }).exec();
-      cleanup.users = () =>
-        userModel.deleteMany({ _id: { $in: userIds } }).exec();
-    }
-    await runFixtureSteps(cleanup, 'parallel');
+    if (!databaseVerified) return;
+    const writer = userModel.db.db;
+    if (!writer) throw new Error('Deadline fixture writer required');
+    const userIds = [teacherId, otherTeacherId, studentId];
+    await cleanupFixtureRows(
+      writer,
+      readbackDatabase(),
+      {
+        jobs: ['aifeedbackjobs', { studentId }],
+        submissions: ['submissions', { studentId }],
+        classroomTasks: ['classroomtasks', { createdBy: teacherId }],
+        tasks: ['tasks', { createdBy: teacherId }],
+        enrollments: ['enrollments', { userId: { $in: userIds } }],
+        classrooms: ['classrooms', { teacherId }],
+        courses: ['courses', { createdBy: teacherId }],
+        sessions: ['sessions', { userId: { $in: userIds } }],
+        resetTokens: ['passwordresettokens', { userId: { $in: userIds } }],
+        users: ['users', { _id: { $in: userIds } }],
+      },
+      'Deadline',
+    );
   };
 
   afterAll(async () => {
     try {
       await runFixtureSteps(
         {
-          cleanup: async () => {
-            if (databaseVerified) await cleanupOwnedFixtures();
-          },
-          verifyCleanup: async () => {
-            if (!databaseVerified) return;
-            const db = independentConnection?.db;
-            if (!db) throw new Error('Independent database is required');
-            const scope = { classroomId: new Types.ObjectId(classroomId) };
-            expect(
-              await db.collection('classroomtasks').countDocuments(scope),
-            ).toBe(0);
-            expect(
-              await db.collection('enrollments').countDocuments(scope),
-            ).toBe(0);
-            expect(
-              await db.collection('submissions').countDocuments({
-                classroomTaskId: {
-                  $in: createdClassroomTaskIds.map(
-                    (id) => new Types.ObjectId(id),
-                  ),
-                },
-              }),
-            ).toBe(0);
-          },
+          cleanup: cleanupOwnedFixtures,
           closeApp: () => app?.close(),
           closeIndependent: () => independentConnection?.close(),
         },
@@ -402,6 +312,342 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     } finally {
       authTestEnvironment.restore();
     }
+  });
+
+  const collectionPath = () => `/api/classrooms/${classroomId}/tasks`;
+  const instancePath = (id: string) => `${collectionPath()}/${id}`;
+  const instanceFilter = (id: string) => ({
+    _id: new Types.ObjectId(id),
+    classroomId: new Types.ObjectId(classroomId),
+    createdBy: teacherId,
+  });
+  const readInstance = (id: string) =>
+    readbackDatabase()
+      .collection('classroomtasks')
+      .findOne(instanceFilter(id), readOptions());
+
+  function expectVersionConflict(response: request.Response) {
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      statusCode: 409,
+      code: 'RECORD_VERSION_CONFLICT',
+      message: '记录版本不一致，请核对最新内容后再操作。',
+      timestamp: expect.any(String) as unknown,
+      path: expect.any(String) as unknown,
+    });
+  }
+
+  function expectPersistenceError(response: request.Response) {
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({
+      statusCode: 500,
+      message: 'Internal server error',
+      timestamp: expect.any(String) as unknown,
+      path: expect.any(String) as unknown,
+    });
+  }
+
+  it.each(['publish', 'settings', 'status'] as const)(
+    'requires a strict numeric version in the %s body, rejecting forbidden fields',
+    async (operation) => {
+      const publish = operation === 'publish';
+      const { id: taskId, version: taskVersion } =
+        await createPublishedTemplate();
+      const start = await createPublishedClassroomTask();
+      const path = instancePath(start.classroomTaskId);
+      const field = publish ? 'expectedTaskVersion' : 'expectedVersion';
+      const version = publish ? taskVersion : start.version;
+      const payload = publish
+        ? { taskId }
+        : operation === 'settings'
+          ? { allowLate: false }
+          : { status: 'CLOSED' };
+      const send = () =>
+        (publish
+          ? teacherAgent.post(collectionPath())
+          : teacherAgent.patch(operation === 'status' ? `${path}/status` : path)
+        ).timeout(writeTimeout);
+      const before = await readInstance(start.classroomTaskId);
+      const parent = await readClassroomParent();
+      for (const value of [
+        undefined,
+        null,
+        String(version),
+        true,
+        false,
+        -1,
+        0.1,
+        [version],
+        { value: version },
+        Number.MAX_SAFE_INTEGER + 1,
+      ]) {
+        const invalid = await send()
+          .send({ ...payload, [field]: value })
+          .expect(400);
+        expect(invalid.body).toMatchObject({
+          message: expect.stringContaining(field) as unknown,
+        });
+      }
+      await send()
+        .query({ [field]: version })
+        .send(payload)
+        .expect(400);
+      const forbidden = {
+        [publish ? 'expectedVersion' : 'expectedTaskVersion']: version,
+        expectedClassroomVersion: version,
+        expectedClassroomTaskVersion: version,
+        __v: version,
+        version,
+        coordinationSeq: 1,
+        taskSnapshot: {},
+        createdBy: teacherId.toHexString(),
+        publishedAt: new Date(0).toISOString(),
+        maxAttempts: null,
+        aiFeedbackMode: 'MANUAL',
+        ...(!publish && { taskId, settings: { allowLate: false } }),
+        ...(operation !== 'status' && { status: 'CLOSED' }),
+        ...(operation !== 'settings' && { allowLate: true }),
+      };
+      for (const [key, value] of Object.entries(forbidden)) {
+        const invalid = await send()
+          .send({ ...payload, [field]: version, [key]: value })
+          .expect(400);
+        expect(invalid.body).toMatchObject({
+          message: expect.stringContaining(key) as unknown,
+        });
+      }
+      expectVersionConflict(
+        await send().send({ ...payload, [field]: Number.MAX_SAFE_INTEGER }),
+      );
+      expect(await readClassroomParent()).toEqual(parent);
+      expect(await readInstance(start.classroomTaskId)).toEqual(before);
+      expect(
+        await readClassroomTasks({
+          classroomId: new Types.ObjectId(classroomId),
+          taskId: new Types.ObjectId(taskId),
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  it('accepts only a canonical, single DELETE query version', async () => {
+    const { classroomTaskId, version } = await createPublishedClassroomTask();
+    const path = instancePath(classroomTaskId);
+    const before = await readInstance(classroomTaskId);
+    const remove = (query = '') =>
+      teacherAgent.delete(path + query).timeout(writeTimeout);
+    await remove().expect(400);
+    await remove().send({ expectedVersion: version }).expect(400);
+    for (const invalid of [
+      '',
+      'null',
+      'false',
+      '00',
+      '01',
+      '+0',
+      '-0',
+      '-1',
+      ' 0',
+      '0 ',
+      '0.0',
+      '0.5',
+      '0e0',
+      '[0]',
+      '{}',
+      String(Number.MAX_SAFE_INTEGER + 1),
+    ]) {
+      await remove(`?expectedVersion=${encodeURIComponent(invalid)}`).expect(
+        400,
+      );
+    }
+    for (const extra of [
+      'expectedVersion=0',
+      'expectedVersion[]=0',
+      'expectedVersion[value]=0',
+      'expectedTaskVersion=0',
+      'version=0',
+      '__v=0',
+      'coordinationSeq=1',
+    ]) {
+      await remove(`?expectedVersion=${version}&${extra}`).expect(400);
+    }
+    expectVersionConflict(await remove('?expectedVersion=1'));
+    expect(await readInstance(classroomTaskId)).toEqual(before);
+    const deleted = await remove(`?expectedVersion=${version}`).expect(200);
+    expect(deleted.body).toEqual({ ok: true, id: classroomTaskId, version });
+    expect(await readInstance(classroomTaskId)).toBeNull();
+  });
+
+  it('checks session, page account, role and ownership before disclosing any version conflict', async () => {
+    const { id: taskId, version: template } = await createPublishedTemplate();
+    const { classroomTaskId, version } = await createPublishedClassroomTask();
+    const path = instancePath(classroomTaskId);
+    const before = await readInstance(classroomTaskId);
+    const parent = await readClassroomParent();
+    const anonymous = request.agent(app.getHttpServer());
+    type Agent = ReturnType<typeof request.agent>;
+    for (const delta of [0, 1]) {
+      const expectedVersion = version + delta;
+      const writes = [
+        (agent: Agent) =>
+          agent.post(collectionPath()).send({
+            taskId,
+            expectedTaskVersion: template + delta,
+          }),
+        (agent: Agent) =>
+          agent.patch(path).send({ allowLate: false, expectedVersion }),
+        (agent: Agent) =>
+          agent
+            .patch(`${path}/status`)
+            .send({ status: 'CLOSED', expectedVersion }),
+        (agent: Agent) => agent.delete(path).query({ expectedVersion }),
+      ];
+      for (const send of writes) {
+        await send(anonymous).timeout(writeTimeout).expect(401);
+        await send(studentAgent).timeout(writeTimeout).expect(403);
+        const hidden = await send(otherTeacher)
+          .timeout(writeTimeout)
+          .expect(404);
+        expect(hidden.body).toMatchObject({ message: 'Classroom not found' });
+        expect(hidden.body).not.toHaveProperty('version');
+        expect(hidden.body).not.toHaveProperty('code');
+        const mismatch = await send(teacherAgent)
+          .set('X-Expected-User-Id', otherTeacherId.toHexString())
+          .timeout(writeTimeout)
+          .expect(409);
+        expect(mismatch.body).toMatchObject({ code: 'PAGE_ACCOUNT_MISMATCH' });
+        expect(mismatch.body).not.toHaveProperty('version');
+      }
+    }
+    expect(await readInstance(classroomTaskId)).toEqual(before);
+    expect(await readClassroomParent()).toEqual(parent);
+    expect(
+      await readClassroomTasks({
+        classroomId: new Types.ObjectId(classroomId),
+        taskId: new Types.ObjectId(taskId),
+      }),
+    ).toEqual([]);
+  });
+
+  it('rejects missing and malformed persisted versions on dependent paths without repairs', async () => {
+    const { classroomTaskId, version } = await createPublishedClassroomTask();
+    const path = instancePath(classroomTaskId);
+    const filter = instanceFilter(classroomTaskId);
+    const instances = readbackDatabase().collection('classroomtasks');
+    const list = () => teacherAgent.get(collectionPath()).query({ limit: 100 });
+    const page = await list().timeout(writeTimeout).expect(200);
+    expect((page.body as { items: unknown[] }).items).toContainEqual(
+      expect.objectContaining({ id: classroomTaskId, version }),
+    );
+    try {
+      for (const update of [
+        { $unset: { __v: '' } },
+        { $set: { __v: null } },
+        { $set: { __v: String(version) } },
+        { $set: { __v: [version] } },
+        { $set: { __v: -1 } },
+        { $set: { __v: Number.MAX_SAFE_INTEGER + 1 } },
+      ]) {
+        expect(
+          await instances.updateOne(filter, update, { timeoutMS: 5000 }),
+        ).toMatchObject({ modifiedCount: 1 });
+        const before = await readInstance(classroomTaskId);
+        const expectedVersion = version;
+        for (const operation of [
+          list,
+          () => teacherAgent.get(path),
+          () => studentAgent.get(`${path}/my-task-detail`),
+          () =>
+            teacherAgent
+              .patch(path)
+              .send({ expectedVersion, allowLate: false }),
+          () =>
+            teacherAgent
+              .patch(`${path}/status`)
+              .send({ expectedVersion, status: 'CLOSED' }),
+          () => teacherAgent.delete(path).query({ expectedVersion }),
+        ]) {
+          expectPersistenceError(await operation().timeout(writeTimeout));
+        }
+        expect(await readInstance(classroomTaskId)).toEqual(before);
+      }
+    } finally {
+      await instances.updateOne(
+        filter,
+        { $set: { __v: version } },
+        { timeoutMS: 5000 },
+      );
+    }
+  });
+
+  it('reads the maximum version, matches it before no-op or overflow and deletes without increment', async () => {
+    const { classroomTaskId, version } = await createPublishedClassroomTask();
+    const path = instancePath(classroomTaskId);
+    const filter = instanceFilter(classroomTaskId);
+    const maximum = Number.MAX_SAFE_INTEGER;
+    const instances = readbackDatabase().collection('classroomtasks');
+    expect(
+      await instances.updateOne(
+        filter,
+        { $set: { __v: maximum } },
+        { timeoutMS: 5000 },
+      ),
+    ).toMatchObject({ modifiedCount: 1 });
+    const before = await readInstance(classroomTaskId);
+    const detail = await teacherAgent
+      .get(path)
+      .timeout(writeTimeout)
+      .expect(200);
+    expect(detail.body).toMatchObject({
+      id: classroomTaskId,
+      version: maximum,
+    });
+    const { version: expectedVersion } =
+      detail.body as CreatedClassroomTaskResponse;
+    const mine = await studentAgent
+      .get(`${path}/my-task-detail`)
+      .timeout(writeTimeout)
+      .expect(200);
+    expect(mine.body).toMatchObject({ classroomTask: { version: maximum } });
+    for (const allowLate of [true, false]) {
+      expectVersionConflict(
+        await teacherAgent
+          .patch(path)
+          .timeout(writeTimeout)
+          .send({ expectedVersion: version, allowLate }),
+      );
+    }
+    const unchanged = await teacherAgent
+      .patch(path)
+      .timeout(writeTimeout)
+      .send({ expectedVersion, allowLate: true })
+      .expect(200);
+    expect(unchanged.body).toEqual(detail.body);
+    expectPersistenceError(
+      await teacherAgent
+        .patch(path)
+        .timeout(writeTimeout)
+        .send({ expectedVersion, allowLate: false }),
+    );
+    expectPersistenceError(
+      await teacherAgent
+        .patch(`${path}/status`)
+        .timeout(writeTimeout)
+        .send({ expectedVersion, status: 'CLOSED' }),
+    );
+    expect(await readInstance(classroomTaskId)).toEqual(before);
+    const deletion = await teacherAgent
+      .delete(path)
+      .query({ expectedVersion })
+      .timeout(writeTimeout)
+      .expect(200);
+    expect(deletion.body).toEqual({
+      ok: true,
+      id: classroomTaskId,
+      version: maximum,
+    });
+    expect(await readInstance(classroomTaskId)).toBeNull();
+    await teacherAgent.get(path).timeout(writeTimeout).expect(404);
   });
 
   it.each([
@@ -465,7 +711,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       expect(rows).toHaveLength(0);
       expect(parentChanged).toBe(false);
 
-      const { classroomTaskId } = await createPublishedClassroomTask({
+      const { classroomTaskId, version } = await createPublishedClassroomTask({
         dueAt: '2026-01-01T00:00:00.000Z',
         allowLate: false,
       });
@@ -474,9 +720,10 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       expect(before).toHaveLength(1);
       expect(before[0]).toMatchObject({ settings: { allowLate: false } });
       const parentBefore = await readClassroomParent();
-      await patchDeadline(classroomTaskId, { dueAt, allowLate: true }).expect(
-        400,
-      );
+      await patchDeadline(classroomTaskId, version, {
+        dueAt,
+        allowLate: true,
+      }).expect(400);
       expect(await readClassroomTasks(filter)).toEqual(before);
       expect(await readClassroomParent()).toEqual(parentBefore);
     },
@@ -505,12 +752,12 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       expect(rows).toHaveLength(1);
       expect(rows[0]).toMatchObject({ dueAt: expectedDate, dueAtType: 'date' });
 
-      const { classroomTaskId } = await createPublishedClassroomTask({
+      const { classroomTaskId, version } = await createPublishedClassroomTask({
         dueAt: '2026-01-01T00:00:00.000Z',
       });
-      const patched = await patchDeadline(classroomTaskId, { dueAt }).expect(
-        200,
-      );
+      const patched = await patchDeadline(classroomTaskId, version, {
+        dueAt,
+      }).expect(200);
       expect(patched.body).toMatchObject({ dueAt: expectedDate.toISOString() });
       const [after] = await readClassroomTasks({
         _id: new Types.ObjectId(classroomTaskId),
@@ -522,13 +769,13 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   it.each([null, '', ' \t '])(
     'clears a stored deadline with %p',
     async (dueAt) => {
-      const { classroomTaskId } = await createPublishedClassroomTask({
+      const { classroomTaskId, version } = await createPublishedClassroomTask({
         dueAt: '2026-01-01T00:00:00.000Z',
       });
       const filter = { _id: new Types.ObjectId(classroomTaskId) };
-      const response = await patchDeadline(classroomTaskId, { dueAt }).expect(
-        200,
-      );
+      const response = await patchDeadline(classroomTaskId, version, {
+        dueAt,
+      }).expect(200);
       expect(response.body).not.toHaveProperty('dueAt');
       const [after] = await readClassroomTasks(filter);
       expect(after.dueAtType).toBe('missing');
@@ -537,7 +784,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
   );
 
   it('rejects a persisted Boolean deadline without saving and accepts an epoch date', async () => {
-    const { classroomTaskId } = await createPublishedClassroomTask({
+    const { classroomTaskId, version } = await createPublishedClassroomTask({
       allowLate: true,
     });
     const db = independentConnection?.db;
@@ -558,17 +805,13 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     const rejectedSubmit = await studentAgent
       .post(`${taskUrl}/submissions`)
       .send({ content });
-    const unconfirmedId = (
-      rejectedSubmit.body as Partial<CreatedSubmissionResponse>
-    ).id;
-    if (unconfirmedId) createdSubmissionIds.push(unconfirmedId);
     expect(rejectedSubmit.status).toBe(500);
     expect(await submissions.countDocuments(submissionScope)).toBe(0);
     expect(await tasks.findOne(task)).toEqual(before);
 
-    await teacherAgent
+    const epoch = await teacherAgent
       .patch(taskUrl)
-      .send({ dueAt: new Date(0).toISOString() })
+      .send({ expectedVersion: version, dueAt: new Date(0).toISOString() })
       .expect(200);
     expect(await tasks.findOne(task)).toMatchObject({ dueAt: new Date(0) });
     const accepted = await studentAgent
@@ -576,7 +819,6 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       .send({ content })
       .expect(201);
     const saved = accepted.body as CreatedSubmissionResponse;
-    createdSubmissionIds.push(saved.id);
     expect(saved).toMatchObject({ isLate: true });
     expect(saved.lateBySeconds).toBeGreaterThan(0);
 
@@ -592,12 +834,18 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       .expect(500);
     expect(await submissions.findOne(savedFilter)).toEqual(beforeEdit);
 
-    await teacherAgent.patch(taskUrl).send({ dueAt: null }).expect(200);
+    await teacherAgent
+      .patch(taskUrl)
+      .send({
+        expectedVersion: (epoch.body as CreatedClassroomTaskResponse).version,
+        dueAt: null,
+      })
+      .expect(200);
     expect(await tasks.findOne(task)).not.toHaveProperty('dueAt');
   });
 
   it('clears a deadline and checks a retained publication date before writing', async () => {
-    const { classroomTaskId } = await createPublishedClassroomTask({
+    const { classroomTaskId, version } = await createPublishedClassroomTask({
       dueAt: '2041-01-01T00:00:00.000Z',
       allowLate: true,
     });
@@ -612,7 +860,7 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     });
     const cleared = await teacherAgent
       .patch(taskUrl)
-      .send({ dueAt: null, allowLate: false })
+      .send({ expectedVersion: version, dueAt: null, allowLate: false })
       .expect(200);
     expect(cleared.body).not.toHaveProperty('dueAt');
     expect(cleared.body).toMatchObject({ settings: { allowLate: false } });
@@ -624,7 +872,13 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
     await tasks.updateOne(filter, { $set: { publishedAt: dateText } });
     const corrupted = await tasks.findOne(filter);
     expect(corrupted?.publishedAt).toBe(dateText);
-    await teacherAgent.patch(taskUrl).send({ allowLate: true }).expect(500);
+    await teacherAgent
+      .patch(taskUrl)
+      .send({
+        expectedVersion: (cleared.body as CreatedClassroomTaskResponse).version,
+        allowLate: true,
+      })
+      .expect(500);
     expect(await tasks.findOne(filter)).toEqual(corrupted);
 
     await tasks.updateOne(filter, { $set: { publishedAt: new Date(-1) } });
@@ -681,7 +935,6 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
         })
         .expect(201);
       const receipt = response.body as CreatedSubmissionResponse;
-      createdSubmissionIds.push(receipt.id);
       expect(receipt).toMatchObject({ isLate: false, lateBySeconds: 0 });
       const row = await db.collection('submissions').findOne({
         _id: new Types.ObjectId(receipt.id),
@@ -716,7 +969,6 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       })
       .expect(201);
     const noDueBody = noDueSubmission.body as CreatedSubmissionResponse;
-    createdSubmissionIds.push(noDueBody.id);
     expect(noDueBody.isLate).toBe(false);
     expect(noDueBody.lateBySeconds).toBe(0);
 
@@ -736,7 +988,6 @@ describe('Classroom Task Deadline Rules (e2e)', () => {
       })
       .expect(201);
     const allowLateBody = allowLateSubmission.body as CreatedSubmissionResponse;
-    createdSubmissionIds.push(allowLateBody.id);
     expect(allowLateBody.isLate).toBe(true);
     expect(allowLateBody.lateBySeconds).toBeGreaterThan(0);
 

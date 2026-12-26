@@ -5,6 +5,7 @@ import { ClassroomTaskStatus } from '../classroom-task-status.constants';
 
 export class ClassroomTaskResponseDto {
   id!: string;
+  version!: number;
   classroomId!: string;
   taskId!: string;
   status!: ClassroomTaskStatus;

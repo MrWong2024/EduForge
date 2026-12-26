@@ -32,6 +32,8 @@ import request from 'supertest';
 import type { App } from 'supertest/types';
 import { AppModule } from '../src/app.module';
 import { configureApp } from '../src/app.setup';
+import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
+import { ClassroomTasksService } from '../src/modules/classrooms/classroom-tasks/services/classroom-tasks.service';
 import { parseCsv } from '../scripts/import-users-csv';
 import { hashPassword } from '../src/modules/users/password.utils';
 import { User, UserStatus } from '../src/modules/users/schemas/user.schema';
@@ -67,6 +69,8 @@ const password = 'ReportStatus123!';
 const timeout = { response: 10000, deadline: 15000 };
 type Agent = ReturnType<typeof request.agent>;
 type Row = {
+  __v?: number;
+  coordinationSeq?: number;
   _id: Types.ObjectId;
   createdBy?: Types.ObjectId;
   teacherId?: Types.ObjectId;
@@ -86,9 +90,13 @@ type Row = {
   settings?: { allowLate?: boolean };
   updatedAt?: Date;
 };
+type Status = 'ACTIVE' | 'CLOSED' | 'RECALLED';
+type Action = Status | { dueAt?: string | null; allowLate?: boolean };
 type ClassroomTaskResponse = {
   id: string;
-  status: string;
+  version: number;
+  status: Status;
+  updatedAt: string;
   dueAt?: string;
   settings: { allowLate?: boolean };
 };
@@ -126,7 +134,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
   let otherTeacher: Agent;
   let courseId = '';
   let classroomId = '';
-  let recalledId = '';
+  let recalled: ClassroomTaskResponse;
 
   function database(): mongo.Db {
     if (!db) throw new Error('REPORT_STATUS_DATABASE_REQUIRED');
@@ -215,18 +223,29 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       version: number;
     };
     expect(Types.ObjectId.isValid(taskId)).toBe(true);
-    await post(teacher, `/api/learning-tasks/tasks/${taskId}/publish`, {
-      expectedVersion: version,
-    }).expect(201);
+    const template = await post(
+      teacher,
+      `/api/learning-tasks/tasks/${taskId}/publish`,
+      { expectedVersion: version },
+    ).expect(201);
     const published = await post(
       teacher,
       `/api/classrooms/${targetClassroomId}/tasks`,
       {
         taskId,
+        expectedTaskVersion: (template.body as { version: number }).version,
         ...(allowLate === undefined ? {} : { settings: { allowLate } }),
       },
     ).expect(201);
-    const id = (published.body as { id: string }).id;
+    const receipt = published.body as ClassroomTaskResponse;
+    const { id } = receipt;
+    expect(receipt).toMatchObject({
+      classroomId: targetClassroomId,
+      taskId,
+      status: 'ACTIVE',
+      version: 0,
+      settings: { allowLate: allowLate ?? true },
+    });
     expect(Types.ObjectId.isValid(id)).toBe(true);
     const persisted = await rows('classroomtasks', {
       _id: new Types.ObjectId(id),
@@ -235,44 +254,25 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     expect(persisted).toHaveLength(1);
     expect(persisted[0].status).toBe('ACTIVE');
     expect(persisted[0].publishedAt).toBeInstanceOf(Date);
-    return id;
-  }
-  async function setStatus(
-    id: string,
-    status: 'RECALLED' | 'CLOSED',
-  ): Promise<void> {
-    await teacher
-      .patch(`${classroomPath()}/tasks/${id}/status`)
-      .timeout(timeout)
-      .send({ status })
-      .expect(200);
-    const persisted = await rows('classroomtasks', {
-      _id: new Types.ObjectId(id),
-      createdBy: teacherId,
-    });
-    expect(persisted).toHaveLength(1);
-    expect(persisted[0].status).toBe(status);
+    expect(persisted[0].__v).toBe(receipt.version);
+    return receipt;
   }
   const instancePath = (id: string, targetClassroomId = classroomId) =>
     `/api/classrooms/${targetClassroomId}/tasks/${id}`;
-  const patchStatus = (
-    id: string,
-    status: 'ACTIVE' | 'CLOSED' | 'RECALLED',
+  const patch = (
+    start: ClassroomTaskResponse,
+    action: Action,
     targetClassroomId = classroomId,
-  ) =>
-    teacher
-      .patch(`${instancePath(id, targetClassroomId)}/status`)
+  ) => {
+    const path = instancePath(start.id, targetClassroomId);
+    return teacher
+      .patch(typeof action === 'string' ? `${path}/status` : path)
       .timeout(timeout)
-      .send({ status });
-  const patchSettings = (
-    id: string,
-    body: Record<string, unknown>,
-    targetClassroomId = classroomId,
-  ) =>
-    teacher
-      .patch(instancePath(id, targetClassroomId))
-      .timeout(timeout)
-      .send(body);
+      .send({
+        expectedVersion: start.version,
+        ...(typeof action === 'string' ? { status: action } : action),
+      });
+  };
   async function storedInstance(id: string): Promise<Row> {
     const persisted = await rows('classroomtasks', {
       _id: new Types.ObjectId(id),
@@ -281,16 +281,6 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     });
     expect(persisted).toHaveLength(1);
     return persisted[0];
-  }
-  async function settleRequests(
-    requests: request.Test[],
-  ): Promise<request.Response[]> {
-    const settled = await Promise.allSettled(requests);
-    return settled.map((result) => {
-      if (result.status !== 'fulfilled')
-        throw new Error('REPORT_STATUS_OVERLAPPING_HTTP_FAILED');
-      return result.value;
-    });
   }
   function expectPublicRejection(
     response: request.Response,
@@ -351,6 +341,8 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       }),
     );
     expect(body.id).toBe(id);
+    expect(body.version).toBe(persisted.__v);
+    expect(body.updatedAt).toBe(persisted.updatedAt?.toISOString());
     expect(body.status).toBe(status);
     expect(body.settings.allowLate).toBe(allowLate);
     expect(persisted.status).toBe(status);
@@ -364,6 +356,200 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       expect(persisted.dueAt?.toISOString()).toBe(dueAt);
     }
     return persisted;
+  }
+
+  async function checkReceipt(receipt: ClassroomTaskResponse) {
+    const detail = await get(instancePath(receipt.id)).expect(200);
+    expect(detail.body).toEqual(receipt);
+    const stored = await storedInstance(receipt.id);
+    expect(stored.__v).toBe(receipt.version);
+    expect(stored.status).toBe(receipt.status);
+    expect(stored.updatedAt?.toISOString()).toBe(receipt.updatedAt);
+    expect(stored.settings?.allowLate).toBe(receipt.settings.allowLate);
+    expect(stored.dueAt?.toISOString()).toBe(receipt.dueAt);
+    return stored;
+  }
+
+  // Each caller passes its own original publication or mutation receipt.
+  async function change(start: ClassroomTaskResponse, action: Action) {
+    const before = await storedInstance(start.id);
+    const saved = (await patch(start, action).expect(200))
+      .body as ClassroomTaskResponse;
+    const expected = {
+      ...start,
+      version: start.version + 1,
+      updatedAt: saved.updatedAt,
+    };
+    const stored = {
+      ...before,
+      __v: expected.version,
+      updatedAt: new Date(saved.updatedAt),
+    };
+    if (typeof action === 'string') {
+      expected.status = action;
+      stored.status = action;
+    } else {
+      if (action.allowLate !== undefined) {
+        expected.settings = { allowLate: action.allowLate };
+        stored.settings = { ...before.settings, allowLate: action.allowLate };
+      }
+      if (action.dueAt) {
+        expected.dueAt = action.dueAt;
+        stored.dueAt = new Date(action.dueAt);
+      } else if (action.dueAt !== undefined) {
+        delete expected.dueAt;
+        delete stored.dueAt;
+      }
+    }
+    expect(saved).toEqual(expected);
+    expect(await checkReceipt(saved)).toEqual(stored);
+    return saved;
+  }
+
+  function instanceCollection() {
+    if (!connection) throw new Error('REPORT_STATUS_CONNECTION_REQUIRED');
+    return connection.model<ClassroomTask>(ClassroomTask.name).collection;
+  }
+
+  async function unchanged(start: ClassroomTaskResponse, action: Action) {
+    const before = await storedInstance(start.id);
+    const collection = instanceCollection();
+    const write = jest.spyOn(collection, 'findOneAndUpdate');
+    const update = jest.spyOn(collection, 'updateOne');
+    try {
+      const response = await patch(start, action).expect(200);
+      expect(response.body).toEqual(start);
+      expect(await checkReceipt(start)).toEqual(before);
+      expect(write).not.toHaveBeenCalled();
+      expect(update).not.toHaveBeenCalled();
+    } finally {
+      write.mockRestore();
+      update.mockRestore();
+    }
+  }
+
+  function expectVersionConflict(response: request.Response) {
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      statusCode: 409,
+      code: 'RECORD_VERSION_CONFLICT',
+      message: '记录版本不一致，请核对最新内容后再操作。',
+      path: expect.any(String) as unknown,
+      timestamp: expect.any(String) as unknown,
+    });
+  }
+
+  async function waitForBarrier(signal: Promise<void>) {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        signal,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new Error('REPORT_STATUS_BARRIER_TIMEOUT')),
+            10000,
+          );
+        }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  // Stop only the first request immediately before its actual Mongo write.
+  // No lifecycle, version, receipt or database operation is simulated.
+  async function race(
+    start: ClassroomTaskResponse,
+    first: Action,
+    delayed: Action,
+    rejection?: string,
+    followUp?: Action,
+  ) {
+    if (!app) throw new Error('REPORT_STATUS_APP_REQUIRED');
+    const service = app.get(ClassroomTasksService);
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = instanceCollection();
+    const write = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    let enter!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      enter = resolve;
+    });
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const handlers = [
+      jest.spyOn(service, 'updateClassroomTask'),
+      jest.spyOn(service, 'updateClassroomTaskStatus'),
+    ];
+    const writes = jest.spyOn(collection, 'findOneAndUpdate');
+    writes.mockImplementationOnce(async (...args) => {
+      enter();
+      await waitForBarrier(released);
+      return write(...args);
+    });
+    const pending = Promise.allSettled([patch(start, delayed)]);
+    try {
+      await waitForBarrier(entered);
+      const winner = await change(start, first);
+      const final = followUp ? await change(winner, followUp) : winner;
+      const beforeRelease = await storedInstance(start.id);
+      release();
+      const [late] = await pending;
+      if (late.status !== 'fulfilled')
+        throw new Error('REPORT_STATUS_OVERLAPPING_HTTP_FAILED');
+      if (rejection) {
+        expectPublicRejection(
+          late.value,
+          400,
+          instancePath(start.id) +
+            (typeof delayed === 'string' ? '/status' : ''),
+          rejection,
+        );
+      } else expectVersionConflict(late.value);
+      expect(await checkReceipt(final)).toEqual(beforeRelease);
+      expect(writes).toHaveBeenCalledTimes(followUp ? 3 : 2);
+      expect(await writes.mock.results[0]?.value).toBeNull();
+      console.info(
+        'Instance competition',
+        JSON.stringify({
+          first,
+          followUp,
+          delayed,
+          status: final.status,
+          winnerStatus: 200,
+          delayedStatus: late.value.status,
+          versions: [start.version, final.version],
+          dueAt: final.dueAt,
+          allowLate: final.settings.allowLate,
+          updatedAt: [start.updatedAt, final.updatedAt],
+        }),
+      );
+    } finally {
+      release();
+      try {
+        await pending;
+        const inFlight: Promise<unknown>[] = [];
+        for (const handler of handlers) {
+          for (const result of handler.mock.results) {
+            if (result.type === 'return') inFlight.push(result.value);
+          }
+        }
+        await waitForBarrier(
+          Promise.allSettled(inFlight).then(() => undefined),
+        );
+      } finally {
+        writes.mockRestore();
+        for (const handler of handlers) handler.mockRestore();
+      }
+    }
   }
 
   beforeAll(async () => {
@@ -433,7 +619,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     expect(memberships).toHaveLength(1);
     expect(memberships[0].classroomId?.toHexString()).toBe(classroomId);
     expect(memberships[0].status).toBe('ACTIVE');
-    recalledId = await publish('recalled');
+    recalled = await publish('recalled');
   });
 
   afterAll(async () => {
@@ -744,11 +930,11 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       submittedTasksCount: 0,
       riskLevel: 'HIGH',
     });
-    await setStatus(recalledId, 'RECALLED');
+    await change(recalled, 'RECALLED');
     const facts = await businessSnapshot();
     const after = studentItem(await report());
     logReading('after-recall', after);
-    const excluded = studentItem(await report(recalledId));
+    const excluded = studentItem(await report(recalled.id));
     logReading('after-recall-explicit-exclusion', excluded);
     expect(after).toMatchObject({
       studentId: studentId.toHexString(),
@@ -875,8 +1061,9 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
   });
 
   it('counts CLOSED and ACTIVE instances but excludes RECALLED and then an explicitly excluded ACTIVE instance', async () => {
-    const closedId = await publish('closed');
-    const activeId = await publish('active');
+    const closed = await publish('closed');
+    const closedId = closed.id;
+    const { id: activeId } = await publish('active');
     const submitted = await post(
       student,
       `${classroomPath()}/tasks/${closedId}/submissions`,
@@ -887,7 +1074,13 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     expect(Types.ObjectId.isValid((submitted.body as { id: string }).id)).toBe(
       true,
     );
-    await setStatus(closedId, 'CLOSED');
+    const coordinated = await storedInstance(closedId);
+    expect(coordinated).toMatchObject({
+      __v: closed.version,
+      updatedAt: new Date(closed.updatedAt),
+      coordinationSeq: 1,
+    });
+    await change(closed, 'CLOSED');
     const instances = await rows('classroomtasks', { createdBy: teacherId });
     expect(instances.map(({ status }) => status).sort()).toEqual([
       'ACTIVE',
@@ -1002,201 +1195,224 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     }
   });
 
-  it('independently rejects close, reopen and settings changes on an already recalled instance', async () => {
-    const terminalId = await publish('independent-recalled-terminal');
-    await patchStatus(terminalId, 'RECALLED').expect(200);
-    const before = await storedInstance(terminalId);
-    expect(before.status).toBe('RECALLED');
-    for (const target of ['CLOSED', 'ACTIVE'] as const) {
-      const response = await patchStatus(terminalId, target);
+  it('rejects terminal transitions and settings without changing the recalled instance', async () => {
+    const start = await publish('independent-recalled-terminal');
+    const terminal = await change(start, 'RECALLED');
+    const before = await storedInstance(terminal.id);
+    for (const target of ['CLOSED', 'ACTIVE', 'RECALLED'] as const) {
+      const response = await patch(terminal, target);
       logMutation(`recalled-reject-${target}`, response);
       expectPublicRejection(
         response,
         400,
-        `${instancePath(terminalId)}/status`,
-        'Recalled classroom tasks cannot be reopened or closed',
+        `${instancePath(terminal.id)}/status`,
+        target === 'RECALLED'
+          ? 'Classroom task status is already RECALLED'
+          : 'Recalled classroom tasks cannot be reopened or closed',
       );
-      expect(await storedInstance(terminalId)).toEqual(before);
+      expect(await storedInstance(terminal.id)).toEqual(before);
     }
-    const response = await patchSettings(terminalId, { allowLate: false });
-    logMutation('recalled-reject-settings', response);
+    const response = await patch(terminal, { allowLate: false });
     expectPublicRejection(
       response,
       400,
-      instancePath(terminalId),
+      instancePath(terminal.id),
       'Recalled classroom tasks cannot be updated',
     );
-    expect(await storedInstance(terminalId)).toEqual(before);
-    await expectInstanceState(terminalId, 'RECALLED', true);
+    expect(await storedInstance(terminal.id)).toEqual(before);
+    await expectInstanceState(terminal.id, 'RECALLED', true);
   });
 
-  it('keeps a normal settings/recall race consistent and checks the opposite order with a sequential control', async () => {
-    const id = await publish('settings-recall-race');
-    expect((await storedInstance(id)).settings?.allowLate).toBe(true);
-    const [settingsResponse, recallResponse] = await settleRequests([
-      patchSettings(id, { allowLate: false }),
-      patchStatus(id, 'RECALLED'),
-    ]);
-    logMutation('settings-recall-settings', settingsResponse);
-    logMutation('settings-recall-recall', recallResponse);
-    const final = await storedInstance(id);
-    console.info(
-      JSON.stringify({
-        stage: 'settings-recall-final',
-        status: final.status,
-        allowLate: final.settings?.allowLate,
-      }),
-    );
-    expect(recallResponse.status).toBe(200);
-    expect([200, 400]).toContain(settingsResponse.status);
-    const recallBody = recallResponse.body as ClassroomTaskResponse;
-    expect(recallBody.status).toBe('RECALLED');
-    const settingsCommitted = settingsResponse.status === 200;
-    if (settingsCommitted) {
-      const settingsBody = settingsResponse.body as ClassroomTaskResponse;
-      expect(settingsBody.status).toBe('ACTIVE');
-      expect(settingsBody.settings.allowLate).toBe(false);
-      expect(recallBody.settings.allowLate).toBe(false);
-    } else {
-      expectPublicRejection(
-        settingsResponse,
-        400,
-        instancePath(id),
-        'Recalled classroom tasks cannot be updated',
-      );
-      expect(recallBody.settings.allowLate).toBe(true);
-    }
-    await expectInstanceState(id, 'RECALLED', !settingsCommitted);
+  const dueAt = '2027-01-10T12:00:37.456Z';
+  const laterDueAt = '2027-01-11T12:00:49.789Z';
+  const due = { dueAt };
+  const later = { dueAt: laterDueAt };
+  const forbidLate = { allowLate: false };
+  const races: {
+    name: string;
+    closed?: boolean;
+    first: Action;
+    delayed: Action;
+    rejection?: string;
+    followUp?: Action;
+  }[] = [
+    { name: 'different deadlines', first: due, delayed: later },
+    { name: 'same new deadline', first: due, delayed: due },
+    { name: 'disjoint settings', first: due, delayed: forbidLate },
+    {
+      name: 'two settings against one',
+      first: forbidLate,
+      delayed: { ...due, ...forbidLate },
+    },
+    { name: 'settings before close', first: due, delayed: 'CLOSED' },
+    { name: 'close before settings', first: 'CLOSED', delayed: due },
+    {
+      name: 'settings before reopen',
+      closed: true,
+      first: forbidLate,
+      delayed: 'ACTIVE',
+    },
+    {
+      name: 'reopen before settings',
+      closed: true,
+      first: 'ACTIVE',
+      delayed: forbidLate,
+    },
+    { name: 'settings before recall', first: forbidLate, delayed: 'RECALLED' },
+    {
+      name: 'recall before settings',
+      first: 'RECALLED',
+      delayed: forbidLate,
+      rejection: 'Recalled classroom tasks cannot be updated',
+    },
+    {
+      name: 'double close',
+      first: 'CLOSED',
+      delayed: 'CLOSED',
+      rejection: 'Classroom task status is already CLOSED',
+    },
+    {
+      name: 'double recall',
+      first: 'RECALLED',
+      delayed: 'RECALLED',
+      rejection: 'Classroom task status is already RECALLED',
+    },
+    { name: 'close before recall', first: 'CLOSED', delayed: 'RECALLED' },
+    {
+      name: 'recall before close',
+      first: 'RECALLED',
+      delayed: 'CLOSED',
+      rejection: 'Recalled classroom tasks cannot be reopened or closed',
+    },
+    {
+      name: 'close and reopen',
+      first: 'CLOSED',
+      followUp: 'ACTIVE',
+      delayed: 'CLOSED',
+    },
+    {
+      name: 'set and clear deadline',
+      first: due,
+      followUp: { dueAt: null },
+      delayed: forbidLate,
+    },
+  ];
 
-    const controlId = await publish('settings-recall-order-control');
-    console.info(
-      JSON.stringify({
-        stage: 'settings-recall-control',
-        order: settingsCommitted
-          ? 'recall-then-settings'
-          : 'settings-then-recall',
-      }),
-    );
-    if (settingsCommitted) {
-      const recalled = await patchStatus(controlId, 'RECALLED').expect(200);
-      expect((recalled.body as ClassroomTaskResponse).settings.allowLate).toBe(
-        true,
-      );
-      const beforeRejectedSettings = await storedInstance(controlId);
-      const rejected = await patchSettings(controlId, { allowLate: false });
-      expectPublicRejection(
-        rejected,
-        400,
-        instancePath(controlId),
-        'Recalled classroom tasks cannot be updated',
-      );
-      expect(await storedInstance(controlId)).toEqual(beforeRejectedSettings);
-      await expectInstanceState(controlId, 'RECALLED', true);
-    } else {
-      const changed = await patchSettings(controlId, {
-        allowLate: false,
-      }).expect(200);
-      expect((changed.body as ClassroomTaskResponse).status).toBe('ACTIVE');
-      expect((changed.body as ClassroomTaskResponse).settings.allowLate).toBe(
-        false,
-      );
-      const recalled = await patchStatus(controlId, 'RECALLED').expect(200);
-      expect((recalled.body as ClassroomTaskResponse).settings.allowLate).toBe(
-        false,
-      );
-      await expectInstanceState(controlId, 'RECALLED', false);
-    }
-  });
+  it.each(races)(
+    'settles versioned writes in order: $name',
+    async ({ name, closed, first, delayed, rejection, followUp }) => {
+      const published = await publish(name);
+      const start = closed ? await change(published, 'CLOSED') : published;
+      await race(start, first, delayed, rejection, followUp);
+    },
+  );
 
-  it('preserves independent precise dueAt and false allowLate patches while ACTIVE or CLOSED and clears dueAt without changing false', async () => {
-    const editableId = await publish('independent-settings');
-    const firstDate = new Date(Date.now() + 2 * 86400000);
-    firstDate.setUTCSeconds(37, 456);
-    const dueAt = firstDate.toISOString();
-    const nextDate = new Date(firstDate.getTime() + 86400000);
-    nextDate.setUTCSeconds(49, 789);
-    const laterDueAt = nextDate.toISOString();
-    const [dueResponse, initialAllowLateResponse] = await settleRequests([
-      patchSettings(editableId, { dueAt }),
-      patchSettings(editableId, { allowLate: false }),
-    ]);
-    logMutation('overlapping-dueAt-only', dueResponse);
-    logMutation('overlapping-allowLate-only', initialAllowLateResponse);
-    expect([dueResponse.status, initialAllowLateResponse.status]).toEqual([
-      200, 200,
-    ]);
-    expect((dueResponse.body as ClassroomTaskResponse).status).toBe('ACTIVE');
-    expect((dueResponse.body as ClassroomTaskResponse).dueAt).toBe(dueAt);
-    expect(
-      (initialAllowLateResponse.body as ClassroomTaskResponse).status,
-    ).toBe('ACTIVE');
-    expect(
-      (initialAllowLateResponse.body as ClassroomTaskResponse).settings
-        .allowLate,
-    ).toBe(false);
-    await expectInstanceState(editableId, 'ACTIVE', false, dueAt);
-    const allowLateResponse = await patchSettings(editableId, {
+  it('updates only changed settings, preserves omitted fields across status changes and skips empty writes', async () => {
+    const start = await publish('independent-settings');
+    expectPublicRejection(
+      await patch(start, {}),
+      400,
+      instancePath(start.id),
+      'At least one updatable field is required',
+    );
+    expectPublicRejection(
+      await patch(start, 'ACTIVE'),
+      400,
+      `${instancePath(start.id)}/status`,
+      'Classroom task status is already ACTIVE',
+    );
+    await unchanged(start, { dueAt: null });
+    const active = await change(start, { ...due, ...forbidLate });
+    await unchanged(active, {
+      dueAt: '2027-01-10T20:00:37.456+08:00',
       allowLate: false,
-    }).expect(200);
-    logMutation('active-allowLate-only', allowLateResponse);
-    expect((allowLateResponse.body as ClassroomTaskResponse).dueAt).toBe(dueAt);
-    expect(
-      (allowLateResponse.body as ClassroomTaskResponse).settings.allowLate,
-    ).toBe(false);
-    await expectInstanceState(editableId, 'ACTIVE', false, dueAt);
-
-    const beforeClose = await storedInstance(editableId);
-    const closed = await patchStatus(editableId, 'CLOSED').expect(200);
-    expect((closed.body as ClassroomTaskResponse).status).toBe('CLOSED');
-    const afterClose = await expectInstanceState(
-      editableId,
-      'CLOSED',
-      false,
-      dueAt,
-    );
-    expect({ ...afterClose, updatedAt: beforeClose.updatedAt }).toEqual({
-      ...beforeClose,
-      status: 'CLOSED',
     });
-    const changedWhileClosed = await patchSettings(editableId, {
-      dueAt: laterDueAt,
-    }).expect(200);
-    logMutation('closed-dueAt-only', changedWhileClosed);
-    expect((changedWhileClosed.body as ClassroomTaskResponse).status).toBe(
-      'CLOSED',
+    await unchanged(active, forbidLate);
+    const beforeStale = await storedInstance(start.id);
+    expectVersionConflict(await patch(start, { ...due, ...forbidLate }));
+    expect(await storedInstance(start.id)).toEqual(beforeStale);
+    const closed = await change(active, 'CLOSED');
+    expectPublicRejection(
+      await patch(closed, 'CLOSED'),
+      400,
+      `${instancePath(start.id)}/status`,
+      'Classroom task status is already CLOSED',
     );
-    await expectInstanceState(editableId, 'CLOSED', false, laterDueAt);
-    const clearedNull = await patchSettings(editableId, { dueAt: null }).expect(
-      200,
-    );
-    logMutation('closed-clear-null', clearedNull);
-    expect((clearedNull.body as ClassroomTaskResponse).settings.allowLate).toBe(
-      false,
-    );
-    await expectInstanceState(editableId, 'CLOSED', false);
-    await patchSettings(editableId, { dueAt }).expect(200);
-    await expectInstanceState(editableId, 'CLOSED', false, dueAt);
-    const clearedEmpty = await patchSettings(editableId, { dueAt: '' }).expect(
-      200,
-    );
-    logMutation('closed-clear-empty', clearedEmpty);
-    expect(
-      (clearedEmpty.body as ClassroomTaskResponse).settings.allowLate,
-    ).toBe(false);
-    await expectInstanceState(editableId, 'CLOSED', false);
-    const beforeReopen = await storedInstance(editableId);
-    const reopened = await patchStatus(editableId, 'ACTIVE').expect(200);
-    logMutation('normal-reopen', reopened);
-    expect((reopened.body as ClassroomTaskResponse).status).toBe('ACTIVE');
-    const afterReopen = await expectInstanceState(editableId, 'ACTIVE', false);
-    expect({ ...afterReopen, updatedAt: beforeReopen.updatedAt }).toEqual({
-      ...beforeReopen,
-      status: 'ACTIVE',
-    });
+    const changed = await change(closed, later);
+    const cleared = await change(changed, { dueAt: null });
+    await unchanged(cleared, { dueAt: '   ' });
+    const epoch = await change(cleared, { dueAt: new Date(0).toISOString() });
+    await unchanged(epoch, { dueAt: '1970-01-01T08:00:00.000+08:00' });
+    const empty = await change(epoch, { dueAt: '' });
+    const reopened = await change(empty, 'ACTIVE');
+    const allowed = await change(reopened, { allowLate: true });
+    await unchanged(allowed, { allowLate: true });
+    await change(allowed, 'RECALLED');
+    await expectInstanceState(start.id, 'RECALLED', true);
   });
+
+  it('keeps missing allowLate absent until explicitly set, and preserves unrelated stored settings', async () => {
+    const { id } = await publish('absent-allow-late');
+    const filter = { _id: new Types.ObjectId(id), createdBy: teacherId };
+    await runAuthTestWrite(
+      database(),
+      {
+        update: 'classroomtasks',
+        updates: [{ q: filter, u: { $set: { settings: { maxAttempts: 3 } } } }],
+      },
+      { collection: 'classroomtasks', filter },
+    );
+    const start = (await get(instancePath(id)).expect(200))
+      .body as ClassroomTaskResponse;
+    expect(start.settings).toEqual({});
+    const dated = await change(start, due);
+    expect(dated.settings).toEqual({});
+    const explicit = await change(dated, { allowLate: true });
+    await unchanged(explicit, { allowLate: true });
+    await change(explicit, forbidLate);
+  });
+
+  it.each([
+    { field: 'dueAt', invalid: '2026-01-01', sibling: forbidLate },
+    { field: 'settings.allowLate', invalid: 'false', sibling: due },
+  ])(
+    'rejects writes needing an invalid persisted $field without saving other changes',
+    async ({ field, invalid, sibling }) => {
+      const start = await publish(`bad-${field}`);
+      const filter = {
+        _id: new Types.ObjectId(start.id),
+        createdBy: teacherId,
+      };
+      const mutate = (u: mongo.Document) =>
+        runAuthTestWrite(
+          database(),
+          { update: 'classroomtasks', updates: [{ q: filter, u }] },
+          { collection: 'classroomtasks', filter },
+        );
+      try {
+        await mutate({ $set: { [field]: invalid } });
+        const before = await storedInstance(start.id);
+        for (const action of [sibling, 'CLOSED'] as const) {
+          const result = await patch(start, action).expect(500);
+          expect(result.body).toMatchObject({
+            message: 'Internal server error',
+          });
+          expect(await storedInstance(start.id)).toEqual(before);
+        }
+      } finally {
+        await mutate(
+          field === 'dueAt'
+            ? { $unset: { dueAt: '' } }
+            : { $set: { 'settings.allowLate': true } },
+        );
+      }
+      await checkReceipt(start);
+    },
+  );
 
   it('returns 404 for the same instance ID under another owned classroom on both patch routes without writing', async () => {
-    const crossClassInstanceId = await publish('cross-class-scope');
+    const start = await publish('cross-class-scope');
+    const crossClassInstanceId = start.id;
     const created = await post(teacher, '/api/classrooms', {
       courseId,
       name: `${namespace}-scope-check`,
@@ -1211,13 +1427,9 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       teacherId,
     });
     expect(otherBefore).toHaveLength(1);
-    const statusResponse = await patchStatus(
-      crossClassInstanceId,
-      'RECALLED',
-      otherClassroomId,
-    );
-    const settingsResponse = await patchSettings(
-      crossClassInstanceId,
+    const statusResponse = await patch(start, 'RECALLED', otherClassroomId);
+    const settingsResponse = await patch(
+      start,
       { allowLate: false },
       otherClassroomId,
     );
@@ -1249,7 +1461,8 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     async (source) => {
       const baseline = studentItem(await report());
       const baselineWeekly = await weeklyActivity();
-      const id = await publish(`submitted-recall-${source.toLowerCase()}`);
+      const start = await publish(`submitted-recall-${source.toLowerCase()}`);
+      const { id } = start;
       const classroomTaskId = new Types.ObjectId(id);
       const submissionsUrl = `${instancePath(id)}/submissions`;
       const content = {
@@ -1273,7 +1486,14 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
         tags: ['readability'],
       }).expect(201);
       const feedbackId = (feedback.body as { id: string }).id;
-      if (source === 'CLOSED') await setStatus(id, 'CLOSED');
+      const afterSubmit = await storedInstance(id);
+      expect(afterSubmit).toMatchObject({
+        coordinationSeq: 1,
+        __v: start.version,
+        updatedAt: new Date(start.updatedAt),
+      });
+      const eligible =
+        source === 'CLOSED' ? await change(start, 'CLOSED') : start;
       const instanceBefore = await storedInstance(id);
       expect(instanceBefore.status).toBe(source);
 
@@ -1320,22 +1540,23 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       await otherTeacher
         .patch(`${instancePath(id)}/status`)
         .timeout(timeout)
-        .send({ status: 'RECALLED' })
+        .send({ status: 'RECALLED', expectedVersion: eligible.version })
         .expect(404);
       await student
         .patch(`${instancePath(id)}/status`)
         .timeout(timeout)
-        .send({ status: 'RECALLED' })
+        .send({ status: 'RECALLED', expectedVersion: eligible.version })
         .expect(403);
       expect(await storedInstance(id)).toEqual(instanceBefore);
-      await setStatus(id, 'RECALLED');
+      const receipt = await change(eligible, 'RECALLED');
       const terminal = await expectInstanceState(id, 'RECALLED', true);
       expect({ ...terminal, updatedAt: instanceBefore.updatedAt }).toEqual({
         ...instanceBefore,
+        __v: eligible.version + 1,
         status: 'RECALLED',
       });
       expectPublicRejection(
-        await patchStatus(id, 'ACTIVE'),
+        await patch(receipt, 'ACTIVE'),
         400,
         `${instancePath(id)}/status`,
         'Recalled classroom tasks cannot be reopened or closed',
@@ -1377,10 +1598,11 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     await post(student, '/api/classrooms/join', {
       joinCode: room.joinCode,
     }).expect(201);
-    const onTimeTaskId = await publish('on-time-report', room.id);
-    const lateTaskId = await publish('late-report', room.id, true);
-    await patchSettings(
-      lateTaskId,
+    const { id: onTimeTaskId } = await publish('on-time-report', room.id);
+    const lateStart = await publish('late-report', room.id, true);
+    const lateTaskId = lateStart.id;
+    const lateSaved = await patch(
+      lateStart,
       { dueAt: new Date(0).toISOString() },
       room.id,
     ).expect(200);
@@ -1456,7 +1678,11 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     });
     await otherTeacher.get(dashboardPath).timeout(timeout).expect(404);
 
-    await patchStatus(lateTaskId, 'CLOSED', room.id).expect(200);
+    await patch(
+      lateSaved.body as ClassroomTaskResponse,
+      'CLOSED',
+      room.id,
+    ).expect(200);
     expect((await get(dashboardPath).expect(200)).body).toMatchObject({
       summary: { publishedTasksCount: 1, lateSubmissionsTotal: 0 },
     });
@@ -1499,7 +1725,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
   ])(
     'uses the persisted late setting in the $form case only when needed',
     async ({ form, settings, allowLate, status }) => {
-      const id = await publish(
+      const { id } = await publish(
         `late-settings-${form}`,
         classroomId,
         form === 'false' ? false : undefined,
@@ -1590,7 +1816,8 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     await post(student, '/api/classrooms/join', {
       joinCode: room.joinCode,
     }).expect(201);
-    const id = await publish('report-task-dates', room.id);
+    const start = await publish('report-task-dates', room.id);
+    const { id } = start;
     const roomPath = `/api/classrooms/${room.id}`;
     const window = { window: '7d' };
     const filter = {
@@ -1647,9 +1874,11 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     });
 
     const epoch = new Date(0);
-    await patchSettings(id, { dueAt: epoch.toISOString() }, room.id).expect(
-      200,
-    );
+    const dated = await patch(
+      start,
+      { dueAt: epoch.toISOString() },
+      room.id,
+    ).expect(200);
     expect(await taskDates()).toEqual([{ publishedAt: 'date', dueAt: 'date' }]);
     await progress(1);
     const dashboard = await get(`${roomPath}/dashboard`).expect(200);
@@ -1659,7 +1888,11 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     await assessment(window, 1);
     await assessment({ ...window, excludedTaskIds: id }, 0);
 
-    await patchSettings(id, { dueAt: null }, room.id).expect(200);
+    await patch(
+      dated.body as ClassroomTaskResponse,
+      { dueAt: null },
+      room.id,
+    ).expect(200);
     expect(await taskDates()).toEqual([
       { publishedAt: 'date', dueAt: 'missing' },
     ]);
@@ -1700,7 +1933,7 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
     });
     await otherTeacher.get(dashboard).timeout(timeout).expect(404);
 
-    const instanceId = await publish('attempt-date-order', room.id);
+    const { id: instanceId } = await publish('attempt-date-order', room.id);
     const instance = instancePath(instanceId, room.id);
     const classroomTaskId = new Types.ObjectId(instanceId);
     const firstResponse = await post(student, `${instance}/submissions`, {

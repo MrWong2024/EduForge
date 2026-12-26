@@ -158,6 +158,8 @@ describe('Classroom Lifecycle (e2e)', () => {
   let teacherAgent: Agent;
   let otherTeacherAgent: Agent;
   let studentAgent: Agent;
+  const templatePath = `/api/learning-tasks/tasks/${taskId.toHexString()}`;
+  let templateVersion: number;
   const classrooms: ClassroomRow[] = [];
   const createdScope = {
     courseId,
@@ -289,6 +291,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       .timeout(httpTimeout)
       .send({
         taskId: taskId.toHexString(),
+        expectedTaskVersion: templateVersion,
         dueAt,
         settings: { allowLate: false },
       });
@@ -425,6 +428,7 @@ describe('Classroom Lifecycle (e2e)', () => {
     second: ParentWriter,
     expectedVersion: number,
     confirmation?: RejoinConfirmation,
+    beforeRetry?: () => Promise<void>,
   ) {
     const collection: {
       deleteOne: mongo.Collection['deleteOne'];
@@ -467,6 +471,7 @@ describe('Classroom Lifecycle (e2e)', () => {
           error instanceof mongo.MongoServerError &&
           error.code === 112
         ) {
+          if (!conflictCode) await beforeRetry?.();
           conflictCode = error.code;
           writeConflict.signal();
         }
@@ -666,6 +671,9 @@ describe('Classroom Lifecycle (e2e)', () => {
       createdAt: fixtureTime,
       updatedAt: fixtureTime,
     });
+    templateVersion = responseVersion(
+      await teacherAgent.get(templatePath).timeout(httpTimeout).expect(200),
+    );
   });
 
   const cleanupFixtures = async () => {
@@ -847,7 +855,7 @@ describe('Classroom Lifecycle (e2e)', () => {
   }
 
   function responseVersion(response: request.Response) {
-    return (response.body as ClassroomResponseDto).version;
+    return (response.body as { version: number }).version;
   }
 
   async function startingVersion(classroom: ClassroomRow) {
@@ -2329,7 +2337,7 @@ describe('Classroom Lifecycle (e2e)', () => {
     const changed = await teacherAgent
       .patch(path)
       .timeout(httpTimeout)
-      .send({ allowLate: true })
+      .send({ allowLate: true, expectedVersion: task.version })
       .expect(200);
     expect((changed.body as ClassroomTaskResponseDto).settings).toEqual({
       allowLate: true,
@@ -2696,12 +2704,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       let archiveReceipt: request.Response | undefined;
       const noOverlap = scenario === 'never both eligible';
       const succeeds = scenario === 'template later archived';
-      const templatePath = `/api/learning-tasks/tasks/${taskId.toHexString()}`;
-      const template = await teacherAgent
-        .get(templatePath)
-        .timeout(httpTimeout)
-        .expect(200);
-      const { version } = template.body as { version: number };
+      const version = templateVersion;
       const setStatus = async (
         collection: string,
         filter: mongo.Filter<mongo.Document>,
@@ -2799,11 +2802,12 @@ describe('Classroom Lifecycle (e2e)', () => {
           '75_TEMPLATE_READ',
         );
         if (noOverlap || succeeds) {
-          await teacherAgent
+          const archived = await teacherAgent
             .post(`${templatePath}/archive`)
             .timeout(httpTimeout)
             .send({ expectedVersion: version })
             .expect(201);
+          templateVersion = responseVersion(archived);
         }
         if (archiveReceipt) {
           await patch(classroom, {
@@ -2827,6 +2831,14 @@ describe('Classroom Lifecycle (e2e)', () => {
       }
       expect(response.status).toBe(succeeds ? 201 : 400);
       if (succeeds) {
+        expect(response.body).toMatchObject({
+          version: 0,
+          task: { ...taskContent, status: 'PUBLISHED' },
+        });
+        expect(await storedClassroom(classroom._id)).toEqual({
+          ...classroom,
+          coordinationSeq: 1,
+        });
         expect(await storedTasks(classroom._id)).toMatchObject([
           { taskId, taskSnapshot: taskContent },
         ]);
@@ -2841,6 +2853,96 @@ describe('Classroom Lifecycle (e2e)', () => {
       }
     },
   );
+
+  it('reuses the selected template through a real publication transaction retry', async () => {
+    if (!app) throw new Error('CLASSROOM_LIFECYCLE_APP_REQUIRED');
+    const classroom = await createClassroom('publish-retry', { __v: 8 });
+    const initialVersion = templateVersion;
+    const validate = jest.spyOn(
+      app.get(AiContextReaderService),
+      'validateForSave',
+    );
+    const change = async (description: string) => {
+      const reply = await teacherAgent
+        .patch(templatePath)
+        .timeout(httpTimeout)
+        .send({ description, expectedVersion: templateVersion })
+        .expect(200);
+      templateVersion = responseVersion(reply);
+    };
+    try {
+      const { won, lost, conflictCode } = await race(
+        classroom,
+        'join',
+        'publish',
+        await startingVersion(classroom),
+        undefined,
+        async () => {
+          expect(validate).toHaveBeenCalledTimes(1);
+          await change('Changed after candidate selection');
+        },
+      );
+      expect(conflictCode).toBe(112);
+      expect([won.status, lost.status]).toEqual([201, 201]);
+      // Exactly one validation per actual operation (publication and edit).
+      expect(validate).toHaveBeenCalledTimes(2);
+      expect(templateVersion).toBe(initialVersion + 1);
+      expect(lost.body).toMatchObject({
+        task: { ...taskContent, status: 'PUBLISHED' },
+        version: 0,
+      });
+      const [instance] = await storedTasks(classroom._id);
+      expect(instance.taskSnapshot).toEqual(taskContent);
+      expect(instance).toMatchObject({
+        _id: new Types.ObjectId((lost.body as ClassroomTaskResponseDto).id),
+        __v: 0,
+      });
+      expect(await storedClassroom(classroom._id)).toEqual({
+        ...classroom,
+        coordinationSeq: 2,
+      });
+      expect(
+        await readbackDatabase()
+          .collection('tasks')
+          .findOne({ _id: taskId }, databaseRead()),
+      ).toMatchObject({
+        __v: templateVersion,
+        description: 'Changed after candidate selection',
+      });
+    } finally {
+      validate.mockRestore();
+      if (templateVersion !== initialVersion)
+        await change(taskContent.description);
+    }
+  });
+
+  it('commits only one of two overlapping publications of the same template', async () => {
+    const classroom = await createClassroom('publish-vs-publish');
+    const { won, lost, conflictCode } = await race(
+      classroom,
+      'publish',
+      'publish',
+      await startingVersion(classroom),
+    );
+    expect(conflictCode).toBe(112);
+    expect([won.status, lost.status]).toEqual([201, 400]);
+    expect(lost.body).toMatchObject({
+      message: 'Task already published to classroom',
+    });
+    expect(won.body).toMatchObject({ version: 0, task: taskContent });
+    expect(await storedTasks(classroom._id)).toMatchObject([
+      {
+        _id: new Types.ObjectId((won.body as ClassroomTaskResponseDto).id),
+        __v: 0,
+        taskId,
+        taskSnapshot: taskContent,
+      },
+    ]);
+    expect(await storedClassroom(classroom._id)).toEqual({
+      ...classroom,
+      coordinationSeq: 1,
+    });
+  });
 
   it('rolls back repeat publication and rejects deleting a classroom with a task in every status', async () => {
     const classroom = await createClassroom('duplicate-task');
@@ -2858,13 +2960,21 @@ describe('Classroom Lifecycle (e2e)', () => {
       message: 'Task already published to classroom',
     });
     expect(await storedClassroom(classroom._id)).toEqual(published);
+    let version = receipt.version;
     for (const status of ['ACTIVE', 'CLOSED', 'RECALLED']) {
       if (status !== 'ACTIVE') {
-        await teacherAgent
+        const changed = await teacherAgent
           .patch(`${classroomPath(classroom)}/tasks/${receipt.id}/status`)
           .timeout(httpTimeout)
-          .send({ status })
+          .send({ status, expectedVersion: version })
           .expect(200);
+        version = responseVersion(changed);
+      }
+      if (status === 'RECALLED') {
+        const blocked = await publish(classroom).expect(400);
+        expect(blocked.body).toMatchObject({
+          message: 'Task already published to classroom',
+        });
       }
       const beforeDelete = await storedTasks(classroom._id);
       expect(
@@ -2876,6 +2986,7 @@ describe('Classroom Lifecycle (e2e)', () => {
         {
           _id: new Types.ObjectId(receipt.id),
           status,
+          __v: version,
           taskSnapshot: taskContent,
         },
       ]);

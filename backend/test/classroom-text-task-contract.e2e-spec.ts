@@ -29,7 +29,9 @@ import {
 } from '../src/lib/classroom-task-transaction';
 import { User } from '../src/modules/users/schemas/user.schema';
 import { ClassroomTask } from '../src/modules/classrooms/classroom-tasks/schemas/classroom-task.schema';
+import { ClassroomTasksService } from '../src/modules/classrooms/classroom-tasks/services/classroom-tasks.service';
 import { Task } from '../src/modules/learning-tasks/schemas/task.schema';
+import { AiContextReaderService } from '../src/modules/learning-tasks/ai-context/ai-context-reader.service';
 import {
   Submission,
   SubmissionStatus,
@@ -196,15 +198,26 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   };
   const makeTask = async (...args: Parameters<typeof createTemplate>) =>
     (await createTemplate(...args)).id;
-  const publish = async (agent: Agent, classroom: Resource, id: string) => {
+  const publish = async (
+    agent: Agent,
+    classroom: Resource,
+    { id, version }: TemplateReceipt,
+  ) => {
     const res = await agent
       .post('/api/classrooms/' + classroom.id + '/tasks')
       .send({
         taskId: id,
+        expectedTaskVersion: version,
         settings: { allowLate: true },
       })
       .expect(201);
     const body = res.body as ClassroomTaskResponseDto;
+    expect(body).toMatchObject({ version: 0, taskId: id, status: 'ACTIVE' });
+    for (const key of ['__v', 'coordinationSeq', 'aiContextRefs']) {
+      expect(body).not.toHaveProperty(key);
+      expect(body.task).not.toHaveProperty(key);
+    }
+    expect(body.task).not.toHaveProperty('version');
     return body;
   };
   const submit = async (
@@ -508,7 +521,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     };
     await verifyTemplates();
 
-    const instance = await publish(teacherA, classA, id);
+    const instance = await publish(
+      teacherA,
+      classA,
+      updated.body as TemplateReceipt,
+    );
     expect(instance.task).not.toHaveProperty('stage');
     const instanceId = new Types.ObjectId(instance.id);
     const rawInstance = await instances.collection.findOne({ _id: instanceId });
@@ -738,7 +755,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       'already-published',
       'medium',
     );
-    await publish(teacherA, classA, published);
+    const chosen = await teacherA
+      .get(templatesUrl + '/' + published)
+      .expect(200);
+    await publish(teacherA, classA, chosen.body as TemplateReceipt);
 
     const templateQuery = {
       knowledgeModule,
@@ -897,7 +917,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         ...oldContent,
         title: `${namespace} status page ${statusCase}`,
       });
-      const instance = await publish(teacherA, classroom, template.id);
+      const instance = await publish(teacherA, classroom, template);
       templates.push({ ...template, instanceId: instance.id });
     }
     const [first, second, archived] = templates;
@@ -1107,7 +1127,8 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       content,
       ' shared ',
     );
-    const foreignPrivate = await makeTask(teacherB, content, 'PRIVATE');
+    const privateTemplate = await createTemplate(teacherB, content, 'PRIVATE');
+    const foreignPrivate = privateTemplate.id;
     const { id: foreignShared, version: foreignVersion } = await createTemplate(
       teacherB,
       content,
@@ -1158,7 +1179,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         .expect(200);
       const result = response.body as {
         total: number;
-        items: Array<{ id: string; visibility: string }>;
+        items: Array<TemplateReceipt & { visibility: string }>;
       };
       expect(result.total).toBe(Object.keys(expected).length);
       expect(result.items).toHaveLength(result.total);
@@ -1231,14 +1252,20 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
 
     await teacherA
       .post(classroomTasksUrl)
-      .send({ taskId: foreignPrivate })
+      .send({
+        taskId: foreignPrivate,
+        expectedTaskVersion: privateTemplate.version,
+      })
       .expect(404)
       .expect(({ body }) =>
         expect(body).toMatchObject({ message: 'Task not found' }),
       );
     await teacherA
       .post(classroomTasksUrl)
-      .send({ taskId: foreignDraft })
+      .send({
+        taskId: foreignDraft,
+        expectedTaskVersion: (draft.body as TemplateReceipt).version,
+      })
       .expect(400)
       .expect(({ body }) =>
         expect(body).toMatchObject({ message: 'Task must be published' }),
@@ -1257,8 +1284,21 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         dbOptions,
       ),
     ).toBe(0);
-    for (const taskId of [ownPrivate, foreignShared]) {
-      const instance = await publish(teacherA, classA, taskId);
+    for (const candidate of candidates) {
+      const taskId = candidate.id;
+      const source = await savedTask(taskId);
+      const parent = () =>
+        database()
+          .collection<{ coordinationSeq?: number }>('classrooms')
+          .findOne({ _id: classroomId }, dbOptions);
+      const before = await parent();
+      if (!before) throw new Error('Missing publication parent');
+      const instance = await publish(teacherA, classA, candidate);
+      expect(await parent()).toEqual({
+        ...before,
+        coordinationSeq: (before.coordinationSeq ?? 0) + 1,
+      });
+      expect(await savedTask(taskId)).toEqual(source);
       expect(instance).toMatchObject({ classroomId: classA.id, taskId });
       expect(instance.task).not.toHaveProperty('visibility');
       expect(
@@ -1270,11 +1310,182 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         classroomId,
         taskId: new Types.ObjectId(taskId),
         createdBy: userIds[0],
+        __v: 0,
       });
+      if (candidate.id === ownShared) {
+        expect(candidate.version).not.toBe(instance.version);
+        const url = classroomTasksUrl + '/' + instance.id;
+        const settings = await teacherA
+          .patch(url)
+          .send({
+            allowLate: false,
+            expectedVersion: instance.version,
+          })
+          .expect(200);
+        expect(settings.body).toMatchObject({ id: instance.id, version: 1 });
+        expect(await savedTask(taskId)).toEqual(source);
+        const closed = await teacherA
+          .patch(url + '/status')
+          .send({
+            status: 'CLOSED',
+            expectedVersion: (settings.body as ClassroomTaskResponseDto)
+              .version,
+          })
+          .expect(200);
+        expect(closed.body).toMatchObject({ id: instance.id, version: 2 });
+        expect(await savedTask(taskId)).toEqual(source);
+        const deleted = await teacherA
+          .delete(url)
+          .query({
+            expectedVersion: (closed.body as ClassroomTaskResponseDto).version,
+          })
+          .expect(200);
+        expect(deleted.body).toEqual({ ok: true, id: instance.id, version: 2 });
+        expect(await savedTask(taskId)).toEqual(source);
+        expect(
+          await instances.collection.findOne(
+            { _id: new Types.ObjectId(instance.id) },
+            dbOptions,
+          ),
+        ).toBeNull();
+      }
     }
   });
 
-  it('rejects a missing or nonnumeric version on a visible candidate without repairing the template', async () => {
+  it.each([
+    'description',
+    'rubric',
+    'difficulty',
+    'ABA',
+    'future',
+    'private',
+    'archive',
+  ] as const)(
+    'rechecks a selected candidate before freezing it: %s',
+    async (change) => {
+      const knowledgeModule = namespace + '-selection-' + change;
+      const { id, version } = await createTemplate(teacherB, {
+        ...oldContent,
+        knowledgeModule,
+      });
+      const root = '/api/classrooms/' + classA.id;
+      const candidates = await teacherA
+        .get(root + '/publishable-task-templates')
+        .query({ knowledgeModule })
+        .expect(200);
+      const [candidate] = (candidates.body as { items: TemplateReceipt[] })
+        .items;
+      expect(candidate).toMatchObject({ id, version });
+
+      const taskUrl = '/api/learning-tasks/tasks/' + id;
+      const scope = { _id: new Types.ObjectId(id) };
+      const native = database().collection(tasks.collection.name);
+      const parent = () =>
+        database()
+          .collection('classrooms')
+          .findOne({ _id: new Types.ObjectId(classA.id) }, dbOptions);
+      const before = await parent();
+      expect(before).not.toBeNull();
+      const expectedTaskVersion =
+        change === 'future' ? candidate.version + 1 : candidate.version;
+      const service = app.get(ClassroomTasksService);
+      const original = service.createClassroomTask.bind(
+        service,
+      ) as ClassroomTasksService['createClassroomTask'];
+      const barrier = createReadBarrier('before template selection');
+      const selection = jest
+        .spyOn(service, 'createClassroomTask')
+        .mockImplementationOnce(async (...args) => {
+          await barrier.hold();
+          return original(...args);
+        });
+      const pending = teacherA
+        .post(root + '/tasks')
+        .timeout({ response: 12000, deadline: 15000 })
+        .send({ taskId: candidate.id, expectedTaskVersion })
+        .then((response) => response);
+      const settled = Promise.allSettled([pending]);
+      try {
+        await barrier.waitUntilHeld(pending);
+        if (change === 'archive') {
+          await teacherB
+            .post(taskUrl + '/archive')
+            .send({ expectedVersion: version })
+            .expect(201);
+        } else if (change !== 'future') {
+          const patches = {
+            description: { description: newContent.description },
+            rubric: { rubric: newContent.rubric },
+            difficulty: { difficulty: newContent.difficulty },
+            ABA: { title: newContent.title },
+            private: { visibility: 'PRIVATE' },
+          };
+          const edit = await teacherB
+            .patch(taskUrl)
+            .send({ expectedVersion: version, ...patches[change] })
+            .expect(200);
+          expect(edit.body).toMatchObject({
+            version: version + 1,
+            ...patches[change],
+          });
+          if (change === 'ABA') {
+            const restored = await teacherB
+              .patch(taskUrl)
+              .send({
+                expectedVersion: (edit.body as TemplateReceipt).version,
+                title: oldContent.title,
+              })
+              .expect(200);
+            expect(restored.body).toMatchObject({
+              title: oldContent.title,
+              version: version + 2,
+            });
+          }
+        }
+        const selected = await native.findOne(scope, dbOptions);
+        const validate = jest.spyOn(
+          app.get(AiContextReaderService),
+          'validateForSave',
+        );
+        try {
+          barrier.release();
+          const response = await pending;
+          if (change === 'private' || change === 'archive') {
+            expect(response.status).toBe(change === 'private' ? 404 : 400);
+            expect(response.body).toMatchObject({
+              message:
+                change === 'private'
+                  ? 'Task not found'
+                  : 'Task must be published',
+            });
+            expect(response.body).not.toHaveProperty('code');
+          } else {
+            expect(response.status).toBe(409);
+            expect(response.body).toMatchObject({
+              code: 'RECORD_VERSION_CONFLICT',
+              message: '记录版本不一致，请核对最新内容后再操作。',
+            });
+          }
+          expect(validate).not.toHaveBeenCalled();
+        } finally {
+          validate.mockRestore();
+        }
+        expect(await native.findOne(scope, dbOptions)).toEqual(selected);
+        expect(await parent()).toEqual(before);
+        expect(
+          await database()
+            .collection(instances.collection.name)
+            .countDocuments({ taskId: scope._id }, dbOptions),
+        ).toBe(0);
+      } finally {
+        barrier.release();
+        await settled;
+        selection.mockRestore();
+      }
+    },
+  );
+
+  it('rejects malformed template versions before publication and accepts the maximum version for reading', async () => {
     const knowledgeModule = namespace + '-candidate-version';
     const { id, version } = await createTemplate(
       teacherA,
@@ -1284,10 +1495,20 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const scope = { _id: new Types.ObjectId(id), createdBy: userIds[0] };
     const native = database().collection(tasks.collection.name);
     const url = `/api/classrooms/${classA.id}/publishable-task-templates`;
+    const parent = () =>
+      database()
+        .collection('classrooms')
+        .findOne({ _id: new Types.ObjectId(classA.id) }, dbOptions);
+    const beforeParent = await parent();
+    expect(beforeParent).not.toBeNull();
     try {
       for (const update of [
         { $unset: { __v: '' } },
         { $set: { __v: String(version) } },
+        { $set: { __v: -1 } },
+        { $set: { __v: 0.5 } },
+        { $set: { __v: Number.MAX_SAFE_INTEGER + 1 } },
+        { $set: { __v: [version] } },
       ]) {
         expect(await native.updateOne(scope, update, dbOptions)).toMatchObject({
           modifiedCount: 1,
@@ -1296,8 +1517,36 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         expectGenericPersistedDataError(
           await teacherA.get(url).query({ knowledgeModule }).expect(500),
         );
+        expectGenericPersistedDataError(
+          await teacherA
+            .post('/api/classrooms/' + classA.id + '/tasks')
+            .send({ taskId: id, expectedTaskVersion: version })
+            .expect(500),
+        );
         expect(await native.findOne(scope, dbOptions)).toEqual(before);
+        expect(await parent()).toEqual(beforeParent);
+        expect(
+          await database()
+            .collection(instances.collection.name)
+            .countDocuments({ taskId: scope._id }, dbOptions),
+        ).toBe(0);
       }
+      await native.updateOne(
+        scope,
+        { $set: { __v: Number.MAX_SAFE_INTEGER } },
+        dbOptions,
+      );
+      const before = await native.findOne(scope, dbOptions);
+      const candidates = await teacherA
+        .get(url)
+        .query({ knowledgeModule })
+        .expect(200);
+      const [candidate] = (candidates.body as { items: TemplateReceipt[] })
+        .items;
+      expect(candidate).toMatchObject({ id, version: Number.MAX_SAFE_INTEGER });
+      const instance = await publish(teacherA, classA, candidate);
+      expect(instance.task).toMatchObject({ knowledgeModule });
+      expect(await native.findOne(scope, dbOptions)).toEqual(before);
     } finally {
       await native.updateOne(scope, { $set: { __v: version } }, dbOptions);
     }
@@ -1310,7 +1559,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       teacherA,
       content,
     );
-    const foreign = await makeTask(teacherB, content);
+    const { id: foreign, version: foreignVersion } = await createTemplate(
+      teacherB,
+      content,
+    );
     const ownedFilter = {
       _id: new Types.ObjectId(owned),
       createdBy: userIds[0],
@@ -1355,7 +1607,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     await teacherA.get(`${collection}/${foreign}`).expect(404);
     await teacherA
       .post(`${classroom}/tasks`)
-      .send({ taskId: foreign })
+      .send({ taskId: foreign, expectedTaskVersion: foreignVersion })
       .expect(404);
     const shared = await teacherA
       .get(collection)
@@ -1377,8 +1629,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   });
 
   it('reads historical snapshot difficulty independently of the valid template', async () => {
-    const id = await makeTask(teacherA);
-    const instance = await publish(teacherA, classA, id);
+    const template = await createTemplate(teacherA);
+    const { id } = template;
+    const instance = await publish(teacherA, classA, template);
     expect(instance.task).toHaveProperty('difficulty', 'easy');
 
     const templateId = new Types.ObjectId(id);
@@ -1439,14 +1692,15 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           status: 'PUBLISHED',
         })
         .expect(201);
-      const { id, version } = response.body as TemplateReceipt;
+      let template = response.body as TemplateReceipt;
       if (rubric !== null) {
-        await teacherA
-          .patch('/api/learning-tasks/tasks/' + id)
-          .send({ rubric, expectedVersion: version })
+        const updated = await teacherA
+          .patch('/api/learning-tasks/tasks/' + template.id)
+          .send({ rubric, expectedVersion: template.version })
           .expect(200);
+        template = updated.body as TemplateReceipt;
       }
-      const instance = await publish(teacherA, classA, id);
+      const instance = await publish(teacherA, classA, template);
       const stored = await database()
         .collection(instances.collection.name)
         .findOne({ _id: new Types.ObjectId(instance.id) }, dbOptions);
@@ -1494,7 +1748,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       const taskObjectId = new Types.ObjectId(id);
       const templateUrl = `/api/learning-tasks/tasks/${id}`;
       const listUrl = `/api/classrooms/${classA.id}/tasks`;
-      const published = await teacherA.post(listUrl).send({ taskId: id });
+      const published = await teacherA
+        .post(listUrl)
+        .send({ taskId: id, expectedTaskVersion: version });
       const storedValue = (value: string | object) => ({
         $map: {
           input: [
@@ -1561,8 +1817,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         status: 201,
         frozenRaw: [expected],
       });
-      const { id: instanceId, task } =
-        published.body as ClassroomTaskResponseDto;
+      const {
+        id: instanceId,
+        task,
+        version: instanceVersion,
+      } = published.body as ClassroomTaskResponseDto;
       expect(task.rubric).toEqual(rubric);
       expect(task).not.toHaveProperty('aiContextRefs');
 
@@ -1607,12 +1866,15 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       expect(studentDetail.body).not.toHaveProperty('task.aiContextRefs');
       const settings = await teacherA
         .patch(instanceUrl)
-        .send({ allowLate: false })
+        .send({ allowLate: false, expectedVersion: instanceVersion })
         .expect(200);
       expect(settings.body).toHaveProperty('task.rubric', rubric);
       const status = await teacherA
         .patch(`${instanceUrl}/status`)
-        .send({ status: 'CLOSED' })
+        .send({
+          status: 'CLOSED',
+          expectedVersion: (settings.body as ClassroomTaskResponseDto).version,
+        })
         .expect(200);
       expect(status.body).toHaveProperty('task.rubric', rubric);
     },
@@ -1621,7 +1883,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   it('publishes, preserves each source/note, freezes A and B independently across read chains', async () => {
     const template = await createTemplate(teacherA);
     taskId = template.id;
-    instanceA = await publish(teacherA, classA, taskId);
+    instanceA = await publish(teacherA, classA, template);
     expect(instanceA.task).toMatchObject(oldContent);
     expect(instanceA.settings).toEqual({ allowLate: true });
     expect(
@@ -1672,7 +1934,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const storedInstance = await savedInstance(instanceA);
     expect(storedInstance).toEqual(beforeEdit);
     expect(storedInstance?.taskSnapshot).toEqual(oldContent);
-    instanceB = await publish(teacherB, classB, taskId);
+    instanceB = await publish(teacherB, classB, edited.body as TemplateReceipt);
     foreign = await submit(studentB, classB, instanceB);
     expect(instanceB.task).toMatchObject(newContent);
     const beforeArchive = await savedInstance(instanceB);
@@ -1717,15 +1979,16 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         participationStatus: { canRequestAiFeedback: boolean };
       };
       expect(mine.task).toMatchObject(expected);
+      expect(mine).toHaveProperty('classroomTask.version', 0);
+      expect(mine).not.toHaveProperty('version');
+      for (const item of [instance, detail, listed])
+        expect(item).toHaveProperty('version', 0);
       for (const item of [instance, detail, listed, mine]) {
-        for (const key of [
-          '__v',
-          'coordinationSeq',
-          'version',
-          'aiContextRefs',
-        ]) {
+        expect(item).not.toHaveProperty('task.version');
+        for (const key of ['__v', 'coordinationSeq', 'aiContextRefs']) {
           expect(item).not.toHaveProperty(key);
           expect(item).not.toHaveProperty(`task.${key}`);
+          expect(item).not.toHaveProperty(`classroomTask.${key}`);
         }
       }
       expect(mine.participationStatus.canRequestAiFeedback).toBe(true);
@@ -1933,10 +2196,17 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         .expect(200)
     ).body as Array<{ id: string }>;
     expect(mine.map((item) => item.id)).not.toContain(foreign.id);
-    const privateId = await makeTask(teacherA, oldContent, 'PRIVATE');
+    const { id: privateId, version } = await createTemplate(
+      teacherA,
+      oldContent,
+      'PRIVATE',
+    );
     await teacherB
       .post('/api/classrooms/' + classB.id + '/tasks')
-      .send({ taskId: new Types.ObjectId(privateId) })
+      .send({
+        taskId: new Types.ObjectId(privateId),
+        expectedTaskVersion: version,
+      })
       .expect(404);
     expect(
       await instances.countDocuments({ taskId: new Types.ObjectId(privateId) }),
@@ -1951,8 +2221,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   it.each(['student mine', 'teacher page'] as const)(
     '64 %s keeps each row consistent across editing and AI review acceptance',
     async (entry) => {
-      const template = await makeTask(teacherA);
-      const instance = await publish(teacherA, classA, template);
+      const selected = await createTemplate(teacherA);
+      const template = selected.id;
+      const instance = await publish(teacherA, classA, selected);
       const initialContent = {
         codeText: 'const revision = "A";',
         language: 'typescript',
@@ -2192,8 +2463,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   it.each(['stats', 'reports/common-issues'] as const)(
     '33C %s reads one authorized submission set during a first submit',
     async (endpoint) => {
-      const template = await makeTask(teacherA);
-      const instance = await publish(teacherA, classA, template);
+      const selected = await createTemplate(teacherA);
+      const template = selected.id;
+      const instance = await publish(teacherA, classA, selected);
       const path = `/api/learning-tasks/tasks/${template}/${endpoint}`;
       const readReport = async () => {
         const response = await teacherA.get(path).expect(200);
@@ -2405,9 +2677,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   );
 
   it('excludes native invalid classroom links from lists and rejects their public operations without writes', async () => {
-    const template = await makeTask(teacherA);
-    const ownInstance = await publish(teacherA, classA, template);
-    const otherInstance = await publish(teacherB, classB, template);
+    const selected = await createTemplate(teacherA);
+    const template = selected.id;
+    const ownInstance = await publish(teacherA, classA, selected);
+    const otherInstance = await publish(teacherB, classB, selected);
     const own = await submit(studentA, classA, ownInstance);
     const other = await submit(studentB, classB, otherInstance);
     expect(own.classroomTaskId).toBe(ownInstance.id);
@@ -2561,7 +2834,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
 
   it('returns frozen teaching content with the saved settings and status after a template edit', async () => {
     const { id: templateId, version } = await createTemplate(teacherA);
-    const instance = await publish(teacherA, classA, templateId);
+    const instance = await publish(teacherA, classA, {
+      id: templateId,
+      version,
+    });
     expect(instance.task).toMatchObject(oldContent);
     await teacherA
       .patch('/api/learning-tasks/tasks/' + templateId)
@@ -2574,10 +2850,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const edited = (
       await teacherA
         .patch(url)
-        .send({ dueAt, ...settings })
+        .send({ dueAt, ...settings, expectedVersion: instance.version })
         .expect(200)
     ).body as ClassroomTaskResponseDto;
     expect(edited).toMatchObject({
+      version: 1,
       status: 'ACTIVE',
       dueAt,
       settings,
@@ -2588,10 +2865,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const closed = (
       await teacherA
         .patch(url + '/status')
-        .send({ status: 'CLOSED' })
+        .send({ status: 'CLOSED', expectedVersion: edited.version })
         .expect(200)
     ).body as ClassroomTaskResponseDto;
     expect(closed).toMatchObject({
+      version: 2,
       status: 'CLOSED',
       dueAt,
       settings,
@@ -2602,17 +2880,63 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       .collection(instances.collection.name)
       .findOne({ _id: new Types.ObjectId(instance.id) }, dbOptions);
     expect(stored).toMatchObject({
+      __v: 2,
       status: 'CLOSED',
       dueAt: new Date(dueAt),
       settings,
       updatedAt: new Date(closed.updatedAt),
       taskSnapshot: oldContent,
     });
+    expect(stored?.taskSnapshot).not.toHaveProperty('version');
+    const publicState = {
+      id: instance.id,
+      status: 'CLOSED',
+      version: 2,
+      dueAt,
+      settings,
+      publishedAt: instance.publishedAt,
+    };
+    const members = [edited, closed];
+    for (const agent of [teacherA, studentA]) {
+      const list = await agent
+        .get('/api/classrooms/' + classA.id + '/tasks')
+        .query({ limit: 100 })
+        .expect(200);
+      const item = (
+        list.body as { items: ClassroomTaskResponseDto[] }
+      ).items.find((row) => row.id === instance.id);
+      const detail = (await agent.get(url).expect(200))
+        .body as ClassroomTaskResponseDto;
+      expect(item).toMatchObject(publicState);
+      expect(detail).toMatchObject(publicState);
+      if (!item) throw new Error('Missing classroom task');
+      members.push(item, detail);
+    }
+    const mine = (await studentA.get(url + '/my-task-detail').expect(200))
+      .body as {
+      classroomTask: object;
+      task: object;
+    };
+    expect(mine).not.toHaveProperty('version');
+    expect(mine.classroomTask).toMatchObject(publicState);
+    expect(mine.task).toMatchObject(oldContent);
+    for (const member of [...members, mine]) {
+      expect(member.task).not.toHaveProperty('version');
+      expect(member).not.toHaveProperty('taskSnapshot');
+      for (const key of ['__v', 'coordinationSeq', 'aiContextRefs']) {
+        expect(member).not.toHaveProperty(key);
+        expect(member).not.toHaveProperty(`task.${key}`);
+        expect(member).not.toHaveProperty(`classroomTask.${key}`);
+      }
+    }
   });
 
   it('rejects writes to an instance with an array containing a legal status', async () => {
-    const taskId = await makeTask(teacherA);
-    const instance = await publish(teacherA, classA, taskId);
+    const instance = await publish(
+      teacherA,
+      classA,
+      await createTemplate(teacherA),
+    );
     const scope = {
       _id: new Types.ObjectId(instance.id),
       classroomId: new Types.ObjectId(classA.id),
@@ -2638,12 +2962,12 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       const errors = [
         await teacherA
           .patch(url)
-          .send({ allowLate: false })
+          .send({ expectedVersion: instance.version, allowLate: false })
           .timeout(deadline)
           .expect(500),
         await teacherA
           .patch(url + '/status')
-          .send({ status: 'CLOSED' })
+          .send({ expectedVersion: instance.version, status: 'CLOSED' })
           .timeout(deadline)
           .expect(500),
         await studentA
@@ -2661,7 +2985,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       }
       await teacherB
         .patch(url)
-        .send({ allowLate: false })
+        .send({ expectedVersion: instance.version, allowLate: false })
         .timeout(deadline)
         .expect(404);
       expect(await collection.findOne(scope, dbOptions)).toEqual(before);
@@ -2688,11 +3012,12 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       { settings: {}, allowLate: true },
       { settings: { allowLate: false }, allowLate: false },
     ]) {
-      const id = await makeTask(teacherA);
+      const { id, version } = await createTemplate(teacherA);
       const response = await teacherA
         .post(url)
         .send({
           taskId: id,
+          expectedTaskVersion: version,
           ...(example.settings === undefined
             ? {}
             : { settings: example.settings }),
@@ -2714,20 +3039,26 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const updated = (
       await teacherA
         .patch(taskUrl)
-        .send({ dueAt, allowLate: false })
+        .send({ dueAt, allowLate: false, expectedVersion: instance.version })
         .expect(200)
     ).body as ClassroomTaskResponseDto;
     expect(updated.dueAt).toBe(dueAt);
     expect(updated.settings).toEqual({ allowLate: false });
 
     const allowLateOnly = (
-      await teacherA.patch(taskUrl).send({ allowLate: false }).expect(200)
+      await teacherA
+        .patch(taskUrl)
+        .send({ allowLate: false, expectedVersion: updated.version })
+        .expect(200)
     ).body as ClassroomTaskResponseDto;
     expect(allowLateOnly.dueAt).toBe(dueAt);
     expect(allowLateOnly.settings).toEqual({ allowLate: false });
 
     const cleared = (
-      await teacherA.patch(taskUrl).send({ dueAt: null }).expect(200)
+      await teacherA
+        .patch(taskUrl)
+        .send({ dueAt: null, expectedVersion: allowLateOnly.version })
+        .expect(200)
     ).body as ClassroomTaskResponseDto;
     expect(cleared).not.toHaveProperty('dueAt');
     expect(cleared.settings).toEqual({ allowLate: false });
@@ -2736,7 +3067,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     expect(before).not.toHaveProperty('dueAt');
     expect(before?.settings).toEqual({ allowLate: false });
     for (const payload of [{}, { allowLate: null }]) {
-      await teacherA.patch(taskUrl).send(payload).expect(400);
+      await teacherA
+        .patch(taskUrl)
+        .send({ ...payload, expectedVersion: cleared.version })
+        .expect(400);
       expect(await instances.collection.findOne({ _id: objectId })).toEqual(
         before,
       );
@@ -2744,7 +3078,8 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   });
 
   it('rejects forbidden public fields and note values with no writes; accepts code-point limit and preserves empty note', async () => {
-    const id = await makeTask(teacherA);
+    const template = await createTemplate(teacherA);
+    const { id } = template;
     const taskObjectId = new Types.ObjectId(id);
     const templateBefore = await tasks.collection.findOne({
       _id: taskObjectId,
@@ -2773,7 +3108,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     ]) {
       await teacherA
         .post('/api/classrooms/' + classA.id + '/tasks')
-        .send(payload)
+        .send({ ...payload, expectedTaskVersion: template.version })
         .expect(400);
     }
     expect(
@@ -2786,7 +3121,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     );
     expect(await submissions.countDocuments({ taskId: taskObjectId })).toBe(0);
     expect(await jobs.countDocuments({ taskId: taskObjectId })).toBe(0);
-    const instance = await publish(teacherA, classA, id);
+    const instance = await publish(teacherA, classA, template);
     const instanceObjectId = new Types.ObjectId(instance.id);
     const instanceBefore = await instances.collection.findOne({
       _id: instanceObjectId,
@@ -2802,7 +3137,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     ]) {
       await teacherA
         .patch('/api/classrooms/' + classA.id + '/tasks/' + instance.id)
-        .send({ ...payload, allowLate: false })
+        .send({
+          ...payload,
+          allowLate: false,
+          expectedVersion: instance.version,
+        })
         .expect(400);
       expect(
         await instances.collection.findOne({ _id: instanceObjectId }),
@@ -2877,8 +3216,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   });
 
   it('writes optional submission meta as an object with an optional string declaration', async () => {
-    const id = await makeTask(teacherA);
-    const instance = await publish(teacherA, classA, id);
+    const instance = await publish(
+      teacherA,
+      classA,
+      await createTemplate(teacherA),
+    );
     const url = `/api/classrooms/${classA.id}/tasks/${instance.id}/submissions`;
     const content = { codeText: code, language: 'typescript' };
     const native = database();
@@ -3016,7 +3358,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   });
 
   it('ignores residual legacy settings without exposing or rewriting them, and processes existing eligible jobs', async () => {
-    const instance = await publish(teacherA, classA, await makeTask(teacherA));
+    const instance = await publish(
+      teacherA,
+      classA,
+      await createTemplate(teacherA),
+    );
     const objectId = new Types.ObjectId(instance.id);
     // Compatibility fixture only: an old Mixed setting remains in another environment.
     await instances.collection.updateOne(
@@ -3086,15 +3432,15 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
   });
 
   it('rejects corrupt snapshots without changing classroom or submission records and terminalizes claimed jobs', async () => {
-    const templateId = await makeTask(teacherA);
-    const instance = await publish(teacherA, classA, templateId);
-    const foreignInstance = await publish(teacherB, classB, templateId);
+    const template = await createTemplate(teacherA);
+    const instance = await publish(teacherA, classA, template);
+    const foreignInstance = await publish(teacherB, classB, template);
     const saved = await submit(studentA, classA, instance);
     const other = await submit(studentA, classA, instance);
     const scope = {
       _id: new Types.ObjectId(instance.id),
       classroomId: new Types.ObjectId(classA.id),
-      taskId: new Types.ObjectId(templateId),
+      taskId: new Types.ObjectId(template.id),
       createdBy: userIds[0],
     };
     const nativeInstances = database().collection(instances.collection.name);
@@ -3145,11 +3491,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
             .expect(500),
           await teacherA
             .patch(instanceUrl)
-            .send({ allowLate: false })
+            .send({ expectedVersion: instance.version, allowLate: false })
             .expect(500),
           await teacherA
             .patch(instanceUrl + '/status')
-            .send({ status: 'CLOSED' })
+            .send({ expectedVersion: instance.version, status: 'CLOSED' })
             .expect(500),
           await studentA
             .post(instanceUrl + '/submissions')
@@ -3170,7 +3516,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         await teacherB.get(instanceUrl).expect(403);
         await teacherB
           .patch(instanceUrl)
-          .send({ allowLate: false })
+          .send({ expectedVersion: instance.version, allowLate: false })
           .expect(404);
         expect(await nativeInstances.findOne(scope, dbOptions)).toEqual(
           corrupt,
@@ -3383,7 +3729,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           expectGenericPersistedDataError(response);
       }
       expectGenericPersistedDataError(
-        await teacherA.post(createUrl).send({ taskId: templateId }).expect(500),
+        await teacherA
+          .post(createUrl)
+          .send({ taskId: templateId, expectedTaskVersion: expectedVersion })
+          .expect(500),
       );
       if (field === 'aiContextRefs') {
         const response = await teacherA
@@ -3411,7 +3760,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         .expect(403);
       await teacherB
         .post('/api/classrooms/' + classB.id + '/tasks')
-        .send({ taskId: templateId })
+        .send({ taskId: templateId, expectedTaskVersion: expectedVersion })
         .expect(404);
       expect(
         await nativeInstances.countDocuments(instanceScope, dbOptions),
@@ -3424,7 +3773,10 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       );
 
       await nativeTemplates.replaceOne(sourceScope, sourceBefore, dbOptions);
-      const instance = await publish(teacherA, classA, templateId);
+      const instance = await publish(teacherA, classA, {
+        id: templateId,
+        version: expectedVersion,
+      });
       const fullInstanceScope = {
         ...instanceScope,
         _id: new Types.ObjectId(instance.id),
@@ -3481,14 +3833,14 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
           expectGenericPersistedDataError(
             await teacherA
               .patch(instanceUrl)
-              .send({ allowLate: false })
+              .send({ expectedVersion: instance.version, allowLate: false })
               .expect(500),
           );
         }
         await teacherB.get(instanceUrl).expect(403);
         await teacherB
           .patch(instanceUrl)
-          .send({ allowLate: false })
+          .send({ expectedVersion: instance.version, allowLate: false })
           .expect(404);
         const dashboard = await teacherA
           .get(classroomUrl + '/dashboard')

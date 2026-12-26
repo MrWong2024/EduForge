@@ -13,6 +13,7 @@ import { ClassroomTasksService } from '../services/classroom-tasks.service';
 import { RolesGuard } from '../../../../common/guards/roles.guard';
 import { Roles } from '../../../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../../../common/decorators/current-user.decorator';
+import { ExpectedVersionQueryDto } from '../../../../common/dto/expected-version.dto';
 import { CreateClassroomTaskDto } from '../dto/create-classroom-task.dto';
 import { QueryClassroomTaskDto } from '../dto/query-classroom-task.dto';
 import { QueryAiMetricsDto } from '../dto/query-ai-metrics.dto';
@@ -123,12 +124,14 @@ export class ClassroomTasksController {
   deleteClassroomTask(
     @Param('classroomId') classroomId: string,
     @Param('classroomTaskId') classroomTaskId: string,
+    @Query() query: ExpectedVersionQueryDto,
     @CurrentUser() user: { id: string },
   ) {
     return this.classroomTasksService.deleteClassroomTask(
       classroomId,
       classroomTaskId,
       user.id,
+      query.expectedVersion,
     );
   }
 

@@ -135,6 +135,7 @@ type CooldownResponse = {
   retryAfterSeconds: number;
 };
 type Instance = {
+  version: number;
   classroomId: string;
   classroomTaskId: string;
   taskId: string;
@@ -234,8 +235,15 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     `/api/classrooms/${instance.classroomId}/tasks/${instance.classroomTaskId}`;
   const submissionPath = (instance: Instance) =>
     `${instancePath(instance)}/submissions`;
+  const deletionPath = (instance: Instance) =>
+    `${instancePath(instance)}?expectedVersion=${instance.version}`;
+  const deletionReceipt = (instance: Instance) => ({
+    ok: true,
+    id: instance.classroomTaskId,
+    version: instance.version,
+  });
   const remove = (instance: Instance, agent = teacher) =>
-    agent.delete(instancePath(instance)).timeout(httpTimeout);
+    agent.delete(deletionPath(instance)).timeout(httpTimeout);
   const submit = (instance: Instance, codeText: string, agent = student) =>
     post(agent, submissionPath(instance), {
       content: { codeText, language: 'typescript' },
@@ -287,12 +295,14 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         { session, maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
       );
   }
-  async function noJobs(): Promise<void> {
+  async function noJobs(instance?: Instance): Promise<void> {
     expect(
       await independentDatabase()
         .collection('aifeedbackjobs')
         .countDocuments(
-          { studentId: { $in: studentIds } },
+          instance
+            ? { classroomTaskId: new Types.ObjectId(instance.classroomTaskId) }
+            : { studentId: { $in: studentIds } },
           { maxTimeMS: 5000, signal: AbortSignal.timeout(5000) },
         ),
     ).toBe(0);
@@ -523,7 +533,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       }),
     );
   }
-  async function createTemplate(key: string): Promise<string> {
+  async function createTemplate(key: string) {
     const response = await post(teacher, '/api/learning-tasks/tasks', {
       title: `${namespace}-${key}`,
       description: 'Submission cooldown fixture.',
@@ -532,24 +542,33 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     }).expect(201);
     const { id, version } = response.body as { id: string; version: number };
     expect(Types.ObjectId.isValid(id)).toBe(true);
-    await post(teacher, `/api/learning-tasks/tasks/${id}/publish`, {
-      expectedVersion: version,
-    }).expect(201);
-    return id;
+    const result = await post(
+      teacher,
+      `/api/learning-tasks/tasks/${id}/publish`,
+      { expectedVersion: version },
+    ).expect(201);
+    return { id, version: (result.body as { version: number }).version };
   }
   async function publish(
-    taskId: string,
+    {
+      id: taskId,
+      version: expectedTaskVersion,
+    }: { id: string; version: number },
     classroomId = mainClassroomId,
     extra: Record<string, unknown> = {},
   ): Promise<Instance> {
     const response = await post(
       teacher,
       `/api/classrooms/${classroomId}/tasks`,
-      { taskId, ...extra },
+      { taskId, expectedTaskVersion, ...extra },
     ).expect(201);
-    const classroomTaskId = (response.body as { id: string }).id;
+    const { id: classroomTaskId, version } = response.body as {
+      id: string;
+      version: number;
+    };
+    expect(version).toBe(0);
     expect(Types.ObjectId.isValid(classroomTaskId)).toBe(true);
-    const instance = { taskId, classroomId, classroomTaskId };
+    const instance = { taskId, classroomId, classroomTaskId, version };
     published.set(classroomTaskId, instance);
     return instance;
   }
@@ -1173,7 +1192,11 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     await teacher
       .patch(instancePath(instance))
       .timeout(httpTimeout)
-      .send({ allowLate: false, coordinationSeq: 9 })
+      .send({
+        expectedVersion: (detail.body as { version: number }).version,
+        allowLate: false,
+        coordinationSeq: 9,
+      })
       .expect(400);
     const rejected = await submit(instance, 'const sequentialRejected = 2;');
     const rejectedRows = await storedSubmissions(instance);
@@ -1266,9 +1289,10 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     ]);
     expect(await storedSubmissions(instance)).toEqual(corrupted);
 
-    await teacher
+    const deadline = await teacher
       .patch(instancePath(instance))
       .send({
+        expectedVersion: instance.version,
         dueAt: new Date(Date.now() - 10000),
         allowLate: false,
       })
@@ -1283,7 +1307,10 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
 
     await teacher
       .patch(instancePath(instance))
-      .send({ dueAt: null })
+      .send({
+        expectedVersion: (deadline.body as { version: number }).version,
+        dueAt: null,
+      })
       .expect(200);
     config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
     try {
@@ -1616,9 +1643,10 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
   });
   it('keeps cooldown independent for the same template in another classroom instance and for another student', async () => {
     config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', positiveCooldownMs);
-    const taskId = await createTemplate('scope');
-    const main = await publish(taskId),
-      other = await publish(taskId, otherClassroomId);
+    const source = await createTemplate('scope');
+    const main = await publish(source),
+      other = await publish(source, otherClassroomId);
+    const before = await freshParent(main);
     const first = await submit(main, 'const scopeMain = 1;');
     const elsewhere = await submit(other, 'const scopeOtherClass = 2;');
     const differentStudent = await submit(
@@ -1655,6 +1683,29 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     expect(
       scopes.map((scope) => scope.map(({ attemptNo }) => attemptNo)),
     ).toEqual([[1], [1], [1]]);
+    expect(await storedInstances(main)).toStrictEqual([
+      { ...before, coordinationSeq: 2 },
+    ]);
+    const changed = await teacher
+      .patch(instancePath(main))
+      .timeout(httpTimeout)
+      .send({ expectedVersion: main.version, allowLate: false })
+      .expect(200);
+    expect(changed.body).toMatchObject({ version: main.version + 1 });
+    const [edited] = await storedInstances(main);
+    expect(edited).toMatchObject({ __v: main.version + 1, coordinationSeq: 2 });
+    config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', 0);
+    try {
+      await submit(main, 'const afterEdit = 4;').expect(201);
+      expect(await storedInstances(main)).toStrictEqual([
+        { ...edited, coordinationSeq: 3 },
+      ]);
+      expect(
+        (await storedSubmissions(main)).map((row) => row.attemptNo),
+      ).toEqual([1, 2]);
+    } finally {
+      config.set('LEARNING_TASK_SUBMISSION_COOLDOWN_MS', positiveCooldownMs);
+    }
     await noJobs();
   });
 
@@ -1806,15 +1857,172 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     expect(await read()).toEqual(before);
   });
 
+  it.each(['CLOSED', 'RECALLED'] as const)(
+    'requires the post-transition version to delete an empty %s instance',
+    async (status) => {
+      const target = await freshInstance(`delete-${status}`);
+      const changed = await teacher
+        .patch(`${instancePath(target)}/status`)
+        .timeout(httpTimeout)
+        .send({ status, expectedVersion: target.version })
+        .expect(200);
+      const version = (changed.body as { version: number }).version;
+      expect(version).toBe(target.version + 1);
+      const stored = await storedInstances(target);
+      expect(stored).toMatchObject([{ __v: version, status }]);
+      assertError(
+        await remove(target),
+        409,
+        'RECORD_VERSION_CONFLICT',
+        instancePath(target),
+      );
+      expect(await storedInstances(target)).toStrictEqual(stored);
+      const current = { ...target, version };
+      await remove(current).expect(200, deletionReceipt(current));
+      expect(await storedInstances(target)).toEqual([]);
+      await teacher.get(instancePath(target)).timeout(httpTimeout).expect(404);
+    },
+  );
+
+  it('deletes once when both transactions read the same original version', async () => {
+    const target = await freshInstance('double-delete');
+    const [first, second] = await raceParentWrites(
+      target,
+      () => remove(target),
+      () => remove(target),
+    );
+    expect(first.status).toBe(200);
+    expect(first.body).toEqual(deletionReceipt(target));
+    expect(second.status).toBe(404);
+    expect(await storedInstances(target)).toEqual([]);
+    expect(await storedSubmissions(target, null)).toEqual([]);
+  });
+
+  it.each([
+    ['settings', 'patch'],
+    ['settings', 'delete'],
+    ['status', 'patch'],
+    ['status', 'delete'],
+  ] as const)(
+    'serializes %s against removal when %s commits first',
+    async (operation, first) => {
+      const target = await freshInstance(`${operation}-vs-delete-${first}`);
+      const path = instancePath(target);
+      const patch = () =>
+        teacher
+          .patch(operation === 'settings' ? path : `${path}/status`)
+          .timeout(httpTimeout)
+          .send({
+            expectedVersion: target.version,
+            ...(operation === 'settings'
+              ? { allowLate: false }
+              : { status: 'CLOSED' }),
+          });
+      const waiting = checkpoint();
+      const release = checkpoint();
+      const deletes: { deleteOne: mongo.Collection['deleteOne'] } =
+        transactionClassroomTaskModel.collection;
+      const updates: {
+        findOneAndUpdate(
+          filter: mongo.Filter<mongo.Document>,
+          update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+          options?: mongo.FindOneAndUpdateOptions,
+        ): Promise<mongo.Document | null>;
+      } = classroomTaskModel.collection;
+      const deleteOne = deletes.deleteOne.bind(
+        deletes,
+      ) as typeof deletes.deleteOne;
+      const update = updates.findOneAndUpdate.bind(
+        updates,
+      ) as typeof updates.findOneAndUpdate;
+      let writeConflict = false;
+      // Hold the loser after its real read, immediately before its conditional write.
+      const spy =
+        first === 'patch'
+          ? jest
+              .spyOn(deletes, 'deleteOne')
+              .mockImplementationOnce(async (filter, options) => {
+                expect(options?.session?.inTransaction()).toBe(true);
+                waiting.signal();
+                await release.reached;
+                try {
+                  return await deleteOne(filter, options);
+                } catch (error) {
+                  writeConflict =
+                    error instanceof mongo.MongoServerError &&
+                    error.code === 112;
+                  throw error;
+                }
+              })
+          : jest
+              .spyOn(updates, 'findOneAndUpdate')
+              .mockImplementationOnce(async (filter, change, options) => {
+                waiting.signal();
+                await release.reached;
+                return update(filter, change, options);
+              });
+      const pending = (first === 'patch' ? remove(target) : patch()).then(
+        (r) => r,
+      );
+      try {
+        await waitForWrite(
+          waiting.reached,
+          pending,
+          'BEFORE_CONDITIONAL_WRITE',
+        );
+        const winner = await (first === 'patch' ? patch() : remove(target));
+        expect(winner.status).toBe(200);
+        const committed = await storedInstances(target);
+        release.signal();
+        const loser = await pending;
+        if (first === 'patch') {
+          const version = target.version + 1;
+          expect(winner.body).toMatchObject({
+            id: target.classroomTaskId,
+            version,
+          });
+          expect(committed).toMatchObject([
+            {
+              __v: version,
+              ...(operation === 'settings'
+                ? { settings: { allowLate: false } }
+                : { status: 'CLOSED' }),
+            },
+          ]);
+          expect(writeConflict).toBe(true);
+          assertError(
+            loser,
+            409,
+            'RECORD_VERSION_CONFLICT',
+            instancePath(target),
+          );
+        } else {
+          expect(winner.body).toEqual(deletionReceipt(target));
+          expect(committed).toEqual([]);
+          expect(loser.status).toBe(404);
+        }
+        expect(await storedInstances(target)).toStrictEqual(committed);
+        expect(await storedSubmissions(target, null)).toEqual([]);
+        await noJobs();
+      } finally {
+        release.signal();
+        await Promise.allSettled([pending]);
+        spy.mockRestore();
+      }
+    },
+  );
+
   it('deletes only the empty instance in the owned classroom and returns 404 for future requests', async () => {
-    const taskId = await createTemplate('delete-empty');
-    const target = await publish(taskId);
-    const sibling = await publish(taskId, otherClassroomId);
+    const source = await createTemplate('delete-empty');
+    const target = await publish(source);
+    const sibling = await publish(source, otherClassroomId);
     const parent = await storedInstances(target);
     const classroom = await rows('classrooms', {
       _id: new Types.ObjectId(mainClassroomId),
     });
-    const template = await rows('tasks', { _id: new Types.ObjectId(taskId) });
+    const template = await rows('tasks', {
+      _id: new Types.ObjectId(source.id),
+    });
     const otherParent = await storedInstances(sibling);
     for (const expected of [parent, classroom, template, otherParent])
       expect(expected).toHaveLength(1);
@@ -1825,7 +2033,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     await remove({ ...target, classroomTaskId: 'invalid-id' }).expect(400);
     expect(await storedInstances(target)).toEqual(parent);
 
-    await remove(target).expect(200, { ok: true });
+    await remove(target).expect(200, deletionReceipt(target));
     await remove(target).expect(404);
     await submit(target, 'const removedInstance = 1;').expect(404);
     expect(await storedInstances(target)).toEqual([]);
@@ -1834,7 +2042,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     expect(
       await rows('classrooms', { _id: new Types.ObjectId(mainClassroomId) }),
     ).toEqual(classroom);
-    expect(await rows('tasks', { _id: new Types.ObjectId(taskId) })).toEqual(
+    expect(await rows('tasks', { _id: new Types.ObjectId(source.id) })).toEqual(
       template,
     );
   });
@@ -1853,7 +2061,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       await remove(target),
       409,
       'CLASSROOM_TASK_NOT_EMPTY',
-      instancePath(target),
+      deletionPath(target),
     );
     expect(await storedInstances(target)).toEqual(parent);
     expect(await storedSubmissions(target, null)).toEqual(submissions);
@@ -1899,7 +2107,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       await remove(target),
       409,
       'CLASSROOM_TASK_NOT_EMPTY',
-      instancePath(target),
+      deletionPath(target),
     );
     expect(await storedInstances(target)).toEqual(parent);
     expect(await storedSubmissions(target, null)).toEqual([]);
@@ -1932,6 +2140,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
           : { delete: lost, submit: won };
       const parent = await storedInstances(target);
       const submissions = await storedSubmissions(target, null);
+      await noJobs(target);
       console.info(
         JSON.stringify({
           stage: 'delete-submission-contention',
@@ -1946,7 +2155,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
 
       if (first === 'delete') {
         expect(responses.delete.status).toBe(200);
-        expect(responses.delete.body).toEqual({ ok: true });
+        expect(responses.delete.body).toEqual(deletionReceipt(target));
         expect(responses.submit.status).toBe(404);
         expect(parent).toEqual([]);
         expect(submissions).toEqual([]);
@@ -1955,7 +2164,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
           responses.delete,
           409,
           'CLASSROOM_TASK_NOT_EMPTY',
-          instancePath(target),
+          deletionPath(target),
         );
         expect(parent).toHaveLength(1);
         expect(parent).toStrictEqual([{ ...before, coordinationSeq: 1 }]);
@@ -1978,6 +2187,8 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
     ['CLOSED', 'submit'],
     ['settings', 'teacher'],
     ['settings', 'submit'],
+    ['forbidLate', 'teacher'],
+    ['forbidLate', 'submit'],
   ] as const)(
     'keeps %s and parent writes consistent when %s wins',
     async (change, first) => {
@@ -2044,8 +2255,16 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         requests.push(response);
         return response;
       };
-      const changeStatus = (status: 'CLOSED' | 'RECALLED') =>
-        send(teacher.patch(statusPath).timeout(httpTimeout).send({ status }));
+      const changeStatus = (
+        status: 'CLOSED' | 'RECALLED',
+        expectedVersion = target.version,
+      ) =>
+        send(
+          teacher
+            .patch(statusPath)
+            .timeout(httpTimeout)
+            .send({ status, expectedVersion }),
+        );
       const firstRequest =
         first === 'close'
           ? changeStatus('RECALLED')
@@ -2059,29 +2278,34 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
           const staleRecall = await firstRequest;
           expect(staleRecall.status).toBe(409);
           expect(staleRecall.body).toMatchObject({
-            message: '课堂任务状态已变化，请刷新后再操作。',
+            code: 'RECORD_VERSION_CONFLICT',
+            message: '记录版本不一致，请核对最新内容后再操作。',
           });
           expect(await storedInstances(target)).toMatchObject([
-            { status: 'CLOSED' },
+            { status: 'CLOSED', __v: target.version + 1 },
           ]);
-          const freshRecall = await changeStatus('RECALLED');
+          const freshRecall = await changeStatus(
+            'RECALLED',
+            (closed.body as { version: number }).version,
+          );
           expect(freshRecall.status).toBe(200);
           expect(await storedInstances(target)).toMatchObject([
-            { status: 'RECALLED' },
+            { status: 'RECALLED', __v: target.version + 2 },
           ]);
           expect(await storedSubmissions(target, null)).toEqual([]);
           return;
         }
 
-        const overlapping =
-          change === 'settings'
-            ? send(
-                teacher
-                  .patch(instancePath(target))
-                  .timeout(httpTimeout)
-                  .send({ dueAt, allowLate: true }),
-              )
-            : changeStatus(change);
+        const isSettings = change === 'settings' || change === 'forbidLate';
+        const allowLate = change !== 'forbidLate';
+        const overlapping = isSettings
+          ? send(
+              teacher
+                .patch(instancePath(target))
+                .timeout(httpTimeout)
+                .send({ dueAt, allowLate, expectedVersion: target.version }),
+            )
+          : changeStatus(change);
         if (first === 'submit') {
           // Dispatch the teacher write while the submission owns the parent.
           await waitForWrite(
@@ -2099,6 +2323,7 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
         ]);
         const parent = await storedInstances(target);
         const submissions = await storedSubmissions(target, null);
+        await noJobs(target);
         console.info(
           JSON.stringify({
             stage: 'teacher-submission-order',
@@ -2113,25 +2338,36 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
             attempts: submissions.map(({ attemptNo }) => attemptNo),
           }),
         );
-        const status = change === 'settings' ? 'ACTIVE' : change;
+        const status = isSettings ? 'ACTIVE' : change;
         expect(teacherResponse.status).toBe(200);
         expect(teacherResponse.body).toMatchObject({
           id: target.classroomTaskId,
+          version: target.version + 1,
+          updatedAt: parent[0].updatedAt?.toISOString(),
           status,
         });
         expect(teacherResponse.body).not.toHaveProperty('coordinationSeq');
-        expect(parent).toMatchObject([{ status, __v: before.__v }]);
-        if (change === 'settings') {
+        expect(parent).toMatchObject([{ status, __v: before.__v + 1 }]);
+        if (isSettings) {
           expect(teacherResponse.body).toMatchObject({
             dueAt: dueAt.toISOString(),
-            settings: { allowLate: true },
+            settings: { allowLate },
           });
           expect(parent[0]).toMatchObject({
             dueAt,
-            settings: { allowLate: true },
+            settings: { allowLate },
           });
         }
-        if (first === 'teacher' && change !== 'settings') {
+        if (first === 'teacher' && change === 'forbidLate') {
+          assertError(
+            submitResponse,
+            403,
+            'LATE_SUBMISSION_NOT_ALLOWED',
+            submissionPath(target),
+          );
+          expect(parent[0]).not.toHaveProperty('coordinationSeq');
+          expect(submissions).toEqual([]);
+        } else if (first === 'teacher' && !isSettings) {
           expect(submitResponse.status).toBe(409);
           expect(submitResponse.body).toMatchObject({
             message: '课堂任务已关闭，不能继续提交。',
