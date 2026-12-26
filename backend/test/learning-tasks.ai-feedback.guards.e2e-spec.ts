@@ -37,6 +37,7 @@ jest.setTimeout(30000);
 
 type CreatedTaskResponse = {
   id: string;
+  version: number;
   title: string;
   status: string;
 };
@@ -346,7 +347,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({ expectedVersion: taskBody.version })
       .expect(201);
 
     const createdCourse = await teacherAgent

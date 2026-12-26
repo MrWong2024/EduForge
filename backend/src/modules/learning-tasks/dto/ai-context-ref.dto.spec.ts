@@ -1,4 +1,5 @@
 import { ValidationPipe } from '@nestjs/common';
+import { ExpectedVersionDto } from '../../../common/dto/expected-version.dto';
 import { CreateTaskDto } from './create-task.dto';
 import { UpdateTaskDto } from './update-task.dto';
 import { TaskStatus } from '../schemas/task.schema';
@@ -14,45 +15,63 @@ const pipe = new ValidationPipe({
   transform: true,
 });
 
-describe('task template PATCH original values', () => {
-  it('keeps unprocessed description, complete rubric data, and reference order', async () => {
-    const expected = {
-      description: { value: '  first\n    second  ' },
-      rubric: { value: { notes: 'visible', grading: { $literal: [3, 2] } } },
-      aiContextRefs: { value: valid },
+describe('task template versioned writes', () => {
+  it('preserves raw description, complete rubric data, and reference order', async () => {
+    const body = {
+      expectedVersion: 0,
+      description: '  first\n    second  ',
+      rubric: { notes: 'visible', grading: { $literal: [3, 2] } },
+      aiContextRefs: valid,
     };
-    await expect(transform({ expected })).resolves.toMatchObject({ expected });
-    await expect(
-      transform({
-        expected: { rubric: { value: null }, aiContextRefs: {} },
-      }),
-    ).resolves.toMatchObject({
-      expected: { rubric: { value: null }, aiContextRefs: {} },
-    });
+    await expect(transform(body)).resolves.toMatchObject(body);
+  });
+
+  it.each([0, 4, Number.MAX_SAFE_INTEGER])(
+    'accepts the original numeric version %p',
+    async (expectedVersion) => {
+      for (const dto of [UpdateTaskDto, ExpectedVersionDto]) {
+        await expect(
+          transform({ expectedVersion }, dto),
+        ).resolves.toMatchObject({
+          expectedVersion,
+        });
+      }
+    },
+  );
+
+  it.each(
+    [
+      undefined,
+      null,
+      '0',
+      true,
+      false,
+      -1,
+      0.5,
+      Number.MAX_SAFE_INTEGER + 1,
+      [],
+      {},
+    ].map((value) => [value]),
+  )('rejects invalid versions %#', async (expectedVersion) => {
+    for (const dto of [UpdateTaskDto, ExpectedVersionDto]) {
+      await expect(transform({ expectedVersion }, dto)).rejects.toMatchObject({
+        status: 400,
+      });
+    }
   });
 
   it.each([
     null,
-    [],
-    { title: { value: 'unprotected' } },
-    { description: null },
-    { description: {} },
-    { description: { value: null } },
-    { description: { value: ' \n\t' } },
-    { description: { value: 1 } },
-    { rubric: { value: [] } },
-    { rubric: { field: 'unexpected' } },
-    { aiContextRefs: { value: {} } },
-    { aiContextRefs: { value: null } },
-    { aiContextRefs: { value: [{ ...valid[0], unexpected: true }] } },
-    { aiContextRefs: { value: [...valid, ...valid] } },
+    {},
     {
-      aiContextRefs: {
-        value: [{ archivePath: 'book/a.zip', entryPaths: ['../bad.txt'] }],
-      },
+      description: { value: 'Existing' },
+      rubric: { value: null },
+      aiContextRefs: { value: valid },
     },
-  ])('rejects an invalid condition structure %#', async (expected) => {
-    await expect(transform({ expected })).rejects.toMatchObject({
+  ])('rejects retired original values %#', async (expected) => {
+    await expect(
+      transform({ expectedVersion: 0, expected }),
+    ).rejects.toMatchObject({
       status: 400,
     });
   });
@@ -64,7 +83,10 @@ const create = {
 };
 const transform = (
   value: unknown,
-  metatype: typeof UpdateTaskDto | typeof CreateTaskDto = UpdateTaskDto,
+  metatype:
+    | typeof UpdateTaskDto
+    | typeof CreateTaskDto
+    | typeof ExpectedVersionDto = UpdateTaskDto,
 ) => pipe.transform(value, { type: 'body', metatype });
 describe('nested context DTO and PATCH contract', () => {
   it('rejects ARCHIVED in the formal create body', async () => {
@@ -77,11 +99,17 @@ describe('nested context DTO and PATCH contract', () => {
     expect(
       await transform({ ...create, aiContextRefs: valid }, CreateTaskDto),
     ).toMatchObject({ aiContextRefs: valid });
-    expect(await transform({ aiContextRefs: valid })).toMatchObject({
+    expect(
+      await transform({ expectedVersion: 0, aiContextRefs: valid }),
+    ).toMatchObject({
       aiContextRefs: valid,
     });
-    expect(await transform({})).toMatchObject({ aiContextRefs: undefined });
-    expect(await transform({ aiContextRefs: [] })).toMatchObject({
+    expect(await transform({ expectedVersion: 0 })).toMatchObject({
+      aiContextRefs: undefined,
+    });
+    expect(
+      await transform({ expectedVersion: 0, aiContextRefs: [] }),
+    ).toMatchObject({
       aiContextRefs: [],
     });
   });
@@ -98,7 +126,9 @@ describe('nested context DTO and PATCH contract', () => {
     [{ archivePath: 'x'.repeat(1025), entryPaths: ['a.txt'] }],
     [{ archivePath: 'book/a.zip', entryPaths: [3] }],
   ])('rejects invalid nested structure %#', async (aiContextRefs) => {
-    await expect(transform({ aiContextRefs })).rejects.toMatchObject({
+    await expect(
+      transform({ expectedVersion: 0, aiContextRefs }),
+    ).rejects.toMatchObject({
       status: 400,
     });
     await expect(

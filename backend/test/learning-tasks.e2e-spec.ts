@@ -37,15 +37,18 @@ jest.setTimeout(90000);
 
 type CreatedTaskResponse = {
   id: string;
+  version: number;
   title: string;
   status: string;
+  createdBy: string;
+  publisher: { id: string };
+  createdAt: string;
+  updatedAt: string;
+  publishedAt?: string;
 };
 
 type TaskListResponse = {
-  items: (CreatedTaskResponse & {
-    createdBy: string;
-    publisher: { id: string };
-  })[];
+  items: CreatedTaskResponse[];
   total: number;
   page: number;
   limit: number;
@@ -71,10 +74,6 @@ type InvalidFeedbackTagsResponse = {
   statusCode: number;
   message: string;
   error: string;
-};
-
-type PublishedTaskResponse = {
-  status: string;
 };
 
 type TaskStatsResponse = {
@@ -114,10 +113,12 @@ describe('LearningTasks (e2e)', () => {
   let teacherAgent: ReturnType<typeof request.agent>;
   let otherTeacherAgent: ReturnType<typeof request.agent>;
   let studentAgent: ReturnType<typeof request.agent>;
+  let adminAgent: ReturnType<typeof request.agent>;
 
   let teacherId = '';
   let otherTeacherId = '';
   let studentId = '';
+  const adminId = new Types.ObjectId();
   let courseId = '',
     classroomId = '',
     classroomTaskId = '';
@@ -154,9 +155,11 @@ describe('LearningTasks (e2e)', () => {
   const teacherEmail = `teacher.${Date.now()}@example.com`;
   const otherTeacherEmail = `other.teacher.${Date.now()}@example.com`;
   const studentEmail = `student.${Date.now()}@example.com`;
+  const adminEmail = `admin.${adminId.toHexString()}@example.com`;
   const teacherPassword = 'TeacherPass123!';
   const studentPassword = 'StudentPass123!';
   const scopeKnowledgeModule = `template-retirement-${new Types.ObjectId().toHexString()}`;
+  const tasksPath = '/api/learning-tasks/tasks';
   const httpBudget = { response: 10000, deadline: 15000 };
 
   const login = async (
@@ -194,6 +197,7 @@ describe('LearningTasks (e2e)', () => {
     teacherAgent = request.agent(app.getHttpServer());
     otherTeacherAgent = request.agent(app.getHttpServer());
     studentAgent = request.agent(app.getHttpServer());
+    adminAgent = request.agent(app.getHttpServer());
 
     userModel = app.get(getModelToken(User.name));
     sessionModel = app.get(getModelToken(Session.name));
@@ -249,6 +253,12 @@ describe('LearningTasks (e2e)', () => {
       email: studentEmail,
       passwordHash: studentHash,
       roles: ['student'],
+    });
+    await userModel.create({
+      _id: adminId,
+      email: adminEmail,
+      passwordHash: teacherHash,
+      roles: ['admin'],
     });
   });
 
@@ -366,7 +376,12 @@ describe('LearningTasks (e2e)', () => {
 
   async function cleanupOwnedFixtures() {
     const db = independentDatabase();
-    const userIds = [teacherId, otherTeacherId, studentId]
+    const userIds = [
+      teacherId,
+      otherTeacherId,
+      studentId,
+      adminId.toHexString(),
+    ]
       .filter(Boolean)
       .map((id) => new Types.ObjectId(id));
     const targets: Record<
@@ -410,7 +425,7 @@ describe('LearningTasks (e2e)', () => {
     targets.scopeTasks = {
       collection: taskModel.collection.name,
       filter: {
-        knowledgeModule: scopeKnowledgeModule,
+        knowledgeModule: { $in: [scopeKnowledgeModule, 'algorithms'] },
         createdBy: { $in: userIds },
       },
     };
@@ -598,10 +613,43 @@ describe('LearningTasks (e2e)', () => {
     await runFixtureSteps(steps, 'serial');
   }
 
+  const rawTask = (id: string) =>
+    independentDatabase()
+      .collection(taskModel.collection.name)
+      .findOne({ _id: new Types.ObjectId(id) }, { timeoutMS: 5000 });
+
+  async function expectTemplate(value: unknown, expectedVersion: number) {
+    const receipt = value as CreatedTaskResponse;
+    const {
+      id,
+      version,
+      createdBy,
+      createdAt,
+      updatedAt,
+      publishedAt,
+      publisher,
+      ...content
+    } = receipt;
+    expect(version).toBe(expectedVersion);
+    expect(publisher).toMatchObject({ id: createdBy });
+    for (const key of ['__v', 'coordinationSeq', 'expectedVersion']) {
+      expect(receipt).not.toHaveProperty(key);
+    }
+    expect(await rawTask(id)).toEqual({
+      ...content,
+      _id: new Types.ObjectId(id),
+      __v: version,
+      createdBy: new Types.ObjectId(createdBy),
+      createdAt: new Date(createdAt),
+      updatedAt: new Date(updatedAt),
+      ...(publishedAt !== undefined && { publishedAt: new Date(publishedAt) }),
+    });
+    return receipt;
+  }
+
   it('rejects the old template author query and preserves scoped filters and pagination', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(otherTeacherAgent, otherTeacherEmail, teacherPassword);
-    const tasksPath = '/api/learning-tasks/tasks';
     const courseLabel = '算法设计与分析';
     const create = async (
       agent: typeof teacherAgent,
@@ -623,7 +671,7 @@ describe('LearningTasks (e2e)', () => {
           status,
         })
         .expect(201);
-      const task = res.body as TaskListResponse['items'][number];
+      const task = await expectTemplate(res.body, 0);
       expect(task).toMatchObject({ title, status, visibility, createdBy });
       expect(Types.ObjectId.isValid(task.id)).toBe(true);
       return task;
@@ -642,20 +690,44 @@ describe('LearningTasks (e2e)', () => {
       'PUBLISHED',
       teacherId,
     );
-    const othersShared = await create(
+    const sharedStart = await create(
       otherTeacherAgent,
       'Other shared template',
       'SHARED',
       'PUBLISHED',
       otherTeacherId,
     );
-    await create(
+    const othersPrivate = await create(
       otherTeacherAgent,
       'Other private template',
       'PRIVATE',
       'PUBLISHED',
       otherTeacherId,
     );
+    const edited = await otherTeacherAgent
+      .patch(`${tasksPath}/${sharedStart.id}`)
+      .timeout(httpBudget)
+      .send({
+        description: 'Updated shared template',
+        expectedVersion: sharedStart.version,
+      })
+      .expect(200);
+    const othersShared = await expectTemplate(
+      edited.body,
+      sharedStart.version + 1,
+    );
+    await teacherAgent
+      .get(`${tasksPath}/${othersPrivate.id}`)
+      .timeout(httpBudget)
+      .expect(404);
+    for (const template of [minePrivate, mineShared, othersShared]) {
+      const detail = await teacherAgent
+        .get(`${tasksPath}/${template.id}`)
+        .timeout(httpBudget)
+        .expect(200);
+      await expectTemplate(detail.body, template.version);
+      expect(detail.body).toMatchObject({ id: template.id });
+    }
 
     const legacy = await teacherAgent
       .get(tasksPath)
@@ -685,10 +757,12 @@ describe('LearningTasks (e2e)', () => {
         templates.map(({ id }) => id).sort(),
       );
       for (const template of templates) {
-        expect(page.items.find(({ id }) => id === template.id)).toMatchObject({
+        const row = page.items.find(({ id }) => id === template.id);
+        expect(row).toMatchObject({
           createdBy: template.createdBy,
           publisher: { id: template.createdBy },
         });
+        await expectTemplate(row, template.version);
       }
     };
     await expectList({}, [minePrivate, mineShared]);
@@ -729,6 +803,322 @@ describe('LearningTasks (e2e)', () => {
     });
   });
 
+  const templateInput = {
+    title: 'Versioned assignment',
+    description: 'Describe the algorithm.',
+    knowledgeModule: scopeKnowledgeModule,
+  };
+  const actions = ['edit', 'publish', 'archive'] as const;
+  const writeTemplate = (
+    agent: typeof teacherAgent,
+    path: string,
+    action: (typeof actions)[number],
+  ) =>
+    (action === 'edit'
+      ? agent.patch(path)
+      : agent.post(`${path}/${action}`)
+    ).timeout(httpBudget);
+
+  it('requires a safe integer in the body and rejects old and server-owned template fields', async () => {
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    const scope = {
+      createdBy: {
+        $in: [teacherId, otherTeacherId].map((id) => new Types.ObjectId(id)),
+      },
+      knowledgeModule: scopeKnowledgeModule,
+    };
+    const count = () =>
+      independentDatabase()
+        .collection(taskModel.collection.name)
+        .countDocuments(scope, { timeoutMS: 5000 });
+    const countBefore = await count();
+    const forged = {
+      __v: 0,
+      version: 0,
+      createdBy: otherTeacherId,
+      createdAt: new Date(0).toISOString(),
+      updatedAt: new Date(0).toISOString(),
+      publishedAt: new Date(0).toISOString(),
+    };
+    for (const [key, value] of Object.entries({
+      ...forged,
+      expectedVersion: 0,
+    })) {
+      await teacherAgent
+        .post(tasksPath)
+        .timeout(httpBudget)
+        .send({ ...templateInput, [key]: value })
+        .expect(400);
+    }
+    expect(await count()).toBe(countBefore);
+    const created = await teacherAgent
+      .post(tasksPath)
+      .timeout(httpBudget)
+      .send({ ...templateInput, status: 'PUBLISHED' })
+      .expect(201);
+    const { id, version } = await expectTemplate(created.body, 0);
+    const path = `${tasksPath}/${id}`;
+    const before = await rawTask(id);
+    for (const action of actions) {
+      const send = () => writeTemplate(teacherAgent, path, action);
+      for (const expectedVersion of [
+        undefined,
+        null,
+        '0',
+        false,
+        -1,
+        0.5,
+        Number.MAX_SAFE_INTEGER + 1,
+        [0],
+        {},
+      ]) {
+        await send().send({ expectedVersion }).expect(400);
+      }
+      await send().query({ expectedVersion: version }).send({}).expect(400);
+      for (const [key, value] of Object.entries(forged)) {
+        await send()
+          .send({ expectedVersion: version, [key]: value })
+          .expect(400);
+      }
+    }
+    for (const expected of [
+      { description: { value: templateInput.description } },
+      {},
+      null,
+    ]) {
+      const rejected = await teacherAgent
+        .patch(path)
+        .timeout(httpBudget)
+        .send({ expectedVersion: version, expected, description: 'Rejected' })
+        .expect(400);
+      expect(rejected.body).toMatchObject({
+        message: 'property expected should not exist',
+      });
+    }
+    expect(await rawTask(id)).toEqual(before);
+  });
+
+  it('keeps identity, role and ownership checks independent of the submitted version', async () => {
+    await login(adminAgent, adminEmail, teacherPassword);
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    await login(otherTeacherAgent, otherTeacherEmail, teacherPassword);
+    await login(studentAgent, studentEmail, studentPassword);
+    const anonymous = request.agent(app.getHttpServer());
+    const missing = `${tasksPath}/${new Types.ObjectId().toHexString()}`;
+    for (const visibility of ['PRIVATE', 'SHARED']) {
+      const created = await teacherAgent
+        .post(tasksPath)
+        .timeout(httpBudget)
+        .send({ ...templateInput, status: 'PUBLISHED', visibility })
+        .expect(201);
+      const { id, version } = await expectTemplate(created.body, 0);
+      const path = `${tasksPath}/${id}`;
+      const before = await rawTask(id);
+      for (const agent of [adminAgent, otherTeacherAgent]) {
+        await agent
+          .get(path)
+          .timeout(httpBudget)
+          .expect(visibility === 'SHARED' ? 200 : 404);
+        for (const action of actions) {
+          for (const expectedVersion of [version, version + 1]) {
+            const response = await writeTemplate(agent, path, action)
+              .send({ expectedVersion })
+              .expect(action === 'archive' ? 403 : 404);
+            expect(response.body).toMatchObject({
+              message:
+                action === 'archive'
+                  ? 'Not allowed to archive task'
+                  : 'Task not found',
+            });
+            expect(response.body).not.toHaveProperty('version');
+            expect(response.body).not.toHaveProperty('code');
+          }
+        }
+      }
+      for (const action of actions) {
+        const body = { expectedVersion: version + 1 };
+        await writeTemplate(anonymous, path, action).send(body).expect(401);
+        await writeTemplate(studentAgent, path, action).send(body).expect(403);
+        await writeTemplate(teacherAgent, missing, action)
+          .send(body)
+          .expect(404);
+        const mismatch = await writeTemplate(teacherAgent, path, action)
+          .set('X-Expected-User-Id', otherTeacherId)
+          .send(body)
+          .expect(409);
+        expect(mismatch.body).toMatchObject({
+          code: 'PAGE_ACCOUNT_MISMATCH',
+          message: '当前登录账号与此页面不一致，请重新打开页面后再操作。',
+        });
+        const conflict = await writeTemplate(teacherAgent, path, action)
+          .send(body)
+          .expect(409);
+        expect(conflict.body).toEqual({
+          statusCode: 409,
+          code: 'RECORD_VERSION_CONFLICT',
+          message: '记录版本不一致，请核对最新内容后再操作。',
+          path: action === 'edit' ? path : `${path}/${action}`,
+          timestamp: expect.any(String) as unknown,
+        });
+      }
+      expect(await rawTask(id)).toEqual(before);
+    }
+    const created = await adminAgent
+      .post(tasksPath)
+      .timeout(httpBudget)
+      .send(templateInput)
+      .expect(201);
+    let current = await expectTemplate(created.body, 0);
+    expect(current).toMatchObject({
+      createdBy: adminId.toHexString(),
+      status: 'DRAFT',
+    });
+    for (const action of actions) {
+      const saved = await writeTemplate(
+        adminAgent,
+        `${tasksPath}/${current.id}`,
+        action,
+      )
+        .send({
+          expectedVersion: current.version,
+          ...(action === 'edit' && { title: 'Edited by administrator' }),
+        })
+        .expect(action === 'edit' ? 200 : 201);
+      current = await expectTemplate(saved.body, current.version + 1);
+    }
+    expect(current.status).toBe('ARCHIVED');
+  });
+
+  function expectInternalError(response: request.Response) {
+    expect(response.body).toEqual({
+      statusCode: 500,
+      message: 'Internal server error',
+      path: expect.any(String) as unknown,
+      timestamp: expect.any(String) as unknown,
+    });
+  }
+
+  it.each(['DRAFT', 'PUBLISHED'])(
+    'reads a maximum %s version and rejects only operations that must increment it',
+    async (status) => {
+      await login(teacherAgent, teacherEmail, teacherPassword);
+      const created = await teacherAgent
+        .post(tasksPath)
+        .timeout(httpBudget)
+        .send({ ...templateInput, status })
+        .expect(201);
+      const { id } = await expectTemplate(created.body, 0);
+      const scope = {
+        _id: new Types.ObjectId(id),
+        createdBy: new Types.ObjectId(teacherId),
+      };
+      const native = independentDatabase().collection(
+        taskModel.collection.name,
+      );
+      expect(
+        await native.updateOne(
+          scope,
+          { $set: { __v: Number.MAX_SAFE_INTEGER } },
+          { timeoutMS: 5000 },
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      const path = `${tasksPath}/${id}`;
+      const before = await rawTask(id);
+      const detail = await teacherAgent
+        .get(path)
+        .timeout(httpBudget)
+        .expect(200);
+      const { version } = await expectTemplate(
+        detail.body,
+        Number.MAX_SAFE_INTEGER,
+      );
+      const body = { expectedVersion: version };
+      const unchanged = await writeTemplate(teacherAgent, path, 'edit')
+        .send(body)
+        .expect(200);
+      await expectTemplate(unchanged.body, version);
+      if (status === 'PUBLISHED') {
+        const repeated = await writeTemplate(teacherAgent, path, 'publish')
+          .send(body)
+          .expect(201);
+        await expectTemplate(repeated.body, version);
+      }
+      expectInternalError(
+        await writeTemplate(teacherAgent, path, 'edit')
+          .send({ ...body, title: 'Version would overflow' })
+          .expect(500),
+      );
+      expectInternalError(
+        await writeTemplate(
+          teacherAgent,
+          path,
+          status === 'DRAFT' ? 'publish' : 'archive',
+        )
+          .send(body)
+          .expect(500),
+      );
+      expect(await rawTask(id)).toEqual(before);
+    },
+  );
+
+  it('fails reads and authorized writes on missing or invalid persisted versions without repair', async () => {
+    await login(teacherAgent, teacherEmail, teacherPassword);
+    const created = await teacherAgent
+      .post(tasksPath)
+      .timeout(httpBudget)
+      .send({ ...templateInput, status: 'PUBLISHED' })
+      .expect(201);
+    const { id, version } = await expectTemplate(created.body, 0);
+    const path = `${tasksPath}/${id}`;
+    const scope = {
+      _id: new Types.ObjectId(id),
+      createdBy: new Types.ObjectId(teacherId),
+    };
+    const native = independentDatabase().collection(taskModel.collection.name);
+    try {
+      for (const update of [
+        { $unset: { __v: '' } },
+        { $set: { __v: '0' } },
+        { $set: { __v: [0] } },
+        { $set: { __v: Number.MAX_SAFE_INTEGER + 1 } },
+      ]) {
+        expect(
+          await native.updateOne(scope, update, { timeoutMS: 5000 }),
+        ).toMatchObject({
+          modifiedCount: 1,
+        });
+        const before = await rawTask(id);
+        expectInternalError(
+          await teacherAgent.get(path).timeout(httpBudget).expect(500),
+        );
+        expectInternalError(
+          await teacherAgent
+            .get(tasksPath)
+            .timeout(httpBudget)
+            .query({ knowledgeModule: scopeKnowledgeModule, scope: 'mine' })
+            .expect(500),
+        );
+        for (const action of actions) {
+          expectInternalError(
+            await writeTemplate(teacherAgent, path, action)
+              .send({
+                expectedVersion: version,
+                ...(action === 'edit' && { title: 'Must not be saved' }),
+              })
+              .expect(500),
+          );
+        }
+        expect(await rawTask(id)).toEqual(before);
+      }
+    } finally {
+      await native.updateOne(
+        scope,
+        { $set: { __v: version } },
+        { timeoutMS: 5000 },
+      );
+    }
+  });
+
   it('teacher creates task, publishes, student submits, teacher feedback, stats', async () => {
     await login(teacherAgent, teacherEmail, teacherPassword);
     await login(otherTeacherAgent, otherTeacherEmail, teacherPassword);
@@ -749,7 +1139,7 @@ describe('LearningTasks (e2e)', () => {
       .send(createTaskPayload)
       .expect(201);
 
-    const taskBody = createdTask.body as CreatedTaskResponse;
+    const taskBody = await expectTemplate(createdTask.body, 0);
 
     expect(typeof taskBody.id).toBe('string');
     expect(typeof taskBody.title).toBe('string');
@@ -759,8 +1149,12 @@ describe('LearningTasks (e2e)', () => {
     const editedTask = await teacherAgent
       .patch(templatePath)
       .timeout(httpBudget)
-      .send({ description: 'Implement quicksort with bounded recursion.' })
+      .send({
+        description: 'Implement quicksort with bounded recursion.',
+        expectedVersion: taskBody.version,
+      })
       .expect(200);
+    const edited = await expectTemplate(editedTask.body, taskBody.version + 1);
     expect(editedTask.body).toMatchObject({
       id: taskId,
       status: 'DRAFT',
@@ -769,10 +1163,13 @@ describe('LearningTasks (e2e)', () => {
 
     const publishedTask = await teacherAgent
       .post(`${templatePath}/publish`)
-      .send({})
+      .send({ expectedVersion: edited.version })
       .expect(201);
 
-    const publishedBody = publishedTask.body as PublishedTaskResponse;
+    const publishedBody = await expectTemplate(
+      publishedTask.body,
+      edited.version + 1,
+    );
     expect(publishedBody.status).toBe('PUBLISHED');
 
     const independent = independentDatabase();
@@ -1204,13 +1601,17 @@ describe('LearningTasks (e2e)', () => {
     const archivedTask = await teacherAgent
       .post(`${templatePath}/archive`)
       .timeout(httpBudget)
-      .send({})
+      .send({ expectedVersion: publishedBody.version })
       .expect(201);
+    const archived = await expectTemplate(
+      archivedTask.body,
+      publishedBody.version + 1,
+    );
     expect(archivedTask.body).toMatchObject({ id: taskId, status: 'ARCHIVED' });
     const blockedDraft = await teacherAgent
       .patch(templatePath)
       .timeout(httpBudget)
-      .send({ status: 'DRAFT' })
+      .send({ status: 'DRAFT', expectedVersion: archived.version })
       .expect(400);
     expect(
       await persistedTemplates.findOne(taskFilter, {

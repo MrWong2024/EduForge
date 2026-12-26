@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { isDeepStrictEqual } from 'node:util';
 import { requirePersistedDate } from '../../../../common/persistence/persisted-date';
+import { requirePersistedRecordVersion } from '../../../../common/persistence/record-version';
 import {
   persistedClassroomTaskDueAtProjection,
   readClassroomTaskDueAt,
@@ -164,7 +165,7 @@ type PublishableTaskTemplateAgg = Pick<
   | 'publishedAt'
 > &
   WithId &
-  Required<WithTimestamps> & { courseLabel?: TaskCourseLabel };
+  Required<WithTimestamps> & { __v?: unknown; courseLabel?: TaskCourseLabel };
 type StudentTaskSubmissionLean = WithId & { createdAt: Date } & Pick<
     Submission,
     'attemptNo'
@@ -2374,6 +2375,7 @@ export class ClassroomTasksService {
     const createdById = task.createdBy.toString();
     return {
       id: task._id.toString(),
+      version: requirePersistedRecordVersion(task.__v),
       title: task.title,
       description: task.description,
       knowledgeModule: task.knowledgeModule,

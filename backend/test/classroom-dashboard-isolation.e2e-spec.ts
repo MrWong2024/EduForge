@@ -42,6 +42,7 @@ type CreatedClassroomResponse = {
 
 type CreatedTaskResponse = {
   id: string;
+  version: number;
   status: string;
 };
 
@@ -314,7 +315,7 @@ describe('Classroom Dashboard Isolation (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({ expectedVersion: taskBody.version })
       .expect(201);
 
     const classroomTaskA = await teacherAgent

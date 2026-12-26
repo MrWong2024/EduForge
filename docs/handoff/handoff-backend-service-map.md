@@ -202,7 +202,7 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
   - 复用课堂事务执行器的写入路径共用本节规则。每次事务调用从单调时钟计算 10 秒截止，事务体、明确可重试的尝试、提交和确认共用剩余量。到期不发起业务写入、新尝试或提交确认。在途提交明确成功时按成功处理。事务专池关闭驱动自适应重试，首次提交可能只带 `RetryableWriteError` 标签。应用按公开错误类型、标签和明确排除项判断，结果未知时只允许在预算内确认一次同一 session 的同一事务，不重跑事务体。
   - 事务使用同一数据库内的专用连接池。驱动公开会话 API 的收尾使用该池的有限连接、排队及 socket 阶段，并等待已发操作、必要的 abort 和 session 释放。10 秒约束应用发起操作的时间，完成收尾和 HTTP 返回可能晚于该截止。
   - 发布在原模板查询中还原量规的字面值，将对象随同教学内容冻结到实例。发布回执、课堂列表与详情、学生任务详情和 Worker 评阅消费实例的冻结量规。量规读投影见 [Card 08](#service-card-08)。师生看板、作品详情和 AI 分析只校验实际用于响应的教学投影。公开教学内容由 publicTaskContent 投影，省略内部资料引用。模板库、发布候选和实例中的模板资产元数据仍读取当前 Task。
-  - 发布候选查询取本人模板与明确共享模板的并集，再应用发布状态及已发布 taskId 排除。共享分支只匹配持久化标量 `SHARED`。直接发布在既有事务中核对同一可见性边界。难度按保存值精确匹配，与既有课程分类、知识模块和 onlyMine 条件取交集，同一最终 filter 用于分页前查询和总数统计。仅在省略模板分类筛选时读取班级课程分类用于优先排序。参数校验见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#发布候选模板)。
+  - 发布候选查询取本人模板与明确共享模板的并集，再应用发布状态及已发布 taskId 排除。候选 `version` 由同一聚合行的 `Task.__v` 校验后映射。课堂发布继续使用既有任务选择和快照校验，模板版本不进入 `taskSnapshot` 或公开教学内容。共享分支只匹配持久化标量 `SHARED`。直接发布在既有事务中核对同一可见性边界。难度按保存值精确匹配，与既有课程分类、知识模块和 onlyMine 条件取交集，同一最终 filter 用于分页前查询和总数统计。仅在省略模板分类筛选时读取班级课程分类用于优先排序。参数校验见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#发布候选模板)。
   - 提交入口检查学生身份、Enrollment ACTIVE、课堂归属及班级/实例 ACTIVE，再通过 `createSubmissionForClassroomTask` 绑定实例主键；真正写 Submission 前，由 [Card 08](#service-card-08) 再次 enforce 运行态及截止/迟交边界。
   - 课堂任务列表、单项课堂任务详情与学生任务详情在各自的只读快照内核对有效成员、课堂和任务范围，读取返回的实例、发布时的题目快照。单项详情的角色与成员查询使用同一命名连接 session，沿用教师 owner 和既有 403/404。学生任务详情、学生看板和教师学习轨迹在各自的外层快照内串行读取相关尝试、Job 和反馈。
   - 教师课堂作品列表在命名连接的同一只读快照内串行读取班级和实例归属、ACTIVE Enrollment、作品分页与 total、学生公开资料、Job 和全来源反馈数。作品按 `submittedAt` 降序、同一时间按 `_id` 降序分页。关联读取限定当前页作品 ID，空页直接返回。并发更新后，在途响应可以交付自洽的旧视图，后续请求重新读取。
@@ -219,10 +219,12 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: 任务/提交/反馈入口；`ClassroomTasksService` 的实例提交流程。
 - Downstream / Dependencies: `ConfigService`、`TaskModel`、`SubmissionModel`、`FeedbackModel`、`ClassroomTaskModel`、`ClassroomModel`、`UserModel`、`EnrollmentModel`、`AiFeedbackJobService`、`AiContextReaderService`。
 - Consistency / State / Idempotency:
-  - 编辑、首次发布和归档以作者及允许的状态执行单文档条件更新，成功响应取写后文档。PATCH 仅写入提交的字段，显式 status 作为状态条件。编辑依赖现有 ZIP 引用或实际发布草稿时，写入同时匹配 AiContextReaderService 已验证的引用数组及顺序。显式替换引用时验证并写入替换值。首次发布时间与 DRAFT → PUBLISHED 在同一次更新中写入。条件未命中后从主节点复读并按入口归属判定结果，公开合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-  - 模板 PATCH 将本次写入字段的原值条件加入同一次 Mongo 更新。服务端按数据值核对原文、完整对象与有序数组，再用读取到的存储字面值约束对应字段。写谓词仍约束模板可见性和分类。未命中时从主节点复读，先确认作者和状态，再区分已确认的持久化异常、内容冲突与普通写冲突。字段格式见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
-  - 量规仍作为 BSON 对象保存。消费量规的查询及写后投影在 Mongo 用 `$toString` 编码对象，应用还原 JSON 字面值后用于响应及原值核对，字段缺省和 null 各自保留。原值条件继续以存储对象作为 `$literal` 加入原子写入。
-  - 模板承担资产管理，ClassroomTask 承担教学运行态。内容编辑不隐式改变状态，同状态输入忽略后继续编辑。重复发布保持幂等，归档不检查或级联 ClassroomTask 引用。归档是模板终态，作品写入经课堂实例进入；路由见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
+  - 模板列表、详情和写入回执从同一份模板记录读取教学内容与 `Task.__v`，校验后公开 `version`。编辑、发布和归档从主节点读取，按入口核实归属、状态和必要持久化字段，再匹配 `expectedVersion`。
+  - PATCH 仅写入显式提交且按持久化语义有净变化的字段。标题、知识模块、可见性和分类先规范化，说明保留原文。分类清空用 `$unset`，缺省与 `未分类` 分开处理。难度缺省与空串、资料引用缺省与空数组分别区分。字段格式见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
+  - PATCH 由 AiContextReaderService 校验替换后的资料或省略时的现有资料。按路径及条目顺序比较引用数据值。无净变化时校验后从主节点复读，重新确认权限、状态和版本后返回，保留 `updatedAt`。首次发布也校验引用。资料校验期间的模板变化由同一业务版本保护。
+  - 量规仍作为 BSON 对象保存。消费量规的查询及写后投影在 Mongo 用 `$toString` 编码对象，应用还原 JSON 字面值后用于响应及净变化比较。缺省、null 和空对象各自保留。对象属性排列顺序不影响比较，数组顺序参与比较。
+  - 实际编辑、首次发布和归档先确认版本可安全递增，在同一单文档更新中匹配模板 ID、作者、源状态和操作起点版本，约束可见性和分类的合法值，更新业务字段并将 `__v` 加 1。首次发布时间与 DRAFT → PUBLISHED 同次写入，回执取实际写后文档。条件未命中时按原范围从主节点复读一次，优先处理权限、状态和持久化异常。仅确认版本变化时返回版本冲突，无法解释的未命中返回通用 500，不重放写入。
+  - 模板承担资产管理，ClassroomTask 承担教学运行态。内容编辑不隐式改变状态，同状态输入忽略后继续编辑。PUBLISHED 同版重复发布直接返回当前记录，不重读 ZIP。归档不要求 ZIP 文件可用，不检查或级联 ClassroomTask 引用。归档是模板终态，作品写入经课堂实例进入；路由见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
   - 模板读取按当前教师及确切的共享标记构造范围，权限合同见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。分类为治理坐标，不作为 Course 外键或发布一致性约束。分类筛选与发布候选共用正式枚举和未分类的缺省匹配规则。
   - listTasks 按已认证教师与正式 scope 构造作者和可见性范围，并与 status、knowledgeModule、courseLabel、difficulty 取交集。列表与总数共用同一完整筛选，列表保留原排序与分页。显式难度按保存值精确匹配，省略难度时沿用其他条件确定的范围。查询值域见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
   - Submission 的 classroomTaskId 在 Schema 与内部创建入口必填；attemptNo 分配、冷却及创建时的既有提交查询始终按 classroomTaskId + studentId。旧模板级提交写入口已退役。实例提交要求有发布快照，逐次保存源码与说明，模板当前状态不参与准入。提交事务用同一快照核对有效学生成员、班级和实例 ACTIVE，并按该视图的截止规则受理。该事务递增父实例的 `ClassroomTask.coordinationSeq` 并插入 Submission，两次写入共同提交或回滚。无事务的只读分支不递增计数。

@@ -43,6 +43,7 @@ type CreatedClassroomResponse = {
 
 type CreatedTaskResponse = {
   id: string;
+  version: number;
 };
 
 type CreatedClassroomTaskResponse = {
@@ -267,7 +268,7 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({ expectedVersion: taskBody.version })
       .expect(201);
 
     const createdClassroomTask = await teacherAgent

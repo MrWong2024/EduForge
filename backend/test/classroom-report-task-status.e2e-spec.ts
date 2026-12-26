@@ -210,13 +210,14 @@ describe('Classroom report task status (real HTTP and Mongo)', () => {
       knowledgeModule: 'report-status',
       status: 'DRAFT',
     }).expect(201);
-    const taskId = (created.body as { id: string }).id;
+    const { id: taskId, version } = created.body as {
+      id: string;
+      version: number;
+    };
     expect(Types.ObjectId.isValid(taskId)).toBe(true);
-    await post(
-      teacher,
-      `/api/learning-tasks/tasks/${taskId}/publish`,
-      {},
-    ).expect(201);
+    await post(teacher, `/api/learning-tasks/tasks/${taskId}/publish`, {
+      expectedVersion: version,
+    }).expect(201);
     const published = await post(
       teacher,
       `/api/classrooms/${targetClassroomId}/tasks`,

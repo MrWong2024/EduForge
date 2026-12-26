@@ -165,7 +165,7 @@ Notes:
 Notes:
 
 - 管理、提交列表、轨迹、复盘和 AI metrics 入口要求 teacher owner；普通任务列表/详情允许 owner teacher 或当前 Enrollment ACTIVE 学生。实例必须属于路径所指班级。
-- 发布候选查询仅 owner teacher 可读，非 owner 返回 `404`；仅返回当前教师可见的已发布模板（自己私有、自己共享、他人共享），排除当前班级已发布过的模板。字段见 [DTO 发布候选](./handoff-backend-dto-cheatsheet.md#发布候选模板)；课程分类优先与排序见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)，索引见 [08](./handoff-backend-service-map.md#service-card-08)。
+- 发布候选查询仅 owner teacher 可读，非 owner 返回 `404`；仅返回当前教师可见的已发布模板（自己私有、自己共享、他人共享），排除当前班级已发布过的模板。每项 `version` 来自该模板。课堂发布仍以 `taskId` 选择模板，沿用现有请求和发布资格校验。字段见 [DTO 发布候选](./handoff-backend-dto-cheatsheet.md#发布候选模板)；课程分类优先与排序见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)，索引见 [08](./handoff-backend-service-map.md#service-card-08)。
 - 发布需校验教师拥有班级且班级可发布，模板为 PUBLISHED 且属于该教师或共享可见；已知 ID 不能绕过可见性，他人不可见模板返回 404。服务端发布前校验候选快照，确认坏数据时返回通用 `500`。发布时保存教学内容，模板之后编辑/归档不改写实例；发布和更新均不接受 AI 策略字段，普通 PATCH 继续拒绝快照等禁止字段。外链文字被保存，不保证外部文件内容固定。
 - 新实例默认 ACTIVE。关闭（`ACTIVE -> CLOSED`）停止新提交，保留作品和反馈，实例仍可纳入过程性评价。恢复提交（`CLOSED -> ACTIVE`）沿用原截止时间和迟交设置，能否提交仍由提交入口按实际规则判定。
 - ACTIVE 或 CLOSED 均可撤回为 RECALLED，包括已有作品的实例。撤回停止新提交，保留作品、反馈和 AI Job，历史记录沿用既有读取权限。过程性评价排除该实例及其贡献；周报仍按既有活动时间口径统计，聚合边界见 [Service Card 08G](./handoff-backend-service-map.md#service-card-08g) 和 [08B](./handoff-backend-service-map.md#service-card-08b)。RECALLED 是生命周期终态，状态 PATCH 拒绝后续流转（`400`）。
@@ -207,14 +207,16 @@ Notes:
 
 Notes:
 
-- 模板可见性用于模板读取和[课堂任务实例发布](#classroom-tasksclassrooms-子资源)的资格校验。教师可用他人已发布的共享模板向自己有权发布的班级创建实例。以他人私有模板的已知 ID 请求创建实例仍返回 `404`。编辑、发布或归档原模板仍要求模板作者身份。课程分类不参与权限、发布约束或跨课程复用限制；字段/默认/白名单见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
-- 模板创建仅允许初始 DRAFT/PUBLISHED，不能直接创建 ARCHIVED；后续单向 `DRAFT -> PUBLISHED -> ARCHIVED`。
+- 模板可见性用于模板读取和[课堂任务实例发布](#classroom-tasksclassrooms-子资源)的资格校验。教师可用他人已发布的共享模板向自己有权发布的班级创建实例。以他人私有模板的已知 ID 请求创建实例仍返回 `404`。模板管理限 `teacher` 或 `admin`。编辑、发布对非作者或不存在的模板返回 `404`，归档对已存在的非本人模板返回 `403 Not allowed to archive task`。课程分类不参与权限、发布约束或跨课程复用限制；字段/默认/白名单见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
+- 模板创建仅允许初始 DRAFT/PUBLISHED，默认 DRAFT，成功 `201` 且初始 `version` 为 0。后续单向 `DRAFT → PUBLISHED → ARCHIVED`。列表、详情及写入回执均返回模板自身的 `version`。
 - 普通 PATCH 不承担生命周期变更：status 与当前状态不同时返回 `400 Task template status must be changed through lifecycle actions`；相同时忽略该字段并继续编辑其它内容。ARCHIVED 模板普通更新返回 `400 Archived tasks cannot be updated`。
-- 模板 PATCH 可为本次提交的说明、评分标准和 ZIP 引用携带编辑起始值，格式见 [DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。任一条件不符返回公开 `409 TASK_TEMPLATE_CONTENT_CONFLICT`，整笔 PATCH 不写入。原值和当前值核对使用正式详情 GET。省略条件的旧调用沿用既有写入合同。
-- 创建/保存模板先验证最终生效的 ZIP 引用；创建 PUBLISHED、DRAFT 实际 publish 及课堂发布均须读取验证。DTO 非法和缺失/损坏/不可读/不支持/超限资料返回 400，使用引用/条目序号及安全原因，不暴露系统路径；不保存部分编辑、不创建无效实例。模板已 PUBLISHED 的重复 publish 保持幂等。已授权请求读取所依赖的持久化字段发现坏值时返回通用 `500`，写入前即拒绝。配置及公开投影见 [DTO ZIP 资料引用](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。
-- publish 要求 `teacher` 或 `admin` 且为模板作者。DRAFT 可发布，PUBLISHED 幂等返回当前模板，ARCHIVED 返回 `400 Archived task templates cannot be published`。
+- 编辑、发布和归档须在 Body 提交操作起点的 `expectedVersion`，缺失或非法返回 `400`。先核实权限和独立状态，合法版本不匹配时整笔拒绝，返回 `409 RECORD_VERSION_CONFLICT`，消息为「记录版本不一致，请核对最新内容后再操作。」服务端不重放请求。
+- PATCH 成功返回 `200`，发布和归档成功返回 `201`。实际编辑、首次发布和归档各递增一次版本。版本匹配的无净变化 PATCH 保持 `version` 和 `updatedAt`。
+- 创建、版本匹配的 PATCH（含无净变化）、草稿实际发布和课堂发布均校验最终生效的 ZIP 引用。显式 `[]` 清空时无需读取原 ZIP。DTO 非法和缺失/损坏/不可读/不支持/超限资料返回 400，使用引用/条目序号及安全原因，不暴露系统路径；不保存部分编辑、不创建无效实例。已确认版本冲突、同版重复发布和归档均不读取 ZIP。已授权请求读取所依赖的持久化字段发现坏值时返回通用 `500`，写入前即拒绝。配置及公开投影见 [DTO ZIP 资料引用](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。
+- publish 要求 `teacher` 或 `admin` 且为模板作者。DRAFT 可发布，PUBLISHED 仅在版本匹配时幂等返回当前模板，保留首次 `publishedAt`，不修改 `updatedAt` 或版本。ARCHIVED 返回 `400 Archived task templates cannot be published`。
 - archive 要求 `teacher` 或 `admin` 且为模板作者。仅 PUBLISHED 可归档，其余返回 `400 Only published task templates can be archived`。被 ClassroomTask 引用仍可归档，不影响已发布实例运行。
-- 并发发布的成功响应返回同一首次发布时间。同一模板的并发归档只有一个请求可成功，归档后的发布或编辑继续返回原 `400`。写入前已校验的 ZIP 引用被替换且操作仍需依赖该校验时，返回普通 `409`「任务模板已变化，请刷新后再操作。」。服务端不重放请求。
+- 同版编辑先成功时，另一次编辑、草稿发布或已发布模板归档返回版本冲突。不同字段、相同目标值及 ZIP 校验期间的并发变化均不能绕过版本校验。
+- 同版草稿发布先成功时，另一发布或未指定状态的编辑返回版本冲突，显式要求 DRAFT 的编辑返回上述生命周期 `400`。归档先成功时，编辑、发布或再次归档按各自的状态错误返回 `400`。
 - 归档模板不能恢复为草稿。模板 restore POST 和模板级 submissions POST 已退役，按框架未注册路由返回 `404`。新作品通过课堂实例 POST 提交。
 - 模板列表默认 `scope=mine`，包含本人全部模板。`shared` 包含明确保存为 `SHARED` 的模板（含本人共享模板），`all` 是两者的并集。旧查询参数 `createdBy` 按未知属性返回 `400`。详情允许作者读取，其他教师仅能读取明确共享的模板。不可见的模板返回 `404`。
 - 模板级 submissions/stats/common-issues 继续要求模板作者权限，仅纳入该教师自有班级中属于当前模板的课堂实例；范围过滤先于分页、total、学生去重和反馈聚合。共享模板不授予作者访问他人班级作品的权限。学生 mine 仍仅本人。上述接口只接受标量 ObjectId 的 `classroomTaskId`，排除无关联或非法类型提交，不按模板 `taskId` 推测归属。

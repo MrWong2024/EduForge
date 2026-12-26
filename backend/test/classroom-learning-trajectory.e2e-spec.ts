@@ -52,7 +52,7 @@ async function bounded<T>(work: Promise<T>, message: string) {
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
-type CreatedTaskResponse = { id: string };
+type CreatedTaskResponse = { id: string; version: number };
 type CreatedClassroomTaskResponse = { id: string };
 type CreatedSubmissionResponse = {
   contentRevision: number;
@@ -484,12 +484,12 @@ describe('Classroom Learning Trajectory (e2e)', () => {
         status: 'DRAFT',
       })
       .expect(201);
-    const { id: taskId } = createdTask.body as CreatedTaskResponse;
+    const { id: taskId, version } = createdTask.body as CreatedTaskResponse;
 
     await teacherAgent
       .post('/api/learning-tasks/tasks/' + taskId + '/publish')
       .timeout(httpDeadline)
-      .send({})
+      .send({ expectedVersion: version })
       .expect(201);
 
     const createdClassroomTask = await teacherAgent

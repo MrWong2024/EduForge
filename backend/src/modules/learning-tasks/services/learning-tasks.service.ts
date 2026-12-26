@@ -5,6 +5,7 @@ import {
   HttpException,
   HttpStatus,
   Injectable,
+  InternalServerErrorException,
   Logger,
   NotFoundException,
 } from '@nestjs/common';
@@ -14,6 +15,12 @@ import { InjectConnection, InjectModel } from '@nestjs/mongoose';
 import { Model, mongo, Types } from 'mongoose';
 import type { Connection, Query, QueryFilter, UpdateQuery } from 'mongoose';
 import { isDeepStrictEqual } from 'node:util';
+import {
+  assertRecordVersion,
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../../../common/persistence/record-version';
 import { requirePersistedDate } from '../../../common/persistence/persisted-date';
 import { requirePersistedField } from '../../../common/persistence/require-persisted-field';
 import {
@@ -147,7 +154,7 @@ type TagStat = {
   _id: string;
   count: number;
 };
-type TaskWithMeta = Task & WithId & WithTimestamps;
+type TaskWithMeta = Task & WithId & WithTimestamps & { __v: unknown };
 type TaskWriteRow = TaskWithMeta & { createdAt: Date };
 type ProjectedTaskWithMeta = WithProjectedRubric<TaskWriteRow>;
 type TaskResponseRow = Omit<TaskWithMeta, 'courseLabel'> &
@@ -157,8 +164,6 @@ type TaskReadRow = WithProjectedRubric<
 > & {
   aiContextRefs?: unknown;
 };
-const TASK_CONTENT_FIELDS = ['description', 'rubric', 'aiContextRefs'] as const;
-type TaskContentField = (typeof TASK_CONTENT_FIELDS)[number];
 type SubmissionWithMeta = Submission & WithId & WithTimestamps;
 type SubmissionReadRow = SubmissionWithMeta & Required<WithTimestamps>;
 type SubmissionReviewState = Pick<Submission, 'status' | 'reviewStartedAt'>;
@@ -263,8 +268,6 @@ export class LearningTasksService {
     'Archived task templates cannot be published';
   private static readonly ONLY_PUBLISHED_TASK_TEMPLATE_ARCHIVE_MESSAGE =
     'Only published task templates can be archived';
-  private static readonly TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE =
-    '任务模板已变化，请刷新后再操作。';
   private static readonly LATE_SUBMISSION_NOT_ALLOWED_CODE =
     'LATE_SUBMISSION_NOT_ALLOWED';
   private static readonly INVALID_FEEDBACK_TAGS_MESSAGE =
@@ -326,52 +329,48 @@ export class LearningTasksService {
       await this.readTaskTemplateForWrite(scope),
     );
     this.assertTaskTemplateEditable(task, dto);
-    requirePersistedDate(task.createdAt, 'Task.createdAt');
-    const protectedFields = TASK_CONTENT_FIELDS.filter(
-      (field) =>
-        dto[field] !== undefined && dto.expected?.[field] !== undefined,
+    this.assertTaskVersion(task, dto.expectedVersion);
+    await this.aiContextReader.validateForSave(
+      dto.aiContextRefs ?? task.aiContextRefs,
     );
-    this.assertTaskTemplateExpectedContent(task, dto, protectedFields);
-    const usesStoredReferences = dto.aiContextRefs === undefined;
-    const references = usesStoredReferences
-      ? task.aiContextRefs
-      : dto.aiContextRefs;
-    await this.aiContextReader.validateForSave(references);
 
     const courseLabel = this.toSanitizedCourseLabel(dto.courseLabel);
-    const fields = {
-      title: dto.title,
-      description: dto.description,
-      knowledgeModule: dto.knowledgeModule,
-      difficulty: dto.difficulty,
-      rubric: dto.rubric,
-      visibility: this.toSanitizedTaskVisibility(dto.visibility),
-      courseLabel,
-      aiContextRefs: dto.aiContextRefs,
-    };
-    const set = Object.fromEntries(
-      Object.entries(fields).filter(([, value]) => value !== undefined),
-    );
+    const visibility = this.toSanitizedTaskVisibility(dto.visibility);
+    const title = dto.title?.trim();
+    const knowledgeModule = dto.knowledgeModule?.trim();
+    const set: Partial<Task> = {};
+    if (title !== undefined && title !== task.title) set.title = title;
+    if (dto.description !== undefined && dto.description !== task.description)
+      set.description = dto.description;
+    if (
+      knowledgeModule !== undefined &&
+      knowledgeModule !== task.knowledgeModule
+    )
+      set.knowledgeModule = knowledgeModule;
+    if (dto.difficulty !== undefined && dto.difficulty !== task.difficulty)
+      set.difficulty = dto.difficulty;
+    if (visibility !== undefined && visibility !== task.visibility)
+      set.visibility = visibility;
+    if (courseLabel !== undefined && courseLabel !== task.courseLabel)
+      set.courseLabel = courseLabel;
+    if (dto.rubric !== undefined && !isDeepStrictEqual(dto.rubric, task.rubric))
+      set.rubric = dto.rubric;
+    if (
+      dto.aiContextRefs !== undefined &&
+      !this.taskReferencesEqual(task.aiContextRefs, dto.aiContextRefs)
+    )
+      set.aiContextRefs = dto.aiContextRefs;
+
     const clearsCourseLabel =
-      dto.courseLabel !== undefined && courseLabel === undefined;
+      dto.courseLabel !== undefined &&
+      courseLabel === undefined &&
+      task.courseLabel !== undefined;
     const hasSetFields = Object.keys(set).length > 0;
     const hasWrite = hasSetFields || clearsCourseLabel;
     if (hasWrite) {
-      // Use the persisted values after verifying the request's literals so that
-      // Mongo compares the original document representation and array order.
-      const expectedContent = protectedFields.map((field) =>
-        this.taskTemplateContentCondition(field, task[field]),
-      );
       const updated = await this.writeTaskTemplate(
-        {
-          ...scope,
-          status: dto.status ?? {
-            $in: [TaskStatus.Draft, TaskStatus.Published],
-          },
-          ...(usesStoredReferences &&
-            this.taskTemplateContentCondition('aiContextRefs', references)),
-          ...(expectedContent.length > 0 && { $and: expectedContent }),
-        },
+        { ...scope, status: task.status },
+        dto.expectedVersion,
         {
           ...(hasSetFields && { $set: set }),
           ...(clearsCourseLabel && { $unset: { courseLabel: 1 } }),
@@ -380,40 +379,30 @@ export class LearningTasksService {
       if (updated) return this.toTaskWriteResponse(updated);
     }
 
+    // ZIP validation can outlive another write, even for an unchanged PATCH.
     const current = restoreProjectedRubric(
       await this.readTaskTemplateForWrite(scope),
     );
     this.assertTaskTemplateEditable(current, dto);
-    requirePersistedDate(current.createdAt, 'Task.createdAt');
-    this.assertTaskTemplateExpectedContent(current, dto, protectedFields);
-    if (!hasWrite && isDeepStrictEqual(current.aiContextRefs, references)) {
-      return this.toTaskWriteResponse(current);
-    }
-    throw new ConflictException(
-      LearningTasksService.TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE,
-    );
+    this.assertTaskVersion(current, dto.expectedVersion);
+    if (!hasWrite) return this.toTaskWriteResponse(current);
+    throw new InternalServerErrorException();
   }
 
-  async publishTask(id: string, userId: string) {
+  async publishTask(id: string, userId: string, expectedVersion: number) {
     const scope = { _id: id, createdBy: new Types.ObjectId(userId) };
     const task = restoreProjectedRubric(
       await this.readTaskTemplateForWrite(scope),
     );
     this.assertTaskTemplatePublishable(task);
-    requirePersistedDate(task.createdAt, 'Task.createdAt');
+    this.assertTaskVersion(task, expectedVersion);
     if (task.status === TaskStatus.Published)
       return this.toTaskWriteResponse(task);
 
     await this.aiContextReader.validateForSave(task.aiContextRefs);
     const published = await this.writeTaskTemplate(
-      {
-        ...scope,
-        status: TaskStatus.Draft,
-        ...this.taskTemplateContentCondition(
-          'aiContextRefs',
-          task.aiContextRefs,
-        ),
-      },
+      { ...scope, status: TaskStatus.Draft },
+      expectedVersion,
       { $set: { status: TaskStatus.Published, publishedAt: new Date() } },
     );
     if (published) return this.toTaskWriteResponse(published);
@@ -422,33 +411,34 @@ export class LearningTasksService {
       await this.readTaskTemplateForWrite(scope),
     );
     this.assertTaskTemplatePublishable(current);
-    requirePersistedDate(current.createdAt, 'Task.createdAt');
-    if (current.status === TaskStatus.Published)
-      return this.toTaskWriteResponse(current);
-    throw new ConflictException(
-      LearningTasksService.TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE,
-    );
+    this.assertTaskVersion(current, expectedVersion);
+    throw new InternalServerErrorException();
   }
 
-  async archiveTask(id: string, teacherId: string) {
+  async archiveTask(id: string, teacherId: string, expectedVersion: number) {
     const task = await this.readArchivableTaskTemplate(id, teacherId);
+    this.assertTaskVersion(task, expectedVersion);
     const archived = await this.writeTaskTemplate(
       {
         _id: id,
         createdBy: new Types.ObjectId(teacherId),
         status: TaskStatus.Published,
-        ...this.taskTemplateContentCondition(
-          'aiContextRefs',
-          task.aiContextRefs,
-        ),
       },
+      expectedVersion,
       { $set: { status: TaskStatus.Archived } },
     );
     if (archived) return this.toTaskWriteResponse(archived);
 
-    await this.readArchivableTaskTemplate(id, teacherId);
-    throw new ConflictException(
-      LearningTasksService.TASK_TEMPLATE_WRITE_CONFLICT_MESSAGE,
+    const current = await this.readArchivableTaskTemplate(id, teacherId);
+    this.assertTaskVersion(current, expectedVersion);
+    throw new InternalServerErrorException();
+  }
+
+  private assertTaskVersion(task: TaskWriteRow, expectedVersion: number) {
+    requirePersistedDate(task.createdAt, 'Task.createdAt');
+    assertRecordVersion(
+      requirePersistedRecordVersion(task.__v),
+      expectedVersion,
     );
   }
 
@@ -465,7 +455,6 @@ export class LearningTasksService {
       );
     }
     this.requireTaskTemplateFields(current);
-    requirePersistedDate(current.createdAt, 'Task.createdAt');
     return current;
   }
 
@@ -484,17 +473,22 @@ export class LearningTasksService {
   }
 
   private async writeTaskTemplate(
-    { $and, ...filter }: QueryFilter<Task>,
+    filter: QueryFilter<Task>,
+    expectedVersion: number,
     update: UpdateQuery<Task>,
   ) {
+    nextRecordVersion(expectedVersion);
     const task = await this.taskModel
       .findOneAndUpdate(
         {
           ...filter,
           ...VALID_TASK_VISIBILITY_FILTER,
-          $and: [VALID_TASK_COURSE_LABEL_FILTER, ...($and ?? [])],
+          $and: [
+            VALID_TASK_COURSE_LABEL_FILTER,
+            recordVersionFilter(expectedVersion),
+          ],
         },
-        update,
+        { ...update, $inc: { __v: 1 } },
         { returnDocument: 'after', runValidators: true },
       )
       .select(taskTemplateRubricProjection)
@@ -503,56 +497,16 @@ export class LearningTasksService {
     return task && restoreProjectedRubric(task);
   }
 
-  private taskTemplateContentCondition(
-    field: TaskContentField,
-    value: Task[TaskContentField],
-  ): QueryFilter<Task> {
-    if (value === undefined) return { [field]: { $exists: false } };
-    if (value === null) {
-      return { $expr: { $eq: [{ $type: `$${field}` }, 'null'] } };
-    }
-    return {
-      $expr: {
-        $eq: [{ $ifNull: [`$${field}`, null] }, { $literal: value }],
-      },
-    };
-  }
-
-  private assertTaskTemplateExpectedContent(
-    task: TaskWithMeta,
-    dto: UpdateTaskDto,
-    protectedFields: TaskContentField[],
-  ): void {
-    if (
-      protectedFields.some((field) =>
-        field === 'aiContextRefs'
-          ? !this.taskReferencesEqual(
-              task.aiContextRefs,
-              dto.expected?.aiContextRefs?.value,
-            )
-          : !isDeepStrictEqual(task[field], dto.expected?.[field]?.value),
-      )
-    ) {
-      throw new ConflictException({
-        code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
-        message: '任务模板内容已被修改，请核对当前保存的内容后再保存。',
-      });
-    }
-  }
-
   private taskReferencesEqual(
     stored: AiContextRef[] | undefined,
-    expected: AiContextRef[] | undefined,
+    submitted: AiContextRef[],
   ): boolean {
-    if (stored === undefined || expected === undefined)
-      return stored === expected;
-    return (
-      stored.length === expected.length &&
-      stored.every(
-        (reference, index) =>
-          reference.archivePath === expected[index].archivePath &&
-          isDeepStrictEqual(reference.entryPaths, expected[index].entryPaths),
-      )
+    return isDeepStrictEqual(
+      stored,
+      submitted.map(({ archivePath, entryPaths }) => ({
+        archivePath,
+        entryPaths,
+      })),
     );
   }
 
@@ -570,16 +524,14 @@ export class LearningTasksService {
     if (status === TaskStatus.Archived) {
       throw new BadRequestException('Archived tasks cannot be updated');
     }
+    if (status !== TaskStatus.Draft && status !== TaskStatus.Published)
+      throw new InternalServerErrorException();
     if (dto.status !== undefined && dto.status !== status) {
       throw new BadRequestException(
         LearningTasksService.TASK_TEMPLATE_STATUS_ACTION_REQUIRED_MESSAGE,
       );
     }
-    this.requireTaskTemplateFields(
-      task,
-      dto.aiContextRefs === undefined ||
-        dto.expected?.aiContextRefs !== undefined,
-    );
+    this.requireTaskTemplateFields(task, dto.aiContextRefs === undefined);
   }
 
   private assertTaskTemplatePublishable(task: Task): void {
@@ -1655,6 +1607,7 @@ export class LearningTasksService {
     const createdBy = task.createdBy.toHexString();
     return {
       id: task._id.toString(),
+      version: requirePersistedRecordVersion(task.__v),
       title: task.title,
       description: task.description,
       knowledgeModule: task.knowledgeModule,

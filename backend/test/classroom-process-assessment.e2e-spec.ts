@@ -71,7 +71,7 @@ const readFixtureOptions = () => ({
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
-type CreatedTaskResponse = { id: string };
+type CreatedTaskResponse = { id: string; version: number };
 type CreatedClassroomTaskResponse = { id: string };
 type CreatedSubmissionResponse = {
   contentRevision: number;
@@ -467,11 +467,15 @@ describe('Classroom Process Assessment (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskAId}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (createdTaskA.body as CreatedTaskResponse).version,
+      })
       .expect(201);
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskBId}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (createdTaskB.body as CreatedTaskResponse).version,
+      })
       .expect(201);
 
     const createdClassroomTaskA = await teacherAgent
@@ -1006,7 +1010,9 @@ describe('Classroom Process Assessment (e2e)', () => {
     overlapFixtures.tasks.push(task);
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${task}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (taskResponse.body as CreatedTaskResponse).version,
+      })
       .timeout(httpTimeout)
       .expect(201);
     const classroomTaskResponse = await teacherAgent

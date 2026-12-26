@@ -303,6 +303,7 @@ const makeTaskQuery = (result: unknown) => {
 };
 
 type TaskManagementWrite = {
+  $inc: { __v: number };
   $set?: Partial<Task>;
   $unset?: Record<string, unknown>;
 };
@@ -319,12 +320,14 @@ const createTaskManagementHarness = (
   const teacherId = objectId();
   const taskId = objectId();
   const task: Task & {
+    __v: number;
     _id: Types.ObjectId;
     createdAt: Date;
     updatedAt: Date;
     save: jest.Mock<Promise<void>, []>;
   } = {
     _id: taskId,
+    __v: 0,
     title: 'Task',
     description: 'Description',
     knowledgeModule: 'Module',
@@ -346,6 +349,7 @@ const createTaskManagementHarness = (
     create: jest.fn((payload: Record<string, unknown>) => ({
       toObject: () => ({
         _id: taskId,
+        __v: 0,
         createdAt: new Date('2026-01-01T00:00:00.000Z'),
         updatedAt: new Date('2026-01-02T00:00:00.000Z'),
         ...payload,
@@ -365,6 +369,7 @@ const createTaskManagementHarness = (
         void _filter;
         void _options;
         Object.assign(task, update.$set);
+        task.__v += update.$inc.__v;
         for (const field of Object.keys(update.$unset ?? {})) {
           Reflect.deleteProperty(task, field);
         }
@@ -407,7 +412,7 @@ describe('LearningTasksService task template lifecycle', () => {
     await expect(
       harness.service.updateTask(
         harness.ids.taskId.toString(),
-        { title: 'Updated title' },
+        { expectedVersion: 0, title: 'Updated title' },
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow('Archived tasks cannot be updated');
@@ -479,7 +484,7 @@ describe('LearningTasksService task template lifecycle', () => {
     await expect(
       harness.service.updateTask(
         harness.ids.taskId.toString(),
-        { status: TaskStatus.Published },
+        { expectedVersion: 0, status: TaskStatus.Published },
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow(
@@ -497,7 +502,7 @@ describe('LearningTasksService task template lifecycle', () => {
     await expect(
       harness.service.updateTask(
         harness.ids.taskId.toString(),
-        { status: TaskStatus.Draft },
+        { expectedVersion: 0, status: TaskStatus.Draft },
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow(
@@ -516,7 +521,7 @@ describe('LearningTasksService task template lifecycle', () => {
     await expect(
       harness.service.updateTask(
         harness.ids.taskId.toString(),
-        { status: TaskStatus.Archived },
+        { expectedVersion: 0, status: TaskStatus.Archived },
         harness.ids.teacherId.toString(),
       ),
     ).rejects.toThrow(
@@ -535,6 +540,7 @@ describe('LearningTasksService task template lifecycle', () => {
     const result = await harness.service.updateTask(
       harness.ids.taskId.toString(),
       {
+        expectedVersion: 0,
         status: TaskStatus.Published,
         title: 'Updated title',
         description: 'Updated description',
@@ -563,6 +569,7 @@ describe('LearningTasksService task template lifecycle', () => {
     const result = await harness.service.publishTask(
       harness.ids.taskId.toString(),
       harness.ids.teacherId.toString(),
+      0,
     );
 
     expect(result).toMatchObject({
@@ -584,6 +591,7 @@ describe('LearningTasksService task template lifecycle', () => {
       harness.service.publishTask(
         harness.ids.taskId.toString(),
         harness.ids.teacherId.toString(),
+        0,
       ),
     ).rejects.toThrow('Archived task templates cannot be published');
     expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
@@ -598,6 +606,7 @@ describe('LearningTasksService task template lifecycle', () => {
     const result = await harness.service.archiveTask(
       harness.ids.taskId.toString(),
       harness.ids.teacherId.toString(),
+      0,
     );
 
     expect(result).toMatchObject({
@@ -618,6 +627,7 @@ describe('LearningTasksService task template lifecycle', () => {
       harness.service.archiveTask(
         harness.ids.taskId.toString(),
         harness.ids.teacherId.toString(),
+        0,
       ),
     ).rejects.toThrow('Only published task templates can be archived');
     expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
@@ -633,6 +643,7 @@ describe('LearningTasksService task template lifecycle', () => {
       harness.service.archiveTask(
         harness.ids.taskId.toString(),
         harness.ids.teacherId.toString(),
+        0,
       ),
     ).rejects.toThrow('Only published task templates can be archived');
     expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
@@ -649,6 +660,7 @@ describe('LearningTasksService task template lifecycle', () => {
       harness.service.archiveTask(
         harness.ids.taskId.toString(),
         harness.ids.teacherId.toString(),
+        0,
       ),
     ).rejects.toThrow('Not allowed to archive task');
     expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
@@ -662,6 +674,7 @@ describe('LearningTasksService task template lifecycle', () => {
       harness.service.archiveTask(
         harness.ids.taskId.toString(),
         harness.ids.teacherId.toString(),
+        0,
       ),
     ).rejects.toThrow('Task not found');
     expect(harness.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
@@ -676,6 +689,7 @@ describe('LearningTasksService task template lifecycle', () => {
       harness.service.archiveTask(
         harness.ids.taskId.toString(),
         harness.ids.teacherId.toString(),
+        0,
       ),
     ).resolves.toMatchObject({
       id: harness.ids.taskId.toString(),
@@ -698,11 +712,15 @@ describe('LearningTasksService task template conditional writes (no database)', 
     const id = harness.ids.taskId.toString();
     const author = harness.ids.teacherId.toString();
     if (operation === 'patch') {
-      return harness.service.updateTask(id, { title: 'Changed title' }, author);
+      return harness.service.updateTask(
+        id,
+        { expectedVersion: 0, title: 'Changed title' },
+        author,
+      );
     }
     return operation === 'publish'
-      ? harness.service.publishTask(id, author)
-      : harness.service.archiveTask(id, author);
+      ? harness.service.publishTask(id, author, 0)
+      : harness.service.archiveTask(id, author, 0);
   };
   const setup = (operation: Operation) =>
     createTaskManagementHarness({
@@ -765,6 +783,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       h.service.archiveTask(
         h.ids.taskId.toString(),
         h.ids.teacherId.toString(),
+        0,
       ),
     ).rejects.toMatchObject({
       status: 403,
@@ -785,6 +804,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
         operation === 'patch' ? 'Changed title' : 'Concurrent title';
       const written = {
         ...h.task,
+        __v: 1,
         title,
         status:
           operation === 'archive' ? TaskStatus.Archived : TaskStatus.Published,
@@ -795,6 +815,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       await expect(invoke(h, operation)).resolves.toMatchObject({
         title,
         status: written.status,
+        version: 1,
         publishedAt: new Date('2026-03-01T01:02:03.456Z'),
         updatedAt: new Date('2026-03-02T01:02:03.456Z'),
       });
@@ -804,12 +825,11 @@ describe('LearningTasksService task template conditional writes (no database)', 
         _id: h.ids.taskId.toString(),
         createdBy: h.ids.teacherId,
         ...VALID_TASK_VISIBILITY_FILTER,
-        status:
-          operation === 'patch'
-            ? { $in: [TaskStatus.Draft, TaskStatus.Published] }
-            : operation === 'publish'
-              ? TaskStatus.Draft
-              : TaskStatus.Published,
+        status: h.task.status,
+        $and: [VALID_TASK_COURSE_LABEL_FILTER, { $expr: { $eq: ['$__v', 0] } }],
+      });
+      expect(h.taskModel.findOneAndUpdate.mock.calls[0]?.[1].$inc).toEqual({
+        __v: 1,
       });
       expect(h.taskModel.findOneAndUpdate.mock.calls[0]?.[2]).toMatchObject({
         returnDocument: 'after',
@@ -819,45 +839,18 @@ describe('LearningTasksService task template conditional writes (no database)', 
     },
   );
 
-  it('allows omitted status to span DRAFT to PUBLISHED while only writing requested fields', async () => {
-    const h = createTaskManagementHarness({ taskStatus: TaskStatus.Draft });
-    const written = {
-      ...h.task,
-      title: 'Changed title',
-      status: TaskStatus.Published,
-      publishedAt: new Date('2026-03-01T01:02:03.456Z'),
-    };
-    h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(written));
-    await expect(invoke(h, 'patch')).resolves.toMatchObject({
-      title: 'Changed title',
-      status: TaskStatus.Published,
-    });
-    const [filter, update] = h.taskModel.findOneAndUpdate.mock.calls[0] ?? [];
-    expect(filter).toMatchObject({
-      _id: h.ids.taskId.toString(),
-      createdBy: h.ids.teacherId,
-      status: { $in: [TaskStatus.Draft, TaskStatus.Published] },
-    });
-    expect(update).toEqual({ $set: { title: 'Changed title' } });
-  });
-
-  it('combines the edited fields’ literal compare conditions with previously validated references', async () => {
+  it('matches only identity, source status, integrity and version while writing net changes', async () => {
     const h = setup('patch');
+    h.task.__v = 7;
     h.task.description = '$knowledgeModule\n  kept verbatim';
     h.task.rubric = { notes: 'Original', scoring: { $literal: [2, 1] } };
     await h.service.updateTask(
       h.ids.taskId.toString(),
       {
-        title: 'Changed title',
-        description: 'Changed description',
-        rubric: {},
-        expected: {
-          description: { value: h.task.description },
-          rubric: {
-            value: { scoring: { $literal: [2, 1] }, notes: 'Original' },
-          },
-          aiContextRefs: { value: [] },
-        },
+        expectedVersion: 7,
+        title: ' Changed title ',
+        description: h.task.description,
+        rubric: { scoring: { $literal: [2, 1] }, notes: 'Original' },
       },
       h.ids.teacherId.toString(),
     );
@@ -866,97 +859,82 @@ describe('LearningTasksService task template conditional writes (no database)', 
       {
         _id: h.ids.taskId.toString(),
         createdBy: h.ids.teacherId,
+        status: TaskStatus.Published,
         ...VALID_TASK_VISIBILITY_FILTER,
-        status: { $in: [TaskStatus.Draft, TaskStatus.Published] },
-        $expr: {
-          $eq: [
-            { $ifNull: ['$aiContextRefs', null] },
-            { $literal: references() },
-          ],
-        },
-        $and: [
-          VALID_TASK_COURSE_LABEL_FILTER,
-          {
-            $expr: {
-              $eq: [
-                { $ifNull: ['$description', null] },
-                { $literal: '$knowledgeModule\n  kept verbatim' },
-              ],
-            },
-          },
-          {
-            $expr: {
-              $eq: [
-                { $ifNull: ['$rubric', null] },
-                {
-                  $literal: {
-                    notes: 'Original',
-                    scoring: { $literal: [2, 1] },
-                  },
-                },
-              ],
-            },
-          },
-        ],
+        $and: [VALID_TASK_COURSE_LABEL_FILTER, { $expr: { $eq: ['$__v', 7] } }],
       },
-      {
-        $set: {
-          title: 'Changed title',
-          description: 'Changed description',
-          rubric: {},
-        },
-      },
+      { $set: { title: 'Changed title' }, $inc: { __v: 1 } },
     ]);
   });
 
-  it('keeps a reference validation miss distinct from the protected field conflict', async () => {
-    const h = setup('patch');
+  it.each(['patch', 'publish', 'archive'] as const)(
+    '%s rejects stale versions before ZIP validation and writing',
+    async (operation) => {
+      const h = setup(operation);
+      h.task.__v = 1;
+      await expect(invoke(h, operation)).rejects.toMatchObject({
+        status: 409,
+        response: { code: 'RECORD_VERSION_CONFLICT' },
+      });
+      expect(h.validateForSave).not.toHaveBeenCalled();
+      expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['patch', 'publish', 'archive'] as const)(
+    '%s fails closed on an unexplained miss or invalid persisted version',
+    async (operation) => {
+      for (const version of [0, undefined, '0', [0]]) {
+        const h = setup(operation);
+        h.taskModel.findOne
+          .mockReturnValueOnce(makeTaskQuery(h.task))
+          .mockReturnValueOnce(makeTaskQuery({ ...h.task, __v: version }));
+        h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
+        await expect(invoke(h, operation)).rejects.toMatchObject({
+          status: 500,
+        });
+        expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+        expect(h.taskModel.findOne).toHaveBeenCalledTimes(2);
+      }
+    },
+  );
+
+  it('keeps archive forbidden if ownership changed before the conditional write', async () => {
+    const h = setup('archive');
     h.taskModel.findOne
       .mockReturnValueOnce(makeTaskQuery(h.task))
       .mockReturnValueOnce(
-        makeTaskQuery({ ...h.task, aiContextRefs: references('unit-b.zip') }),
+        makeTaskQuery({ ...h.task, __v: 1, createdBy: objectId() }),
       );
     h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
-    await expect(
-      h.service.updateTask(
-        h.ids.taskId.toString(),
-        {
-          description: 'Changed',
-          expected: { description: { value: 'Description' } },
-        },
-        h.ids.teacherId.toString(),
-      ),
-    ).rejects.toMatchObject({
-      status: 409,
-      message: '任务模板已变化，请刷新后再操作。',
+    await expect(invoke(h, 'archive')).rejects.toMatchObject({
+      status: 403,
+      message: 'Not allowed to archive task',
     });
     expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
-  it('compares a nonempty expected reference by data rather than its prototype', async () => {
+  it('compares a submitted reference by data rather than its prototype', async () => {
     const h = setup('patch');
     class ReferenceDto {
       archivePath = references()[0].archivePath;
       entryPaths = [...references()[0].entryPaths];
     }
-
     await expect(
       h.service.updateTask(
         h.ids.taskId.toString(),
-        {
-          aiContextRefs: [],
-          expected: { aiContextRefs: { value: [new ReferenceDto()] } },
-        },
+        { expectedVersion: 0, aiContextRefs: [new ReferenceDto()] },
         h.ids.teacherId.toString(),
       ),
-    ).resolves.toMatchObject({ aiContextRefs: [] });
+    ).resolves.toMatchObject({ version: 0, aiContextRefs: references() });
     expect(h.validateForSave).toHaveBeenCalledTimes(1);
-    expect(h.validateForSave).toHaveBeenCalledWith([]);
+    expect(h.validateForSave).toHaveBeenCalledWith(references());
+    expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
   it('requires explicit status to remain equal at the conditional write', async () => {
     const h = createTaskManagementHarness({ taskStatus: TaskStatus.Draft });
-    const reread = { ...h.task, status: TaskStatus.Published };
+    const reread = { ...h.task, __v: 1, status: TaskStatus.Published };
     h.taskModel.findOne
       .mockReturnValueOnce(makeTaskQuery(h.task))
       .mockReturnValueOnce(makeTaskQuery(reread));
@@ -964,7 +942,11 @@ describe('LearningTasksService task template conditional writes (no database)', 
     await expect(
       h.service.updateTask(
         h.ids.taskId.toString(),
-        { title: 'Changed title', status: TaskStatus.Draft },
+        {
+          expectedVersion: 0,
+          title: 'Changed title',
+          status: TaskStatus.Draft,
+        },
         h.ids.teacherId.toString(),
       ),
     ).rejects.toMatchObject({
@@ -987,8 +969,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
       const h = setup('patch');
       const reread = {
         ...h.task,
-        title: 'Unrelated concurrent edit',
-        updatedAt: new Date('2026-03-02T01:02:03.456Z'),
+        __v: 0,
       };
       const initialQuery = makeTaskQuery(h.task);
       const rereadQuery = makeTaskQuery(reread);
@@ -998,12 +979,13 @@ describe('LearningTasksService task template conditional writes (no database)', 
       await expect(
         h.service.updateTask(
           h.ids.taskId.toString(),
-          dto,
+          { ...dto, expectedVersion: 0 },
           h.ids.teacherId.toString(),
         ),
       ).resolves.toMatchObject({
-        title: 'Unrelated concurrent edit',
-        updatedAt: new Date('2026-03-02T01:02:03.456Z'),
+        version: 0,
+        title: h.task.title,
+        updatedAt: h.task.updatedAt,
       });
       expect(h.validateForSave).toHaveBeenCalledWith(references());
       expect(h.taskModel.findOne).toHaveBeenCalledTimes(2);
@@ -1019,17 +1001,21 @@ describe('LearningTasksService task template conditional writes (no database)', 
     h.taskModel.findOne
       .mockReturnValueOnce(makeTaskQuery(h.task))
       .mockReturnValueOnce(
-        makeTaskQuery({ ...h.task, aiContextRefs: references('unit-b.zip') }),
+        makeTaskQuery({
+          ...h.task,
+          __v: 1,
+          aiContextRefs: references('unit-b.zip'),
+        }),
       );
     await expect(
       h.service.updateTask(
         h.ids.taskId.toString(),
-        {},
+        { expectedVersion: 0 },
         h.ids.teacherId.toString(),
       ),
     ).rejects.toMatchObject({
       status: 409,
-      message: '任务模板已变化，请刷新后再操作。',
+      response: { code: 'RECORD_VERSION_CONFLICT' },
     });
     expect(h.validateForSave).toHaveBeenCalledTimes(1);
     expect(h.taskModel.findOneAndUpdate).not.toHaveBeenCalled();
@@ -1040,12 +1026,12 @@ describe('LearningTasksService task template conditional writes (no database)', 
     h.taskModel.findOne
       .mockReturnValueOnce(makeTaskQuery(h.task))
       .mockReturnValueOnce(
-        makeTaskQuery({ ...h.task, status: TaskStatus.Archived }),
+        makeTaskQuery({ ...h.task, __v: 1, status: TaskStatus.Archived }),
       );
     await expect(
       h.service.updateTask(
         h.ids.taskId.toString(),
-        {},
+        { expectedVersion: 0 },
         h.ids.teacherId.toString(),
       ),
     ).rejects.toMatchObject({
@@ -1074,7 +1060,7 @@ describe('LearningTasksService task template conditional writes (no database)', 
     async (operation, status, message) => {
       const h = setup(operation);
       const initialQuery = makeTaskQuery(h.task);
-      const rereadQuery = makeTaskQuery({ ...h.task, status });
+      const rereadQuery = makeTaskQuery({ ...h.task, __v: 1, status });
       h.taskModel.findOne.mockReturnValueOnce(initialQuery);
       h.taskModel.findOne.mockReturnValueOnce(rereadQuery);
       h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
@@ -1111,23 +1097,27 @@ describe('LearningTasksService task template conditional writes (no database)', 
   );
 
   it.each(['patch', 'publish', 'archive'] as const)(
-    '%s rejects a still-eligible write miss as ordinary 409 without replay',
+    '%s rejects a still-eligible write miss as a version conflict without replay',
     async (operation) => {
       const h = setup(operation);
-      const current = { ...h.task, aiContextRefs: references('unit-b.zip') };
+      const current = {
+        ...h.task,
+        __v: 1,
+        aiContextRefs: references('unit-b.zip'),
+      };
       h.taskModel.findOne.mockReturnValueOnce(makeTaskQuery(h.task));
       h.taskModel.findOne.mockReturnValueOnce(makeTaskQuery(current));
       h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
       await expect(invoke(h, operation)).rejects.toMatchObject({
         status: 409,
-        message: '任务模板已变化，请刷新后再操作。',
+        response: { code: 'RECORD_VERSION_CONFLICT' },
       });
       expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
       expect(h.task.save).not.toHaveBeenCalled();
     },
   );
 
-  it('returns the winning first publishedAt after another request published the draft', async () => {
+  it('rejects a stale publish after another request published the draft', async () => {
     const h = setup('publish');
     const publishedAt = new Date('2026-03-01T01:02:03.456Z');
     h.taskModel.findOne
@@ -1135,15 +1125,16 @@ describe('LearningTasksService task template conditional writes (no database)', 
       .mockReturnValueOnce(
         makeTaskQuery({
           ...h.task,
+          __v: 1,
           status: TaskStatus.Published,
           publishedAt,
           aiContextRefs: references('unit-b.zip'),
         }),
       );
     h.taskModel.findOneAndUpdate.mockReturnValueOnce(makeTaskQuery(null));
-    await expect(invoke(h, 'publish')).resolves.toMatchObject({
-      status: TaskStatus.Published,
-      publishedAt,
+    await expect(invoke(h, 'publish')).rejects.toMatchObject({
+      status: 409,
+      response: { code: 'RECORD_VERSION_CONFLICT' },
     });
     expect(h.taskModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
     expect(h.validateForSave).toHaveBeenCalledTimes(1);
@@ -1216,6 +1207,7 @@ describe('LearningTasksService task template publisher contract', () => {
     status?: TaskStatus;
   }) => ({
     _id: params.id ?? objectId(),
+    __v: 0,
     title: params.title,
     description: 'Description',
     knowledgeModule: 'Module',

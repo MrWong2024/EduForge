@@ -65,7 +65,7 @@ async function withinDeadline<T>(promise: Promise<T>, label: string) {
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
-type CreatedTaskResponse = { id: string };
+type CreatedTaskResponse = { id: string; version: number };
 type CreatedClassroomTaskResponse = { id: string };
 type CreatedSubmissionResponse = {
   contentRevision: number;
@@ -292,7 +292,9 @@ describe('Classroom Student Task Detail (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (createdTask.body as CreatedTaskResponse).version,
+      })
       .expect(201);
 
     const createdClassroomTask = await teacherAgent

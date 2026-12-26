@@ -41,7 +41,7 @@
 - 新密码先 trim，规范化后至少 8 个 Unicode 码点，UTF-8 最多 72 字节；登录密码与 `currentPassword` 保留原文、不 trim，分别至少 6 个和 1 个 Unicode 码点，UTF-8 同样最多 72 字节。字符数量不使用 UTF-16 length，超字节输入不截断，也不进行旧超长密码兼容比较。
 - DTO 负责字符串等结构校验，Service 与正式导入复用共享密码 helper；字符串密码策略拒绝返回 400 与 `PASSWORD_POLICY_VIOLATION`，非字符串、非法邮箱等结构校验仍为 400。
 - 登录后的自助改密拒绝与当前密码相同的新密码。凭有效令牌重置时，密码校验仅执行新密码策略，允许再次使用符合策略的旧密码。
-- 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；仅当 HTTP 状态与业务码的组合命中白名单时才公开 `code`。[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 约定的非空删除冲突（409）、禁止迟交（403）和提交冷却（429）保留对应 `code`。409 还可公开 `RECORD_VERSION_CONFLICT`、`PAGE_ACCOUNT_MISMATCH`、`TASK_TEMPLATE_CONTENT_CONFLICT`、`SUBMISSION_REVISION_CONFLICT` 和 `TEACHER_FEEDBACK_TEXT_CONFLICT`。仅 409 `ENROLLMENT_REJOIN_REQUIRED` 可额外公开 `classroomId` 和 `enrollmentVersion`，合法 MongoId 与非负安全整数须同时有效才成组输出。其他冲突不返回这两个字段。指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。异常对象中的内部原因及其他扩展字段保持私有。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
+- 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；仅当 HTTP 状态与业务码的组合命中白名单时才公开 `code`。[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 约定的非空删除冲突（409）、禁止迟交（403）和提交冷却（429）保留对应 `code`。409 还可公开 `RECORD_VERSION_CONFLICT`、`PAGE_ACCOUNT_MISMATCH`、`SUBMISSION_REVISION_CONFLICT` 和 `TEACHER_FEEDBACK_TEXT_CONFLICT`。仅 409 `ENROLLMENT_REJOIN_REQUIRED` 可额外公开 `classroomId` 和 `enrollmentVersion`，合法 MongoId 与非负安全整数须同时有效才成组输出。其他冲突不返回这两个字段。指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。异常对象中的内部原因及其他扩展字段保持私有。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
 - 仅在确认合法的当前记录版本与预期版本不一致时返回 409 `RECORD_VERSION_CONFLICT`，message 为 `记录版本不一致，请核对最新内容后再操作。`。单凭条件写入未命中无法判定版本冲突。
 - 认证 400 继续仅公开 `PASSWORD_POLICY_VIOLATION`、`RESET_TOKEN_INVALID` 两个 code；无效重置凭据的 message 为 `Reset token is invalid`。
 
@@ -420,22 +420,20 @@ summary、taskTrend 和学生 metrics 均有 `evidenceSummary={sourceUncertainCo
 
 | DTO | 字段与校验 |
 | --- | --- |
-| `CreateTaskDto` | 必填含非空白内容的字符串 `title/description/knowledgeModule`；可选 `difficulty`（写入值域见下方）、对象 `rubric:Record<string,unknown>`、`courseLabel`、`visibility` 与 `status:DRAFT \| PUBLISHED`；status 默认 DRAFT。 |
-| `UpdateTaskDto` | 上述字段可选。status 的校验集合为 `DRAFT \| PUBLISHED \| ARCHIVED`，其编辑行为见 API。rubric 不静态约束内部 key。可选 `expected` 携带本次编辑的原值条件。 |
+| `CreateTaskDto` | 必填含非空白内容的字符串 `title/description/knowledgeModule`；可选 `difficulty`（写入值域见下方）、对象 `rubric:Record<string,unknown>`、`courseLabel`、`visibility` 与 `status:DRAFT \| PUBLISHED`；status 默认 DRAFT。创建不接受版本字段。 |
+| `UpdateTaskDto` | Body 必填 `expectedVersion`。上述业务字段可选。status 的校验集合为 `DRAFT \| PUBLISHED \| ARCHIVED`，其编辑行为见 API。rubric 不静态约束内部 key。 |
+| `ExpectedVersionDto` | 模板 publish、archive 的 Body 均为 `{expectedVersion}`。 |
 | `QueryTaskDto` | 可选 `scope:mine \| shared \| all`，默认 mine，trim + lowercase，空白视为未传；可选 status、字符串 knowledgeModule、courseLabel、difficulty（见下方查询合同）；分页校验。旧查询参数 `createdBy` 按未知属性返回 400。 |
 
 - Task 的创建、更新、模板列表及发布候选查询不接受 `stage`，严格白名单对旧参数返回 400；公开模板、课堂内容、学生详情及教师看板均不投影旧记录中的该字段。新 Task 和新快照不写入该字段；迁移完成状态见[退役运维记录](./handoff-backend-config-matrix.md#taskstage-定向退役运维)。
 - `title/description/knowledgeModule` 的 POST 必须提供，PATCH 省略保留原值，仅 undefined 跳过；显式 null、非字符串、空串或纯空白均返回 400。非空白判断不统一 trim：title/knowledgeModule 沿用 Schema trim，description 的换行、缩进及首尾空白原样保留。knowledgeModule 无枚举白名单。
-- `expected` 仅接受 `description`、`rubric` 和 `aiContextRefs`。省略某条件表示该字段无原值约束。只有同次 PATCH 提供对应写入值的条件才生效。
-  - `expected.description` 必须是 `{value: 原文}`，且原文是含非空白内容的字符串。比较保留换行、缩进和首尾空白。
-  - `expected.aiContextRefs` 用 `{}` 匹配存储缺省，用 `{value: []}` 匹配显式空数组。非空 `value` 必须是合法有序数组，按数据值比较。拒绝 `null` 和非法条目。
-  - `expected.rubric` 用 `{}` 匹配存储缺省，用 `{value: null}` 匹配存储 null。`{value: {}}` 与自由结构对象分别按实际对象值比较。
+- PATCH、publish 和 archive 的 `expectedVersion` 均为操作起点的非负安全整数，不能仅从 Query 传入。Body 中的未知字段按严格白名单拒绝。
 - `courseLabel` 使用 `TASK_COURSE_LABELS` 单选白名单（如未分类、通用编程、Java 程序设计、数据结构、人工智能），不是 Course 外键。创建沿用 trim 后空白视为未设置；PATCH 省略保留原分类，合法分类 trim 后更新，显式空串、纯空白或 null 清空并移除字段。持久化 `courseLabel` 可缺省，存在时必须精确匹配枚举。
 - Task 的新写入值域由 CreateTaskDto / UpdateTaskDto 与 Schema 共同约束：字段缺失或空串 `""` 表示未设置，三个准确英文值 `easy/medium/hard` 表示标准档位。创建省略不设置默认档位，PATCH 省略保留原值，显式空串清空；仅 undefined 跳过字段校验，null、空白、未知值、中文标签、大小写或首尾空格变体、数组、对象及数字均拒绝，不做值转换。UI 选项与安全显示约定由 [Frontend API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) 维护。
 - 难度查询合同：`QueryTaskDto` 与 `QueryPublishableTaskTemplateDto` 的可选 `difficulty` 仅接受准确单值 `easy/medium/hard`；省略表示不限制。显式空串、空白、未知值、大小写变体或数组均返回 400，不 trim、不转大小写、不推断别名。写入允许空串不代表查询也允许空串。
 - `visibility: PRIVATE | SHARED` 是模板和发布候选的必有字段。请求值 trim + uppercase，空白视为未传。创建省略时写入 `PRIVATE`，PATCH 省略时保留原值。
 - 模板列表和发布候选按 `courseLabel` 筛选时，`未分类` 匹配字段缺省或值为 `未分类` 的模板；具名分类按指定值筛选。items 与 total 共用同一筛选条件。scope 的可见性含义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-- `TaskResponseDto`：`{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。模板列表和详情直接使用已对齐的描述与课程分类，并按下节投影资料引用。写回执使用实际保存的描述，保留分类和资料引用校验。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。实际成功回包的 `publisher` 仅投影 `{id,name?}`，没有可用姓名时仍返回 `{id}`。DTO 的可选和 nullable 声明比实际回包更宽。
+- `TaskResponseDto`：`{id,version,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,rubric?,aiContextRefs?,status,createdBy,publisher,createdAt,updatedAt,publishedAt?}`。`version` 为同一模板记录的实际业务版本。模板列表和详情直接使用已对齐的描述与课程分类，并按下节投影资料引用。写回执使用实际保存的描述，保留分类和资料引用校验。rubric 保留合法缺省、null、空对象和自由结构。aiContextRefs 保留缺省和显式空数组。实际成功回包的 `publisher` 仅投影 `{id,name?}`，没有可用姓名时仍返回 `{id}`。DTO 的可选和 nullable 声明比实际回包更宽。
 
 ### ZIP 资料引用配置
 
@@ -470,7 +468,7 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 - 可选 `difficulty` 沿用 [Task 模板 family 的难度查询合同](#task-template-dto--response-family)。
 - `onlyMine?` 经 Transform，支持布尔/数字 true/false/1/0，以及 trim + lowercase 后对应字符串；空白视为未传，再 IsBoolean。
 - 分页校验同通用分页约定。
-- 返回 `{items,total,page,limit}`；item 为 `{id,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,status,createdBy,createdById,publisher,createdAt,updatedAt,publishedAt?}`。实际成功回包的 `publisher` 沿用 [普通模板](#task-template-dto--response-family) 的 `{id,name?}` 投影，DTO 的可选和 nullable 声明比实际回包更宽。候选资格与已发布排除见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)，课程分类排序见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)。
+- 返回 `{items,total,page,limit}`；item 为 `{id,version,title,description,knowledgeModule,courseLabel?,visibility,difficulty?,status,createdBy,createdById,publisher,createdAt,updatedAt,publishedAt?}`。每项必填 `version`，取该 Task 自身版本。候选不返回量规、ZIP 引用或内部版本字段。实际成功回包的 `publisher` 沿用 [普通模板](#task-template-dto--response-family) 的 `{id,name?}` 投影，DTO 的可选和 nullable 声明比实际回包更宽。候选资格与已发布排除见 [API Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)，课程分类排序见 [Service Card 07](./handoff-backend-service-map.md#service-card-07)。
 
 ### Feedback DTO / response family
 

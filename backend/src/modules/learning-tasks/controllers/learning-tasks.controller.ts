@@ -17,6 +17,7 @@ import { RolesGuard } from '../../../common/guards/roles.guard';
 import { Roles } from '../../../common/decorators/roles.decorator';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import type { AuthenticatedUser } from '../../../common/types/authenticated-user.type';
+import { ExpectedVersionDto } from '../../../common/dto/expected-version.dto';
 import { CreateTaskDto } from '../dto/create-task.dto';
 import { UpdateTaskDto } from '../dto/update-task.dto';
 import { QueryTaskDto } from '../dto/query-task.dto';
@@ -66,15 +67,31 @@ export class LearningTasksController {
   @UseGuards(RolesGuard)
   @Roles(...TEACHER_ROLES)
   @Post('tasks/:id/publish')
-  publishTask(@Param('id') id: string, @CurrentUser() user: { id: string }) {
-    return this.learningTasksService.publishTask(id, user.id);
+  publishTask(
+    @Param('id') id: string,
+    @Body() dto: ExpectedVersionDto,
+    @CurrentUser() user: { id: string },
+  ) {
+    return this.learningTasksService.publishTask(
+      id,
+      user.id,
+      dto.expectedVersion,
+    );
   }
 
   @UseGuards(RolesGuard)
   @Roles(...TEACHER_ROLES)
   @Post('tasks/:id/archive')
-  archiveTask(@Param('id') id: string, @CurrentUser() user: { id: string }) {
-    return this.learningTasksService.archiveTask(id, user.id);
+  archiveTask(
+    @Param('id') id: string,
+    @Body() dto: ExpectedVersionDto,
+    @CurrentUser() user: { id: string },
+  ) {
+    return this.learningTasksService.archiveTask(
+      id,
+      user.id,
+      dto.expectedVersion,
+    );
   }
 
   @UseGuards(RolesGuard)

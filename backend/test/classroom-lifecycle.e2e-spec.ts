@@ -659,6 +659,7 @@ describe('Classroom Lifecycle (e2e)', () => {
       _id: taskId,
       ...taskContent,
       status: 'PUBLISHED',
+      __v: 0,
       visibility: 'PRIVATE',
       createdBy: ownerId,
       publishedAt: fixtureTime,
@@ -2695,6 +2696,12 @@ describe('Classroom Lifecycle (e2e)', () => {
       let archiveReceipt: request.Response | undefined;
       const noOverlap = scenario === 'never both eligible';
       const succeeds = scenario === 'template later archived';
+      const templatePath = `/api/learning-tasks/tasks/${taskId.toHexString()}`;
+      const template = await teacherAgent
+        .get(templatePath)
+        .timeout(httpTimeout)
+        .expect(200);
+      const { version } = template.body as { version: number };
       const setStatus = async (
         collection: string,
         filter: mongo.Filter<mongo.Document>,
@@ -2793,9 +2800,9 @@ describe('Classroom Lifecycle (e2e)', () => {
         );
         if (noOverlap || succeeds) {
           await teacherAgent
-            .post(`/api/learning-tasks/tasks/${taskId.toHexString()}/archive`)
+            .post(`${templatePath}/archive`)
             .timeout(httpTimeout)
-            .send({})
+            .send({ expectedVersion: version })
             .expect(201);
         }
         if (archiveReceipt) {

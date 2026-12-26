@@ -73,6 +73,9 @@ type Resource = {
 };
 type ResourceResponse = {
   id: string;
+  version: number;
+  createdAt: string;
+  updatedAt: string;
   courseLabel?: string;
   publishedAt?: string;
   [field: string]: unknown;
@@ -177,7 +180,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
   let db: mongo.Db | undefined;
   let agent: ReturnType<typeof request.agent>;
   const ids: Record<Family, string> = { course: '', classroom: '', task: '' };
-  const versions: Partial<Record<'course' | 'classroom', number>> = {};
+  const versions = {} as Record<Family, number>;
   let serial = 0;
 
   function collection(family: Family): mongo.Collection<Resource> {
@@ -223,50 +226,166 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       status: 'DRAFT',
     };
   }
+  async function patchSharedTask(fields: Record<string, unknown>) {
+    const expectedVersion = versions.task;
+    const result = await patch('task', { ...fields, expectedVersion }).expect(
+      200,
+    );
+    const { version } = result.body as ResourceResponse;
+    expect(version).toBe(expectedVersion + 1);
+    expect(await raw('task')).toMatchObject({ __v: version });
+    versions.task = version;
+    return result;
+  }
+
   async function establishJavaClassification(): Promise<void> {
-    await patch('task', { courseLabel: 'Java 程序设计' }).expect(200);
+    if ((await raw('task'))?.courseLabel !== 'Java 程序设计') {
+      await patchSharedTask({ courseLabel: 'Java 程序设计' });
+    }
     expect((await raw('task'))?.courseLabel).toBe('Java 程序设计');
   }
 
-  async function createLifecycleTask(status: 'DRAFT' | 'PUBLISHED' = 'DRAFT') {
-    const response = await post('task', {
-      ...validCreate('task'),
-      status,
-      rubric: { notes: 'Initial grading guidance' },
-    }).expect(201);
-    const body = response.body as ResourceResponse;
-    expect(Types.ObjectId.isValid(body.id)).toBe(true);
-    return body.id;
-  }
+  type TaskStart = Pick<ResourceResponse, 'id' | 'version'>;
+  type TaskAction = 'publish' | 'archive' | Record<string, unknown>;
 
-  const lifecycle = (id: string, action: 'publish' | 'archive') =>
-    agent.post(`${paths.task}/${id}/${action}`).timeout(timeout).send({});
+  const lifecycle = (
+    { id, version }: TaskStart,
+    action: 'publish' | 'archive',
+    requestTimeout = timeout,
+  ) =>
+    agent
+      .post(`${paths.task}/${id}/${action}`)
+      .timeout(requestTimeout)
+      .send({ expectedVersion: version });
   const fetchTask = (id: string) =>
     agent.get(`${paths.task}/${id}`).timeout(timeout);
   const patchTask = (
-    id: string,
+    { id, version }: TaskStart,
     body: Record<string, unknown>,
     requestTimeout = timeout,
-  ) => agent.patch(`${paths.task}/${id}`).timeout(requestTimeout).send(body);
+  ) =>
+    agent
+      .patch(`${paths.task}/${id}`)
+      .timeout(requestTimeout)
+      .send({ ...body, expectedVersion: version });
   const storedTask = (id: string) =>
     collection('task').findOne(
       { _id: new Types.ObjectId(id), createdBy: teacherId },
       {
-        projection: {
-          _id: 1,
-          status: 1,
-          publishedAt: 1,
-          title: 1,
-          description: 1,
-          courseLabel: 1,
-          rubric: 1,
-          aiContextRefs: 1,
-          updatedAt: 1,
-        },
         maxTimeMS: 5000,
         signal: AbortSignal.timeout(5000),
       },
     );
+
+  // Compare the complete receipt to a fresh HTTP read and an independent raw
+  // document. The detail endpoint additionally resolves the publisher's name.
+  async function expectTaskState(receipt: ResourceResponse) {
+    const {
+      id,
+      version,
+      createdAt,
+      updatedAt,
+      publishedAt,
+      createdBy,
+      publisher,
+      ...content
+    } = receipt;
+    expect(publisher).toMatchObject({ id: teacherId.toHexString() });
+    expect(createdBy).toBe(teacherId.toHexString());
+    const fetched = await fetchTask(id).expect(200);
+    expect(fetched.body).toEqual({
+      ...receipt,
+      publisher: expect.objectContaining({ id: createdBy }) as unknown,
+    });
+    expect(await storedTask(id)).toEqual({
+      ...content,
+      _id: new Types.ObjectId(id),
+      __v: version,
+      createdBy: teacherId,
+      createdAt: new Date(createdAt),
+      updatedAt: new Date(updatedAt),
+      ...(publishedAt !== undefined && { publishedAt: new Date(publishedAt) }),
+    });
+  }
+
+  async function createLifecycleTask(
+    status: 'DRAFT' | 'PUBLISHED' = 'DRAFT',
+    fields: Record<string, unknown> = {},
+  ) {
+    const response = await post('task', {
+      ...validCreate('task'),
+      status,
+      ...fields,
+    }).expect(201);
+    const body = response.body as ResourceResponse;
+    expect(Types.ObjectId.isValid(body.id)).toBe(true);
+    expect(body).toMatchObject({ status, version: 0 });
+    if (status === 'PUBLISHED') expect(typeof body.publishedAt).toBe('string');
+    else expect(body).not.toHaveProperty('publishedAt');
+    await expectTaskState(body);
+    return body;
+  }
+
+  const taskRequest = (
+    start: TaskStart,
+    action: TaskAction,
+    requestTimeout = timeout,
+  ) =>
+    typeof action === 'string'
+      ? lifecycle(start, action, requestTimeout)
+      : patchTask(start, action, requestTimeout);
+
+  async function changeTask(
+    start: ResourceResponse,
+    action: TaskAction,
+    changes: Record<string, unknown> = {},
+  ) {
+    const response = await taskRequest(start, action).expect(
+      typeof action === 'string' ? 201 : 200,
+    );
+    const body = response.body as ResourceResponse;
+    const expected: ResourceResponse = {
+      ...start,
+      version: start.version + 1,
+      updatedAt: body.updatedAt,
+    };
+    if (action === 'publish') {
+      expect(typeof body.publishedAt).toBe('string');
+      expected.status = 'PUBLISHED';
+      expected.publishedAt = body.publishedAt;
+    } else if (action === 'archive') {
+      expected.status = 'ARCHIVED';
+    } else {
+      Object.assign(expected, action, changes);
+      if (
+        changes.courseLabel === undefined &&
+        Object.hasOwn(changes, 'courseLabel')
+      )
+        delete expected.courseLabel;
+    }
+    expect(body).toEqual(expected);
+    await expectTaskState(body);
+    return body;
+  }
+
+  async function unchangedTask(start: ResourceResponse, action: TaskAction) {
+    const response = await taskRequest(start, action).expect(
+      typeof action === 'string' ? 201 : 200,
+    );
+    expect(response.body).toEqual(start);
+    await expectTaskState(start);
+  }
+
+  function expectTaskConflict(response: request.Response) {
+    expect(response.status).toBe(409);
+    expect(response.body).toEqual({
+      statusCode: 409,
+      code: 'RECORD_VERSION_CONFLICT',
+      message: '记录版本不一致，请核对最新内容后再操作。',
+      path: expect.any(String) as unknown,
+      timestamp: expect.any(String) as unknown,
+    });
+  }
 
   function observeTaskRequests() {
     if (!app) throw new Error('RESOURCE_WRITE_APPLICATION_REQUIRED');
@@ -303,12 +422,25 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     };
   }
 
-  function pauseNextValidatedSave() {
-    if (!app) throw new Error('RESOURCE_WRITE_APPLICATION_REQUIRED');
+  // Pause the first request after real validation, or immediately before its
+  // real conditional write for archive (which does not validate a ZIP).
+  function pauseNextTaskRequest(action: TaskAction) {
+    if (!app || !connection)
+      throw new Error('RESOURCE_WRITE_APPLICATION_REQUIRED');
     const reader = app.get<AiContextReaderService>(AiContextReaderService);
     const validate = reader.validateForSave.bind(
       reader,
     ) as AiContextReaderService['validateForSave'];
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = connection.model<Task>(Task.name).collection;
+    const write = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
     const closeRequests = observeTaskRequests();
     let entered: () => void = () => undefined;
     let release: () => void = () => undefined;
@@ -318,31 +450,41 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     const released = new Promise<void>((resolve) => {
       release = resolve;
     });
-    let held = false;
-    const spy = jest
-      .spyOn(reader, 'validateForSave')
-      .mockImplementation(async (references) => {
-        await validate(references);
-        if (!held) {
-          held = true;
-          entered();
-          await bounded(
-            released,
-            'RESOURCE_WRITE_VALIDATION_RELEASE_TIMEOUT',
-            20000,
-          );
-        }
+    async function wait() {
+      entered();
+      await bounded(released, 'RESOURCE_WRITE_RELEASE_TIMEOUT', 20000);
+    }
+    const writes = jest.spyOn(collection, 'findOneAndUpdate');
+    const legacyWrites = jest.spyOn(
+      connection.model<Task>(Task.name).collection,
+      'updateOne',
+    );
+    const validation = jest.spyOn(reader, 'validateForSave');
+    if (action === 'archive') {
+      writes.mockImplementationOnce(async (...args) => {
+        await wait();
+        return write(...args);
       });
+    } else {
+      validation.mockImplementationOnce(async (references) => {
+        await validate(references);
+        await wait();
+      });
+    }
     return {
-      reached: () =>
-        bounded(reached, 'RESOURCE_WRITE_VALIDATION_ENTRY_TIMEOUT', 5000),
+      reached: () => bounded(reached, 'RESOURCE_WRITE_ENTRY_TIMEOUT', 5000),
       release,
+      writes,
+      legacyWrites,
+      validation,
       close: async (requests: Promise<HttpOutcome>[]) => {
         release();
         try {
           await closeRequests(requests);
         } finally {
-          spy.mockRestore();
+          validation.mockRestore();
+          writes.mockRestore();
+          legacyWrites.mockRestore();
         }
       },
     };
@@ -401,11 +543,8 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       const body = response.body as ResourceResponse;
       expect(Types.ObjectId.isValid(body.id)).toBe(true);
       ids[family] = body.id;
-      if (family !== 'task') {
-        const { version } = response.body as { version: number };
-        expect(version).toBe(0);
-        versions[family] = version;
-      }
+      expect(body.version).toBe(0);
+      versions[family] = body.version;
     }
   });
 
@@ -608,7 +747,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
 
   it('keeps task classification in PATCH-title response, fresh GET, raw Mongo and the original-label list', async () => {
     const title = `${namespace}-renamed`;
-    const updated = await patch('task', { title }).expect(200);
+    const updated = await patchSharedTask({ title });
     const fetched = await get('task').expect(200);
     const list = await agent
       .get(paths.task)
@@ -635,60 +774,33 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
   });
 
   it('updates a legal trimmed task classification', async () => {
-    const response = await patch('task', {
+    const response = await patchSharedTask({
       courseLabel: '  Python 程序设计  ',
-    }).expect(200);
+    });
     expect((response.body as ResourceResponse).courseLabel).toBe(
       'Python 程序设计',
     );
     expect((await raw('task'))?.courseLabel).toBe('Python 程序设计');
   });
 
-  it('persists ordinary rubric keys named after inherited methods', async () => {
+  it('preserves inherited method names and compares the complete nested rubric', async () => {
     const rubric = { criterion: { toString: 'Explain the output' } };
-    const created = await post('task', {
-      ...validCreate('task'),
-      rubric,
-    }).expect(201);
-    const { id } = created.body as ResourceResponse;
-    const before = await storedTask(id);
-    const stale = await patchTask(id, {
-      rubric: { notes: 'Must not overwrite the original rubric' },
-      expected: {
-        rubric: { value: { criterion: { toString: 'Different output' } } },
-      },
-    });
-    const attempted = await storedTask(id);
+    const created = await createLifecycleTask('DRAFT', { rubric });
+    expect(created.rubric).toEqual(rubric);
+    await unchangedTask(created, { rubric });
     const updatedRubric = {
       criterion: { toString: 'Explain the revised output' },
     };
-    const valid = await patchTask(id, {
-      rubric: updatedRubric,
-      expected: { rubric: { value: rubric } },
-    });
-    const after = await storedTask(id);
-    expect({
-      createRubric: (created.body as ResourceResponse).rubric,
-      storedAfterCreate: before?.rubric,
-      staleStatus: stale.status,
-      staleCode: (stale.body as ResourceResponse).code,
-      storedAfterStalePatch: attempted?.rubric,
-      validStatus: valid.status,
-      validRubric: (valid.body as ResourceResponse).rubric,
-      storedAfterValidPatch: after?.rubric,
-    }).toEqual({
-      createRubric: rubric,
-      storedAfterCreate: rubric,
-      staleStatus: 409,
-      staleCode: 'TASK_TEMPLATE_CONTENT_CONFLICT',
-      storedAfterStalePatch: rubric,
-      validStatus: 200,
-      validRubric: updatedRubric,
-      storedAfterValidPatch: updatedRubric,
-    });
+    const saved = await changeTask(created, { rubric: updatedRubric });
+    expectTaskConflict(
+      await patchTask(created, {
+        rubric: { notes: 'Must not overwrite the revised rubric' },
+      }),
+    );
+    await expectTaskState(saved);
   });
 
-  it('preserves exact BSON-shaped rubric values in template reads, receipts and expected writes', async () => {
+  it('preserves exact BSON-shaped rubric values in template reads, receipts and versioned writes', async () => {
     const root = { $ref: 'namespace.scoring', $id: 'root-id', $db: 'root-db' };
     const branch = {
       $ref: 'namespace.topic',
@@ -741,21 +853,23 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       (entry) => entry.id === id,
     );
     const title = `${namespace}-bson-rubric`;
-    const renamed = await patchTask(id, { title }).expect(200);
-
-    const differentDb = await patchTask(id, {
-      title: `${namespace}-rejected-title`,
-      rubric: { notes: 'Do not write' },
-      expected: { rubric: { value: { ...rubric, $db: 'different-db' } } },
-    }).expect(409);
-    expect(differentDb.body).toHaveProperty(
-      'code',
-      'TASK_TEMPLATE_CONTENT_CONFLICT',
-    );
+    const start = created.body as ResourceResponse;
+    const renamed = await patchTask(start, { title }).expect(200);
+    const current = renamed.body as ResourceResponse;
+    expect(current.version).toBe(start.version + 1);
+    const equal = await patchTask(current, {
+      rubric: {
+        items: rubric.items,
+        branch,
+        $db: root.$db,
+        $id: root.$id,
+        $ref: root.$ref,
+      },
+    }).expect(200);
+    expect(equal.body).toEqual(current);
     expect(await readRubric()).toEqual(original);
-    expect(await storedTask(id)).toHaveProperty('title', title);
 
-    // These occurrences would collide if the original values were derived from a hydrated DBRef.
+    // These different values would collide if read from a hydrated DBRef.
     const reduced = {
       $ref: 'scoring',
       $id: 'root-id',
@@ -763,29 +877,40 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       branch: { $ref: 'topic', $id: 'topic-id', $db: 'namespace' },
       items: [{ $ref: 'step', $id: 'step-id', $db: 'namespace' }, false],
     };
-    const rejected = await patchTask(id, {
-      rubric: { notes: 'Do not write' },
-      expected: { rubric: { value: reduced } },
+    const changed = (await patchTask(current, { rubric: reduced }).expect(200))
+      .body as ResourceResponse;
+    expect(changed).toMatchObject({
+      version: current.version + 1,
+      rubric: reduced,
     });
-    const afterRejection = await readRubric();
-    const updated = { ...rubric, notes: 'Updated rubric' };
-    const accepted = await patchTask(id, {
-      rubric: updated,
-      expected: {
-        rubric: {
-          value: {
-            items: rubric.items,
-            branch,
-            $db: root.$db,
-            $id: root.$id,
-            $ref: root.$ref,
-          },
-        },
+    expect((await fetchTask(id).expect(200)).body).toMatchObject({
+      rubric: reduced,
+    });
+    expect((await readRubric())[0]).toMatchObject({
+      root: { ref: reduced.$ref, id: reduced.$id, db: reduced.$db },
+      branch: {
+        ref: reduced.branch.$ref,
+        id: reduced.branch.$id,
+        db: reduced.branch.$db,
       },
+      item: { ref: 'step', id: 'step-id', db: 'namespace' },
     });
-    const published = await lifecycle(id, 'publish');
-    const repeated = await lifecycle(id, 'publish');
-    const archived = await lifecycle(id, 'archive');
+    const updated = { ...rubric, notes: 'Updated rubric' };
+    const accepted = await patchTask(changed, { rubric: updated });
+    expect(accepted.body).toHaveProperty('version', changed.version + 1);
+    const published = await lifecycle(
+      accepted.body as ResourceResponse,
+      'publish',
+    );
+    const repeated = await lifecycle(
+      published.body as ResourceResponse,
+      'publish',
+    );
+    expect(repeated.body).toEqual(published.body);
+    const archived = await lifecycle(
+      repeated.body as ResourceResponse,
+      'archive',
+    );
     const final = await fetchTask(id).expect(200);
 
     const receipt = (response: request.Response) => ({
@@ -809,11 +934,6 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       list: listing?.rubric,
       renamed: receipt(renamed),
       original,
-      rejected: {
-        status: rejected.status,
-        code: (rejected.body as ResourceResponse).code,
-      },
-      afterRejection,
       accepted: receipt(accepted),
       published: receipt(published),
       repeated: receipt(repeated),
@@ -826,8 +946,6 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       list: rubric,
       renamed: { status: 200, rubric },
       original: [comparisons],
-      rejected: { status: 409, code: 'TASK_TEMPLATE_CONTENT_CONFLICT' },
-      afterRejection: [comparisons],
       accepted: { status: 200, rubric: updated },
       published: { status: 201, rubric: updated },
       repeated: { status: 201, rubric: updated },
@@ -845,7 +963,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     'clears task classification for explicit $kind after restoring a classified state',
     async ({ value }) => {
       await establishJavaClassification();
-      const response = await patch('task', { courseLabel: value }).expect(200);
+      const response = await patchSharedTask({ courseLabel: value });
       const fetched = await get('task').expect(200);
       expect((response.body as ResourceResponse).courseLabel).toBeUndefined();
       expect((fetched.body as ResourceResponse).courseLabel).toBeUndefined();
@@ -861,6 +979,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       await establishJavaClassification();
       const before = await raw('task');
       const response = await patch('task', {
+        expectedVersion: versions.task,
         title: `${namespace}-must-not-save`,
         courseLabel: value,
       });
@@ -892,23 +1011,24 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       if (!before) throw new Error('RESOURCE_WRITE_FIXTURE_REQUIRED');
       const updated = await patch(family, {
         [field]: value,
-        ...(family === 'task' ? {} : { expectedVersion: versions[family] }),
+        expectedVersion: versions[family],
       }).expect(200);
-      if (family !== 'task') {
-        const receipt = updated.body as { id: string; version: number };
-        expect(receipt).toMatchObject({ id: ids[family], version: 1 });
-        versions[family] = receipt.version;
-      }
+      const receipt = updated.body as ResourceResponse;
+      expect(receipt).toMatchObject({
+        id: ids[family],
+        version: versions[family] + 1,
+      });
+      versions[family] = receipt.version;
       const after = await raw(family);
       expect(after?.updatedAt).toBeInstanceOf(Date);
       expect(after).toEqual({
         ...before,
         [field]: value,
-        ...(family === 'task' ? {} : { __v: 1 }),
+        __v: receipt.version,
         updatedAt: after?.updatedAt,
       });
       const response = await get(family).expect(200);
-      if (family !== 'task') expect(response.body).toHaveProperty('version', 1);
+      expect(response.body).toHaveProperty('version', receipt.version);
       expect((response.body as ResourceResponse)[field]).toBe(value);
       expect((response.body as ResourceResponse).status).toBe(before.status);
     },
@@ -937,7 +1057,7 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       const before = await raw(family);
       const response = await patch(family, {
         [field]: value,
-        ...(family === 'task' ? {} : { expectedVersion: versions[family] }),
+        expectedVersion: versions[family],
       });
       const after = await raw(family);
       expectValidation400(response, field, `${paths[family]}/${ids[family]}`);
@@ -975,469 +1095,416 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
     },
   );
 
-  it('rejects a delayed publish after another request publishes and archives the draft', async () => {
-    const id = await createLifecycleTask();
-    const gate = pauseNextValidatedSave();
-    const delayed = startHttp(
-      agent
-        .post(`${paths.task}/${id}/publish`)
-        .timeout({ response: 25000, deadline: 30000 })
-        .send({}),
-    );
-    try {
-      await gate.reached();
-      const published = await lifecycle(id, 'publish').expect(201);
-      const firstPublishedAt = (published.body as ResourceResponse).publishedAt;
-      expect(typeof firstPublishedAt).toBe('string');
-      const archived = await lifecycle(id, 'archive').expect(201);
-      expect((archived.body as ResourceResponse).publishedAt).toBe(
-        firstPublishedAt,
-      );
-      expect(await storedTask(id)).toMatchObject({
-        status: 'ARCHIVED',
-        publishedAt: new Date(firstPublishedAt as string),
-      });
-
-      gate.release();
-      const delayedResponse = await httpResponse(delayed);
-      const fetched = await fetchTask(id).expect(200);
-      const stored = await storedTask(id);
-      console.info(
-        'Teaching resource lifecycle a:',
-        JSON.stringify({
-          id,
-          delayedStatus: delayedResponse.status,
-          firstPublishedAt,
-          getStatus: (fetched.body as ResourceResponse).status,
-          getPublishedAt: (fetched.body as ResourceResponse).publishedAt,
-          mongoStatus: stored?.status,
-          mongoPublishedAt: stored?.publishedAt,
-        }),
-      );
-      expect({
-        delayedStatus: delayedResponse.status,
-        getStatus: (fetched.body as ResourceResponse).status,
-        mongoStatus: stored?.status,
-        getPublishedAt: (fetched.body as ResourceResponse).publishedAt,
-        mongoPublishedAt: stored?.publishedAt,
-      }).toEqual({
-        delayedStatus: 400,
-        getStatus: 'ARCHIVED',
-        mongoStatus: 'ARCHIVED',
-        getPublishedAt: firstPublishedAt,
-        mongoPublishedAt: new Date(firstPublishedAt as string),
-      });
-      expect((delayedResponse.body as Record<string, unknown>).message).toBe(
-        'Archived task templates cannot be published',
-      );
-      expect(fetched.body).toMatchObject({
-        status: 'ARCHIVED',
-        publishedAt: firstPublishedAt,
-      });
-      expect(stored).toMatchObject({
-        status: 'ARCHIVED',
-        publishedAt: new Date(firstPublishedAt as string),
-      });
-    } finally {
-      await gate.close([delayed]);
-    }
-  });
-
-  it('rejects a delayed content PATCH after another request archives the published template', async () => {
-    const id = await createLifecycleTask('PUBLISHED');
-    const original = (await fetchTask(id).expect(200)).body as ResourceResponse;
-    const gate = pauseNextValidatedSave();
-    const delayed = startHttp(
-      agent
-        .patch(`${paths.task}/${id}`)
-        .timeout({ response: 25000, deadline: 30000 })
-        .send({
-          title: `${namespace}-must-not-land`,
-          description: 'Pending replacement description',
-        }),
-    );
-    try {
-      await gate.reached();
-      await lifecycle(id, 'archive').expect(201);
-      gate.release();
-      const response = await httpResponse(delayed);
-      const fetched = (await fetchTask(id).expect(200))
-        .body as ResourceResponse;
-      const stored = await storedTask(id);
-      console.info(
-        'Teaching resource lifecycle b:',
-        JSON.stringify({
-          id,
-          delayedStatus: response.status,
-          getStatus: fetched.status,
-          mongoStatus: stored?.status,
-          getContentUnchanged:
-            fetched.title === original.title &&
-            fetched.description === original.description,
-          mongoContentUnchanged:
-            stored?.title === original.title &&
-            stored?.description === original.description,
-          getPublishedAt: fetched.publishedAt,
-          mongoPublishedAt: stored?.publishedAt,
-        }),
-      );
-      expect(response.status).toBe(400);
-      expect((response.body as Record<string, unknown>).message).toBe(
-        'Archived tasks cannot be updated',
-      );
-      expect(fetched).toMatchObject({
-        status: 'ARCHIVED',
-        title: original.title,
-        description: original.description,
-        publishedAt: original.publishedAt,
-      });
-      expect(stored).toMatchObject({
-        status: 'ARCHIVED',
-        title: original.title,
-        description: original.description,
-        publishedAt: new Date(original.publishedAt as string),
-      });
-    } finally {
-      await gate.close([delayed]);
-    }
-  });
-
-  it('publishes one draft once and returns its first publishedAt to both interleaved requests', async () => {
-    const id = await createLifecycleTask();
-    if (!connection) throw new Error('RESOURCE_WRITE_DATABASE_REQUIRED');
-    const taskCollection = connection.model<Task>(Task.name).collection;
-    const writes = jest.spyOn(taskCollection, 'findOneAndUpdate');
-    const legacyWrites = jest.spyOn(taskCollection, 'updateOne');
-    const gate = pauseNextValidatedSave();
-    const delayed = startHttp(
-      agent
-        .post(`${paths.task}/${id}/publish`)
-        .timeout({ response: 25000, deadline: 30000 })
-        .send({}),
-    );
-    try {
-      await gate.reached();
-      const first = await lifecycle(id, 'publish').expect(201);
-      const firstPublishedAt = (first.body as ResourceResponse).publishedAt;
-      expect(typeof firstPublishedAt).toBe('string');
-      const beforeRelease = await storedTask(id);
-      expect(beforeRelease).toMatchObject({
-        status: 'PUBLISHED',
-        publishedAt: new Date(firstPublishedAt as string),
-      });
-
-      gate.release();
-      const second = await httpResponse(delayed);
-      const fetched = (await fetchTask(id).expect(200))
-        .body as ResourceResponse;
-      const stored = await storedTask(id);
-      // Observe real driver receipts: one conditional write matched, the other
-      // returned null. No database behavior or HTTP response is substituted.
-      const receipts: unknown[] = [];
-      for (const result of writes.mock.results) {
-        expect(result.type).toBe('return');
-        if (result.type === 'return') receipts.push(await result.value);
-      }
-      const matched = receipts.filter((receipt) => receipt !== null);
-      const missed = receipts.filter((receipt) => receipt === null);
-      console.info(
-        'Teaching resource lifecycle c:',
-        JSON.stringify({
-          id,
-          statuses: [first.status, second.status],
-          firstPublishedAt,
-          secondPublishedAt: (second.body as ResourceResponse).publishedAt,
-          getPublishedAt: fetched.publishedAt,
-          mongoPublishedAt: stored?.publishedAt,
-          matchedPublicationWrites: matched.length,
-          conditionalMisses: missed.length,
-        }),
-      );
-      expect(second.status).toBe(201);
-      expect((second.body as ResourceResponse).publishedAt).toBe(
-        firstPublishedAt,
-      );
-      expect(writes).toHaveBeenCalledTimes(2);
-      for (const [filter] of writes.mock.calls) {
-        expect(filter).toMatchObject({
-          _id: new Types.ObjectId(id),
-          createdBy: teacherId,
-          status: 'DRAFT',
-        });
-      }
-      expect(matched).toHaveLength(1);
-      expect(missed).toHaveLength(1);
-      expect(matched[0]).toMatchObject({
-        _id: new Types.ObjectId(id),
-        status: 'PUBLISHED',
-        publishedAt: new Date(firstPublishedAt as string),
-      });
-      expect(legacyWrites).not.toHaveBeenCalled();
-      expect(fetched).toMatchObject({
-        status: 'PUBLISHED',
-        publishedAt: firstPublishedAt,
-      });
-      expect(stored).toMatchObject({
-        status: 'PUBLISHED',
-        publishedAt: new Date(firstPublishedAt as string),
-      });
-    } finally {
-      try {
-        await gate.close([delayed]);
-      } finally {
-        writes.mockRestore();
-        legacyWrites.mockRestore();
-      }
-    }
-  });
-
-  it('archives a published template only once for overlapping HTTP requests', async () => {
-    const id = await createLifecycleTask('PUBLISHED');
-    const original = (await fetchTask(id).expect(200)).body as ResourceResponse;
-    const closeRequests = observeTaskRequests();
-    const first = startHttp(lifecycle(id, 'archive'));
-    const second = startHttp(lifecycle(id, 'archive'));
-    try {
-      const responses = await Promise.all([
-        httpResponse(first),
-        httpResponse(second),
-      ]);
-      const fetched = (await fetchTask(id).expect(200))
-        .body as ResourceResponse;
-      const stored = await storedTask(id);
-      const statuses = responses
-        .map((response) => response.status)
-        .sort((a, b) => a - b);
-      console.info(
-        'Teaching resource lifecycle d archive:',
-        JSON.stringify({
-          id,
-          statuses,
-          getStatus: fetched.status,
-          mongoStatus: stored?.status,
-          firstPublishedAt: original.publishedAt,
-          getPublishedAt: fetched.publishedAt,
-          mongoPublishedAt: stored?.publishedAt,
-        }),
-      );
-      expect(statuses).toEqual([201, 400]);
-      const failure = responses.find((response) => response.status === 400);
-      expect(failure?.body).toMatchObject({
-        message: 'Only published task templates can be archived',
-      });
-      const success = responses.find((response) => response.status === 201);
-      expect(success?.body).toMatchObject({
-        status: 'ARCHIVED',
-        publishedAt: original.publishedAt,
-      });
-      expect(fetched).toMatchObject({
-        status: 'ARCHIVED',
-        publishedAt: original.publishedAt,
-      });
-      expect(stored).toMatchObject({
-        status: 'ARCHIVED',
-        publishedAt: new Date(original.publishedAt as string),
-      });
-    } finally {
-      await closeRequests([first, second]);
-    }
-  });
-
-  it('preserves disjoint PATCH changes across publication when the earlier validated request finishes last', async () => {
-    const id = await createLifecycleTask();
-    const title = `${namespace}-interleaved-title`;
-    expect((await storedTask(id))?.rubric).toEqual({
-      notes: 'Initial grading guidance',
+  it('distinguishes normalized and omitted template fields from real changes', async () => {
+    let current = await createLifecycleTask();
+    expect(current).not.toHaveProperty('difficulty');
+    await unchangedTask(current, {});
+    await unchangedTask(current, { status: 'DRAFT' });
+    await unchangedTask(current, {
+      title: current.title,
+      description,
+      knowledgeModule: '基础模块',
+      visibility: 'PRIVATE',
+      courseLabel: 'Java 程序设计',
     });
-    const gate = pauseNextValidatedSave();
+    await unchangedTask(current, {
+      title: '  ' + String(current.title) + ' ',
+      knowledgeModule: ' 基础模块 ',
+      visibility: ' private ',
+      courseLabel: ' Java 程序设计 ',
+    });
+    await unchangedTask(current, { visibility: '  ' });
+    current = await changeTask(
+      current,
+      {
+        title: '  Trimmed title ',
+        knowledgeModule: ' 新模块  ',
+        visibility: ' shared ',
+        status: 'DRAFT',
+      },
+      {
+        title: 'Trimmed title',
+        knowledgeModule: '新模块',
+        visibility: 'SHARED',
+      },
+    );
+    expect(current).not.toHaveProperty('difficulty');
+    current = await changeTask(current, { description: description + ' ' });
+    current = await changeTask(
+      current,
+      { courseLabel: null },
+      { courseLabel: undefined },
+    );
+    for (const courseLabel of ['', '  ', null])
+      await unchangedTask(current, { courseLabel });
+    current = await changeTask(
+      current,
+      { courseLabel: ' 未分类 ' },
+      { courseLabel: '未分类' },
+    );
+    for (const difficulty of ['', 'easy', 'medium', 'hard', '']) {
+      current = await changeTask(current, { difficulty });
+      await unchangedTask(current, { difficulty });
+    }
+    current = await changeTask(current, { visibility: 'PRIVATE' });
+    expect(current).toMatchObject({
+      difficulty: '',
+      courseLabel: '未分类',
+      description: description + ' ',
+    });
+  });
+
+  it('rejects same-target, future and ABA writes without version repair', async () => {
+    const start = await createLifecycleTask();
+    const changed = await changeTask(start, {
+      description: updatedDescription,
+    });
+    expectTaskConflict(
+      await patchTask(start, { description: updatedDescription }),
+    );
+    expectTaskConflict(
+      await patchTask(
+        { ...changed, version: changed.version + 1 },
+        { description },
+      ),
+    );
+    await expectTaskState(changed);
+    const restored = await changeTask(changed, { description });
+    expectTaskConflict(
+      await patchTask(start, { description: updatedDescription }),
+    );
+    await expectTaskState(restored);
+  });
+
+  it('preserves literal descriptions, rubric presence, JSON structure and array order', async () => {
+    let current = await createLifecycleTask('DRAFT', {
+      description: literalDescription,
+    });
+    expect(current.description).toBe(literalDescription);
+    expect(current).not.toHaveProperty('rubric');
+    current = await changeTask(current, { rubric: null });
+    await unchangedTask(current, { rubric: null });
+    current = await changeTask(current, { rubric: {} });
+    await unchangedTask(current, { rubric: {} });
+    const criteria = [
+      ...originalRubric.criteria,
+      { name: 'design', points: 2, detail: '$literal' },
+    ];
+    current = await changeTask(current, {
+      rubric: { ...originalRubric, criteria },
+    });
+    await unchangedTask(current, {
+      rubric: {
+        criteria: criteria.map(({ name, points, detail }) => ({
+          detail,
+          points,
+          name,
+        })),
+        notes: originalRubric.notes,
+      },
+    });
+    await changeTask(current, {
+      rubric: { ...originalRubric, criteria: [...criteria].reverse() },
+    });
+  });
+
+  it('distinguishes omitted and empty ZIP references, values, archive order and entry order', async () => {
+    let current = await createLifecycleTask();
+    expect(current).not.toHaveProperty('aiContextRefs');
+    for (const aiContextRefs of [
+      [],
+      [references[0]],
+      references,
+      [...references].reverse(),
+      reorderedReferences,
+    ]) {
+      current = await changeTask(current, { aiContextRefs });
+      await unchangedTask(current, { aiContextRefs });
+    }
+    const invalid = await patchTask(current, {
+      title: 'Must not be saved with invalid materials',
+      aiContextRefs: [
+        { archivePath: 'ai-context/absent.zip', entryPaths: ['x.txt'] },
+      ],
+    }).expect(400);
+    expect(invalid.body).not.toHaveProperty('code');
+    await expectTaskState(current);
+    const cleared = await changeTask(current, { aiContextRefs: [] });
+    await unchangedTask(cleared, { aiContextRefs: [] });
+  });
+
+  const archiveError = 'Only published task templates can be archived';
+  const editError = 'Archived tasks cannot be updated';
+  const publishError = 'Archived task templates cannot be published';
+  const statusError =
+    'Task template status must be changed through lifecycle actions';
+
+  it('enforces lifecycle constraints, advances once per transition and preserves first publication', async () => {
+    const start = await createLifecycleTask();
+    expect((await lifecycle(start, 'archive').expect(400)).body).toHaveProperty(
+      'message',
+      archiveError,
+    );
+    expect(
+      (
+        await patchTask(start, {
+          title: 'Forbidden',
+          status: 'PUBLISHED',
+        }).expect(400)
+      ).body,
+    ).toHaveProperty('message', statusError);
+    await expectTaskState(start);
+    const published = await changeTask(start, 'publish');
+    await unchangedTask(published, 'publish');
+    expectTaskConflict(await lifecycle(start, 'publish'));
+    await expectTaskState(published);
+    const archived = await changeTask(published, 'archive');
+    expect(
+      (await patchTask(archived, { title: 'Forbidden' }).expect(400)).body,
+    ).toHaveProperty('message', editError);
+    expect(
+      (await lifecycle(archived, 'publish').expect(400)).body,
+    ).toHaveProperty('message', publishError);
+    expect(
+      (await lifecycle(archived, 'archive').expect(400)).body,
+    ).toHaveProperty('message', archiveError);
+    await expectTaskState(archived);
+
+    const direct = await createLifecycleTask('PUBLISHED');
+    await changeTask(direct, 'archive');
+  });
+
+  async function raceTask(
+    start: ResourceResponse,
+    delayedAction: TaskAction,
+    winnerAction: TaskAction,
+    stateError?: string,
+    followUp?: TaskAction,
+  ) {
+    const gate = pauseNextTaskRequest(delayedAction);
     const delayed = startHttp(
-      agent
-        .patch(`${paths.task}/${id}`)
-        .timeout({ response: 25000, deadline: 30000 })
-        .send({ title: `  ${title}  ` }),
+      taskRequest(start, delayedAction, { response: 25000, deadline: 30000 }),
     );
     try {
       await gate.reached();
-      const published = await lifecycle(id, 'publish').expect(201);
-      const firstPublishedAt = (published.body as ResourceResponse).publishedAt;
-      expect(typeof firstPublishedAt).toBe('string');
-      const first = await agent
-        .patch(`${paths.task}/${id}`)
-        .timeout(timeout)
-        .send({ description: updatedDescription, rubric: {} })
-        .expect(200);
+      const winner = await changeTask(start, winnerAction);
+      const final = followUp ? await changeTask(winner, followUp) : winner;
       gate.release();
-      const second = await httpResponse(delayed);
-      const fetched = (await fetchTask(id).expect(200))
-        .body as ResourceResponse;
-      const stored = await storedTask(id);
-      console.info(
-        'Teaching resource lifecycle d partial PATCH:',
-        JSON.stringify({
-          id,
-          statuses: [first.status, second.status],
-          getStatus: fetched.status,
-          mongoStatus: stored?.status,
-          getTitle: fetched.title,
-          mongoTitle: stored?.title,
-          getDescriptionPreserved: fetched.description === updatedDescription,
-          mongoDescriptionPreserved: stored?.description === updatedDescription,
-          getRubric: fetched.rubric,
-          mongoRubric: stored?.rubric,
-          firstPublishedAt,
-          getPublishedAt: fetched.publishedAt,
-          mongoPublishedAt: stored?.publishedAt,
+      const rejected = await httpResponse(delayed);
+      if (stateError) {
+        expect(rejected.status).toBe(400);
+        expect(rejected.body).toMatchObject({ message: stateError });
+        expect(rejected.body).not.toHaveProperty('code');
+      } else expectTaskConflict(rejected);
+      await expectTaskState(final);
+      const noChange =
+        typeof delayedAction === 'object' &&
+        Object.keys(delayedAction).length === 0;
+      if (noChange) {
+        expect(gate.validation.mock.calls[0]).toEqual([references]);
+      }
+      // Observe actual conditional writes. Only a real winner may match.
+      const results = await Promise.all(
+        gate.writes.mock.results.map((result) => {
+          if (result.type !== 'return')
+            throw new Error('RESOURCE_WRITE_RECEIPT_REQUIRED');
+          return result.value;
         }),
       );
-      expect(second.status).toBe(200);
-      expect(second.body).toMatchObject({
-        status: 'PUBLISHED',
-        title,
-        description: updatedDescription,
-        publishedAt: firstPublishedAt,
-      });
-      expect(fetched).toMatchObject({
-        status: 'PUBLISHED',
-        title,
-        description: updatedDescription,
-        publishedAt: firstPublishedAt,
-      });
-      expect(stored).toMatchObject({
-        status: 'PUBLISHED',
-        title,
-        description: updatedDescription,
-        publishedAt: new Date(firstPublishedAt as string),
-      });
-      expect(fetched.rubric).toEqual({});
-      expect(stored?.rubric).toEqual({});
+      const successes = followUp ? 2 : 1;
+      expect(results.filter((row) => row !== null)).toHaveLength(successes);
+      expect(results.filter((row) => row === null)).toHaveLength(
+        noChange ? 0 : 1,
+      );
+      expect(gate.legacyWrites).not.toHaveBeenCalled();
+      if (
+        winnerAction === 'publish' &&
+        delayedAction === 'publish' &&
+        !followUp
+      ) {
+        for (const [filter] of gate.writes.mock.calls)
+          expect(filter).toMatchObject({
+            _id: new Types.ObjectId(start.id),
+            createdBy: teacherId,
+            status: 'DRAFT',
+          });
+        expect(results.find((row) => row !== null)).toMatchObject({
+          _id: new Types.ObjectId(start.id),
+          status: 'PUBLISHED',
+          __v: winner.version,
+          publishedAt: new Date(winner.publishedAt as string),
+        });
+      }
+      console.info(
+        'Task competition',
+        JSON.stringify({
+          id: start.id,
+          delayed:
+            typeof delayedAction === 'string'
+              ? delayedAction
+              : Object.keys(delayedAction),
+          winner:
+            typeof winnerAction === 'string'
+              ? winnerAction
+              : Object.keys(winnerAction),
+          winnerStatus: typeof winnerAction === 'string' ? 201 : 200,
+          delayedStatus: rejected.status,
+          versions: [start.version, final.version],
+          updatedAt: [start.updatedAt, final.updatedAt],
+          publishedAt: final.publishedAt,
+          status: final.status,
+        }),
+      );
+      return final;
     } finally {
       await gate.close([delayed]);
     }
-  });
+  }
+
   it.each([
-    ['description', description, updatedDescription, 'Stale description'],
-    [
-      'rubric',
-      originalRubric,
-      changedHiddenRubric,
-      { ...originalRubric, notes: 'Stale notes' },
-    ],
-    ['aiContextRefs', references, reorderedReferences, []],
-  ] as const)(
-    'rejects a delayed competing %s PATCH without applying its ordinary field',
-    async (field, oldValue, firstValue, staleValue) => {
-      const id = await createLifecycleTask();
-      await patchTask(id, { [field]: oldValue }).expect(200);
-      const initial = (await fetchTask(id).expect(200))
-        .body as ResourceResponse;
-      expect(initial[field]).toEqual(oldValue);
-      const conditions = { [field]: { value: oldValue } };
-      const gate = pauseNextValidatedSave();
-      const delayed = startHttp(
-        patchTask(
-          id,
-          {
-            title: 'Must not be saved with the rejected PATCH',
-            [field]: staleValue,
-            expected: conditions,
-          },
-          { response: 25000, deadline: 30000 },
-        ),
-      );
-      try {
-        await gate.reached();
-        const winner = await patchTask(id, {
-          [field]: firstValue,
-          expected: conditions,
-        }).expect(200);
-        gate.release();
-        const loser = await httpResponse(delayed);
-        const fetched = (await fetchTask(id).expect(200))
-          .body as ResourceResponse;
-        const stored = await storedTask(id);
-        expect(loser.status).toBe(409);
-        expect(loser.body).toMatchObject({
-          code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
-          statusCode: 409,
-        });
-        for (const result of [
-          winner.body as ResourceResponse,
-          fetched,
-          stored,
-        ]) {
-          expect(result).toMatchObject({
-            [field]: firstValue,
-            title: initial.title,
-          });
-        }
-        if (field === 'aiContextRefs') {
-          const invalid = await patchTask(id, {
-            title: 'Must not be saved with invalid materials',
-            aiContextRefs: [
-              { archivePath: 'ai-context/absent.zip', entryPaths: ['x.txt'] },
-            ],
-            expected: { aiContextRefs: { value: firstValue } },
-          }).expect(400);
-          expect(invalid.body).not.toHaveProperty('code');
-          expect(await storedTask(id)).toEqual(stored);
-          await patchTask(id, {
-            aiContextRefs: [],
-            expected: { aiContextRefs: { value: firstValue } },
-          }).expect(200);
-          expect((await fetchTask(id).expect(200)).body).toMatchObject({
-            aiContextRefs: [],
-          });
-          expect(await storedTask(id)).toMatchObject({ aiContextRefs: [] });
-        }
-        console.info(
-          `Template CAS ${field}: two overlapping PATCH requests, APP 200/409, GET and independent Mongo confirmed winner and unchanged ordinary field.`,
-        );
-      } finally {
-        await gate.close([delayed]);
-      }
+    {
+      name: 'same field, different values',
+      winner: { title: 'First' },
+      delayed: { title: 'Second' },
+    },
+    {
+      name: 'same new value',
+      winner: { title: 'First' },
+      delayed: { title: 'First' },
+    },
+    {
+      name: 'different ordinary fields',
+      winner: { knowledgeModule: 'New module' },
+      delayed: { title: 'Second' },
+    },
+    {
+      name: 'description and rubric',
+      winner: { rubric: changedHiddenRubric },
+      delayed: { description: updatedDescription },
+    },
+    {
+      name: 'ZIP references and ordinary field',
+      winner: { title: 'First' },
+      delayed: { aiContextRefs: reorderedReferences },
+    },
+    {
+      name: 'description and sibling',
+      winner: { description: updatedDescription },
+      delayed: { description: 'Stale', title: 'Second' },
+    },
+    {
+      name: 'rubric and sibling',
+      winner: { rubric: changedHiddenRubric },
+      delayed: {
+        rubric: { ...originalRubric, notes: 'Stale' },
+        title: 'Second',
+      },
+    },
+    {
+      name: 'references and sibling',
+      winner: { aiContextRefs: reorderedReferences },
+      delayed: { aiContextRefs: [], title: 'Second' },
+    },
+    {
+      name: 'multiple fields on both sides',
+      winner: { title: 'First', knowledgeModule: 'New module' },
+      delayed: { description: updatedDescription, visibility: 'SHARED' },
+    },
+  ])(
+    'rejects a competing PATCH atomically for $name',
+    async ({ winner, delayed }) => {
+      const start = await createLifecycleTask('DRAFT', {
+        rubric: originalRubric,
+        aiContextRefs: references,
+      });
+      expect(start).toMatchObject({
+        rubric: originalRubric,
+        aiContextRefs: references,
+        description,
+      });
+      await raceTask(start, delayed, winner);
     },
   );
 
-  it('merges overlapping conditional edits to different protected fields', async () => {
-    const id = await createLifecycleTask();
-    await patchTask(id, { rubric: originalRubric }).expect(200);
-    const gate = pauseNextValidatedSave();
-    const delayed = startHttp(
-      patchTask(
-        id,
-        {
-          description: updatedDescription,
-          expected: { description: { value: description } },
-        },
-        { response: 25000, deadline: 30000 },
-      ),
+  it('publishes only once in a draft race, then accepts a current-version repeat', async () => {
+    const start = await createLifecycleTask();
+    const winner = await raceTask(start, 'publish', 'publish');
+    await unchangedTask(winner, 'publish');
+  });
+
+  it('rejects a delayed publish after publication and archive', async () => {
+    await raceTask(
+      await createLifecycleTask(),
+      'publish',
+      'publish',
+      publishError,
+      'archive',
     );
-    try {
-      await gate.reached();
-      const first = await patchTask(id, {
-        rubric: changedHiddenRubric,
-        expected: { rubric: { value: originalRubric } },
-      }).expect(200);
-      gate.release();
-      const second = await httpResponse(delayed);
-      expect(second.status).toBe(200);
-      expect(first.body).toMatchObject({
-        description,
-        rubric: changedHiddenRubric,
-      });
-      const merged = {
-        description: updatedDescription,
-        rubric: changedHiddenRubric,
-      };
-      expect(second.body).toMatchObject(merged);
-      expect((await fetchTask(id).expect(200)).body).toMatchObject(merged);
-      expect(await storedTask(id)).toMatchObject(merged);
-      console.info(
-        'Template CAS disjoint: two overlapping PATCH requests, APP 200/200, GET and independent Mongo confirmed both changes.',
-      );
-    } finally {
-      await gate.close([delayed]);
-    }
+  });
+
+  it('rejects a delayed disjoint edit across publication and a new revision', async () => {
+    const start = await createLifecycleTask('DRAFT', {
+      rubric: { notes: 'Initial grading guidance' },
+    });
+    expect(start.rubric).toEqual({ notes: 'Initial grading guidance' });
+    await raceTask(start, { title: '  Stale  ' }, 'publish', undefined, {
+      description: updatedDescription,
+      rubric: {},
+    });
+  });
+
+  it('rejects the second archive by state after an overlapping archive', async () => {
+    await raceTask(
+      await createLifecycleTask('PUBLISHED'),
+      'archive',
+      'archive',
+      archiveError,
+    );
+  });
+
+  it('rejects a publish after a draft edit', async () => {
+    await raceTask(await createLifecycleTask(), 'publish', {
+      title: 'Edited draft',
+    });
+  });
+
+  it('distinguishes omitted and explicit stale status after publication', async () => {
+    await raceTask(await createLifecycleTask(), { title: 'Stale' }, 'publish');
+    await raceTask(
+      await createLifecycleTask(),
+      { title: 'Stale', status: 'DRAFT' },
+      'publish',
+      statusError,
+    );
+  });
+
+  it('retains the first publication and rejects the archive after an edit', async () => {
+    await raceTask(await createLifecycleTask('PUBLISHED'), 'archive', {
+      title: 'Edited published template',
+    });
+  });
+
+  it('rejects a delayed edit after archive', async () => {
+    await raceTask(
+      await createLifecycleTask('PUBLISHED'),
+      { title: 'Stale', description: 'Stale text' },
+      'archive',
+      editError,
+    );
+  });
+
+  it('rechecks the version after unchanged PATCH validation while an ordinary edit wins', async () => {
+    const start = await createLifecycleTask('DRAFT', {
+      aiContextRefs: references,
+    });
+    await raceTask(start, {}, { title: 'Edited during validation' });
+  });
+
+  it('rechecks state after unchanged PATCH validation while archive wins', async () => {
+    const start = await createLifecycleTask('PUBLISHED', {
+      aiContextRefs: references,
+    });
+    await raceTask(start, {}, 'archive', editError);
   });
 
   it('returns and stores exact literal description and ordered references from POST and conditional PATCH', async () => {
@@ -1460,16 +1527,11 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       courseLabel: 'Java 程序设计',
     });
 
-    const saved = await patchTask(id, {
+    const saved = await patchTask(created.body as ResourceResponse, {
       description: updatedDescription,
       aiContextRefs: reorderedReferences,
       rubric: originalRubric,
       courseLabel: ' \t ',
-      expected: {
-        description: { value: literalDescription },
-        aiContextRefs: { value: references },
-        rubric: { value: null },
-      },
     }).expect(200);
     const finalContent = {
       description: updatedDescription,
@@ -1477,6 +1539,9 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
       rubric: originalRubric,
     };
     const fetched = await fetchTask(id).expect(200);
+    expect(saved.body).toHaveProperty('version', 1);
+    expect(fetched.body).toHaveProperty('version', 1);
+    expect(await storedTask(id)).toHaveProperty('__v', 1);
     for (const result of [
       saved.body as ResourceResponse,
       fetched.body as ResourceResponse,
@@ -1498,9 +1563,12 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
   });
 
   it('rejects legacy expected request shapes without a sibling write', async () => {
-    const id = await createLifecycleTask();
-    const before = await storedTask(id);
+    const start = await createLifecycleTask();
+    const before = await storedTask(start.id);
     for (const expected of [
+      null,
+      {},
+      { description: { value: description } },
       { description: {} },
       { description: { value: null } },
       { description: { value: ' \n \t ' } },
@@ -1511,67 +1579,13 @@ describe('Teaching resource writes (real HTTP and Mongo)', () => {
         },
       },
     ]) {
-      await patchTask(id, {
+      await patchTask(start, {
         title: 'Rejected sibling title',
         description: updatedDescription,
         aiContextRefs: [],
         expected,
       }).expect(400);
-      expect(await storedTask(id)).toEqual(before);
+      expect(await storedTask(start.id)).toEqual(before);
     }
-  });
-
-  it('distinguishes omitted, null, and explicitly empty protected values', async () => {
-    const id = (
-      (await post('task', validCreate('task')).expect(201))
-        .body as ResourceResponse
-    ).id;
-    const initial = (await fetchTask(id).expect(200)).body as ResourceResponse;
-    expect(initial).not.toHaveProperty('rubric');
-    expect(initial).not.toHaveProperty('aiContextRefs');
-    expect(await storedTask(id)).not.toHaveProperty('aiContextRefs');
-    const missingMismatch = await patchTask(id, {
-      aiContextRefs: references,
-      expected: { aiContextRefs: { value: [] } },
-    }).expect(409);
-    expect(missingMismatch.body).toMatchObject({
-      code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
-    });
-    expect(await storedTask(id)).not.toHaveProperty('aiContextRefs');
-    await patchTask(id, {
-      rubric: null,
-      aiContextRefs: [],
-      expected: { rubric: {}, aiContextRefs: {} },
-    }).expect(200);
-    expect((await fetchTask(id).expect(200)).body).toMatchObject({
-      rubric: null,
-      aiContextRefs: [],
-    });
-    expect(await storedTask(id)).toMatchObject({
-      rubric: null,
-      aiContextRefs: [],
-    });
-    for (const expected of [{ rubric: {} }, { rubric: { value: {} } }]) {
-      const rejected = await patchTask(id, { rubric: {}, expected }).expect(
-        409,
-      );
-      expect(rejected.body).toMatchObject({
-        code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
-      });
-    }
-    const rejected = await patchTask(id, {
-      aiContextRefs: references,
-      expected: { aiContextRefs: {} },
-    }).expect(409);
-    expect(rejected.body).toMatchObject({
-      code: 'TASK_TEMPLATE_CONTENT_CONFLICT',
-    });
-    await patchTask(id, {
-      rubric: {},
-      expected: { rubric: { value: null } },
-    }).expect(200);
-    const fields = { rubric: {}, aiContextRefs: [] };
-    expect((await fetchTask(id).expect(200)).body).toMatchObject(fields);
-    expect(await storedTask(id)).toMatchObject(fields);
   });
 });

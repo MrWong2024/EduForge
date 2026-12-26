@@ -4,6 +4,7 @@ import type { TaskVisibility } from '../../../learning-tasks/task-template-visib
 
 export class PublishableTaskTemplateItemResponseDto {
   id!: string;
+  version!: number;
   title!: string;
   description!: string;
   knowledgeModule!: string;

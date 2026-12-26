@@ -47,7 +47,7 @@ jest.setTimeout(30000);
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
-type CreatedTaskResponse = { id: string };
+type CreatedTaskResponse = { id: string; version: number };
 type CreatedClassroomTaskResponse = { id: string };
 type CreatedSubmissionResponse = { id: string; contentRevision: number };
 type ValidationErrorResponse = { message?: unknown };
@@ -458,7 +458,9 @@ describe('Course Overview (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (createdTask.body as CreatedTaskResponse).version,
+      })
       .expect(201);
 
     const secondaryTask = await teacherAgent
@@ -474,7 +476,9 @@ describe('Course Overview (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${secondaryTaskId}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (secondaryTask.body as CreatedTaskResponse).version,
+      })
       .expect(201);
 
     const publishTask = async (
@@ -1064,7 +1068,9 @@ describe('Course Overview (e2e)', () => {
     interleave.templateId = (createdTask.body as CreatedTaskResponse).id;
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${interleave.templateId}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (createdTask.body as CreatedTaskResponse).version,
+      })
       .expect(201);
     const published = await teacherAgent
       .post(`/api/classrooms/${classroom.id}/tasks`)

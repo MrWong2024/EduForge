@@ -16,6 +16,7 @@ export function projectRubric(field: string) {
 
 export const taskTemplateRubricProjection = {
   _id: 1,
+  __v: 1,
   title: 1,
   description: 1,
   knowledgeModule: 1,

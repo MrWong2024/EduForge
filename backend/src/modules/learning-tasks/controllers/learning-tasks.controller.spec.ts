@@ -28,12 +28,17 @@ describe('LearningTasksController', () => {
   it('delegates archiveTask to the service with the current teacher id', async () => {
     const { controller, learningTasksService } = createController();
 
-    const result = await controller.archiveTask('task-1', { id: 'teacher-1' });
+    const result = await controller.archiveTask(
+      'task-1',
+      { expectedVersion: 7 },
+      { id: 'teacher-1' },
+    );
 
     expect(result).toEqual({ id: 'task-1', status: 'ARCHIVED' });
     expect(learningTasksService.archiveTask).toHaveBeenCalledWith(
       'task-1',
       'teacher-1',
+      7,
     );
   });
 

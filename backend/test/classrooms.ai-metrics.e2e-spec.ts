@@ -68,6 +68,7 @@ type CreatedClassroomResponse = {
 
 type CreatedTaskResponse = {
   id: string;
+  version: number;
 };
 
 type CreatedClassroomTaskResponse = {
@@ -417,7 +418,7 @@ describe('Classrooms AI Metrics (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({ expectedVersion: taskBody.version })
       .expect(201);
 
     const createdClassroomTaskA = await teacherAgent

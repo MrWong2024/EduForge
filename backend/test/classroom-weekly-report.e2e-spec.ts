@@ -64,7 +64,7 @@ async function waitFor<T>(operation: Promise<T>, message: string): Promise<T> {
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
-type CreatedTaskResponse = { id: string };
+type CreatedTaskResponse = { id: string; version: number };
 type CreatedClassroomTaskResponse = { id: string };
 type CreatedSubmissionResponse = { id: string };
 
@@ -388,7 +388,9 @@ describe('Classroom Weekly Report (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (createdTask.body as CreatedTaskResponse).version,
+      })
       .expect(201);
 
     const createdClassroomTask = await teacherAgent

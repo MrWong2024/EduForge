@@ -61,7 +61,7 @@ describe('task difficulty write validation without a database', () => {
       const input = difficulty === undefined ? {} : { difficulty };
       for (const dto of [
         plainToInstance(CreateTaskDto, { ...base, ...input }),
-        plainToInstance(UpdateTaskDto, input),
+        plainToInstance(UpdateTaskDto, { expectedVersion: 0, ...input }),
       ]) {
         expect(validateSync(dto)).toEqual([]);
       }
@@ -83,7 +83,7 @@ describe('task difficulty write validation without a database', () => {
     async (difficulty: unknown) => {
       for (const dto of [
         plainToInstance(CreateTaskDto, { ...base, difficulty }),
-        plainToInstance(UpdateTaskDto, { difficulty }),
+        plainToInstance(UpdateTaskDto, { expectedVersion: 0, difficulty }),
       ]) {
         expect(
           validateSync(dto).some((error) => error.property === 'difficulty'),

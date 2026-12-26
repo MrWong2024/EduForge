@@ -530,11 +530,11 @@ describe('Classroom task submission cooldown and deletion (real HTTP and Mongo)'
       knowledgeModule: 'submission-cooldown',
       status: 'DRAFT',
     }).expect(201);
-    const id = (response.body as { id: string }).id;
+    const { id, version } = response.body as { id: string; version: number };
     expect(Types.ObjectId.isValid(id)).toBe(true);
-    await post(teacher, `/api/learning-tasks/tasks/${id}/publish`, {}).expect(
-      201,
-    );
+    await post(teacher, `/api/learning-tasks/tasks/${id}/publish`, {
+      expectedVersion: version,
+    }).expect(201);
     return id;
   }
   async function publish(

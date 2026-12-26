@@ -142,12 +142,12 @@ describe('Classroom Export Snapshot (e2e)', () => {
       knowledgeModule: 'snapshot',
       status: 'DRAFT',
     }).expect(201);
-    const taskId = (result.body as CreatedResource).id;
-    await post(
-      teacher,
-      `/api/learning-tasks/tasks/${taskId}/publish`,
-      {},
-    ).expect(201);
+    const { id: taskId, version } = result.body as CreatedResource & {
+      version: number;
+    };
+    await post(teacher, `/api/learning-tasks/tasks/${taskId}/publish`, {
+      expectedVersion: version,
+    }).expect(201);
     return taskId;
   }
 

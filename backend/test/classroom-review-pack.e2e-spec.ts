@@ -75,7 +75,7 @@ async function waitForBarrier<T>(
 
 type CreatedCourseResponse = { id: string };
 type CreatedClassroomResponse = { id: string; joinCode: string };
-type CreatedTaskResponse = { id: string };
+type CreatedTaskResponse = { id: string; version: number };
 type CreatedClassroomTaskResponse = { id: string };
 type ReviewPackResponse = {
   window: string;
@@ -398,11 +398,11 @@ describe('Classroom Review Pack (e2e)', () => {
         status: 'DRAFT',
       })
       .expect(201);
-    const { id: taskId } = createdTask.body as CreatedTaskResponse;
+    const { id: taskId, version } = createdTask.body as CreatedTaskResponse;
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({ expectedVersion: version })
       .expect(201);
 
     const createdClassroomTask = await teacherAgent

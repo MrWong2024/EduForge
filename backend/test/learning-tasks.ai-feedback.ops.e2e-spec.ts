@@ -159,6 +159,7 @@ async function cleanupOpsFixtures(
 
 type CreatedTaskResponse = {
   id: string;
+  version: number;
   title: string;
   status: string;
 };
@@ -360,7 +361,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({ expectedVersion: taskBody.version })
       .expect(201);
     const course = await teacherAgent
       .post('/api/courses')
@@ -771,7 +772,9 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
     taskId = (createdTask.body as CreatedTaskResponse).id;
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({
+        expectedVersion: (createdTask.body as CreatedTaskResponse).version,
+      })
       .expect(201);
     const course = await teacherAgent
       .post('/api/courses')

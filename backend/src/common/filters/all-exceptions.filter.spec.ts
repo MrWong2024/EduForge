@@ -142,11 +142,6 @@ describe('AllExceptionsFilter', () => {
     ],
     [
       409,
-      'TASK_TEMPLATE_CONTENT_CONFLICT',
-      '任务模板内容已被修改，请核对当前保存的内容后再保存。',
-    ],
-    [
-      409,
       'SUBMISSION_REVISION_CONFLICT',
       '作品内容已变化，请查看最新提交并核对草稿后明确继续。',
     ],
@@ -360,7 +355,6 @@ describe('AllExceptionsFilter', () => {
     [409, 'PAGE_ACCOUNT_MISMATCH'],
     [409, 'RECORD_VERSION_CONFLICT'],
     [409, 'ENROLLMENT_REJOIN_REQUIRED'],
-    [409, 'TASK_TEMPLATE_CONTENT_CONFLICT'],
     [409, 'SUBMISSION_REVISION_CONFLICT'],
     [409, 'TEACHER_FEEDBACK_TEXT_CONFLICT'],
     [429, 'SUBMISSION_COOLDOWN_ACTIVE'],
@@ -371,8 +365,13 @@ describe('AllExceptionsFilter', () => {
       .map((status) => [status, code] as const),
   );
 
-  it.each(wrongStatusPairs)(
-    'does not project a public code or cooldown fields for wrong-status %s %s',
+  it.each([
+    ...wrongStatusPairs,
+    ...[400, 401, 403, 409, 429].map(
+      (status) => [status, 'TASK_TEMPLATE_CONTENT_CONFLICT'] as const,
+    ),
+  ])(
+    'does not project a retired or wrong-status code or cooldown fields for %s %s',
     (status, code) => {
       const { reply, response } = capture(
         new HttpException(

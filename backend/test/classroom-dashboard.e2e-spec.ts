@@ -68,6 +68,7 @@ type CreatedClassroomResponse = {
 
 type CreatedTaskResponse = {
   id: string;
+  version: number;
   status: string;
 };
 
@@ -270,7 +271,7 @@ describe('Classroom Dashboards (e2e)', () => {
     ownedTaskIds.push(new Types.ObjectId(template.id));
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${template.id}/publish`)
-      .send({})
+      .send({ expectedVersion: template.version })
       .expect(201);
     const published = await teacherAgent
       .post(`/api/classrooms/${targetClassroomId}/tasks`)
@@ -1127,7 +1128,7 @@ describe('Classroom Dashboards (e2e)', () => {
 
     await teacherAgent
       .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-      .send({})
+      .send({ expectedVersion: taskBody.version })
       .expect(201);
 
     const createdClassroomTask = await teacherAgent
@@ -1500,7 +1501,7 @@ describe('Classroom Dashboards (e2e)', () => {
 
       await teacherAgent
         .post(`/api/learning-tasks/tasks/${taskId}/publish`)
-        .send({})
+        .send({ expectedVersion: createdTaskBody.version })
         .expect(201);
 
       const createdClassroomTask = await teacherAgent

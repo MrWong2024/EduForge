@@ -1209,6 +1209,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
     const items = [
       {
         _id: objectId(),
+        __v: 3,
         title: 'Shared Template A',
         description: 'Description A',
         knowledgeModule: 'module-a',
@@ -1221,6 +1222,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
       },
       {
         _id: objectId(),
+        __v: 0,
         title: 'Shared Template B',
         description: 'Description B',
         knowledgeModule: 'module-b',
@@ -1233,6 +1235,7 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
       },
       {
         _id: objectId(),
+        __v: 7,
         title: 'Shared Template Missing Publisher',
         description: 'Description C',
         knowledgeModule: 'module-c',
@@ -1309,16 +1312,19 @@ describe('ClassroomTasksService listPublishableTaskTemplates publisher contract'
 
     expect(result.items).toHaveLength(3);
     expect(result.items[0]).toMatchObject({
+      version: 3,
       createdBy: publisherIdA.toString(),
       createdById: publisherIdA.toString(),
       publisher: { id: publisherIdA.toString(), name: 'Publisher A' },
     });
     expect(result.items[1]).toMatchObject({
+      version: 0,
       createdBy: publisherIdB.toString(),
       createdById: publisherIdB.toString(),
       publisher: { id: publisherIdB.toString(), name: 'Publisher B' },
     });
     expect(result.items[2]).toMatchObject({
+      version: 7,
       createdBy: missingPublisherId.toString(),
       createdById: missingPublisherId.toString(),
       publisher: { id: missingPublisherId.toString() },

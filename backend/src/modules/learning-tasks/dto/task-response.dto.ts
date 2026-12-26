@@ -7,6 +7,7 @@ import type { AiContextRef } from '../ai-context/ai-context.types';
 export class TaskResponseDto {
   aiContextRefs?: AiContextRef[];
   id!: string;
+  version!: number;
   title!: string;
   description!: string;
   knowledgeModule!: string;
