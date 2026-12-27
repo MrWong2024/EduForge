@@ -178,18 +178,18 @@ if ($LASTEXITCODE -ne 0) { throw 'E2E failed' }
 
 ### 5.6 AI Job、Worker 与 Provider
 
-`ai-feedback-job.service.spec.ts`、`ai-feedback-processor.service.spec.ts`、`ai-feedback-worker.service.spec.ts` 与 `src/lib/classroom-task-transaction.spec.ts` 离线覆盖认领失效、预算和请求预留、结果事务重试不重放 Provider、提交未确认、停机时在途认领和手动批次收尾。实际完成合同见 [Service Card 13](./handoff-backend-service-map.md#service-card-13)。
+`ai-feedback-job.service.spec.ts`、`ai-feedback-processor.service.spec.ts`、`ai-feedback-worker.service.spec.ts` 与 `src/lib/classroom-task-transaction.spec.ts` 离线覆盖只读状态映射、认领与各次条件写的版本、请求预算、回执丢失与核对失败、停机时在途认领和手动批次收尾。用驱动及事务替身核对回滚和重试均使用事务前版本，不重放 Provider、预留或用量。提交未确认时须核对同一认领及预期成功版本，不能确认时不补写失败。实际完成合同见 [Service Card 13](./handoff-backend-service-map.md#service-card-13)。
 
 **全库消费须独占。** 在启用定时消费或调用全局 Processor 前排除其他生产者和消费者，核实全库 PENDING、FAILED、RUNNING 与本轮作品的归属。遇外来任务即停，不能代为处理或清除。各套件的检查时点不同，预查不提供锁。`classroom-text-task-contract` 先验非终态为空，消费前按自有作品复查。`classroom-learning-loop` 用自建外来对照验证零调用、状态及 attempts 不变，再清除对照，处理一个自有 Job 并独立核对反馈和教师标签。
 
 | E2E 入口 | 实际走过的机制 |
 |---|---|
-| `learning-tasks.ai-feedback.trigger-policy` | 提交和同次编辑不自动入队，师生手动申请后直接调用 Processor，核对关联、终态及作品版本保持。 |
-| `learning-tasks.ai-feedback.ops`、`learning-tasks.ai-feedback.ops.debug-off` | 分组验证正式 Debug/Ops 路由开关、角色、关闭时 404 和手动 process-once。定时组验证 stub Worker 从 PENDING 到成功、详情与反馈、作品业务版本与内容版本保持，及 `app.close()` 等待已认领项、下一项仍待处理。不能外推为宿主强停结果。 |
-| `learning-tasks.ai-feedback.guards` | 本机 HTTP 替身和并发 `processOnce` 验证执行槽、条数上限及本地限流后的失败与延后。队列及在途数归零后再清除限流状态。 |
-| `learning-tasks.ai-feedback.bailian-context` | 正式提交后携实际 `expectedRevision` 手动申请。关闭定时 Worker，使用本地 HTTP 百炼替身，直接调用 Processor，另有用例手动触发一次 Worker 的 `tick(1)`。对照反馈 GET 和独立回读，核实全量候选选择、同键保留、INFO 去标签、WARN 和 ERROR 保留具体标签或无标签。以事务外读取和独立 Mongo 回读验证反馈与 Job 原子提交或回滚、认领与账本失配零调用、重试、预留、usage 未知及历史终态不变。 |
+| `learning-tasks.ai-feedback.trigger-policy` | 提交和同次编辑不自动入队。师生并发申请在真实插入前会合，核对 `submissionId` 唯一键冲突和回查，只创建一个 `__v=0` 的 Job，重复申请不重置记录，旧内容版本仍被拒绝。直调 Processor 后独立回读作品、课堂实例、模板和已有教师反馈。 |
+| `learning-tasks.ai-feedback.ops`、`learning-tasks.ai-feedback.ops.debug-off` | 分组验证正式 Debug/Ops 路由开关、角色、关闭时 404 和手动 process-once。手动入口的 stub 处理按新建、认领、记录 Provider、成功逐步回读 `__v`。定时组验证 stub Worker 从 PENDING 到成功、详情与反馈、作品业务版本与内容版本保持，与手工批次的认领互斥，及 `app.close()` 等待已认领项、下一项仍待处理。不能外推为宿主强停结果。 |
+| `learning-tasks.ai-feedback.guards` | 本机 HTTP 替身和并发 `processOnce` 验证执行槽、条数上限及本地限流后的失败与延后。用自有候选核对非法或耗尽版本、锁与调度过滤，验证同一 Job 仅一次认领、不同 Job 的版本进度独立，以及各状态重复申请保持原记录。队列及在途数归零后再清除限流状态。 |
+| `learning-tasks.ai-feedback.bailian-context` | 正式提交后携实际 `expectedRevision` 手动申请。关闭定时 Worker，使用本地 HTTP 百炼替身，直接调用 Processor，另有用例手动触发一次 Worker 的 `tick(1)`。对照反馈 GET 和独立回读，核实全量候选选择、同键保留、INFO 去标签、WARN 和 ERROR 保留具体标签或无标签。独立回读认领、Provider、预留、用量与终态的连续版本，对照相同 Provider 和未知用量时版本及时间不变。覆盖退避后重新认领、切换 Provider、稀疏及第三笔预留、历史终态、账本失配。事务内外对照 Job 与反馈的可见性、回滚后收尾和新增 AI 反馈初始版本。用受控版本变化核对失效认领，在真实预留和用量写后模拟回执丢失，核对预留、外呼次数与终态。这些故障注入不代表实际线上重入或网络故障。 |
 
-Guards 和百炼上下文在首次加载 AppModule 前设置本地 Provider 及专项开关。百炼上下文还设置 `AI_FEEDBACK_DEBUG_ENABLED=true` 并核对邮件使用 log。Ops 在编译后、`app.init()` 前通过 ConfigService 设置 Worker 布尔开关、间隔和批量，`onModuleInit()` 据此启动定时器。Debug Guard 在请求时读取字符串开关。详情组装会重新读取 Worker 配置，初始化后为摘要场景覆写该值不会启动定时器。主链路不依赖开启 Debug/Ops。
+Guards 和百炼上下文在首次加载 AppModule 前设置本地 Provider 及专项开关。Guards 关闭 Debug，百炼上下文设置 `AI_FEEDBACK_DEBUG_ENABLED=true`，核对已记账 Job 的诊断列表不返回内部版本和请求账本，并确认邮件使用 log。Ops 在编译后、`app.init()` 前通过 ConfigService 设置 Worker 布尔开关、间隔和批量，`onModuleInit()` 据此启动定时器。Debug Guard 在请求时读取字符串开关。详情组装会重新读取 Worker 配置，初始化后为摘要场景覆写该值不会启动定时器。主链路不依赖开启 Debug/Ops。
 
 ### 5.7 ZIP 资料及本地诊断
 

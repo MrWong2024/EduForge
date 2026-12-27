@@ -2,6 +2,7 @@ import { AiContextError } from '../../ai-context/ai-context.types';
 import { DefaultStubAiFeedbackProvider } from './default-stub-ai-feedback.provider';
 import { AiContextReaderService } from '../../ai-context/ai-context-reader.service';
 import { Test } from '@nestjs/testing';
+import { InternalServerErrorException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
 import { mongo, Types, Mongoose } from 'mongoose';
@@ -52,7 +53,15 @@ const query = <T>(value: T) => {
   q.readConcern.mockReturnValue(q);
   return q;
 };
-async function harness() {
+const matched = { acknowledged: true, matchedCount: 1, modifiedCount: 1 };
+const missed = { acknowledged: true, matchedCount: 0, modifiedCount: 0 };
+
+async function harness(
+  claim: { __v: number; attempts: number; provider?: 'stub' | 'bailian' } = {
+    __v: 1,
+    attempts: 1,
+  },
+) {
   const job = {
     _id: new Types.ObjectId(),
     submissionId: new Types.ObjectId(),
@@ -61,7 +70,7 @@ async function harness() {
     status: 'RUNNING',
     budgetVersion: 1,
     requests: [],
-    attempts: 1,
+    ...claim,
     maxAttempts: 3,
     lockOwner: 'unit-claim',
   };
@@ -77,12 +86,12 @@ async function harness() {
         ]
       >()
       .mockReturnValue(query({ _id: job._id })),
-    updateOne: jest.fn().mockReturnValue(query({ matchedCount: 1 })),
+    updateOne: jest.fn().mockReturnValue(query(matched)),
     exists: jest.fn().mockResolvedValue({ _id: job._id }),
   };
-  jobModel.findOneAndUpdate.mockReturnValueOnce(query(job));
+  jobModel.findOneAndUpdate.mockReturnValueOnce(query({ ...job }));
   const transactionJob = {
-    updateOne: jest.fn().mockReturnValue(query({ matchedCount: 1 })),
+    updateOne: jest.fn().mockReturnValue(query(matched)),
   };
   const feedback = {
     find: jest.fn().mockReturnValue(query([])),
@@ -199,6 +208,28 @@ async function harness() {
   };
 }
 
+function runningAt(
+  job: Awaited<ReturnType<typeof harness>>['job'],
+  version: number,
+) {
+  const requiredConditions: unknown = expect.arrayContaining([
+    { $eq: ['$budgetVersion', 1] },
+    { $isArray: '$requests' },
+    { $eq: ['$maxAttempts', 3] },
+    { $eq: ['$status', 'RUNNING'] },
+    { $eq: ['$attempts', job.attempts] },
+    { $eq: ['$lockOwner', job.lockOwner] },
+  ]);
+  return {
+    _id: job._id,
+    status: 'RUNNING',
+    attempts: job.attempts,
+    lockOwner: job.lockOwner,
+    $expr: { $and: requiredConditions },
+    $and: [{ $expr: { $eq: ['$__v', version] } }],
+  };
+}
+
 function diagnosticFor(submissionId: string) {
   const saveCompaction = jest
     .fn<Promise<void>, [AiFeedbackCompactionDiagnostic]>()
@@ -214,7 +245,10 @@ function diagnosticFor(submissionId: string) {
   return { handle, saveCompaction };
 }
 
-function mockModelHttp(items: AiFeedbackItem[]) {
+function mockModelHttp(
+  items: AiFeedbackItem[],
+  usage: 'reported' | 'missing' = 'reported',
+) {
   return jest.spyOn(globalThis, 'fetch').mockResolvedValue(
     new Response(
       JSON.stringify({
@@ -224,11 +258,10 @@ function mockModelHttp(items: AiFeedbackItem[]) {
             message: { content: JSON.stringify({ items }) },
           },
         ],
-        usage: {
-          prompt_tokens: 10,
-          completion_tokens: 2,
-          total_tokens: 12,
-        },
+        usage:
+          usage === 'reported'
+            ? { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 }
+            : undefined,
       }),
     ),
   );
@@ -331,7 +364,11 @@ describe('claim and paid request persistence gates (no database)', () => {
         expect(fetch).not.toHaveBeenCalled();
         expect(h.jobModel.updateOne).not.toHaveBeenCalled();
         expect(h.feedback.insertMany).not.toHaveBeenCalled();
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1][0]).toMatchObject(
+          runningAt(h.job, 1),
+        );
         expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
+          $inc: { __v: 1 },
           $set: {
             status: 'DEAD',
             failureCode: 'INTERNAL_ERROR',
@@ -409,6 +446,131 @@ describe('claim and paid request persistence gates (no database)', () => {
       ).rejects.toThrow(field);
     }
   });
+  it.each([
+    { previous: 'bailian', reserveAt: 4, checkAt: 5 },
+    { previous: 'stub', reserveAt: 5, checkAt: 6 },
+  ] as const)(
+    'checks a second claim after local throttling with previous provider $previous and no reported usage',
+    async ({ previous, reserveAt, checkAt }) => {
+      const h = await harness({ __v: 4, attempts: 2, provider: previous });
+      const fetch = mockModelHttp([], 'missing');
+      try {
+        expect(await h.processor.processOnce(1)).toEqual({
+          processed: 1,
+          succeeded: 1,
+          failed: 0,
+          dead: 0,
+        });
+        expect(fetch).toHaveBeenCalledTimes(1);
+        const checks = h.jobModel.exists.mock.calls;
+        if (previous === 'bailian') {
+          expect(checks[0]).toMatchObject([
+            { ...runningAt(h.job, 4), provider: 'bailian' },
+          ]);
+          expect(h.jobModel.exists.mock.invocationCallOrder[0]).toBeLessThan(
+            h.jobModel.updateOne.mock.invocationCallOrder[0],
+          );
+          expect(h.jobModel.updateOne).toHaveBeenCalledTimes(1);
+        } else {
+          expect(h.jobModel.updateOne.mock.calls[0]).toMatchObject([
+            runningAt(h.job, 4),
+            { $inc: { __v: 1 }, $set: { provider: 'bailian' } },
+          ]);
+          expect(h.jobModel.updateOne).toHaveBeenCalledTimes(2);
+        }
+        expect(h.jobModel.updateOne.mock.calls.at(-1)).toMatchObject([
+          { ...runningAt(h.job, reserveAt), 'requests.claimNo': { $ne: 2 } },
+          {
+            $inc: { __v: 1 },
+            $push: { requests: { claimNo: 2, usage: null } },
+          },
+        ]);
+        expect(checks.slice(-2)).toMatchObject([
+          [
+            {
+              ...runningAt(h.job, checkAt),
+              requests: {
+                $elemMatch: { claimNo: 2, usage: { $type: 'null' } },
+              },
+            },
+          ],
+          [runningAt(h.job, checkAt)],
+        ]);
+        expect(h.transactionJob.updateOne.mock.calls).toMatchObject([
+          [
+            runningAt(h.job, checkAt),
+            { $inc: { __v: 1 }, $set: { status: 'SUCCEEDED' } },
+            { session: h.session },
+          ],
+        ]);
+        expect(h.feedback.insertMany).not.toHaveBeenCalled();
+      } finally {
+        await h.module.close();
+      }
+    },
+  );
+
+  it.each([
+    { stage: 'same provider', writes: 0, calls: 0, version: 4 },
+    { stage: 'null usage', writes: 1, calls: 1, version: 5 },
+    { stage: 'reported usage', writes: 2, calls: 1, version: 5 },
+  ])(
+    'stops at a rejected $stage guard and does not count a stale failure',
+    async ({ stage, writes, calls, version }) => {
+      const h = await harness({ __v: 4, attempts: 2, provider: 'bailian' });
+      const fetch = mockModelHttp(
+        [feedbackItem],
+        stage === 'null usage' ? 'missing' : 'reported',
+      );
+      h.jobModel.findOneAndUpdate.mockReturnValueOnce(query(null));
+      if (stage === 'same provider')
+        h.jobModel.exists.mockResolvedValueOnce(null);
+      else if (stage === 'null usage') {
+        h.jobModel.exists
+          .mockResolvedValueOnce({ _id: h.job._id })
+          .mockResolvedValueOnce(null);
+      } else {
+        h.jobModel.updateOne
+          .mockReturnValueOnce(query(matched))
+          .mockReturnValueOnce(query(missed));
+      }
+      try {
+        expect(await h.processor.processOnce(1)).toEqual({
+          processed: 1,
+          succeeded: 0,
+          failed: 0,
+          dead: 0,
+        });
+        expect(fetch).toHaveBeenCalledTimes(calls);
+        expect(h.jobModel.updateOne).toHaveBeenCalledTimes(writes);
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1][0]).toMatchObject(
+          runningAt(h.job, version),
+        );
+        expect(h.transactionConnection.startSession).not.toHaveBeenCalled();
+        expect(h.feedback.insertMany).not.toHaveBeenCalled();
+        expect(h.release).toHaveBeenCalledTimes(calls);
+      } finally {
+        await h.module.close();
+      }
+    },
+  );
+
+  it('refuses a further step or failure write when the claim exhausted the safe version range', async () => {
+    const h = await harness({ __v: Number.MAX_SAFE_INTEGER, attempts: 1 });
+    const fetch = mockModelHttp([]);
+    try {
+      await expect(h.processor.processOnce(1)).rejects.toThrow(
+        InternalServerErrorException,
+      );
+      expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
+      expect(h.jobModel.updateOne).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(h.transactionConnection.startSession).not.toHaveBeenCalled();
+    } finally {
+      await h.module.close();
+    }
+  });
+
   it.each(['unmatched', 'database failure'])(
     'blocks fetch when reservation is %s and never schedules a paid replay',
     async (mode) => {
@@ -416,10 +578,12 @@ describe('claim and paid request persistence gates (no database)', () => {
       const fetchMock = jest
         .spyOn(globalThis, 'fetch')
         .mockRejectedValue(new Error('Unexpected fetch'));
-      h.jobModel.updateOne.mockReturnValueOnce(query({ matchedCount: 1 }));
-      const reserve = query({ matchedCount: 0 });
-      if (mode === 'database failure')
-        reserve.exec.mockRejectedValue(new Error('synthetic write failure'));
+      h.jobModel.updateOne.mockReturnValueOnce(query(matched));
+      const reserve = query(missed);
+      if (mode === 'database failure') {
+        reserve.exec.mockRejectedValue(new mongo.MongoNetworkError('timeout'));
+        h.jobModel.exists.mockReturnValueOnce(query(null));
+      }
       h.jobModel.updateOne.mockReturnValueOnce(reserve);
       try {
         expect(await h.processor.processOnce(1)).toEqual({
@@ -429,6 +593,11 @@ describe('claim and paid request persistence gates (no database)', () => {
           dead: 1,
         });
         expect(fetchMock).not.toHaveBeenCalled();
+        expect(h.jobModel.updateOne).toHaveBeenCalledTimes(2);
+        expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+        expect(h.jobModel.exists).toHaveBeenCalledTimes(
+          mode === 'database failure' ? 1 : 0,
+        );
         const claim = h.jobModel.findOneAndUpdate.mock.calls[0];
         const requiredConditions: unknown = expect.arrayContaining([
           { $eq: ['$budgetVersion', 1] },
@@ -442,16 +611,15 @@ describe('claim and paid request persistence gates (no database)', () => {
           $expr: { $and: requiredConditions },
         });
         expect(claim[1]).toMatchObject({
-          $inc: { attempts: 1 },
+          $inc: { attempts: 1, __v: 1 },
           $set: { status: 'RUNNING' },
         });
-        const final = h.jobModel.findOneAndUpdate.mock.calls[1];
-        expect(final[0]).toMatchObject({
-          _id: h.job._id,
-          status: 'RUNNING',
-          attempts: 1,
-          lockOwner: 'unit-claim',
+        expect(claim[2]).toMatchObject({
+          returnDocument: 'after',
+          sort: { createdAt: 1 },
         });
+        const final = h.jobModel.findOneAndUpdate.mock.calls[1];
+        expect(final[0]).toMatchObject(runningAt(h.job, 2));
         expect(final[1]).toMatchObject({
           $set: {
             status: 'DEAD',
@@ -459,7 +627,7 @@ describe('claim and paid request persistence gates (no database)', () => {
             notBefore: null,
           },
         });
-        expect(final[1]).not.toHaveProperty('$inc');
+        expect(final[1].$inc).toEqual({ __v: 1 });
       } finally {
         await h.module.close();
       }
@@ -472,11 +640,12 @@ describe('claim and paid request persistence gates (no database)', () => {
       const fetchMock = mockModelHttp([feedbackItem]);
       if (stage === 'usage') {
         h.jobModel.updateOne
-          .mockReturnValueOnce(query({ matchedCount: 1 }))
-          .mockReturnValueOnce(query({ matchedCount: 1 }));
-        const failure = query({ matchedCount: 1 });
-        failure.exec.mockRejectedValue(new Error('usage write failed'));
+          .mockReturnValueOnce(query(matched))
+          .mockReturnValueOnce(query(matched));
+        const failure = query(null);
+        failure.exec.mockRejectedValue(new mongo.MongoNetworkError('timeout'));
         h.jobModel.updateOne.mockReturnValueOnce(failure);
+        h.jobModel.exists.mockReturnValueOnce(query(null));
       } else
         h.feedback.insertMany.mockRejectedValue(
           new mongo.MongoServerError({
@@ -490,7 +659,13 @@ describe('claim and paid request persistence gates (no database)', () => {
           failed: 0,
         });
         expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(h.jobModel.updateOne).toHaveBeenCalledTimes(3);
+        expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1][0]).toMatchObject(
+          runningAt(h.job, stage === 'feedback' ? 4 : 3),
+        );
         expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
+          $inc: { __v: 1 },
           $set: { failureCode: 'INTERNAL_ERROR', status: 'DEAD' },
         });
         expect(h.session.abortTransaction).toHaveBeenCalledTimes(
@@ -512,7 +687,11 @@ describe('claim and paid request persistence gates (no database)', () => {
       expect(await h.processor.processOnce(1)).toMatchObject({ failed: 1 });
       expect(fetchMock).not.toHaveBeenCalled();
       expect(h.jobModel.updateOne).toHaveBeenCalledTimes(1);
+      expect(h.jobModel.findOneAndUpdate.mock.calls[1][0]).toMatchObject(
+        runningAt(h.job, 2),
+      );
       expect(h.jobModel.findOneAndUpdate.mock.calls[1][1]).toMatchObject({
+        $inc: { __v: 1 },
         $set: { status: 'FAILED', failureCode: 'RATE_LIMITED' },
       });
     } finally {
@@ -555,13 +734,142 @@ describe('claim and paid request persistence gates (no database)', () => {
   });
 });
 
+describe('lost claim-step receipts (no database)', () => {
+  afterEach(() => jest.restoreAllMocks());
+
+  it.each([
+    { stage: 'provider', writes: 1, version: 2, calls: 0 },
+    { stage: 'reservation', writes: 2, version: 3, calls: 0 },
+    { stage: 'usage', writes: 3, version: 4, calls: 1 },
+  ])(
+    'uses exact $stage evidence only to close the failed claim, never to resume processing',
+    async ({ stage, writes, version, calls }) => {
+      const h = await harness();
+      const fetch = mockModelHttp([feedbackItem]);
+      for (let i = 1; i < writes; ++i)
+        h.jobModel.updateOne.mockReturnValueOnce(query(matched));
+      const lost = query(null);
+      lost.exec.mockRejectedValue(new mongo.MongoNetworkError('reply lost'));
+      h.jobModel.updateOne.mockReturnValueOnce(lost);
+      const proof = query({ _id: h.job._id });
+      h.jobModel.exists.mockReturnValueOnce(proof);
+      try {
+        expect(await h.processor.processOnce(1)).toEqual({
+          processed: 1,
+          succeeded: 0,
+          failed: 0,
+          dead: 1,
+        });
+        const expectProof = (facts: Record<string, unknown>) =>
+          expect(h.jobModel.exists.mock.calls).toMatchObject([
+            [{ ...runningAt(h.job, version), ...facts }],
+          ]);
+        if (stage === 'provider') {
+          expectProof({ provider: 'bailian' });
+        } else if (stage === 'reservation') {
+          const inputBytes: unknown = expect.any(Number);
+          const reservedAt: unknown = expect.any(Date);
+          expectProof({
+            requests: {
+              $elemMatch: {
+                claimNo: 1,
+                provider: 'bailian',
+                model: 'qwen-plus',
+                maxOutputTokens: 2048,
+                inputBytes,
+                reservedAt,
+                usage: { $type: 'null' },
+              },
+            },
+          });
+        } else {
+          expectProof({
+            requests: {
+              $elemMatch: {
+                claimNo: 1,
+                usage: {
+                  promptTokens: 10,
+                  completionTokens: 2,
+                  totalTokens: 12,
+                  inputTextTokens: null,
+                  cachedInputTokens: null,
+                  outputTextTokens: null,
+                  reasoningTokens: null,
+                },
+              },
+            },
+          });
+        }
+        expect(proof.read).toHaveBeenCalledWith('primary');
+        expect(proof.readConcern).toHaveBeenCalledWith('majority');
+        expect(proof.setOptions).toHaveBeenCalledTimes(1);
+        expect(proof.exec).toHaveBeenCalledTimes(1);
+        expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(2);
+        expect(h.jobModel.findOneAndUpdate.mock.calls[1]).toMatchObject([
+          runningAt(h.job, version),
+          {
+            $inc: { __v: 1 },
+            $set: { status: 'DEAD', failureCode: 'INTERNAL_ERROR' },
+          },
+        ]);
+        expect(h.jobModel.updateOne).toHaveBeenCalledTimes(writes);
+        expect(fetch).toHaveBeenCalledTimes(calls);
+        expect(h.transactionConnection.startSession).not.toHaveBeenCalled();
+        expect(h.feedback.insertMany).not.toHaveBeenCalled();
+        expect(h.release).toHaveBeenCalledTimes(stage === 'provider' ? 0 : 1);
+      } finally {
+        await h.module.close();
+      }
+    },
+  );
+
+  it.each(['read fails', 'conditional close misses'])(
+    'propagates an unconfirmed reservation without sending a request when the %s',
+    async (mode) => {
+      const h = await harness();
+      const fetch = mockModelHttp([]);
+      const reserve = query(null);
+      reserve.exec.mockRejectedValue(new mongo.MongoNetworkError('reply lost'));
+      h.jobModel.updateOne
+        .mockReturnValueOnce(query(matched))
+        .mockReturnValueOnce(reserve);
+      const proof = query(null);
+      if (mode === 'read fails')
+        proof.exec.mockRejectedValue(
+          new mongo.MongoNetworkError('read failed'),
+        );
+      h.jobModel.exists.mockReturnValueOnce(proof);
+      h.jobModel.findOneAndUpdate.mockReturnValueOnce(query(null));
+      try {
+        await expect(h.processor.processOnce(1)).rejects.toThrow(
+          'Job write unconfirmed',
+        );
+        expect(h.jobModel.exists).toHaveBeenCalledTimes(1);
+        expect(h.jobModel.updateOne).toHaveBeenCalledTimes(2);
+        expect(h.jobModel.findOneAndUpdate).toHaveBeenCalledTimes(
+          mode === 'read fails' ? 1 : 2,
+        );
+        if (mode === 'conditional close misses')
+          expect(h.jobModel.findOneAndUpdate.mock.calls[1][0]).toMatchObject(
+            runningAt(h.job, 2),
+          );
+        expect(h.release).toHaveBeenCalledTimes(1);
+        expect(h.transactionConnection.startSession).not.toHaveBeenCalled();
+        expect(fetch).not.toHaveBeenCalled();
+      } finally {
+        await h.module.close();
+      }
+    },
+  );
+});
+
 describe('claim-scoped result commit (no database)', () => {
   afterEach(() => jest.restoreAllMocks());
 
   it('skips feedback and terminal counts when the final claim update matches no Job', async () => {
     const h = await harness();
     const fetch = mockModelHttp([feedbackItem]);
-    h.transactionJob.updateOne.mockReturnValue(query({ matchedCount: 0 }));
+    h.transactionJob.updateOne.mockReturnValue(query(missed));
 
     try {
       expect(await h.processor.processOnce(1)).toEqual({
@@ -572,13 +880,8 @@ describe('claim-scoped result commit (no database)', () => {
       });
       expect(h.transactionJob.updateOne.mock.calls).toMatchObject([
         [
-          {
-            _id: h.job._id,
-            status: 'RUNNING',
-            attempts: h.job.attempts,
-            lockOwner: h.job.lockOwner,
-          },
-          { $set: { status: 'SUCCEEDED' } },
+          runningAt(h.job, 4),
+          { $inc: { __v: 1 }, $set: { status: 'SUCCEEDED' } },
           { session: h.session },
         ],
       ]);
@@ -615,13 +918,8 @@ describe('claim-scoped result commit (no database)', () => {
           dead: 0,
         });
         expect(h.jobModel.findOneAndUpdate.mock.calls[1]).toMatchObject([
-          {
-            _id: h.job._id,
-            status: 'RUNNING',
-            attempts: h.job.attempts,
-            lockOwner: h.job.lockOwner,
-          },
-          { $set: { status } },
+          runningAt(h.job, 2),
+          { $inc: { __v: 1 }, $set: { status } },
         ]);
         expect(h.transactionConnection.startSession).not.toHaveBeenCalled();
         expect(h.feedback.insertMany).not.toHaveBeenCalled();
@@ -636,6 +934,7 @@ describe('claim-scoped result commit (no database)', () => {
   it('retries a transient result write on the same session without replaying provider, budget, or usage', async () => {
     const h = await harness();
     const fetch = mockModelHttp([feedbackItem]);
+    const compact = jest.spyOn(compactor, 'compactAiFeedbackItems');
     const conflict = new mongo.MongoServerError({
       code: 112,
       errmsg: 'synthetic write conflict',
@@ -653,14 +952,31 @@ describe('claim-scoped result commit (no database)', () => {
         dead: 0,
       });
       expect(fetch).toHaveBeenCalledTimes(1);
+      expect(compact).toHaveBeenCalledTimes(1);
       expect(h.jobModel.updateOne).toHaveBeenCalledTimes(3);
+      expect(h.jobModel.updateOne.mock.calls[0]).toMatchObject([
+        runningAt(h.job, 1),
+        { $inc: { __v: 1 }, $set: { provider: 'bailian' } },
+      ]);
       expect(h.jobModel.updateOne.mock.calls[1]).toMatchObject([
-        { _id: h.job._id, 'requests.claimNo': { $ne: h.job.attempts } },
-        { $push: { requests: { claimNo: h.job.attempts, usage: null } } },
+        { ...runningAt(h.job, 2), 'requests.claimNo': { $ne: 1 } },
+        {
+          $inc: { __v: 1 },
+          $push: { requests: { claimNo: 1, usage: null } },
+        },
       ]);
       expect(h.jobModel.updateOne.mock.calls[2]).toMatchObject([
-        { _id: h.job._id, 'requests.claimNo': h.job.attempts },
-        { $set: { 'requests.$.usage': { totalTokens: 12 } } },
+        {
+          ...runningAt(h.job, 3),
+          requests: { $elemMatch: { claimNo: 1, usage: { $type: 'null' } } },
+        },
+        {
+          $inc: { __v: 1 },
+          $set: { 'requests.$.usage': { totalTokens: 12 } },
+        },
+      ]);
+      expect(h.jobModel.exists.mock.calls).toMatchObject([
+        [runningAt(h.job, 4)],
       ]);
       expect(h.transactionConnection.startSession).toHaveBeenCalledTimes(1);
       expect(h.session.startTransaction).toHaveBeenCalledTimes(2);
@@ -668,6 +984,13 @@ describe('claim-scoped result commit (no database)', () => {
       expect(h.session.commitTransaction).toHaveBeenCalledTimes(1);
       expect(h.session.endSession).toHaveBeenCalledTimes(1);
       expect(h.transactionJob.updateOne).toHaveBeenCalledTimes(2);
+      for (const call of h.transactionJob.updateOne.mock.calls) {
+        expect(call).toMatchObject([
+          runningAt(h.job, 4),
+          { $inc: { __v: 1 }, $set: { status: 'SUCCEEDED' } },
+          { session: h.session },
+        ]);
+      }
       expect(h.feedback.find).toHaveBeenCalledTimes(2);
       expect(existingFeedback.session.mock.calls).toEqual([
         [h.session],
@@ -733,6 +1056,7 @@ describe('claim-scoped result commit (no database)', () => {
           _id: h.job._id,
           attempts: h.job.attempts,
           status: 'SUCCEEDED',
+          $expr: { $eq: ['$__v', 5] },
         });
         expect(proof.read).toHaveBeenCalledWith('primary');
         expect(proof.readConcern).toHaveBeenCalledWith('majority');
@@ -1183,22 +1507,10 @@ describe('claim-local pre-persistence compaction diagnostics (no database)', () 
         failed: 0,
         dead: 0,
       });
-      const requiredConditions: unknown = expect.arrayContaining([
-        { $eq: ['$budgetVersion', 1] },
-        { $eq: ['$maxAttempts', 3] },
-        { $eq: ['$status', 'RUNNING'] },
-        { $eq: ['$attempts', h.job.attempts] },
-        { $eq: ['$lockOwner', h.job.lockOwner] },
-      ]);
       expect(h.transactionJob.updateOne).toHaveBeenCalledWith(
+        runningAt(h.job, 2),
         {
-          _id: h.job._id,
-          status: 'RUNNING',
-          attempts: h.job.attempts,
-          lockOwner: h.job.lockOwner,
-          $expr: { $and: requiredConditions },
-        },
-        {
+          $inc: { __v: 1 },
           $set: {
             status: 'SUCCEEDED',
             lockedAt: null,

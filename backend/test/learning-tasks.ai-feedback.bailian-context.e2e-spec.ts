@@ -65,6 +65,7 @@ type CreatedTaskResponse = {
 
 type TemplateReceipt = CreatedTaskResponse & { version: number };
 type InstanceReceipt = Pick<ClassroomTaskResponseDto, 'id' | 'version'>;
+type StoredJob = AiFeedbackJob & { __v: number; updatedAt: Date };
 
 type ReferenceTaskEvidence = {
   _id: Types.ObjectId;
@@ -311,7 +312,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     const database = independentConnection.db;
     if (!database) throw new Error('Independent test database unavailable');
     return database
-      .collection<AiFeedbackJob>(aiFeedbackJobModel.collection.name)
+      .collection<StoredJob>(aiFeedbackJobModel.collection.name)
       .findOne({ submissionId: new Types.ObjectId(id) });
   };
   const submitAndRequest = async (
@@ -516,13 +517,107 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
   };
   const makeDue = async (id: string) => {
     // Approved controlled scheduling advancement; no status/attempt/usage rewrite.
-    await aiFeedbackJobModel.updateOne(
+    const result = await aiFeedbackJobModel.updateOne(
       {
         submissionId: new Types.ObjectId(id),
         status: AiFeedbackJobStatus.Failed,
       },
       { $set: { notBefore: new Date(0) } },
     );
+    expect(result.modifiedCount).toBe(1);
+  };
+
+  const requestIsolatedJob = async () => {
+    // A separate instance keeps the rate limit independent of other cases.
+    const template = await contextTask([]);
+    const instance = await publishContext(template.id, template.version);
+    const id = await submitContext(instance);
+    await requestContext(id);
+    return id;
+  };
+
+  const readAI = async (id: string) => {
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent test database');
+    return db
+      .collection(feedbackModel.collection.name)
+      .find({ submissionId: new Types.ObjectId(id), source: FeedbackSource.AI })
+      .toArray();
+  };
+
+  // Observe the real claim before provider assignment, then await each real
+  // persistence callback before allowing the local HTTP provider to continue.
+  const traceClaim = async (
+    id: string,
+    invalidateBefore?: 'provider' | 'reservation' | 'usage',
+  ) => {
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent test database');
+    const jobs = db.collection<StoredJob>(aiFeedbackJobModel.collection.name);
+    type Snapshot = mongo.WithId<StoredJob>;
+    const snapshots: {
+      claimed?: Snapshot;
+      assigned?: Snapshot;
+      reserved?: Snapshot;
+      reported?: Snapshot;
+      invalidated?: Snapshot;
+    } = {};
+    const snapshot = async () => {
+      const job = await readNativeJob(id);
+      if (!job) throw new Error('Missing observed Job');
+      return job;
+    };
+    const invalidate = async (before: Snapshot) => {
+      // Isolate the version predicate. No production re-entry is implied.
+      const changed = await jobs.findOneAndUpdate(
+        {
+          _id: before._id,
+          __v: before.__v,
+          status: AiFeedbackJobStatus.Running,
+        },
+        { $inc: { __v: 1 } },
+        { returnDocument: 'after' },
+      );
+      if (!changed) throw new Error('Controlled version change missed');
+      snapshots.invalidated = changed;
+    };
+    const reader = app.get(AiContextReaderService);
+    const provider = app.get<AiFeedbackProvider>(AI_FEEDBACK_PROVIDER_TOKEN);
+    const read = jest
+      .spyOn(reader, 'read')
+      .mockImplementationOnce(async (refs) => {
+        snapshots.claimed = await snapshot();
+        if (invalidateBefore === 'provider')
+          await invalidate(snapshots.claimed);
+        return reader.read(refs);
+      });
+    const analyze = jest
+      .spyOn(provider, 'analyzeSubmission')
+      .mockImplementationOnce(async (context, execution) => {
+        snapshots.assigned = await snapshot();
+        if (invalidateBefore === 'reservation')
+          await invalidate(snapshots.assigned);
+        return provider.analyzeSubmission(context, {
+          ...execution,
+          reserveRequest: async (request) => {
+            await execution.reserveRequest(request);
+            snapshots.reserved = await snapshot();
+          },
+          reportUsage: async (usage) => {
+            if (invalidateBefore === 'usage')
+              await invalidate(await snapshot());
+            await execution.reportUsage(usage);
+            snapshots.reported = await snapshot();
+          },
+        });
+      });
+    try {
+      const result = await processOwned(1);
+      return { ...snapshots, result, final: await snapshot() };
+    } finally {
+      analyze.mockRestore();
+      read.mockRestore();
+    }
   };
 
   const holdResultInsert = (
@@ -575,22 +670,29 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
               return { error } as const;
             },
           );
-          if (
-            !(await database.collection(collection.name).findOne(
-              {
-                submissionId: submission,
-                source: FeedbackSource.AI,
-                message,
-              },
-              {
-                session: options?.session,
-                maxTimeMS: 3000,
-                readPreference: 'primary',
-              },
-            ))
-          ) {
+          const written = await database.collection(collection.name).findOne(
+            {
+              submissionId: submission,
+              source: FeedbackSource.AI,
+              message,
+            },
+            {
+              session: options?.session,
+              maxTimeMS: 3000,
+              readPreference: 'primary',
+            },
+          );
+          if (!written) {
             throw new Error('No new feedback was written at the barrier');
           }
+          expect(written.__v).toBe(0);
+          const pendingCommit = await database
+            .collection(aiFeedbackJobModel.collection.name)
+            .findOne(
+              { submissionId: submission },
+              { session: options?.session, maxTimeMS: 3000 },
+            );
+          expect(pendingCommit).toMatchObject({ status: 'SUCCEEDED', __v: 5 });
           signalReached();
           await waitForResultBarrier(released, 'release the result write');
           if (abort)
@@ -1078,7 +1180,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       });
       const database = independentConnection.db;
       if (!database) throw new Error('Missing result verification database');
-      const jobs = database.collection<AiFeedbackJob>(
+      const jobs = database.collection<StoredJob>(
         aiFeedbackJobModel.collection.name,
       );
       const feedback = database.collection<Feedback>(
@@ -1087,6 +1189,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       const options = { maxTimeMS: 4000, readPreference: 'primary' } as const;
       const claim = await jobs.findOne({ submissionId: submission }, options);
       if (!claim) throw new Error('Missing owned AI Job');
+      expect(claim).toMatchObject({ __v: 0, attempts: 0, requests: [] });
       const originalRows = await feedback
         .find({ submissionId: submission }, options)
         .toArray();
@@ -1133,6 +1236,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
           submissionId: id,
           jobId: claim._id.toString(),
           status: job?.status,
+          version: job?.__v,
           historicalAI: rows.filter((row) => row._id.equals(historical._id))
             .length,
           newAI: newCount,
@@ -1157,6 +1261,11 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         );
         for (const row of [...rows, ...publicRows]) {
           expect(row).not.toHaveProperty('type');
+        }
+        for (const row of publicRows) {
+          expect(row).not.toHaveProperty('__v');
+          if (row.source === FeedbackSource.AI)
+            expect(row).not.toHaveProperty('version');
         }
         expect(publicRows.map((row) => row.id).sort()).toEqual(
           rows.map((row) => row._id.toString()).sort(),
@@ -1208,6 +1317,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         }
       }
       expect(paused.job?.status).toBe(AiFeedbackJobStatus.Running);
+      expect(paused.job?.__v).toBe(4);
       expect(paused.job?.lockOwner).toEqual(expect.any(String));
       // This also reproduces the regression: the legacy write allows one new
       // item to escape while the still-locked Job is externally RUNNING.
@@ -1217,7 +1327,15 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       const completed = await readEvidence(abort ? 'rolled-back' : 'committed');
       expect(completed.newCount).toBe(abort ? 0 : 1);
       expect(completed.rows).toHaveLength(abort ? 2 : 3);
+      if (!abort)
+        expect(
+          completed.rows.find(
+            (row) =>
+              row.source === FeedbackSource.AI && row.message === novel.message,
+          ),
+        ).toMatchObject({ __v: 0 });
       expect(completed.job).toMatchObject({
+        __v: 5,
         status: abort
           ? AiFeedbackJobStatus.Dead
           : AiFeedbackJobStatus.Succeeded,
@@ -1577,6 +1695,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(getCapturedPayloads()).toHaveLength(1);
       expect(await readNativeJob(id)).toMatchObject({
         status: AiFeedbackJobStatus.Succeeded,
+        __v: 5,
         attempts: 1,
         requests: [{ claimNo: 1, usage: expectedValidRequestUsage }],
       });
@@ -1591,6 +1710,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         )
         .toArray();
       expect(stored).toHaveLength(1);
+      expect(stored[0]).toMatchObject({ __v: 0 });
       const response = await studentAgent
         .get(`/api/learning-tasks/submissions/${id}/feedback`)
         .timeout({ deadline: 15000 })
@@ -1599,6 +1719,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(received).toMatchObject([
         { id: stored[0]._id.toHexString(), submissionId: id },
       ]);
+      expect(received[0]).not.toHaveProperty('version');
+      expect(received[0]).not.toHaveProperty('__v');
       for (const row of [stored[0], received[0]]) {
         expect(row).not.toHaveProperty('type');
         expect(row).toMatchObject({ ...item, source: FeedbackSource.AI });
@@ -1673,6 +1795,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         expect(getCapturedPayloads()).toHaveLength(1);
         expect(await readNativeJob(id)).toMatchObject({
           status: AiFeedbackJobStatus.Succeeded,
+          __v: 5,
           attempts: 1,
           requests: [{ claimNo: 1, usage: expectedValidRequestUsage }],
         });
@@ -1829,6 +1952,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(getCapturedPayloads()).toHaveLength(0);
       expect(await readNativeJob(id)).toMatchObject({
         status: AiFeedbackJobStatus.Dead,
+        __v: 2,
         attempts: 1,
         failureCode: 'INTERNAL_ERROR',
         lastError: 'AI_FEEDBACK: INTERNAL_ERROR',
@@ -1906,6 +2030,11 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         .lean()
         .exec();
       expect(saved?.attempts).toBe(1);
+      expect(await readNativeJob(id)).toMatchObject({
+        __v: 3,
+        requests: [],
+        status: 'DEAD',
+      });
       if (material === 'source')
         console.info(
           'A2 budget rejection public aiReview=' +
@@ -1949,6 +2078,10 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         },
       });
       const failedJob = await readNativeJob(id);
+      expect(failedJob).toMatchObject({
+        __v: reported ? 5 : 4,
+        status: 'DEAD',
+      });
       expect(failedJob?.requests).toHaveLength(1);
       expect(failedJob?.requests?.[0].usage).toEqual(
         reported ? expectedValidRequestUsage : null,
@@ -1963,19 +2096,161 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     },
   );
 
+  it.each([false, true])(
+    'tracks claim, provider, reservation, usage and success (first response 503: %s)',
+    async (retry) => {
+      clearCapturedPayloads();
+      setResponses(retry ? [{ status: 503, usage: undefined }, {}] : [{}]);
+      const id = await requestIsolatedJob();
+      const initial = await readNativeJob(id);
+      if (!initial) throw new Error('Missing requested Job');
+      expect(initial).toMatchObject({
+        status: 'PENDING',
+        __v: 0,
+        attempts: 0,
+        requests: [],
+      });
+      expect(initial.provider).toBeUndefined();
+      const db = independentConnection.db;
+      if (!db) throw new Error('Missing independent test database');
+      const instances = app.get<Model<ClassroomTask>>(
+        getModelToken(ClassroomTask.name),
+      );
+      const related = () =>
+        Promise.all([
+          db
+            .collection(submissionModel.collection.name)
+            .findOne({ _id: initial.submissionId }),
+          db
+            .collection(instances.collection.name)
+            .findOne({ _id: initial.classroomTaskId }),
+          db
+            .collection(taskModel.collection.name)
+            .findOne({ _id: initial.taskId }),
+        ]);
+      const before = await related();
+      expect(before).toMatchObject([
+        { __v: 1, contentRevision: 0 },
+        { __v: 0 },
+        { __v: 0 },
+      ]);
+      expect(before[0]?.reviewStartedAt).toBeInstanceOf(Date);
+      const first = await traceClaim(id);
+      expect(first.claimed).toMatchObject({
+        __v: 1,
+        attempts: 1,
+        status: 'RUNNING',
+      });
+      expect(first.claimed?.updatedAt).toBeInstanceOf(Date);
+      expect(first.claimed?.provider).toBeUndefined();
+      expect(first.assigned).toMatchObject({
+        __v: 2,
+        provider: 'bailian',
+        requests: [],
+      });
+      expect(first.reserved).toMatchObject({
+        __v: 3,
+        requests: [{ claimNo: 1, usage: null }],
+      });
+      expect(first.reserved?.updatedAt).toBeInstanceOf(Date);
+      if (retry) {
+        expect(first.reported).toEqual(first.reserved);
+        expect(first.final).toMatchObject({
+          __v: 4,
+          status: 'FAILED',
+          failureCode: 'UPSTREAM_UNAVAILABLE',
+          attempts: 1,
+          requests: [{ claimNo: 1, usage: null }],
+        });
+        expect(first.final.notBefore).toBeInstanceOf(Date);
+        expect(first.result).toEqual({
+          processed: 1,
+          succeeded: 0,
+          failed: 1,
+          dead: 0,
+        });
+        expect(getCapturedPayloads()).toHaveLength(1);
+        expect(await readAI(id)).toHaveLength(0);
+        expect(await related()).toEqual(before);
+        await makeDue(id);
+      }
+      const success = retry ? await traceClaim(id) : first;
+      if (retry) {
+        expect(success.claimed).toMatchObject({
+          __v: 5,
+          attempts: 2,
+          status: 'RUNNING',
+          provider: 'bailian',
+        });
+        expect(success.claimed?.updatedAt).toBeInstanceOf(Date);
+        // Full equality includes updatedAt when the provider did not change.
+        expect(success.assigned).toEqual(success.claimed);
+        expect(success.reserved).toMatchObject({
+          __v: 6,
+          requests: [
+            { claimNo: 1, usage: null },
+            { claimNo: 2, usage: null },
+          ],
+        });
+      }
+      const requests = retry
+        ? [
+            { claimNo: 1, usage: null },
+            { claimNo: 2, usage: expectedValidRequestUsage },
+          ]
+        : [{ claimNo: 1, usage: expectedValidRequestUsage }];
+      expect(success.reported).toMatchObject({ __v: retry ? 7 : 4, requests });
+      expect(success.final).toMatchObject({
+        __v: retry ? 8 : 5,
+        attempts: retry ? 2 : 1,
+        status: 'SUCCEEDED',
+        requests,
+      });
+      expect(success.result).toEqual({
+        processed: 1,
+        succeeded: 1,
+        failed: 0,
+        dead: 0,
+      });
+      expect(getCapturedPayloads()).toHaveLength(retry ? 2 : 1);
+      expect(await readAI(id)).toMatchObject([
+        { __v: 0, message: 'Mock feedback' },
+      ]);
+      expect(await related()).toEqual(before);
+    },
+  );
+
   it('keeps successful missing usage unknown, including across student/teacher detail reads', async () => {
     clearCapturedPayloads();
     setResponses([{ usage: undefined }]);
     const id = await submitAndRequest();
-    expect(await processOwned(1)).toMatchObject({
-      succeeded: 1,
+    expect(await readNativeJob(id)).toMatchObject({ __v: 0, attempts: 0 });
+    const trace = await traceClaim(id);
+    expect(trace.claimed).toMatchObject({ __v: 1, attempts: 1 });
+    expect(trace.assigned).toMatchObject({ __v: 2, provider: 'bailian' });
+    expect(trace.reserved).toMatchObject({
+      __v: 3,
+      requests: [{ claimNo: 1, usage: null }],
     });
+    expect(trace.reserved?.updatedAt).toBeInstanceOf(Date);
+    expect(trace.reported).toEqual(trace.reserved);
+    expect(trace.result).toEqual({
+      processed: 1,
+      succeeded: 1,
+      failed: 0,
+      dead: 0,
+    });
+    expect(trace.final).toMatchObject({ __v: 4, status: 'SUCCEEDED' });
+    expect(getCapturedPayloads()).toHaveLength(1);
+    expect(await readAI(id)).toMatchObject([{ __v: 0 }]);
     const student = await readReview(id),
       teacher = await readReview(id, teacherAgent);
     expect((await readNativeJob(id))?.requests).toMatchObject([
       { claimNo: 1, usage: null },
     ]);
     expect(student.aiReview).toEqual(teacher.aiReview);
+    expect(student.aiReview).not.toHaveProperty('version');
+    expect(student.aiReview).not.toHaveProperty('__v');
     expect(student.aiReview).toMatchObject({
       inputCoverage: 'FULL',
       usage: {
@@ -2071,6 +2346,12 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(await processOwned(1)).toMatchObject({
         failed: 1,
       });
+      expect(await readNativeJob(id)).toMatchObject({
+        __v: firstUsage ? 5 : 4,
+        status: 'FAILED',
+        requests: [{ claimNo: 1, usage: expectedFirstUsage }],
+      });
+      expect(await readAI(id)).toHaveLength(0);
       const config = app.get(ConfigService);
       expect((await readReview(id)).aiReview.retryScheduled).toBe(false);
       config.set('AI_FEEDBACK_WORKER_ENABLED', true);
@@ -2083,6 +2364,12 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(await processOwned(1)).toMatchObject({
         failed: 1,
       });
+      expect(await readNativeJob(id)).toMatchObject({
+        __v: firstUsage ? 9 : 8,
+        status: 'FAILED',
+        attempts: 2,
+      });
+      expect(await readAI(id)).toHaveLength(0);
       await makeDue(id);
       expect(await processOwned(1)).toMatchObject({
         succeeded: 1,
@@ -2092,11 +2379,14 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       });
       const job = await readNativeJob(id);
       expect(job).toMatchObject({
+        __v: firstUsage ? 13 : 12,
+        status: 'SUCCEEDED',
         budgetVersion: 1,
         attempts: 3,
         maxAttempts: 3,
       });
       expect(job?.requests?.map((r) => r.claimNo)).toEqual([1, 2, 3]);
+      expect(await readAI(id)).toMatchObject([{ __v: 0 }]);
       expect(job?.requests?.map((r) => r.usage)).toEqual([
         expectedFirstUsage,
         expectedValidRequestUsage,
@@ -2123,7 +2413,18 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(await processOwned(1)).toMatchObject(
         i === 2 ? { dead: 1 } : { failed: 1 },
       );
+      expect(await readNativeJob(id)).toMatchObject({
+        __v: [5, 9, 13][i],
+        attempts: i + 1,
+        status: i === 2 ? 'DEAD' : 'FAILED',
+        requests: [1, 2, 3].slice(0, i + 1).map((claimNo) => ({
+          claimNo,
+          usage: expectedValidRequestUsage,
+        })),
+      });
+      expect(getCapturedPayloads()).toHaveLength(i + 1);
     }
+    expect(await readAI(id)).toHaveLength(0);
     const detail = await readReview(id);
     expect(detail.aiReview).toMatchObject({
       failure: { code: 'UPSTREAM_UNAVAILABLE' },
@@ -2166,6 +2467,13 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(await processOwned(1)).toMatchObject({
         failed: 1,
       });
+      expect(await readNativeJob(id)).toMatchObject({
+        __v: 4,
+        status: 'FAILED',
+        requests: [{ claimNo: 1, usage: null }],
+      });
+      expect(getCapturedPayloads()).toHaveLength(1);
+      expect(await readAI(id)).toHaveLength(0);
       expect((await readReview(id)).aiReview).toMatchObject({
         failure: { code: 'UPSTREAM_UNAVAILABLE' },
         usage: {
@@ -2186,6 +2494,15 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         totalTokens: null,
       });
       expect(getCapturedPayloads()).toHaveLength(2);
+      expect(await readNativeJob(id)).toMatchObject({
+        __v: 8,
+        status: 'SUCCEEDED',
+        requests: [
+          { claimNo: 1, usage: null },
+          { claimNo: 2, usage: expectedValidRequestUsage },
+        ],
+      });
+      expect(await readAI(id)).toMatchObject([{ __v: 0 }]);
     } finally {
       config.set('BAILIAN_TIMEOUT_MS', previous);
     }
@@ -2195,17 +2512,26 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     clearCapturedPayloads();
     setResponses([]);
     const id = await submitAndRequest();
+    const pending = await readNativeJob(id);
+    expect(pending).toMatchObject({ status: 'PENDING', __v: 0 });
     const requests = await runConcurrentOperations(
       Array.from({ length: 3 }, () => () => requestContext(id)),
     );
     expect(
       new Set(requests.map((r) => (r.body as { jobId: string }).jobId)).size,
     ).toBe(1);
+    expect(await readNativeJob(id)).toEqual(pending);
     const processed = await runConcurrentOperations([
       () => processOwned(1),
       () => processOwned(1),
     ]);
     expect(processed.reduce((n, r) => n + r.processed, 0)).toBe(1);
+    expect(processed).toEqual(
+      expect.arrayContaining([
+        { processed: 1, succeeded: 1, failed: 0, dead: 0 },
+        { processed: 0, succeeded: 0, failed: 0, dead: 0 },
+      ]),
+    );
     expect(getCapturedPayloads()).toHaveLength(1);
     expect(
       await aiFeedbackJobModel.countDocuments({
@@ -2220,8 +2546,30 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
           .exec()
       )?.attempts,
     ).toBe(1);
+    const completed = await readNativeJob(id);
+    expect(completed).toMatchObject({
+      __v: 5,
+      attempts: 1,
+      status: 'SUCCEEDED',
+      requests: [{ claimNo: 1, usage: expectedValidRequestUsage }],
+    });
+    const diagnostics = await teacherAgent
+      .get('/api/learning-tasks/ai-feedback/jobs')
+      .query({ status: 'SUCCEEDED', limit: 100 })
+      .expect(200);
+    const row = (diagnostics.body as { submissionId: string }[]).find(
+      (item) => item.submissionId === id,
+    );
+    expect(row).toMatchObject({ status: 'SUCCEEDED', attempts: 1 });
+    for (const field of ['__v', 'version', 'jobVersion', 'requests']) {
+      expect(row).not.toHaveProperty(field);
+    }
     const repeated = await requestContext(id);
     expect(repeated.body).toMatchObject({ status: 'SUCCEEDED' });
+    expect(repeated.body).not.toHaveProperty('version');
+    expect(repeated.body).not.toHaveProperty('__v');
+    expect(await readNativeJob(id)).toEqual(completed);
+    expect(await readAI(id)).toMatchObject([{ __v: 0 }]);
     expect(await processOwned(1)).toMatchObject({
       processed: 0,
     });
@@ -2276,6 +2624,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       const job = await readNativeJob(id);
       expect(job).toMatchObject({
         status: AiFeedbackJobStatus.Succeeded,
+        __v: earlierRequests ? 13 : 5,
         attempts: claimNumbers.length,
         requests: claimNumbers.map((claimNo) => ({
           claimNo,
@@ -2416,6 +2765,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     const completed = await readNativeJob(valid);
     expect(completed).toMatchObject({
       status: 'SUCCEEDED',
+      __v: 5,
       attempts: 3,
       maxAttempts: 3,
     });
@@ -2541,6 +2891,212 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     );
   });
 
+  it('switches from a locally throttled stub claim to Bailian without filling the claimNo gap', async () => {
+    clearCapturedPayloads();
+    setResponses([{}]);
+    const id = await requestIsolatedJob();
+    // Prior deployment fixture: claim, stub assignment, local limit. No HTTP.
+    const prior = await aiFeedbackJobModel.updateOne(
+      {
+        submissionId: new Types.ObjectId(id),
+        status: AiFeedbackJobStatus.Pending,
+        __v: 0,
+      },
+      {
+        $set: {
+          status: 'FAILED',
+          __v: 3,
+          provider: 'stub',
+          attempts: 1,
+          notBefore: new Date(0),
+          lastError: 'AI_FEEDBACK: RATE_LIMIT_LOCAL',
+          failureCode: 'RATE_LIMITED',
+        },
+      },
+    );
+    expect(prior.modifiedCount).toBe(1);
+    const trace = await traceClaim(id);
+    expect(trace.claimed).toMatchObject({
+      __v: 4,
+      attempts: 2,
+      provider: 'stub',
+    });
+    expect(trace.assigned).toMatchObject({
+      __v: 5,
+      provider: 'bailian',
+      requests: [],
+    });
+    expect(trace.reserved).toMatchObject({
+      __v: 6,
+      requests: [{ claimNo: 2, usage: null }],
+    });
+    expect(trace.reported).toMatchObject({ __v: 7 });
+    expect(trace.final).toMatchObject({
+      __v: 8,
+      status: 'SUCCEEDED',
+      requests: [{ claimNo: 2, usage: expectedValidRequestUsage }],
+    });
+    expect(getCapturedPayloads()).toHaveLength(1);
+    expect(await readAI(id)).toMatchObject([{ __v: 0 }]);
+  });
+
+  it.each([
+    ['provider', false, 6, 0],
+    ['reservation', false, 3, 0],
+    ['usage', false, 4, 1],
+    ['usage', true, 4, 1],
+  ] as const)(
+    'rejects an outdated version before %s (missing usage: %s)',
+    async (step, missing, version, calls) => {
+      clearCapturedPayloads();
+      const id = await requestIsolatedJob();
+      if (step === 'provider') {
+        setResponses([{ status: 503, usage: undefined }]);
+        expect(await processOwned(1)).toMatchObject({ failed: 1 });
+        expect(getCapturedPayloads()).toHaveLength(1);
+        clearCapturedPayloads();
+        await makeDue(id);
+      }
+      setResponses([{ usage: missing ? undefined : validUsage }]);
+      const trace = await traceClaim(id, step);
+      expect(trace.result).toEqual({
+        processed: 1,
+        succeeded: 0,
+        failed: 0,
+        dead: 0,
+      });
+      expect(trace.invalidated).toMatchObject({
+        __v: version,
+        attempts: step === 'provider' ? 2 : 1,
+        status: 'RUNNING',
+        provider: 'bailian',
+        requests: step === 'reservation' ? [] : [{ claimNo: 1, usage: null }],
+      });
+      expect(trace.final).toEqual(trace.invalidated);
+      if (step === 'provider') expect(trace.assigned).toBeUndefined();
+      if (step === 'reservation') expect(trace.reserved).toBeUndefined();
+      expect(trace.reported).toBeUndefined();
+      expect(getCapturedPayloads()).toHaveLength(calls);
+      expect(await readAI(id)).toHaveLength(0);
+    },
+  );
+
+  it('rejects a changed Job version at the transaction write after usage and compaction', async () => {
+    clearCapturedPayloads();
+    setResponses([{}]);
+    const id = await requestIsolatedJob();
+    const db = independentConnection.db;
+    if (!db) throw new Error('Missing independent test database');
+    const collection = getClassroomTaskTransactionModel(
+      transactionConnection,
+      aiFeedbackJobModel,
+    ).collection;
+    const update = collection.updateOne.bind(
+      collection,
+    ) as typeof collection.updateOne;
+    let matched: number | undefined;
+    const write = jest
+      .spyOn(collection, 'updateOne')
+      .mockImplementationOnce(async (...args) => {
+        const change = await db
+          .collection(aiFeedbackJobModel.collection.name)
+          .updateOne(
+            { submissionId: new Types.ObjectId(id), status: 'RUNNING', __v: 4 },
+            { $inc: { __v: 1 } },
+          );
+        if (change.modifiedCount !== 1)
+          throw new Error('Missed controlled version change');
+        const receipt = await update(...args);
+        matched = receipt.matchedCount;
+        return receipt;
+      });
+    try {
+      expect(await processOwned(1)).toEqual({
+        processed: 1,
+        succeeded: 0,
+        failed: 0,
+        dead: 0,
+      });
+      expect(matched).toBe(0);
+      expect(await readNativeJob(id)).toMatchObject({
+        status: 'RUNNING',
+        __v: 5,
+        attempts: 1,
+        requests: [{ claimNo: 1, usage: expectedValidRequestUsage }],
+      });
+      expect(getCapturedPayloads()).toHaveLength(1);
+      expect(await readAI(id)).toHaveLength(0);
+    } finally {
+      write.mockRestore();
+    }
+  });
+
+  it.each(['reservation', 'usage'])(
+    'closes safely after the %s write took effect but its reply was lost',
+    async (step) => {
+      clearCapturedPayloads();
+      setResponses([{}]);
+      const id = await requestIsolatedJob();
+      const job = await readNativeJob(id);
+      if (!job) throw new Error('Missing requested Job');
+      const collection = aiFeedbackJobModel.collection;
+      const update = collection.updateOne.bind(
+        collection,
+      ) as typeof collection.updateOne;
+      let writes = 0;
+      const lost = jest
+        .spyOn(collection, 'updateOne')
+        .mockImplementation(async (...args) => {
+          const [filter, change] = args;
+          const receipt = await update(...args);
+          if (
+            filter._id instanceof Types.ObjectId &&
+            filter._id.equals(job._id) &&
+            (step === 'reservation'
+              ? '$push' in change
+              : '$set' in change &&
+                change.$set &&
+                Object.hasOwn(change.$set, 'requests.$.usage'))
+          ) {
+            writes++;
+            if (receipt.modifiedCount === 1)
+              throw new mongo.MongoNetworkError('Controlled lost write reply');
+          }
+          return receipt;
+        });
+      try {
+        expect(await processOwned(1)).toEqual({
+          processed: 1,
+          succeeded: 0,
+          failed: 0,
+          dead: 1,
+        });
+        expect(writes).toBe(1);
+        expect(await readNativeJob(id)).toMatchObject({
+          __v: step === 'reservation' ? 4 : 5,
+          attempts: 1,
+          status: 'DEAD',
+          failureCode: 'INTERNAL_ERROR',
+          lockOwner: null,
+          lockedAt: null,
+          notBefore: null,
+          requests: [
+            {
+              claimNo: 1,
+              usage: step === 'reservation' ? null : expectedValidRequestUsage,
+            },
+          ],
+        });
+        expect(getCapturedPayloads()).toHaveLength(
+          step === 'reservation' ? 0 : 1,
+        );
+        expect(await readAI(id)).toHaveLength(0);
+      } finally {
+        lost.mockRestore();
+      }
+    },
+  );
+
   it('does not reserve, fetch or write a terminal state with a claimed missing ledger', async () => {
     clearCapturedPayloads();
     setResponses([{}]);
@@ -2588,7 +3144,11 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
       expect(reservationMatches).toBe(0);
       expect(getCapturedPayloads()).toHaveLength(0);
       const after = await jobs.findOne(filter);
-      expect(poisoned).toMatchObject({ attempts: 1, status: 'RUNNING' });
+      expect(poisoned).toMatchObject({
+        __v: 2,
+        attempts: 1,
+        status: 'RUNNING',
+      });
       expect(after).toEqual(poisoned);
       expect(
         await database
@@ -3270,6 +3830,8 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
         status: 'DEAD',
         attempts: 1,
         failureCode: 'AI_CONTEXT_UNAVAILABLE',
+        __v: 2,
+        requests: [],
         notBefore: null,
         lockedAt: null,
       });
@@ -3308,6 +3870,7 @@ describe('LearningTasks AI Feedback Bailian Context (e2e)', () => {
     expect(job).toMatchObject({
       status: 'DEAD',
       failureCode: 'INPUT_BUDGET_EXCEEDED',
+      __v: 3,
       requests: [],
     });
     expect(

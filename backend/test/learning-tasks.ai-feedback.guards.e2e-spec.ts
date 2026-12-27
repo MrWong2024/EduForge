@@ -1,17 +1,16 @@
 import {
-  assertAuthTestConnection,
   authTestEnvironment,
   openAuthTestConnection,
 } from './helpers/auth-test-environment';
+import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
 import { isFixtureDeleteUnconfirmed } from './helpers/is-fixture-delete-unconfirmed';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
-import { getConnectionToken, getModelToken } from '@nestjs/mongoose';
+import { getModelToken } from '@nestjs/mongoose';
 import { type Connection, Model, Types } from 'mongoose';
-import { CLASSROOM_TASK_TRANSACTION_CONNECTION } from '../src/lib/classroom-task-transaction';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import http from 'http';
@@ -85,9 +84,11 @@ const startMockBailian = (itemsCount = 25, delayMs = 50) =>
     server: http.Server;
     url: string;
     getMaxInflightObserved: () => number;
+    getRequestCount: () => number;
   }>((resolve, reject) => {
     let inflight = 0;
     let maxInflightObserved = 0;
+    let requests = 0;
     const server = http.createServer((req, res) => {
       if (!req.url?.includes('/chat/completions') || req.method !== 'POST') {
         res.statusCode = 404;
@@ -95,6 +96,7 @@ const startMockBailian = (itemsCount = 25, delayMs = 50) =>
         return;
       }
       inflight += 1;
+      requests += 1;
       if (inflight > maxInflightObserved) {
         maxInflightObserved = inflight;
       }
@@ -142,6 +144,7 @@ const startMockBailian = (itemsCount = 25, delayMs = 50) =>
         server,
         url: `http://127.0.0.1:${address.port}`,
         getMaxInflightObserved: () => maxInflightObserved,
+        getRequestCount: () => requests,
       });
     });
   });
@@ -165,6 +168,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   let mockServer: http.Server;
   let mockBaseUrl = '';
   let getMaxInflightObserved: () => number;
+  let getRequestCount: () => number;
 
   let courseId = '';
   let classroomId = '';
@@ -181,8 +185,58 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
   const describeDefaultMaxPerMinute = '600';
   const submissionIds: string[] = [];
   const userIds = [new Types.ObjectId(), new Types.ObjectId()];
-  const waitMsLocal = (ms: number) =>
-    new Promise((resolve) => setTimeout(resolve, ms));
+  const reader = () => {
+    if (!independentConnection?.db)
+      throw new Error('Guards independent connection required');
+    return independentConnection.db;
+  };
+  const readJob = (submissionId: string) =>
+    reader()
+      .collection<AiFeedbackJob & { __v: unknown }>(
+        aiFeedbackJobModel.collection.name,
+      )
+      .findOne(
+        { submissionId: new Types.ObjectId(submissionId) },
+        { timeoutMS: 5000 },
+      );
+  const countFeedback = (submissionId: string) =>
+    reader()
+      .collection(feedbackModel.collection.name)
+      .countDocuments(
+        { submissionId: new Types.ObjectId(submissionId), source: 'AI' },
+        { timeoutMS: 5000 },
+      );
+  const createSubmission = async (codeText: string) => {
+    const created = await studentAgent
+      .post(
+        `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
+      )
+      .send({
+        expectedClassroomTaskVersion,
+        content: { codeText, language: 'typescript' },
+      })
+      .expect(201);
+    const { id } = created.body as CreatedSubmissionResponse;
+    submissionIds.push(id);
+    return id;
+  };
+  const requestReview = (id: string) =>
+    studentAgent
+      .post(`/api/learning-tasks/submissions/${id}/ai-feedback/request`)
+      .send({ expectedRevision: 0 })
+      .expect(200);
+  const assertExclusiveQueue = async (ids: string[]) => {
+    const other = await reader()
+      .collection(aiFeedbackJobModel.collection.name)
+      .countDocuments(
+        {
+          status: { $in: ['PENDING', 'FAILED', 'RUNNING'] },
+          submissionId: { $nin: ids.map((id) => new Types.ObjectId(id)) },
+        },
+        { timeoutMS: 5000 },
+      );
+    expect(other).toBe(0);
+  };
 
   const applyMaxPerMinuteFromEnv = () => {
     const raw = process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE;
@@ -227,9 +281,10 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
     mockServer = mock.server;
     mockBaseUrl = mock.url;
     getMaxInflightObserved = mock.getMaxInflightObserved;
+    getRequestCount = mock.getRequestCount;
 
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
-    process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
+    process.env.AI_FEEDBACK_DEBUG_ENABLED = 'false';
     process.env.AI_FEEDBACK_PROVIDER = 'bailian';
     process.env.AI_FEEDBACK_MAX_ITEMS = '2';
     process.env.AI_FEEDBACK_MAX_CONCURRENCY = '2';
@@ -259,17 +314,7 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
       }),
     );
     app.use(cookieParser());
-    const defaultConnection = app.get<Connection>(getConnectionToken());
-    const transactionConnection = app.get<Connection>(
-      getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
-    );
-    for (const connection of [
-      defaultConnection,
-      transactionConnection,
-      independentConnection,
-    ]) {
-      await assertAuthTestConnection(connection);
-    }
+    await assertReportSnapshotE2eConnections(app, independentConnection);
     await app.init();
 
     teacherAgent = request
@@ -568,168 +613,230 @@ describe('LearningTasks AI Feedback Guards (e2e)', () => {
 
   it('process-once remains stable under concurrency and caps items', async () => {
     const submissions: string[] = [];
+    const calls = getRequestCount();
     for (let index = 0; index < 5; index += 1) {
-      const created = await studentAgent
-        .post(
-          `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
-        )
-        .send({
-          expectedClassroomTaskVersion,
-          content: {
-            codeText: `console.log(${index});`,
-            language: 'typescript',
-          },
-        })
-        .expect(201);
-      const createdId = (created.body as CreatedSubmissionResponse).id;
-      submissions.push(createdId);
-      submissionIds.push(createdId);
-    }
-    for (const submissionId of submissions) {
-      await studentAgent
-        .post(
-          `/api/learning-tasks/submissions/${submissionId}/ai-feedback/request`,
-        )
-        .send({ expectedRevision: 0 })
-        .expect(200);
+      const id = await createSubmission(`console.log(${index});`);
+      submissions.push(id);
+      await requestReview(id);
+      // Distinct starting versions expose cross-batch context leaks.
+      if (index !== 0) {
+        const result = await aiFeedbackJobModel.collection.updateOne(
+          { submissionId: new Types.ObjectId(id), __v: 0 },
+          { $set: { __v: index * 10 } },
+          { timeoutMS: 5000 },
+        );
+        expect(result.matchedCount).toBe(1);
+      }
     }
 
+    await assertExclusiveQueue(submissions);
     const responses = await runConcurrentOperations(
       Array.from({ length: 5 }, () => () => aiFeedbackProcessor.processOnce(1)),
     );
 
-    expect(responses.length).toBe(5);
-
-    const waitForSucceededJob = async (submissionId: string) => {
-      const submissionObjectId = new Types.ObjectId(submissionId);
-      let job: AiFeedbackJob | null = null;
-      for (let attempt = 0; attempt < 10; attempt += 1) {
-        job = await aiFeedbackJobModel.findOne({
-          submissionId: submissionObjectId,
+    expect(responses).toHaveLength(5);
+    for (const result of responses) {
+      expect(result).toEqual({
+        processed: 1,
+        succeeded: 1,
+        failed: 0,
+        dead: 0,
+      });
+    }
+    for (const [index, id] of submissions.entries()) {
+      const job = await readJob(id);
+      expect(job).toMatchObject({
+        status: 'SUCCEEDED',
+        attempts: 1,
+        __v: index * 10 + 4,
+        requests: [{ claimNo: 1, usage: null }],
+      });
+      expect(await countFeedback(id)).toBe(2);
+      if (index === 0) {
+        const duplicate = await requestReview(id);
+        expect(duplicate.body).toMatchObject({
+          status: 'SUCCEEDED',
+          jobId: job?._id.toHexString(),
         });
-        if (job?.status === AiFeedbackJobStatus.Succeeded) {
-          return job;
-        }
-        await waitMsLocal(90);
+        expect(await readJob(id)).toEqual(job);
       }
-      return job;
-    };
-
-    const jobs = await runConcurrentOperations(
-      submissions.map((id) => () => waitForSucceededJob(id)),
-    );
-    jobs.forEach((job) => {
-      expect(job).toBeTruthy();
-      expect(job?.status).toBe('SUCCEEDED');
-    });
-
-    const feedbackCountA = await feedbackModel.countDocuments({
-      submissionId: new Types.ObjectId(submissions[0]),
-    });
-    expect(feedbackCountA).toBe(2);
-    const feedbackCountB = await feedbackModel.countDocuments({
-      submissionId: new Types.ObjectId(submissions[1]),
-    });
-    expect(feedbackCountB).toBe(2);
-
+    }
+    expect(getRequestCount() - calls).toBe(5);
     expect(getMaxInflightObserved()).toBeGreaterThan(0);
     expect(getMaxInflightObserved()).toBeLessThanOrEqual(2);
+  });
+
+  it('skips ineligible Jobs and admits a later candidate to exactly one concurrent batch', async () => {
+    const calls = getRequestCount();
+    const head = await createSubmission('console.log("boundary")');
+    await requestReview(head);
+    const original = await readJob(head);
+    if (!original) throw new Error('Boundary Job missing');
+    const jobs = reader().collection(aiFeedbackJobModel.collection.name);
+    const filter = { _id: original._id };
+    const setFixture = async (changes: Record<string, unknown>) => {
+      const result = await jobs.replaceOne(
+        filter,
+        { ...original, ...changes },
+        { timeoutMS: 5000 },
+      );
+      expect(result.matchedCount).toBe(1);
+    };
+    const untouched = { processed: 0, succeeded: 0, failed: 0, dead: 0 };
+    const checkBlocked = async () => {
+      const before = await readJob(head);
+      expect(before).not.toBeNull();
+      await assertExclusiveQueue([head]);
+      expect(await aiFeedbackProcessor.processOnce(1)).toEqual(untouched);
+      expect(await readJob(head)).toEqual(before);
+      expect(getRequestCount()).toBe(calls);
+    };
+    // Use one owned Job for independent queue-boundary fixtures.
+    await jobs.updateOne(filter, { $unset: { __v: 1 } }, { timeoutMS: 5000 });
+    expect(await readJob(head)).not.toHaveProperty('__v');
+    await checkBlocked();
+    for (const version of [
+      null,
+      false,
+      -1,
+      1.25,
+      [0],
+      '0',
+      {},
+      Number.MAX_SAFE_INTEGER + 1,
+      Number.MAX_SAFE_INTEGER,
+    ]) {
+      await setFixture({ __v: version });
+      expect((await readJob(head))?.__v).toEqual(version);
+      await checkBlocked();
+    }
+    for (const blocked of [
+      { notBefore: new Date(Date.now() + 60000) },
+      { lockedAt: new Date(), lockOwner: 'other' },
+      { status: 'FAILED', attempts: 3 },
+      {
+        status: 'RUNNING',
+        attempts: 1,
+        lockOwner: 'expired',
+        lockedAt: new Date(0),
+      },
+      { status: 'DEAD', budgetVersion: null, requests: null },
+    ]) {
+      await setFixture({ __v: 7, ...blocked });
+      await checkBlocked();
+      if (blocked.status === 'RUNNING' || blocked.status === 'DEAD') {
+        const before = await readJob(head);
+        const duplicate = await requestReview(head);
+        expect(duplicate.body).toMatchObject({
+          jobId: original._id.toHexString(),
+          status: blocked.status,
+        });
+        expect(await readJob(head)).toEqual(before);
+      }
+    }
+
+    await setFixture({ __v: '0' });
+    const blocked = await readJob(head);
+    const eligible = await createSubmission('console.log("eligible")');
+    await requestReview(eligible);
+    await assertExclusiveQueue([head, eligible]);
+    const results = await runConcurrentOperations([
+      () => aiFeedbackProcessor.processOnce(1),
+      () => aiFeedbackProcessor.processOnce(1),
+    ]);
+    expect(results).toEqual(
+      expect.arrayContaining([
+        untouched,
+        { processed: 1, succeeded: 1, failed: 0, dead: 0 },
+      ]),
+    );
+    expect(getRequestCount() - calls).toBe(1);
+    expect(await readJob(eligible)).toMatchObject({
+      __v: 4,
+      status: 'SUCCEEDED',
+      attempts: 1,
+      requests: [{ claimNo: 1, usage: null }],
+    });
+    expect(await countFeedback(eligible)).toBe(2);
+    expect(await readJob(head)).toEqual(blocked);
+    expect(await countFeedback(head)).toBe(0);
+    // Restore a terminal fixture so no invalid pending row can leak into another test.
+    await setFixture({ status: 'DEAD', budgetVersion: null, requests: null });
   });
 
   it('local rate limit marks second job as failed with notBefore', async () => {
     process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE = '1';
     applyMaxPerMinuteFromEnv();
     try {
-      const createSubmission = async (label: string) => {
-        const created = await studentAgent
-          .post(
-            `/api/classrooms/${classroomId}/tasks/${classroomTaskId}/submissions`,
-          )
-          .send({
-            expectedClassroomTaskVersion,
-            content: {
-              codeText: `console.log("${label}")`,
-              language: 'typescript',
-            },
-          })
-          .expect(201);
-        const createdId = (created.body as CreatedSubmissionResponse).id;
-        submissionIds.push(createdId);
-        return createdId;
-      };
+      const calls = getRequestCount();
+      const submissionAId = await createSubmission('console.log("A")');
+      const submissionBId = await createSubmission('console.log("B")');
+      await requestReview(submissionAId);
+      await requestReview(submissionBId);
+      await assertExclusiveQueue([submissionAId, submissionBId]);
 
-      const submissionAId = await createSubmission('A');
-      const submissionBId = await createSubmission('B');
-      await studentAgent
-        .post(
-          `/api/learning-tasks/submissions/${submissionAId}/ai-feedback/request`,
-        )
-        .send({ expectedRevision: 0 })
-        .expect(200);
-      await studentAgent
-        .post(
-          `/api/learning-tasks/submissions/${submissionBId}/ai-feedback/request`,
-        )
-        .send({ expectedRevision: 0 })
-        .expect(200);
-
-      const processOnceFirst = await aiFeedbackProcessor.processOnce(1);
-
-      const firstBody: ProcessOnceResponse = processOnceFirst;
-      expect(firstBody.processed).toBe(1);
-
-      const findJobWithRetry = async (
-        id: string,
-        retries = 3,
-      ): Promise<AiFeedbackJob | null> => {
-        const submissionObjectId = new Types.ObjectId(id);
-        let job = await aiFeedbackJobModel.findOne({
-          submissionId: submissionObjectId,
-        });
-        let remaining = retries;
-        while (!job && remaining > 0) {
-          await waitMsLocal(50);
-          job = await aiFeedbackJobModel.findOne({
-            submissionId: submissionObjectId,
-          });
-          remaining -= 1;
-        }
-        return job ?? null;
-      };
-
+      const firstBody: ProcessOnceResponse =
+        await aiFeedbackProcessor.processOnce(1);
+      expect(firstBody).toEqual({
+        processed: 1,
+        succeeded: 1,
+        failed: 0,
+        dead: 0,
+      });
       const [jobAAfterFirst, jobBAfterFirst] = await runConcurrentOperations([
-        () => findJobWithRetry(submissionAId),
-        () => findJobWithRetry(submissionBId),
+        () => readJob(submissionAId),
+        () => readJob(submissionBId),
       ]);
-      const succeededAfterFirst = [jobAAfterFirst, jobBAfterFirst].filter(
-        (job) => job?.status === AiFeedbackJobStatus.Succeeded,
+      expect([jobAAfterFirst, jobBAfterFirst]).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            status: 'SUCCEEDED',
+            __v: 4,
+            attempts: 1,
+            requests: [expect.objectContaining({ claimNo: 1, usage: null })],
+          }),
+          expect.objectContaining({
+            status: 'PENDING',
+            __v: 0,
+            attempts: 0,
+            requests: [],
+          }),
+        ]),
       );
-      const pendingAfterFirst = [jobAAfterFirst, jobBAfterFirst].filter(
-        (job) => job?.status === AiFeedbackJobStatus.Pending,
-      );
-      expect(succeededAfterFirst.length).toBe(1);
-      expect(pendingAfterFirst.length).toBe(1);
-
-      await aiFeedbackProcessor.processOnce(1);
-
-      const nowAfterSecond = Date.now();
       const pendingSubmissionId =
         jobAAfterFirst?.status === AiFeedbackJobStatus.Pending
           ? submissionAId
           : submissionBId;
-      let failedJob = await findJobWithRetry(pendingSubmissionId);
-      if (failedJob?.status !== AiFeedbackJobStatus.Failed) {
-        await waitMsLocal(50);
-        failedJob = await findJobWithRetry(pendingSubmissionId, 1);
-      }
-
-      expect(failedJob?.status).toBe('FAILED');
+      await assertExclusiveQueue([pendingSubmissionId]);
+      expect(await aiFeedbackProcessor.processOnce(1)).toEqual({
+        processed: 1,
+        succeeded: 0,
+        failed: 1,
+        dead: 0,
+      });
+      const nowAfterSecond = Date.now();
+      const failedJob = await readJob(pendingSubmissionId);
+      expect(failedJob).toMatchObject({
+        status: 'FAILED',
+        attempts: 1,
+        __v: 3,
+        provider: 'bailian',
+        requests: [],
+      });
       expect(failedJob?.lastError ?? '').toContain('RATE_LIMIT_LOCAL');
       expect(failedJob?.notBefore).toBeTruthy();
       expect(
         failedJob?.notBefore && failedJob.notBefore.getTime() > nowAfterSecond,
       ).toBe(true);
       expect(failedJob?.status).not.toBe('RUNNING');
+      const duplicate = await requestReview(pendingSubmissionId);
+      expect(duplicate.body).toMatchObject({
+        jobId: failedJob?._id.toHexString(),
+        status: 'FAILED',
+      });
+      expect(await readJob(pendingSubmissionId)).toEqual(failedJob);
+      expect(await countFeedback(pendingSubmissionId)).toBe(0);
+      expect(getRequestCount() - calls).toBe(1);
     } finally {
       process.env.AI_FEEDBACK_MAX_PER_CLASSROOMTASK_PER_MINUTE =
         describeDefaultMaxPerMinute;

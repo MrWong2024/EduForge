@@ -5,12 +5,13 @@ import {
 import { assertReportSnapshotE2eConnections } from './helpers/assert-report-snapshot-e2e-connections';
 import { cleanupFixtureRows } from './helpers/cleanup-fixture-rows';
 import { runFixtureSteps } from './helpers/run-fixture-steps';
+import { runConcurrentOperations } from './helpers/run-concurrent-operations';
 import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enrollment.schema';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Test, TestingModule } from '@nestjs/testing';
 import { getModelToken } from '@nestjs/mongoose';
-import { type Connection, Model, Types } from 'mongoose';
+import { type Connection, Model, mongo, Types } from 'mongoose';
 import * as bcrypt from 'bcryptjs';
 import cookieParser from 'cookie-parser';
 import request from 'supertest';
@@ -148,28 +149,37 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
   ) => {
     const reader = independentConnection.db;
     if (!reader) throw new Error('AI feedback independent database required');
-    const job = await reader
-      .collection<Pick<AiFeedbackJob, 'classroomTaskId' | 'submissionId'>>(
+    const jobs = await reader
+      .collection<AiFeedbackJob & { __v: number }>(
         aiFeedbackJobModel.collection.name,
       )
-      .findOne(
-        { _id: new Types.ObjectId(jobId) },
+      .find(
+        { submissionId: new Types.ObjectId(submissionId) },
         {
-          projection: { _id: 0, classroomTaskId: 1, submissionId: 1 },
           readPreference: 'primary',
           signal: AbortSignal.timeout(5000),
         },
-      );
+      )
+      .toArray();
+    expect(jobs).toHaveLength(1);
+    const [job] = jobs;
     expect(job?.classroomTaskId).toBeInstanceOf(Types.ObjectId);
-    expect(job).toEqual({
+    expect(job).toMatchObject({
+      _id: new Types.ObjectId(jobId),
       classroomTaskId: new Types.ObjectId(classroomTaskId),
       submissionId: new Types.ObjectId(submissionId),
+      taskId: new Types.ObjectId(taskId),
+      studentId,
+      budgetVersion: 1,
+      maxAttempts: 3,
+      requests: [],
     });
+    return job;
   };
 
   beforeAll(async () => {
     process.env.AI_FEEDBACK_WORKER_ENABLED = 'false';
-    process.env.AI_FEEDBACK_DEBUG_ENABLED = 'true';
+    process.env.AI_FEEDBACK_DEBUG_ENABLED = 'false';
     process.env.AI_FEEDBACK_AUTO_ON_SUBMIT = 'true';
     process.env.AI_FEEDBACK_AUTO_ON_FIRST_ATTEMPT_ONLY = 'true';
 
@@ -440,17 +450,66 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     expect(edited.attemptNo).toBe(2);
     expect(edited.contentRevision).toBe(secondBody.contentRevision + 1);
     expect(edited.version).toBe(secondBody.version + 1);
-    const firstRequest = await teacherAgent
-      .post(
-        '/api/learning-tasks/submissions/' +
-          firstBody.id +
-          '/ai-feedback/request',
-      )
-      .send({ expectedRevision: firstBody.contentRevision })
-      .expect(200);
+    const requestFirst = (agent: typeof teacherAgent) =>
+      agent
+        .post(
+          `/api/learning-tasks/submissions/${firstBody.id}/ai-feedback/request`,
+        )
+        .send({ expectedRevision: firstBody.contentRevision })
+        .expect(200);
+    // Let both real requests reach insert before either can observe a winner.
+    const jobs = aiFeedbackJobModel.collection;
+    const insert = jobs.insertOne.bind(jobs) as typeof jobs.insertOne;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let attempts = 0;
+    const duplicates: unknown[] = [];
+    const spy = jest
+      .spyOn(jobs, 'insertOne')
+      .mockImplementation(async (document, options) => {
+        if (
+          !(document.submissionId instanceof Types.ObjectId) ||
+          !document.submissionId.equals(firstBody.id)
+        )
+          return insert(document, options);
+        if (++attempts === 2) release();
+        await ready;
+        try {
+          return await insert(document, options);
+        } catch (error) {
+          if (error instanceof mongo.MongoServerError && error.code === 11000)
+            duplicates.push(error.keyPattern);
+          throw error;
+        }
+      });
+    const timeout = setTimeout(release, 5000);
+    const [firstRequest, concurrentRequest] = await runConcurrentOperations(
+      [() => requestFirst(teacherAgent), () => requestFirst(studentAgent)],
+      release,
+    ).finally(() => {
+      clearTimeout(timeout);
+      release();
+      spy.mockRestore();
+    });
+    expect(attempts).toBe(2);
+    expect(duplicates).toEqual([{ submissionId: 1 }]);
     const firstRequestBody = firstRequest.body as RequestAiFeedbackResponse;
-    expect(firstRequestBody.status).toBe('PENDING');
-    await expectStoredJobAssociation(firstRequestBody.jobId, firstBody.id);
+    expect(typeof firstRequestBody.jobId).toBe('string');
+    const firstJob = await expectStoredJobAssociation(
+      firstRequestBody.jobId,
+      firstBody.id,
+    );
+    expect(firstRequestBody).toEqual({
+      submissionId: firstBody.id,
+      jobId: firstJob._id.toHexString(),
+      status: 'PENDING',
+      aiFeedbackStatus: 'PENDING',
+    });
+    expect(concurrentRequest.body).toEqual(firstRequestBody);
+    expect(firstJob).toMatchObject({ status: 'PENDING', attempts: 0, __v: 0 });
+    expect(firstJob.notBefore).toBeInstanceOf(Date);
 
     const requestResult = await studentAgent
       .post(
@@ -466,7 +525,17 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     expect(typeof requestBody.jobId).toBe('string');
     expect(requestBody.status).toBe('PENDING');
     expect(requestBody.aiFeedbackStatus).toBe('PENDING');
-    await expectStoredJobAssociation(requestBody.jobId, secondBody.id);
+    const pending = await expectStoredJobAssociation(
+      requestBody.jobId,
+      secondBody.id,
+    );
+    expect(pending).toMatchObject({ status: 'PENDING', attempts: 0, __v: 0 });
+    const requestPath = `/api/learning-tasks/submissions/${secondBody.id}/ai-feedback/request`;
+    const stale = await teacherAgent
+      .post(requestPath)
+      .send({ expectedRevision: secondBody.contentRevision })
+      .expect(409);
+    expect(stale.body).toMatchObject({ code: 'SUBMISSION_REVISION_CONFLICT' });
 
     const requestAgain = await studentAgent
       .post(
@@ -479,7 +548,9 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       .expect(200);
     const requestAgainBody = requestAgain.body as RequestAiFeedbackResponse;
     expect(requestAgainBody.jobId).toBe(requestBody.jobId);
-    await expectStoredJobAssociation(requestAgainBody.jobId, secondBody.id);
+    expect(
+      await expectStoredJobAssociation(requestAgainBody.jobId, secondBody.id),
+    ).toEqual(pending);
 
     const secondDetailAfterRequest = await studentAgent
       .get(`/api/learning-tasks/submissions/${secondBody.id}`)
@@ -525,6 +596,54 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       (await submissionModel.findById(secondBody.id).lean().exec())
         ?.contentRevision,
     ).toBe(edited.contentRevision);
+    await teacherAgent
+      .post(`/api/learning-tasks/submissions/${firstBody.id}/feedback`)
+      .send({
+        expectedRevision: firstBody.contentRevision,
+        source: 'TEACHER',
+        severity: 'INFO',
+        message: 'Teacher before processing',
+      })
+      .expect(201);
+    const db = independentConnection.db;
+    if (!db) throw new Error('AI feedback independent database required');
+    const relatedRecords = () =>
+      Promise.all([
+        db
+          .collection(submissionModel.collection.name)
+          .findOne(
+            { _id: new Types.ObjectId(secondBody.id) },
+            { timeoutMS: 5000 },
+          ),
+        db
+          .collection(taskModel.collection.name)
+          .findOne({ _id: new Types.ObjectId(taskId) }, { timeoutMS: 5000 }),
+        db
+          .collection(classroomTaskModel.collection.name)
+          .findOne(
+            { _id: new Types.ObjectId(classroomTaskId) },
+            { timeoutMS: 5000 },
+          ),
+        db.collection(feedbackModel.collection.name).findOne(
+          {
+            submissionId: new Types.ObjectId(firstBody.id),
+            source: 'TEACHER',
+          },
+          { timeoutMS: 5000 },
+        ),
+      ]);
+    const pinned = await relatedRecords();
+    expect(pinned[0]).toMatchObject({
+      __v: fixed.version,
+      contentRevision: edited.contentRevision,
+    });
+    expect(pinned[0]?.reviewStartedAt).toBeInstanceOf(Date);
+    expect(typeof pinned[1]?.__v).toBe('number');
+    expect(pinned[2]?.__v).toBe(expectedClassroomTaskVersion);
+    expect(pinned[3]).toMatchObject({
+      __v: 0,
+      message: 'Teacher before processing',
+    });
     expect(
       await aiFeedbackJobModel.countDocuments({
         submissionId: {
@@ -539,7 +658,19 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
         },
       }),
     ).toBe(0);
-    await aiFeedbackProcessor.processOnce(5);
+    expect(await aiFeedbackProcessor.processOnce(5)).toEqual({
+      processed: 2,
+      succeeded: 2,
+      failed: 0,
+      dead: 0,
+    });
+    expect(
+      await expectStoredJobAssociation(firstRequestBody.jobId, firstBody.id),
+    ).toMatchObject({
+      status: 'SUCCEEDED',
+      attempts: 1,
+      __v: 3,
+    });
 
     let secondFinalStatus = '';
     for (let index = 0; index < 5; index += 1) {
@@ -573,6 +704,11 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       totalTokens: 0,
     });
     expect(detailBody.content?.codeText).toContain('secondAttemptPolicy');
+    expect(detailBody).not.toHaveProperty('__v');
+    expect(detailBody).not.toHaveProperty('jobVersion');
+    for (const field of ['version', '__v', 'jobVersion']) {
+      expect(detailBody.aiReview).not.toHaveProperty(field);
+    }
 
     const feedbackList = await studentAgent
       .get(`/api/learning-tasks/submissions/${secondBody.id}/feedback`)
@@ -580,11 +716,22 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
     const feedbackItems = feedbackList.body as unknown[];
     expect(Array.isArray(feedbackItems)).toBe(true);
     expect(feedbackItems.length).toBeGreaterThanOrEqual(1);
-    const job = await aiFeedbackJobModel
-      .findOne({ submissionId: new Types.ObjectId(secondBody.id) })
-      .lean()
-      .exec();
-    expect(job).toMatchObject({ status: 'SUCCEEDED', budgetVersion: 1 });
+    for (const row of feedbackItems) {
+      expect(row).toMatchObject({ source: 'AI' });
+      expect(row).not.toHaveProperty('__v');
+      expect(row).not.toHaveProperty('version');
+      expect(row).not.toHaveProperty('jobVersion');
+    }
+    const job = await expectStoredJobAssociation(
+      requestBody.jobId,
+      secondBody.id,
+    );
+    expect(job).toMatchObject({
+      status: 'SUCCEEDED',
+      budgetVersion: 1,
+      __v: 3,
+      attempts: 1,
+    });
     expect(job?.requests).toEqual([]);
     const finalRequest = await teacherAgent
       .post(
@@ -599,7 +746,10 @@ describe('LearningTasks AI Feedback Trigger Policy (e2e)', () => {
       jobId: requestBody.jobId,
       status: 'SUCCEEDED',
     });
-    await expectStoredJobAssociation(finalRequestBody.jobId, secondBody.id);
+    expect(
+      await expectStoredJobAssociation(finalRequestBody.jobId, secondBody.id),
+    ).toEqual(job);
+    expect(await relatedRecords()).toEqual(pinned);
     console.info(
       'Manual chain verified: publish -> submit -> no job/unlocked -> edit same attempt -> manual request -> pinned revision -> same job -> stub feedback/usage',
     );

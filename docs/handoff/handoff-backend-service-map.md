@@ -424,9 +424,9 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Domain / Responsibility: 手工确保 Job、诊断查询与批量状态映射。
 - Upstream: `LearningTasksService` 手工请求，诊断读取入口及看板/提交查询。
 - Downstream / Dependencies: `AiFeedbackJobModel`。
-- Consistency / State / Idempotency: `unique(submissionId)` 防重复。`classroomTaskId` 是必填 ObjectId 引用，创建时取申请所对应作品的课堂实例。新建 PENDING Job 显式保存 `budgetVersion=1`、空请求数组、`attempts=0` 和 `maxAttempts=3`。历史终态使用显式双 `null` 记录未知账本。在申请受理固定作品版本前校验已存在 Job 的状态。创建遇并发重复键时按真实 Job 回查。无 Job 时由调用方返回 `NOT_REQUESTED`；读到不合规状态走通用持久化异常。
+- Consistency / State / Idempotency: `unique(submissionId)` 防重复。`classroomTaskId` 是必填 ObjectId 引用，创建时取申请所对应作品的课堂实例。新建 PENDING Job 由 Mongoose 初始化业务版本 `__v=0`，显式保存 `budgetVersion=1`、空请求数组、`attempts=0` 和 `maxAttempts=3`。历史终态使用显式双 `null` 记录未知账本。在申请受理固定作品版本前校验已存在 Job 的状态。创建遇并发重复键时按真实 Job 回查。命中任一已有状态只返回 ID 和状态，不改变版本、时间、执行次数或账本。申请和诊断 HTTP 均不暴露 Job 版本。无 Job 时由调用方返回 `NOT_REQUESTED`；读到不合规状态走通用持久化异常。
 - Isolation: Job 绑定 submissionId 并保留课堂任务关联；资源归属由 LearningTasksService 请求入口先行校验。
-- Side Effects: 写 Job，记录重复或异常日志。
+- Side Effects: 仅在尚无 Job 时尝试创建，重复申请不更新已有记录。
 - Important Performance / Recovery: 显式 ensure 不吞掉非重复键错误。状态映射按 submissionIds 的 `$in` 批量读取，避免逐提交查询。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/services/ai-feedback-job.service.ts`；`backend/src/modules/learning-tasks/ai-feedback/schemas/ai-feedback-job.schema.ts`；`backend/src/modules/learning-tasks/ai-feedback/interfaces/ai-feedback-status.enum.ts`。
 - Boundary / Non-responsibility: 不处理 Provider 执行与业务授权；诊断接口的公开查询合同见 [API Map](./handoff-backend-api-map.md#ai-feedback-debug--ops门禁接口)。
@@ -464,18 +464,20 @@ Global SoT 只保留理解跨 Service workflow 必需的稳定不变量，不追
 - Upstream: `AiFeedbackWorker` 与受诊断门禁保护的手工 process-once，共用处理链。
 - Downstream / Dependencies: `AiFeedbackJobModel`、`SubmissionModel`、`ClassroomTaskModel`、`FeedbackModel`、`classroomTaskTransaction`、`AI_FEEDBACK_PROVIDER_TOKEN`、`AiFeedbackGuardsService`、`ConfigService`、`feedback-item-compactor`、`AiContextReaderService`。
 - Consistency / State / Idempotency:
-  - `findOneAndUpdate` 按 `createdAt` 原子认领，匹配到期的 PENDING/FAILED、既有锁条件、v1 版本和请求数组。`maxAttempts` 为 3，`attempts` 达到 3 前才可认领，在同一次写入加 1 并置 RUNNING。本地限流也消耗认领机会。后续请求预留、用量回写和终态写继续匹配 v1 版本、请求数组、ID、RUNNING、本次 `attempts` 及 `lockOwner`。
+  - `findOneAndUpdate` 按 `createdAt` 原子认领到期的 PENDING/FAILED，匹配既有锁条件、标量 `budgetVersion=1`、请求数组、`maxAttempts=3` 和剩余执行机会。仅选取可安全递增的非负安全整数 `__v`。同次写入置 RUNNING、记录锁，`attempts` 和 `__v` 各加 1。本地限流也消耗认领机会。
+  - 每次认领以实际写后 Job 的 `__v` 为起点。后续写入和压缩前复核同时匹配 ID、RUNNING、本次 `attempts`、`lockOwner`、账本和次数条件及本次已确认版本。首次记录或切换 Provider、追加预留、写入实报用量、变更终态各在同次写入递增业务版本一次。事务外步骤凭精确命中回执接续版本。相同 Provider 只复核，未知用量只核实本次预留的 `usage` 仍为 `null`，均不更新版本和时间。
+  - Provider、预留或用量写入缺少回执时，仅在主节点有界多数派读取确认同一认领的预期下一版本及该步骤实际内容后，才用该版本收尾。未读到时仅能按原版本条件尝试结束该次处理。核对失败或收尾无法确认时传播未确认结果。不重发请求、不重放写入。
   - Job 与作品的课堂关联相符后，先校验实例的发布快照，再由 AiContextReaderService 读取该快照指定的 ZIP；不回查当前模板、不向数据库保存正文副本。关联错配以 TASK_INELIGIBLE 终止。已领取 Job 的发布快照损坏以 DEAD / INTERNAL_ERROR 终止并释放锁。资料读取在 Provider 及 stub 之前，失败安全终止。参考文件以引用序号/条目来源标记为分析数据，与发布要求、评分参考、学生源码和说明/声明分区；参考实现不是唯一合法答案或运行证据，不要求复述全文/内部路径。完整 messages 仍进入 Provider 的现有字节预算。
   - 读取 Submission 后核对 Job/Submission/实例归属，读取所属实例的固定 title/description/rubric 形成 AiSubmissionAnalysisContext，attemptNo/codeText/language 使用当前 Submission 的合法持久值。依赖字段损坏时，已认领 Job 进入 DEAD / INTERNAL_ERROR 并释放锁，Provider 调用、请求预留与反馈增量均为零。submissionNote/meta.aiUsageDeclaration 沿用当前 Submission 的口径，说明与源码分别标记且不能覆盖教师要求；旧实例策略字段不拒绝既有可执行 Job。Provider 返回全量归一化候选，Processor 先复核当前认领，再调用 `compactAiFeedbackItems`。
   - 可选诊断 handle 由 Provider 经当前 execution 回调传入，仅保留于本次 Processor 局部变量，不进入模型请求、headers 或数据库。Processor 记录 Job/claim 标识、是否到达 compactor 及其完整输入 `compactorInput` 和限量输出 `compactorOutput`；失败或 claim 失效未到达时如实标记，未产生的阶段值为 null，合法空结果仍为 `[]`。选择结果是持久化前候选，不证明已经落库；独立 Provider 调用不伪造 Processor 选择诊断。
   - Job/Processor 是唯一重试负责人：仅本地/上游限流、上游 5xx 和超时可在剩余机会内 FAILED，并按既有 30 秒起指数退避（最大 10 分钟）；其他不可重试失败和耗尽次数直接 DEAD，清理锁与调度时间，保留安全失败代码。数据库记录/反馈/终态写入异常不能成为再次调用模型的理由。
   - 统一正文和建议换行，清理首尾并保留内部缩进、标点和大小写。每条最多保留前 6 个已去重标签。仅在本批内按清洗后的正文精确去重，选最高严重程度中最早出现的完整条目，沿用其自身建议、标签和评分。按 ERROR、WARN、INFO 排序，同级保持胜出条目的原始顺序。有问题时移除全部 INFO，否则只取首条 INFO。最后应用 `AI_FEEDBACK_MAX_ITEMS` 和 2 的较小值，空结果仍为 `[]`。
-  - 结果事务先按同一认领条件更新 Job，再按 `submissionId/source/severity/message` 查询已有反馈并批量插入缺项。同批与已有记录均按此键精确去重。不同严重程度的已有记录不参与本批同文选择。已有同键记录保留身份、原内容和时间戳，教师来源独立；空反馈也经认领校验提交成功。完成态与本次新增反馈共享同一 session，ZIP、Provider、预留、usage、候选选择和诊断留在可重试事务之外。
-  - `processOnce` 按已认领计 `processed`，成功事务确认后计 `succeeded`，FAILED/DEAD 条件写命中后才计对应终态。失效认领不覆盖后来者。提交回执不明时先用事务工具在原事务内确认。仍不明时，只有主节点多数派读得到同 Job、同 `attempts` 的 SUCCEEDED 才计成功，否则传播未确认错误，不补写失败或重放。
+  - 结果事务各次尝试均以事务前已确认的版本为条件，先更新 Job 至 SUCCEEDED 并递增版本，再按 `submissionId/source/severity/message` 查询已有反馈并批量插入缺项。同批与已有记录均按此键精确去重。不同严重程度的已有记录不参与本批同文选择。新增 AI 反馈由 Mongoose 初始化 `__v=0`。已有同键记录保留身份、版本、原内容和时间戳，教师来源独立；空反馈也经认领校验提交成功。完成态与本次新增反馈共享同一 session，确认回滚后仍按事务前版本处理失败。ZIP、Provider、预留、usage、候选选择和诊断留在可重试事务之外。
+  - `processOnce` 按已认领计 `processed`，成功事务确认后计 `succeeded`，FAILED/DEAD 条件写命中后才计对应终态。失效认领不覆盖后来者。提交回执不明时先用事务工具在原事务内确认。仍不明时，只有主节点多数派读得到同 Job、同 `attempts` 且版本精确等于本次预期成功版本的 SUCCEEDED 才计成功，否则传播未确认错误，不补写失败或重放。
   - 正常关闭时，Processor 停止接受新批次和发起新认领。已经发出的认领若返回了 Job，按原处理链完成该 Job 后退出批次。Nest 等待所有已受理的手工及定时处理结束后才关闭连接，单个批次失败也会等待其余批次收尾。
   - 每次真实 HTTP 前通过回调在当前认领持久化预留。`claimNo` 取 1 至 3 且在账本内唯一。认领可以没有预留，认领号可以不连续。追加前要求少于三条，已有三条的合法账本仍可回报用量和提交终态。预留保存 provider、model、输入 bytes、输出 token 上限、`reservedAt` 和 `usage:null`。预留失败或未匹配时不发出请求，供应商可能已收到的未知预留继续保留。`reportUsage` 沿 `requests.$.usage` 按当前认领写入实报用量，落库先于反馈处理。数据库不保存 prompt、源码副本、完整请求正文、原始响应、密钥或请求头。可选本地诊断副作用见 [Provider Card B](#provider-card-b)。
-  - 双 `null` 账本仅用于历史 SUCCEEDED/DEAD，不参与认领或占用批次。`LEGACY_JOB_UNSUPPORTED` 继续作为已保存的历史失败事实读取。预留条件要求标量版本 1 和实际请求数组，账本条件失配时不发出请求。
-- Isolation: 分析上下文、限流、日志与提示词使用同一个已核实的 `classroomTaskId`。成功条件写回按当前认领者校验，Job 跨入口互斥由原子认领承担。
+  - 双 `null` 账本仅用于历史 SUCCEEDED/DEAD，不参与认领或占用批次。`LEGACY_JOB_UNSUPPORTED` 继续作为已保存的历史失败事实读取。预留条件要求标量 `budgetVersion=1` 和实际请求数组，账本条件失配时不发出请求。
+- Isolation: 分析上下文、限流、日志与提示词使用同一个已核实的 `classroomTaskId`。成功条件写回按当前认领者校验，Job 跨入口互斥由原子认领承担。 后台处理不更新作品的 `__v`、`contentRevision` 和 `reviewStartedAt`，也不改变模板、课堂实例或既有反馈的版本。
 - Side Effects: 外部 Provider 调用、反馈写库、Job 状态/锁/错误/重试时间更新；Provider 调用及反馈持久化使用的信号量在 finally 释放。
 - Important Performance / Recovery: 事务内按完整键跳过已有项，插入失败按事务结果处理。Submission 缺失作为 INTERNAL_ERROR 终止，实例关联/资格失败不调用 Provider 或反复重试。Provider BAD_RESPONSE 进入现有失败分类。
 - SoT: `backend/src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service.ts`；`backend/src/modules/learning-tasks/ai-feedback/lib/feedback-item-compactor.ts`；`backend/src/modules/learning-tasks/ai-feedback/interfaces/ai-feedback-provider.error-codes.ts`。

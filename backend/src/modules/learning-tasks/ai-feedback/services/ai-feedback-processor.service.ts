@@ -3,7 +3,14 @@ import { AiContextError } from '../../ai-context/ai-context.types';
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectConnection, InjectModel } from '@nestjs/mongoose';
-import { type Connection, Model, Types } from 'mongoose';
+import {
+  type Connection,
+  Model,
+  type QueryFilter,
+  Types,
+  type UpdateQuery,
+  type UpdateResult,
+} from 'mongoose';
 import { Feedback, FeedbackSource } from '../../schemas/feedback.schema';
 import { Submission } from '../../schemas/submission.schema';
 import {
@@ -33,6 +40,11 @@ import { AiFeedbackProviderError } from '../interfaces/ai-feedback-provider.erro
 import { AI_FEEDBACK_ERROR_CODES } from '../interfaces/ai-feedback-provider.error-codes';
 import { AI_JOB_MAX_ATTEMPTS } from '../lib/ai-job-persistence';
 import { AiFeedbackGuardsService } from './ai-feedback-guards.service';
+import {
+  nextRecordVersion,
+  recordVersionFilter,
+  requirePersistedRecordVersion,
+} from '../../../../common/persistence/record-version';
 import { WithId } from '../../../../common/types/with-id.type';
 import { WithTimestamps } from '../../../../common/types/with-timestamps.type';
 import { AiSubmissionAnalysisContext } from '../interfaces/ai-submission-analysis-context.interface';
@@ -47,6 +59,9 @@ import {
 import { withMongoOperationDeadline } from '../../../../lib/mongo-operation-deadline';
 
 type AiFeedbackJobWithMeta = AiFeedbackJob & WithId & WithTimestamps;
+type ClaimedJob = AiFeedbackJobWithMeta & { __v: number };
+class UnconfirmedJobWriteError extends Error {}
+class MissingJobReceiptError extends Error {}
 type ProcessResult = {
   processed: number;
   succeeded: number;
@@ -76,6 +91,20 @@ const claimableStatuses = [
 const isWorkerNumeric = (field: string) => ({
   $in: [{ $type: field }, ['int', 'long', 'double']],
 });
+// Guard arithmetic inside $cond: other queue entries may not be numeric.
+const incrementableVersion = {
+  $cond: [
+    isWorkerNumeric('$__v'),
+    {
+      $and: [
+        { $gte: ['$__v', 0] },
+        { $lt: ['$__v', Number.MAX_SAFE_INTEGER] },
+        { $eq: ['$__v', { $trunc: '$__v' }] },
+      ],
+    },
+    false,
+  ],
+};
 const currentLedger = [
   isWorkerNumeric('$budgetVersion'),
   { $eq: ['$budgetVersion', 1] },
@@ -203,11 +232,16 @@ export class AiFeedbackProcessor {
           this.configService.get<string>('AI_FEEDBACK_PROVIDER') === 'bailian'
             ? 'bailian'
             : 'stub';
-        const assigned = await this.aiFeedbackJobModel
-          .updateOne(this.claimFilter(job), { $set: { provider } })
-          .exec();
-        if (assigned.matchedCount !== 1)
-          throw new Error('Claim no longer current');
+        if (job.provider === provider) {
+          await this.requireCurrentClaim(job, { provider });
+        } else {
+          await this.writeClaimStep(
+            job,
+            this.claimFilter(job),
+            { $set: { provider } },
+            { provider },
+          );
+        }
         // Oversized complete input is terminal, including when locally throttled.
         this.aiFeedbackProvider.assertInputEligible?.(analysisContext);
         if (!this.aiFeedbackGuards.tryConsume(classroomTaskId)) {
@@ -289,8 +323,16 @@ export class AiFeedbackProcessor {
           }
         }
       } catch (error) {
-        if (error instanceof UnconfirmedClassroomTaskCommitError) throw error;
+        if (
+          error instanceof UnconfirmedClassroomTaskCommitError ||
+          error instanceof UnconfirmedJobWriteError
+        )
+          throw error;
         const handled = await this.handleJobFailure(job, error);
+        if (!handled && error instanceof MissingJobReceiptError)
+          throw new UnconfirmedJobWriteError('Job write unconfirmed', {
+            cause: error,
+          });
         if (handled === AiFeedbackJobStatus.Dead) {
           results.dead += 1;
         } else if (handled === AiFeedbackJobStatus.Failed) {
@@ -328,14 +370,14 @@ export class AiFeedbackProcessor {
     };
   }
 
-  private async claimNextJob(): Promise<AiFeedbackJobWithMeta | null> {
+  private async claimNextJob(): Promise<ClaimedJob | null> {
     const now = new Date();
     const lockExpiredAt = new Date(
       now.getTime() - AiFeedbackProcessor.LOCK_TTL_MS,
     );
     const lockOwner = `${AiFeedbackProcessor.LOCK_OWNER_PREFIX}:${process.pid}`;
 
-    return this.aiFeedbackJobModel
+    const job = await this.aiFeedbackJobModel
       .findOneAndUpdate(
         {
           budgetVersion: 1,
@@ -344,6 +386,7 @@ export class AiFeedbackProcessor {
             $and: [
               ...currentLedger,
               ...currentAttemptBudget,
+              incrementableVersion,
               { $in: ['$status', claimableStatuses] },
               { $in: ['$attempts', [0, 1, 2]] },
             ],
@@ -366,7 +409,7 @@ export class AiFeedbackProcessor {
           ],
         },
         {
-          $inc: { attempts: 1 },
+          $inc: { attempts: 1, __v: 1 },
           $set: {
             status: AiFeedbackJobStatus.Running,
             lockedAt: now,
@@ -378,14 +421,17 @@ export class AiFeedbackProcessor {
           sort: { createdAt: 1 },
         },
       )
-      .lean<AiFeedbackJobWithMeta>()
+      .lean<AiFeedbackJobWithMeta & { __v?: unknown }>()
       .exec();
+    return job && { ...job, __v: requirePersistedRecordVersion(job.__v) };
   }
 
   private async commitResult(
-    job: AiFeedbackJobWithMeta,
+    job: ClaimedJob,
     items: AiFeedbackItem[],
   ): Promise<boolean> {
+    // The callback can run again after rollback. Keep its input version fixed.
+    const successVersion = nextRecordVersion(job.__v);
     try {
       return await runClassroomTaskTransaction(
         this.transactionConnection,
@@ -395,6 +441,7 @@ export class AiFeedbackProcessor {
             .updateOne(
               this.claimFilter(job),
               {
+                $inc: { __v: 1 },
                 $set: {
                   status: AiFeedbackJobStatus.Succeeded,
                   lockedAt: null,
@@ -419,21 +466,12 @@ export class AiFeedbackProcessor {
 
       // Durable success at the same attempt confirms this claim. RUNNING does
       // not establish that the commit was rolled back.
-      const confirmed = await withMongoOperationDeadline(3000, (deadline) =>
-        this.aiFeedbackJobModel
-          .exists({
-            _id: job._id,
-            attempts: job.attempts,
-            status: AiFeedbackJobStatus.Succeeded,
-          })
-          .read('primary')
-          .readConcern('majority')
-          .setOptions({
-            signal: deadline.signal,
-            maxTimeMS: deadline.remainingMs(),
-          })
-          .exec(),
-      ).catch(() => null);
+      const confirmed = await this.confirmJobWrite({
+        _id: job._id,
+        attempts: job.attempts,
+        status: AiFeedbackJobStatus.Succeeded,
+        ...recordVersionFilter(successVersion),
+      }).catch(() => null);
       if (confirmed) return true;
       throw error;
     }
@@ -483,15 +521,13 @@ export class AiFeedbackProcessor {
     await feedbackModel.insertMany(docs, { session: transaction.session });
   }
 
-  private claimFilter(
-    job: AiFeedbackJobWithMeta,
-    ...guards: Record<string, unknown>[]
-  ) {
+  private claimFilter(job: ClaimedJob, ...guards: Record<string, unknown>[]) {
     return {
       _id: job._id,
       status: AiFeedbackJobStatus.Running,
       attempts: job.attempts,
       lockOwner: job.lockOwner,
+      $and: [recordVersionFilter(job.__v)],
       $expr: {
         $and: [
           ...currentLedger,
@@ -505,9 +541,59 @@ export class AiFeedbackProcessor {
     };
   }
 
-  private async requireCurrentClaim(job: AiFeedbackJobWithMeta) {
-    if (!(await this.aiFeedbackJobModel.exists(this.claimFilter(job))))
+  private async requireCurrentClaim(
+    job: ClaimedJob,
+    condition: QueryFilter<AiFeedbackJob> = {},
+  ) {
+    const filter = { ...this.claimFilter(job), ...condition };
+    if (!(await this.aiFeedbackJobModel.exists(filter)))
       throw new Error('Claim no longer current');
+  }
+
+  private confirmJobWrite(filter: QueryFilter<AiFeedbackJob>) {
+    return withMongoOperationDeadline(3000, (deadline) =>
+      this.aiFeedbackJobModel
+        .exists(filter)
+        .read('primary')
+        .readConcern('majority')
+        .setOptions({
+          signal: deadline.signal,
+          maxTimeMS: deadline.remainingMs(),
+        })
+        .exec(),
+    );
+  }
+
+  private async writeClaimStep(
+    job: ClaimedJob,
+    filter: QueryFilter<AiFeedbackJob>,
+    update: UpdateQuery<AiFeedbackJob>,
+    evidence: QueryFilter<AiFeedbackJob>,
+    rejected = 'Claim no longer current',
+  ) {
+    const next = nextRecordVersion(job.__v);
+    let result: UpdateResult;
+    try {
+      result = await this.aiFeedbackJobModel
+        .updateOne(filter, { ...update, $inc: { __v: 1 } })
+        .exec();
+      if (!result.acknowledged) throw new Error('Missing Job write receipt');
+    } catch (cause) {
+      // Only finish the failed attempt. Never resume the provider after a lost
+      // receipt, even if this exact step can be attributed to the claim.
+      const applied = await this.confirmJobWrite({
+        ...this.claimFilter({ ...job, __v: next }),
+        ...evidence,
+      }).catch(() => {
+        throw new UnconfirmedJobWriteError('Job write unconfirmed', { cause });
+      });
+      // A negative read cannot rule out a late write. Only a successful
+      // conditional close on the original version can settle that race.
+      if (applied) job.__v = next;
+      throw new MissingJobReceiptError('Job step failed', { cause });
+    }
+    if (result.matchedCount !== 1) throw new Error(rejected);
+    job.__v = next;
   }
 
   private snapshotCompactionItems(
@@ -540,51 +626,48 @@ export class AiFeedbackProcessor {
   }
 
   private executionFor(
-    job: AiFeedbackJobWithMeta,
+    job: ClaimedJob,
     onDiagnosticHandle?: AiFeedbackExecution['onDiagnosticHandle'],
   ): AiFeedbackExecution {
     return {
       onDiagnosticHandle,
       reserveRequest: async (request) => {
-        const result = await this.aiFeedbackJobModel
-          .updateOne(
-            {
-              ...this.claimFilter(job, {
-                $cond: [
-                  { $isArray: '$requests' },
-                  { $lt: [{ $size: '$requests' }, AI_JOB_MAX_ATTEMPTS] },
-                  false,
-                ],
-              }),
-              'requests.claimNo': { $ne: job.attempts },
-            },
-            {
-              $push: {
-                requests: { ...request, claimNo: job.attempts, usage: null },
-              },
-            },
-          )
-          .exec();
-        if (result.matchedCount !== 1)
-          throw new Error('Request reservation not persisted');
+        const record = { ...request, claimNo: job.attempts, usage: null };
+        await this.writeClaimStep(
+          job,
+          {
+            ...this.claimFilter(job, {
+              $cond: [
+                { $isArray: '$requests' },
+                { $lt: [{ $size: '$requests' }, AI_JOB_MAX_ATTEMPTS] },
+                false,
+              ],
+            }),
+            'requests.claimNo': { $ne: job.attempts },
+          },
+          { $push: { requests: record } },
+          { requests: { $elemMatch: { ...record, usage: { $type: 'null' } } } },
+          'Request reservation not persisted',
+        );
       },
       reportUsage: async (usage) => {
-        const result = await this.aiFeedbackJobModel
-          .updateOne(
-            {
-              ...this.claimFilter(job),
-              'requests.claimNo': job.attempts,
-            },
-            { $set: { 'requests.$.usage': usage } },
-          )
-          .exec();
-        if (result.matchedCount !== 1)
-          throw new Error('Request usage not persisted');
+        const claimNo = job.attempts;
+        const pending = {
+          requests: { $elemMatch: { claimNo, usage: { $type: 'null' } } },
+        } as const;
+        if (usage === null) return this.requireCurrentClaim(job, pending);
+        await this.writeClaimStep(
+          job,
+          { ...this.claimFilter(job), ...pending },
+          { $set: { 'requests.$.usage': usage } },
+          { requests: { $elemMatch: { claimNo, usage } } },
+          'Request usage not persisted',
+        );
       },
     };
   }
 
-  private async handleJobFailure(job: AiFeedbackJobWithMeta, error: unknown) {
+  private async handleJobFailure(job: ClaimedJob, error: unknown) {
     const providerCode =
       error instanceof AiFeedbackProviderError ? error.code : null;
     const failureCode: AiReviewFailureCode =
@@ -629,8 +712,10 @@ export class AiFeedbackProcessor {
       AiFeedbackProcessor.MAX_BACKOFF_MS,
       AiFeedbackProcessor.BASE_BACKOFF_MS * Math.pow(2, job.attempts - 1),
     );
+    nextRecordVersion(job.__v);
     const updated = await this.aiFeedbackJobModel
       .findOneAndUpdate(this.claimFilter(job), {
+        $inc: { __v: 1 },
         $set: {
           status,
           notBefore: dead ? null : new Date(Date.now() + backoff),

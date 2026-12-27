@@ -16,6 +16,7 @@ import { Enrollment } from '../src/modules/classrooms/enrollments/schemas/enroll
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Server } from 'node:http';
+import { AiContextReaderService } from '../src/modules/learning-tasks/ai-context/ai-context-reader.service';
 import { AiFeedbackProcessor } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-processor.service';
 import { AiFeedbackWorker } from '../src/modules/learning-tasks/ai-feedback/services/ai-feedback-worker.service';
 import {
@@ -87,12 +88,12 @@ async function assertOpsDatabaseGate(
   const transactionConnection = app.get<Connection>(
     getConnectionToken(CLASSROOM_TASK_TRANSACTION_CONNECTION),
   );
-  for (const connection of [
-    defaultConnection,
-    transactionConnection,
-    independent,
-  ])
+  const connections = [defaultConnection, transactionConnection, independent];
+  for (const connection of connections)
     await assertAuthTestConnection(connection);
+  expect(new Set(connections.map((c) => c.getClient())).size).toBe(3);
+  expect(app.get(ConfigService).get('AI_FEEDBACK_PROVIDER')).toBe('stub');
+  expect(app.get(ConfigService).get('AI_FEEDBACK_WORKER_ENABLED')).toBe(false);
 
   await runClassroomTaskTransaction(transactionConnection, (transaction) =>
     transaction
@@ -429,6 +430,9 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
     expect(pendingJob).toBeTruthy();
     expect(pendingJob?.status).toBe('PENDING');
     expect(pendingJob?.attempts).toBe(0);
+    for (const field of ['__v', 'version', 'jobVersion']) {
+      expect(pendingJob).not.toHaveProperty(field);
+    }
     const nativeDB = independentConnection.db;
     if (!nativeDB) throw new Error('Missing independent AI Job connection');
     const nativeJobs = nativeDB.collection(aiFeedbackJobModel.collection.name);
@@ -436,11 +440,13 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
     const before = await nativeJobs.findOne(filter);
     if (!before) throw new Error('Missing owned pending Job');
     expect(before).toMatchObject({
+      __v: 0,
       budgetVersion: 1,
       requests: [],
       attempts: 0,
       maxAttempts: 3,
     });
+    expect(before).not.toHaveProperty('provider');
     await nativeJobs.updateOne(filter, { $unset: { attempts: 1 } });
     try {
       const rejected = await teacherAgent
@@ -507,23 +513,72 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
     await assertNoForeignJobs(independentConnection, aiFeedbackJobModel, [
       submissionId,
     ]);
-    const processOnce = await teacherAgent
-      .post('/api/learning-tasks/ai-feedback/jobs/process-once')
-      .send({})
-      .expect((res) => {
-        if (![200, 201].includes(res.status)) {
-          throw new Error(
-            `Unexpected process-once status ${res.status}, body=${JSON.stringify(res.body)}`,
-          );
-        }
+    // Observe committed state between steps without replacing any Job write.
+    const readJob = () =>
+      nativeJobs.findOne(filter, {
+        timeoutMS: 5000,
+        readPreference: 'primary',
       });
-
-    const processBody = processOnce.body as ProcessOnceResponse;
-    expect(processBody).toEqual({
-      processed: 1,
-      succeeded: 1,
-      failed: 0,
-      dead: 0,
+    expect(await readJob()).toEqual(before);
+    const reader = app.get(AiContextReaderService);
+    const provider = app.get<AiFeedbackProvider>(AI_FEEDBACK_PROVIDER_TOKEN);
+    const read = reader.read.bind(reader) as AiContextReaderService['read'];
+    const analyze = provider.analyzeSubmission.bind(
+      provider,
+    ) as AiFeedbackProvider['analyzeSubmission'];
+    const snapshots: Awaited<ReturnType<typeof readJob>>[] = [];
+    const readSpy = jest
+      .spyOn(reader, 'read')
+      .mockImplementation(async (refs) => {
+        snapshots.push(await readJob());
+        return read(refs);
+      });
+    const analyzeSpy = jest
+      .spyOn(provider, 'analyzeSubmission')
+      .mockImplementation(async (context, execution) => {
+        snapshots.push(await readJob());
+        return analyze(context, execution);
+      });
+    try {
+      const processOnce = await teacherAgent
+        .post('/api/learning-tasks/ai-feedback/jobs/process-once')
+        .send({})
+        .expect((res) => {
+          if (![200, 201].includes(res.status)) {
+            throw new Error(
+              `Unexpected process-once status ${res.status}, body=${JSON.stringify(res.body)}`,
+            );
+          }
+        });
+      expect(processOnce.body as ProcessOnceResponse).toEqual({
+        processed: 1,
+        succeeded: 1,
+        failed: 0,
+        dead: 0,
+      });
+      expect(analyzeSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      analyzeSpy.mockRestore();
+      readSpy.mockRestore();
+    }
+    const claimed = {
+      _id: before._id,
+      status: 'RUNNING',
+      attempts: 1,
+      requests: [],
+    };
+    expect(snapshots).toMatchObject([
+      { ...claimed, __v: 1 },
+      { ...claimed, __v: 2, provider: 'stub' },
+    ]);
+    expect(snapshots[0]).not.toHaveProperty('provider');
+    expect(snapshots[0]?.lockedAt).toBeInstanceOf(Date);
+    expect(typeof snapshots[0]?.lockOwner).toBe('string');
+    expect(await readJob()).toMatchObject({
+      ...claimed,
+      __v: 3,
+      status: 'SUCCEEDED',
+      provider: 'stub',
     });
 
     const teacherFeedbackPayload = {
@@ -550,6 +605,9 @@ describe('LearningTasks AI Feedback Ops (e2e) - pipeline & debug gate ON', () =>
     const succeededJob = findJobBySubmission(succeededList, submissionId);
     expect(succeededJob).toBeTruthy();
     expect(succeededJob?.status).toBe('SUCCEEDED');
+    for (const field of ['__v', 'version', 'jobVersion']) {
+      expect(succeededJob).not.toHaveProperty(field);
+    }
 
     const mineAfter = await studentAgent
       .get(`/api/learning-tasks/tasks/${taskId}/submissions/mine`)
@@ -976,7 +1034,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
     const readState = async (jobIds: string[]) => {
       const db = independentConnection.db;
       if (!db) throw new Error('AI feedback shutdown verifier unavailable.');
-      const jobs = db.collection<AiFeedbackJob>(
+      const jobs = db.collection<AiFeedbackJob & { __v: number }>(
         aiFeedbackJobModel.collection.name,
       );
       const feedback = db.collection(
@@ -997,6 +1055,7 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
           return {
             status: job.status,
             attempts: job.attempts,
+            version: job.__v,
             feedback: await feedback.countDocuments(
               { submissionId: job.submissionId, source: 'AI' },
               options,
@@ -1073,16 +1132,31 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
     // This observer is used only after actual close and barrier release to
     // prevent a failed baseline from leaking unfinished test work.
     const batchSpy = jest.spyOn(app.get(AiFeedbackProcessor), 'processOnce');
+    let workerBatch: Promise<ProcessOnceResponse> | undefined;
     let prematurelyClosed = false;
     let jobIds: string[];
     let beforeRelease: Awaited<ReturnType<typeof readState>>;
     let modelCalls: string[];
     try {
-      jobIds = [await requestReview(first), await requestReview(second)];
+      const firstJobId = await requestReview(first);
       await within(aEntered.promise, 'Worker claim of A');
+      const activeBatch = batchSpy.mock.results.at(-1);
+      if (activeBatch?.type === 'return') workerBatch = activeBatch.value;
+      await assertNoForeignJobs(
+        independentConnection,
+        aiFeedbackJobModel,
+        submissionIds,
+      );
+      expect(await app.get(AiFeedbackProcessor).processOnce(1)).toEqual({
+        processed: 0,
+        succeeded: 0,
+        failed: 0,
+        dead: 0,
+      });
+      jobIds = [firstJobId, await requestReview(second)];
       expect(await readState(jobIds)).toEqual([
-        { status: 'RUNNING', attempts: 1, feedback: 0 },
-        { status: 'PENDING', attempts: 0, feedback: 0 },
+        { status: 'RUNNING', attempts: 1, version: 2, feedback: 0 },
+        { status: 'PENDING', attempts: 0, version: 0, feedback: 0 },
       ]);
       stages.push('close-requested');
       const closing = closeApp().then(() => {
@@ -1104,15 +1178,12 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
       releaseA.resolve();
       try {
         await within(closeApp(), 'application close in teardown');
-        if (prematurelyClosed) {
-          const activeBatch = batchSpy.mock.results.at(-1);
-          if (activeBatch?.type === 'return') {
-            await within(
-              Promise.allSettled([activeBatch.value]),
-              'baseline batch recovery after early close',
-              12000,
-            );
-          }
+        if (prematurelyClosed && workerBatch) {
+          await within(
+            Promise.allSettled([workerBatch]),
+            'baseline batch recovery after early close',
+            12000,
+          );
         }
       } finally {
         modelCalls = providerSpy.mock.calls.map(
@@ -1139,12 +1210,12 @@ describe('LearningTasks AI Feedback Ops (e2e) - stub worker default loop', () =>
       'close-complete',
     ]);
     expect(beforeRelease).toEqual([
-      { status: 'RUNNING', attempts: 1, feedback: 0 },
-      { status: 'PENDING', attempts: 0, feedback: 0 },
+      { status: 'RUNNING', attempts: 1, version: 2, feedback: 0 },
+      { status: 'PENDING', attempts: 0, version: 0, feedback: 0 },
     ]);
     expect(afterClose).toEqual([
-      { status: 'SUCCEEDED', attempts: 1, feedback: 1 },
-      { status: 'PENDING', attempts: 0, feedback: 0 },
+      { status: 'SUCCEEDED', attempts: 1, version: 3, feedback: 1 },
+      { status: 'PENDING', attempts: 0, version: 0, feedback: 0 },
     ]);
     expect(modelCalls).toEqual([first.id]);
   });
