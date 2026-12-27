@@ -102,21 +102,23 @@
 ### 3.3 Teacher 任务 / 提交 / 反馈
 
 - 任务模板列表：`/teacher/tasks/page.tsx` -> `/api/proxy/learning-tasks/tasks?...` -> `GET /api/learning-tasks/tasks`。
-  - 列表取顶层分页，模板详情和写回执取根对象。模板实体用 `id`，作者用顶层 `createdBy`。写回执未确认时保留输入并沿用核对流程。
+  - 列表读取顶层分页和每个 `items[]` 元素，详情和写回执读取根对象。完整模板均读取 `id`、作者 `createdBy` 和必填 `version`。版本只接受 0 至 `Number.MAX_SAFE_INTEGER` 的安全整数，不补缺省值，不从时间推算。课堂发布候选、课堂实例和冻结快照不依赖此版本。
   - 完整模板使用正式 `updatedAt/createdAt`。当前页按 `scope` 排序，`mine` 最近更新优先，`shared` 已发布优先，`all` 本人模板优先。排序职责见 [Component Map](./handoff-frontend-component-map.md#9-shared-lib--pure-modules)。编辑和显式刷新只采纳合法且未早于已接受版本的回执或详情。
   - 普通模板列表和课堂发布候选的 `description` 必须为字符串，适配时保留首尾空白、换行和缩进。
   - 注意：`scope/courseLabel/status/knowledgeModule/difficulty/page` 由 URL 驱动并透传后端。模板列表与课堂候选页忽略旧 URL 的 `stage`，筛选、分页和回跳链接不再携带它；后端参数合同见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#learning-tasks)。
   - 难度筛选与下述模板写入选项分开：字段名“任务难度”，选项为全部难度（UI `""`，请求省略）、基础 `easy`、进阶 `medium`、挑战 `hard`，复用共享三档目录；不提供未设置/其他筛选。`parseDifficultyFilter` 只接受准确单个标准值，非法 URL 值（含数组）按全部显示且不传后端，后续筛选及分页导航移除非法值；不据此清洗存储或展示值。模板 SSR、筛选控件及外层实际分页链接使用规范化难度，筛选变更回第1页，保留其他条件和 fromClassroomId，编辑 returnTo 保留当前列表条件；清空筛选包含难度并沿用既有 scope 重置规则。
 - 任务模板创建：`CreateLearningTaskForm` -> `/api/proxy/learning-tasks/tasks` -> `POST /api/learning-tasks/tasks`。
-  - 草稿和直接发布都要求完整根响应，校验模板 ObjectId、创建动作的状态及 `createdBy` 与当前页面教师的身份一致。ObjectId 比较忽略大小写。未确认的回执保留输入，显式核对只读取列表。
+  - 保存草稿与直接发布各发一次 POST，指定 `DRAFT` 或 `PUBLISHED`，不传版本。须收到 HTTP 201 的完整根对象，确认合法模板 ObjectId、当前教师 `createdBy`、请求状态和 `version: 0` 后才重置表单并刷新列表。ObjectId 比较忽略大小写。回执身份复查暂不可用时隐藏输入，待重新确认原账号及本人列表访问权限后恢复。结果未确认时保留输入，显式核对只读取列表，不自动重发。
   - 创建、编辑、模板详情及创建和更新回执要求描述含非空白内容，并保留合法描述原文。创建表单不发送 `aiContextRefs`，回执保留可投影的合法引用，该字段不参与创建成功确认。
 - 任务模板编辑/生命周期：`EditLearningTaskForm` -> `/api/proxy/learning-tasks/tasks/:id*`。
   - 对应后端：`GET/PATCH /api/learning-tasks/tasks/:id`、`POST /publish`、`POST /archive`。
   - 教师模板列表、详情、写入回执与发布候选使用正式响应的可见性。可见性标签和编辑初值直接使用合法的 `PRIVATE | SHARED`。可见性值域见 [Backend DTO Task template](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
-  - 内容 PATCH 为本次净修改的受保护字段附带正式详情或已确认回执的原始比较值。展示层转换不参与条件值构造。字段冲突走专用 `409` 分流，使用详情 GET 供教师核对后再主动保存。条件字段和公开错误由 [Backend API Learning Tasks](./handoff-backend-api-map.md#learning-tasks) 维护。
-  - 内容 PATCH 收到 HTTP 5xx 时保留草稿并进入保存结果核对。发布和归档继续使用各自的独立动作与错误处理。
-  - 内容 PATCH 逐字段提交净变化。仅在比较时，标题和知识模块移除 CR/LF 后 trim；描述将 CRLF 和单独 CR 视为 LF，除此之外逐字比较；可编辑的 notes 同样统一换行后按既有 trim 语义比较。比较转换不改写详情或提交值：描述真实改动仍发送输入原文，评阅文字仍按既有 trim 口径序列化，以 `{notes: …}` 或清空用的 `{}` 替换。未改 notes 时省略整个 `rubric`；未改的课程分类或可见性省略，从具体分类改为未分类发空串，对应后端移除持久化字段。保存与发布成功后的草稿合并共用净变化判断：等价格式变化采用回执值，真实未保存改动保留输入原文。生命周期走独立入口，普通 `409` 提示刷新后再操作。权限与状态合同见 [Backend API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
-  - 教师模板详情和编辑回执校验描述、引用和分类，普通列表直接读取可选分类。正式响应的资料引用逐项投影 `archivePath` 和 `entryPaths`，手写 JSON 仍拒绝未知键。编辑仅在引用语义改变时发送完整数组，显式 `[]` 清空。编辑会话区分原引用缺省与原数组为空。读取失败进入页面错误流程，回执不合规保留草稿并要求核对。确认保存时验证目标 ID、正式表单字段及引用。省略 `rubric` 的保存或无 body 的生命周期操作不因其 `notes` 类型否定成功；显式提交文字或清空则按原始回执的键和值精确核对，不靠展示 mapper 确认空对象。显式提交引用须与回包相符，省略引用时采用回包中的最新合法引用。完整字段、验证与快照合同见 [Backend DTO ZIP 资料引用配置](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。课堂公开接口及学生消费不补取教师模板资料。
+  - 内容 PATCH 用 JSON 提交完整编辑起点的 `expectedVersion` 及有净变化的业务字段，不传状态或字段原值。没有净变化时不发请求。HTTP 200 回执须确认同一模板、作者、原状态、准确下一版本及实际提交字段的规范化结果。
+  - 发布（`DRAFT → PUBLISHED`）和归档（`PUBLISHED → ARCHIVED`）分别确认，仅向对应 POST 提交 JSON `{ expectedVersion }`，版本取自确认时的已保存记录。HTTP 201 回执须确认同一模板、作者、目标状态及准确下一版本。存在修改或无效输入时须先保存或明确放弃，保存后不连发动作。
+  - 可信回执整体成为新起点。同一访问者和模板的读取不允许版本倒退。有待保护输入时，较新记录触发核对，不自动合并。只有 HTTP 409 且根 `code` 为 `RECORD_VERSION_CONFLICT` 才按整条记录冲突处理。账号变化、权限或可见性拒绝、生命周期状态限制、字段及 ZIP 校验分别处理，见 [Backend API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
+  - 版本冲突或状态限制时，保留起点和输入，显式 GET 最新详情并复核访问、账号、目标、作者、状态和版本。网络异常、HTTP 5xx、成功状态或回执不符、身份暂不能确认时，保留待核对状态。独立读取不补判上次写入成功。可编辑时由教师选择采用最新记录或保留原稿供参考并基于最新记录重新编辑。已归档仅供查看和复制原稿。后续写入须主动发起，发布或归档须重新确认。
+  - 仅在比较时，标题和知识模块移除 CR/LF 后 trim。描述将 CRLF 和单独 CR 视为 LF，除此之外逐字比较。可编辑的 notes 同样统一换行后按既有 trim 语义比较。描述真实改动仍发送输入原文，评阅文字仍按既有 trim 口径序列化，以 `{notes: …}` 或清空用的 `{}` 替换。未改 notes 时省略整个 `rubric`。未改的课程分类或可见性省略，从具体分类改为未分类发空串，对应后端移除持久化字段。
+  - 教师模板详情和编辑回执校验描述、引用和分类，普通列表直接读取可选分类。正式响应的资料引用逐项投影 `archivePath` 和 `entryPaths`，手写 JSON 仍拒绝未知键。编辑仅在引用语义改变时发送完整数组，显式 `[]` 清空。省略 `rubric` 的保存以及发布、归档不因其 `notes` 类型否定成功。显式提交文字或清空则按原始回执的键和值精确核对，不靠展示 mapper 确认空对象。显式提交引用须与回包的完整有序数组相符，省略引用时采用回包中的最新合法引用。完整字段、验证与快照合同见 [Backend DTO ZIP 资料引用配置](./handoff-backend-dto-cheatsheet.md#zip-资料引用配置)。课堂公开接口及学生消费不补取教师模板资料。
   - `difficulty` 的写入 UI 有四种状态，由 `lib/learning-tasks/difficulty.ts` 维护。缺省及 `""` 对应未设置，`easy`、`medium`、`hard` 对应基础、进阶、挑战。创建未选时省略字段，选定时发送英文值。编辑未改难度时省略，明确清空发送 `difficulty:""`，编辑回执核对实际发送的难度。成功创建后重置难度，编辑成功按正式响应同步，失败保留草稿。后端写入约束见 [Task template DTO](./handoff-backend-dto-cheatsheet.md#task-template-dto--response-family)。
   - 当前模板从响应顶层读取可省略的 `difficulty`，保留三档或空串的原值及 raw 引用。表单只读、模板列表、发布选择及师生课堂详情复用同一套标签。师生课堂详情继续读取实例发布时冻结的原字符串，历史非标准字符串显示为未设置。难度只用于教学定位，不影响评阅标准或统计校正。
 - 班级发布候选：`PublishClassroomTaskForm` -> `/api/proxy/classrooms/:id/publishable-task-templates`。

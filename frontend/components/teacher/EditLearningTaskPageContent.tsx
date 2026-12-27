@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
@@ -15,7 +15,7 @@ import {
 type ReadyView = Extract<TaskTemplateEditView, { mode: "ready" }>;
 
 function editSessionKey(view: ReadyView) {
-  return `${view.viewerId}:${view.task.createdById}`;
+  return `${view.viewerId}:${view.task.createdById}`.toLowerCase();
 }
 
 export function EditLearningTaskPageContent({
@@ -28,6 +28,8 @@ export function EditLearningTaskPageContent({
   view: TaskTemplateEditView;
 }) {
   const layout = usePageLayoutAccount();
+  const displayedView = useRef(view);
+  useLayoutEffect(() => { displayedView.current = view; }, [view]);
   const [browserDenial, setBrowserDenial] = useState<{
     view: TaskTemplateEditView;
     problem: TaskTemplateEditReadProblem;
@@ -49,7 +51,7 @@ export function EditLearningTaskPageContent({
   const editing = problem?.mode === "denied" ? null : current ?? retained;
 
   return (
-    <div className="space-y-4">
+    <div className="min-w-0 space-y-4 [overflow-wrap:anywhere]">
       {problem ? (
         <div className="space-y-4">
           <ErrorState {...describeTaskTemplateReadProblem(problem)} />
@@ -66,7 +68,7 @@ export function EditLearningTaskPageContent({
           observedTask={current?.task ?? null}
           currentUserId={editing.viewerId}
           returnTo={returnTo}
-          onAccessDenied={(problem) => setBrowserDenial({ view, problem })}
+          onAccessDenied={(problem) => setBrowserDenial({ view: displayedView.current, problem })}
         />
       ) : null}
     </div>

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useLayoutEffect, useMemo, useOptimistic, useRef, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { EmptyState } from "@/components/blocks/EmptyState";
+import { isSameObjectId } from "@/lib/api/object-id";
 import { paths } from "@/lib/routes/paths";
 import {
   getPublisherLabel,
@@ -500,7 +501,7 @@ export function LearningTaskFilters({
                   visibility === "SHARED"
                     ? "border-emerald-200 bg-emerald-100 text-emerald-700"
                     : "border-zinc-300 bg-zinc-100 text-zinc-700";
-                const isOwner = task.createdById === currentUserId;
+                const isOwner = isSameObjectId(task.createdById, currentUserId);
                 const canEditTask = isOwner && task.status !== "ARCHIVED";
                 const publisherLabel = getPublisherLabel(
                   task.publisher,

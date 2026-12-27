@@ -230,6 +230,7 @@ test("template difficulty comes from the top level without changing raw values",
     const payload = Object.freeze({
       ...templateFields,
       id: "template-1",
+      version: 3,
       ...(difficulty === undefined ? {} : { difficulty }),
       task: Object.freeze({ difficulty: "hard" }),
     });

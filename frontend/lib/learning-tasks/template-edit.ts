@@ -3,10 +3,17 @@ import {
   toLearningTaskDetailResponse,
   toLearningTaskUpdateResponse,
   type LearningTaskDetailResponse,
-  type TaskTemplateEditExpected,
   type UpdateLearningTaskRequest,
 } from "../api/types-teacher";
-import { readPageAccountId } from "../api/page-account";
+import { BrowserFetchJsonError, isPageAccountMismatch, type PageFetch } from "../api/browser-client";
+import { isObjectIdString, isSameObjectId } from "../api/object-id";
+import { PAGE_ACCOUNT_MISMATCH_MESSAGE, readPageAccountId } from "../api/page-account";
+import {
+  isNextRecordVersion,
+  isRecordVersion,
+  isRecordVersionConflict,
+  requireRecordVersion,
+} from "../api/record-version";
 import { hasRole, isRoleAwareMe } from "../auth/role-home";
 import { getCommonErrorSummary } from "../ui/status";
 import {
@@ -16,7 +23,6 @@ import {
 import {
   buildAiContextRefsPatch,
   formatAiContextRefs,
-  parseAiContextRefsJson,
   readAiContextRefs,
 } from "./ai-context-refs";
 import {
@@ -42,13 +48,9 @@ export type TaskTemplateEditDraft = {
 };
 
 export type TaskTemplateEditSession = {
-  baseline: TaskTemplateEditDraft;
+  baseline: LearningTaskDetailResponse;
   draft: TaskTemplateEditDraft;
-  expected: Required<TaskTemplateEditExpected>;
 };
-
-const protectedFields = ["description", "rubric", "aiContextRefs"] as const;
-export type TaskTemplateProtectedField = (typeof protectedFields)[number];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value && typeof value === "object" && !Array.isArray(value));
@@ -61,16 +63,6 @@ export type TaskTemplateEditReadProblem = ({ mode: "unavailable" } | { mode: "de
 export type TaskTemplateEditView =
   | { mode: "ready"; task: LearningTaskDetailResponse; viewerId: string }
   | (TaskTemplateEditReadProblem & { viewerId?: string });
-
-export function getTaskTemplateUpdateErrorSummary({ status }: { status: number }): string {
-  if (status === 400) return "更新参数不合法，或当前模板状态不允许更新。";
-  if (status === 401) return "登录状态已失效，请重新登录。";
-  if (status === 403) return "无权限编辑该任务模板。";
-  if (status === 404) return "任务模板不存在或功能未启用/不可用。";
-  if (status === 409) return "任务模板已变化，请刷新后再操作。";
-  if (status >= 500) return "保存结果无法确认，请刷新核对后再操作。草稿已保留。";
-  return "更新任务模板失败，请稍后重试。";
-}
 
 function taskTemplateReadProblem(reason: unknown, identity = false): TaskTemplateEditReadProblem {
   const status = isRecord(reason) && typeof reason.status === "number" ? reason.status : 503;
@@ -90,7 +82,7 @@ export function resolveTaskTemplateEditRead(
   const me = identity.value;
   const viewerId = isRecord(me) ? readPageAccountId(me.id) : null;
   if (!viewerId) return { mode: "unavailable", status: 503, identity: true };
-  if (expectedViewerId && viewerId !== expectedViewerId) return { mode: "denied", status: 403 };
+  if (expectedViewerId && !isSameObjectId(viewerId, expectedViewerId)) return { mode: "denied", status: 403 };
   if (!isRoleAwareMe(me)) return { mode: "unavailable", status: 503, identity: true };
   if (!hasRole(me, "TEACHER")) {
     return { mode: "denied", status: 403 };
@@ -98,7 +90,9 @@ export function resolveTaskTemplateEditRead(
   if (detail.status === "rejected") return { ...taskTemplateReadProblem(detail.reason), viewerId };
   try {
     const task = toLearningTaskDetailResponse(detail.value);
-    if (task.id === taskId) return { mode: "ready", task, viewerId };
+    if (isSameObjectId(task.id, taskId) && isObjectIdString(task.createdById)) {
+      return { mode: "ready", task, viewerId };
+    }
   } catch {
     // A successful HTTP response still needs a usable template before it can replace a draft.
   }
@@ -124,8 +118,8 @@ export function taskTemplatePageReadProblem(
   if (view.mode === "denied") return view;
   if (browserDenial) return browserDenial;
   if (view.viewerId && (
-    (retainedViewerId && retainedViewerId !== view.viewerId) ||
-    (layout && !layout.suspended && layout.accountId !== view.viewerId)
+    (retainedViewerId && !isSameObjectId(retainedViewerId, view.viewerId)) ||
+    (layout && !layout.suspended && !isSameObjectId(layout.accountId, view.viewerId))
   )) return { mode: "denied", status: 403 };
   if (!layout || layout.suspended) return { mode: "unavailable", status: 503, identity: true };
   return view.mode === "unavailable" ? view : null;
@@ -143,34 +137,10 @@ export function describeTaskTemplateReadProblem(problem: TaskTemplateEditReadPro
   };
 }
 
-function expectedValue<T>(value: T | undefined): { value?: T } {
-  return value === undefined ? {} : { value };
-}
-
-function taskTemplateExpectedValues(
-  task: LearningTaskDetailResponse,
-): TaskTemplateEditSession["expected"] {
-  const { rubric } = task.raw;
-  return {
-    description: { value: task.description },
-    rubric: expectedValue(isRecord(rubric) || rubric === null ? rubric : undefined),
-    aiContextRefs: expectedValue(task.aiContextRefs),
-  };
-}
-
-export function startTaskTemplateEditSession(task: LearningTaskDetailResponse): TaskTemplateEditSession {
-  const baseline = toTaskTemplateEditDraft(task);
-  return { baseline, draft: baseline, expected: taskTemplateExpectedValues(task) };
-}
-
-type TaskTemplateEditPayload = Omit<UpdateLearningTaskRequest, "courseLabel"> & {
-  courseLabel?: TaskTemplateEditDraft["courseLabel"];
-};
-
 export type TaskTemplateEditRequestResult =
   | { kind: "unchanged" }
   | { kind: "invalid"; field: keyof TaskTemplateEditDraft; message: string }
-  | { kind: "changed"; payload: TaskTemplateEditPayload };
+  | { kind: "changed"; payload: UpdateLearningTaskRequest };
 
 export type TaskTemplateEditReceiptResult =
   | { kind: "invalid"; message: string }
@@ -198,131 +168,38 @@ export function toTaskTemplateEditDraft(
   };
 }
 
-export function advanceTaskTemplateLifecycle(
-  current: LearningTaskDetailResponse,
+export function startTaskTemplateEditSession(task: LearningTaskDetailResponse): TaskTemplateEditSession {
+  return { baseline: task, draft: toTaskTemplateEditDraft(task) };
+}
+
+export function isCurrentTaskTemplate(
+  baseline: LearningTaskDetailResponse,
   observed: LearningTaskDetailResponse,
-): LearningTaskDetailResponse {
-  const observedTime = Date.parse(observed.updatedAt);
-
-  // An earlier lookup must not undo a confirmed lifecycle action or newer data.
-  if (
-    observed.createdById !== current.createdById ||
-    LEARNING_TASK_STATUSES.indexOf(observed.status) < LEARNING_TASK_STATUSES.indexOf(current.status) ||
-    !Number.isFinite(observedTime) ||
-    observedTime < Date.parse(current.updatedAt)
-  ) return current;
-  return observed;
+): boolean {
+  return isSameObjectId(baseline.id, observed.id) &&
+    isSameObjectId(baseline.createdById, observed.createdById) &&
+    isRecordVersion(observed.version) &&
+    (observed.version === baseline.version
+      ? observed.status === baseline.status
+      : observed.version > baseline.version &&
+        LEARNING_TASK_STATUSES.indexOf(observed.status) >= LEARNING_TASK_STATUSES.indexOf(baseline.status));
 }
 
-function diffTaskTemplateEditDraft(
-  baseline: Readonly<TaskTemplateEditDraft>,
-  draft: Readonly<TaskTemplateEditDraft>,
-) {
-  const difficultyPatch = updateDifficultyPayload(
-    baseline.difficulty,
-    draft.difficulty,
-  );
-  const references = (() => {
-    try {
-      const patch: Pick<UpdateLearningTaskRequest, "aiContextRefs"> =
-        buildAiContextRefsPatch(
-          draft.aiContextText,
-          parseAiContextRefsJson(baseline.aiContextText),
-        );
-      return { kind: "valid" as const, patch };
-    } catch (error) {
-      return {
-        kind: "invalid" as const,
-        message: error instanceof Error ? error.message : "引用 JSON 不合法。",
-      };
-    }
-  })();
-  return {
-    changed: {
-      title:
-        toSingleLineInputValue(draft.title).trim() !==
-        toSingleLineInputValue(baseline.title).trim(),
-      description:
-        toMultilineInputValue(draft.description) !==
-        toMultilineInputValue(baseline.description),
-      knowledgeModule:
-        toSingleLineInputValue(draft.knowledgeModule).trim() !==
-        toSingleLineInputValue(baseline.knowledgeModule).trim(),
-      courseLabel: draft.courseLabel !== baseline.courseLabel,
-      visibility: draft.visibility !== baseline.visibility,
-      difficulty: difficultyPatch.difficulty !== undefined,
-      rubricNotes:
-        toMultilineInputValue(draft.rubricNotes).trim() !==
-        toMultilineInputValue(baseline.rubricNotes).trim(),
-      aiContextText:
-        references.kind === "invalid" ||
-        references.patch.aiContextRefs !== undefined,
-    },
-    difficultyPatch,
-    references,
-  };
-}
-
-export function reconcileTaskTemplatePublishedDraft(
-  baseline: Readonly<TaskTemplateEditDraft>,
-  draft: Readonly<TaskTemplateEditDraft>,
-  published: Readonly<TaskTemplateEditDraft>,
-): TaskTemplateEditDraft {
-  return adoptUneditedTemplateFields(diffTaskTemplateEditDraft(baseline, draft).changed, draft, published);
-}
-
-function adoptUneditedTemplateFields(
-  changed: Record<keyof TaskTemplateEditDraft, boolean>,
-  draft: Readonly<TaskTemplateEditDraft>,
-  saved: Readonly<TaskTemplateEditDraft>,
-): TaskTemplateEditDraft {
-  return {
-    title: changed.title ? draft.title : saved.title,
-    description: changed.description
-      ? draft.description
-      : saved.description,
-    knowledgeModule: changed.knowledgeModule
-      ? draft.knowledgeModule
-      : saved.knowledgeModule,
-    courseLabel: changed.courseLabel
-      ? draft.courseLabel
-      : saved.courseLabel,
-    visibility: changed.visibility ? draft.visibility : saved.visibility,
-    difficulty: changed.difficulty ? draft.difficulty : saved.difficulty,
-    rubricNotes: changed.rubricNotes
-      ? draft.rubricNotes
-      : saved.rubricNotes,
-    aiContextText: changed.aiContextText
-      ? draft.aiContextText
-      : saved.aiContextText,
-  };
-}
-
-export function reconcileTaskTemplateEditSession(
+export function observeTaskTemplate(
   session: TaskTemplateEditSession,
   observed: LearningTaskDetailResponse,
-): TaskTemplateEditSession {
-  const saved = startTaskTemplateEditSession(observed);
-  const { changed } = diffTaskTemplateEditDraft(session.baseline, session.draft);
-  const keepInput = { ...changed };
-  for (const field of Object.keys(changed) as (keyof TaskTemplateEditDraft)[]) {
-    if (saved.baseline[field] === session.baseline[field] && session.draft[field] !== session.baseline[field]) {
-      keepInput[field] = true;
-    }
+) {
+  const { baseline, draft } = session;
+  if (!isCurrentTaskTemplate(baseline, observed) || observed.version === baseline.version) {
+    return { kind: "keep" } as const;
   }
-  return {
-    baseline: adoptUneditedTemplateFields(changed, session.baseline, saved.baseline),
-    draft: adoptUneditedTemplateFields(keepInput, session.draft, saved.draft),
-    expected: {
-      description: changed.description ? session.expected.description : saved.expected.description,
-      rubric: changed.rubricNotes ? session.expected.rubric : saved.expected.rubric,
-      aiContextRefs: changed.aiContextText ? session.expected.aiContextRefs : saved.expected.aiContextRefs,
-    },
-  };
+  return buildTaskTemplateEditRequest(baseline, draft).kind === "unchanged"
+    ? { kind: "adopt", session: startTaskTemplateEditSession(observed) } as const
+    : { kind: "review", latest: observed } as const;
 }
 
 export function buildTaskTemplateEditRequest(
-  baseline: Readonly<TaskTemplateEditDraft>,
+  baseline: LearningTaskDetailResponse,
   draft: Readonly<TaskTemplateEditDraft>,
 ): TaskTemplateEditRequestResult {
   for (const [field, message] of [
@@ -333,172 +210,157 @@ export function buildTaskTemplateEditRequest(
     if (!draft[field].trim()) return { kind: "invalid", field, message };
   }
 
-  const diff = diffTaskTemplateEditDraft(baseline, draft);
-  if (diff.references.kind === "invalid") {
+  const original = toTaskTemplateEditDraft(baseline);
+  const changes: Omit<UpdateLearningTaskRequest, "expectedVersion"> =
+    updateDifficultyPayload(original.difficulty, draft.difficulty);
+  try {
+    Object.assign(changes, buildAiContextRefsPatch(draft.aiContextText, baseline.aiContextRefs ?? []));
+  } catch (error) {
     return {
       kind: "invalid",
       field: "aiContextText",
-      message: diff.references.message,
+      message: error instanceof Error ? error.message : "引用 JSON 不合法。",
     };
   }
 
-  const payload: TaskTemplateEditPayload = {
-    ...diff.difficultyPatch,
-    ...diff.references.patch,
-  };
-  if (diff.changed.title) {
-    payload.title = draft.title.trim();
+  for (const field of ["title", "knowledgeModule"] as const) {
+    if (toSingleLineInputValue(draft[field]).trim() !== toSingleLineInputValue(original[field]).trim()) {
+      changes[field] = draft[field].trim();
+    }
   }
-  if (diff.changed.description) {
-    payload.description = draft.description;
+  if (toMultilineInputValue(draft.description) !== toMultilineInputValue(original.description)) {
+    changes.description = draft.description;
   }
-  if (diff.changed.knowledgeModule) {
-    payload.knowledgeModule = draft.knowledgeModule.trim();
+  if (draft.courseLabel !== original.courseLabel) changes.courseLabel = draft.courseLabel;
+  if (draft.visibility !== original.visibility) changes.visibility = draft.visibility;
+  if (toMultilineInputValue(draft.rubricNotes).trim() !== toMultilineInputValue(original.rubricNotes).trim()) {
+    changes.rubric = buildUpdateTaskRubric(draft.rubricNotes);
   }
-  if (diff.changed.courseLabel) {
-    payload.courseLabel = draft.courseLabel;
-  }
-  if (diff.changed.visibility) {
-    payload.visibility = draft.visibility;
-  }
-  if (diff.changed.rubricNotes) {
-    payload.rubric = buildUpdateTaskRubric(draft.rubricNotes);
-  }
-  return Object.keys(payload).length
-    ? { kind: "changed", payload }
+  return Object.keys(changes).length
+    ? { kind: "changed", payload: { ...changes, expectedVersion: requireRecordVersion(baseline.version) } }
     : { kind: "unchanged" };
 }
 
-export function buildConditionalTaskTemplateEditRequest(
-  session: TaskTemplateEditSession,
-): TaskTemplateEditRequestResult {
-  const plan = buildTaskTemplateEditRequest(session.baseline, session.draft);
-  if (plan.kind !== "changed") return plan;
-  const { payload } = plan;
-  const expected: TaskTemplateEditExpected = {};
-  if (payload.description !== undefined) expected.description = session.expected.description;
-  if (payload.rubric !== undefined) expected.rubric = session.expected.rubric;
-  if (payload.aiContextRefs !== undefined) expected.aiContextRefs = session.expected.aiContextRefs;
-  return Object.keys(expected).length
-    ? { kind: "changed", payload: { ...payload, expected } }
-    : plan;
-}
+export type TaskTemplateAction = "save" | "publish" | "archive";
+export type TaskTemplateWrite = UpdateLearningTaskRequest | "publish" | "archive";
 
-function comparableJson(value: unknown): string | undefined {
-  return JSON.stringify(value, (_key, item: unknown) =>
-    isRecord(item)
-      ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]))
-      : item,
-  );
-}
+function matchesSubmittedFields(task: LearningTaskDetailResponse, sent: UpdateLearningTaskRequest) {
+  if (
+    (sent.title !== undefined && task.title !== sent.title.trim()) ||
+    (sent.knowledgeModule !== undefined && task.knowledgeModule !== sent.knowledgeModule.trim()) ||
+    (sent.description !== undefined && task.description !== sent.description) ||
+    (sent.courseLabel !== undefined && task.courseLabel !== (sent.courseLabel || undefined)) ||
+    (sent.visibility !== undefined && task.visibility !== sent.visibility) ||
+    (sent.difficulty !== undefined && task.difficulty !== sent.difficulty)
+  ) return false;
 
-export function getTaskTemplateConflictFields(
-  rejected: TaskTemplateEditExpected,
-  latest: LearningTaskDetailResponse,
-): TaskTemplateProtectedField[] {
-  const current = taskTemplateExpectedValues(latest);
-  const submittedFields = protectedFields.filter((field) => rejected[field] !== undefined);
-  const different = submittedFields.filter(
-    (field) => comparableJson(rejected[field]) !== comparableJson(current[field]),
-  );
-  // If values moved back while opening the review, the teacher can still review them.
-  return different.length ? different : submittedFields;
-}
-
-export function confirmTaskTemplateConflict(
-  session: TaskTemplateEditSession,
-  latest: LearningTaskDetailResponse,
-  fields: readonly TaskTemplateProtectedField[],
-): TaskTemplateEditSession {
-  const { baseline, expected } = startTaskTemplateEditSession(latest);
-  const updated = { ...session, baseline: { ...session.baseline }, expected: { ...session.expected } };
-  if (fields.includes("description")) {
-    updated.baseline.description = baseline.description;
-    updated.expected.description = expected.description;
+  if (sent.rubric !== undefined) {
+    const returned = task.raw.rubric;
+    if (!isRecord(returned)) return false;
+    const keys = Object.keys(sent.rubric);
+    if (Object.keys(returned).length !== keys.length) return false;
+    if (keys.length !== 0 && (
+      keys.length !== 1 || keys[0] !== "notes" ||
+      typeof sent.rubric.notes !== "string" || returned.notes !== sent.rubric.notes
+    )) return false;
   }
-  if (fields.includes("rubric")) {
-    updated.baseline.rubricNotes = baseline.rubricNotes;
-    updated.expected.rubric = expected.rubric;
-  }
-  if (fields.includes("aiContextRefs")) {
-    updated.baseline.aiContextText = baseline.aiContextText;
-    updated.expected.aiContextRefs = expected.aiContextRefs;
-  }
-  return updated;
+  return sent.aiContextRefs === undefined ||
+    JSON.stringify(task.aiContextRefs) === JSON.stringify(readAiContextRefs(sent.aiContextRefs));
 }
 
-export function taskTemplateConflictText(
-  field: TaskTemplateProtectedField,
-  draft: TaskTemplateEditDraft,
-  latest: LearningTaskDetailResponse,
-): { local: string; saved: string } {
-  const original = taskTemplateExpectedValues(latest)[field].value;
-  return {
-    local: field === "description" ? draft.description : field === "rubric"
-      ? JSON.stringify(buildUpdateTaskRubric(draft.rubricNotes), null, 2)
-      : draft.aiContextText,
-    saved: typeof original === "string" ? original : JSON.stringify(original, null, 2) ?? "未设置",
-  };
-}
+const actionLabels = { save: "保存", publish: "发布", archive: "归档" };
 
 export function confirmTaskTemplateEditReceipt(
-  taskId: string,
+  current: LearningTaskDetailResponse,
   rawResponse: unknown,
-  submittedPayload: TaskTemplateEditPayload,
-  current?: LearningTaskDetailResponse,
+  write: TaskTemplateWrite,
 ): TaskTemplateEditReceiptResult {
+  const action = typeof write === "string" ? write : "save";
   const invalid: TaskTemplateEditReceiptResult = {
     kind: "invalid",
-    message: "保存结果无法确认，请刷新核对后再操作。",
+    message: `${actionLabels[action]}结果无法确认，请刷新核对后再操作。`,
   };
   try {
     const task = toLearningTaskUpdateResponse(rawResponse);
-    const source = task.raw;
-    const sentCourseLabel = submittedPayload.courseLabel;
     if (
-      source.id !== taskId ||
-      (current && advanceTaskTemplateLifecycle(current, task) !== task) ||
-      (submittedPayload.difficulty !== undefined && task.difficulty !== submittedPayload.difficulty)
-    ) {
-      return invalid;
-    }
-    if (
-      (submittedPayload.description !== undefined &&
-        task.description !== submittedPayload.description) ||
-      (sentCourseLabel !== undefined &&
-        task.courseLabel !== (sentCourseLabel === "" ? undefined : sentCourseLabel))
-    ) {
-      return invalid;
-    }
-    if (submittedPayload.rubric !== undefined) {
-      const submittedRubric = submittedPayload.rubric;
-      const returnedRubric = source.rubric;
-      if (!isRecord(submittedRubric) || !isRecord(returnedRubric)) {
-        return invalid;
-      }
-      const submittedKeys = Object.keys(submittedRubric);
-      const returnedKeys = Object.keys(returnedRubric);
-      if (submittedKeys.length === 0) {
-        if (returnedKeys.length !== 0) return invalid;
-      } else if (
-        submittedKeys.length !== 1 ||
-        submittedKeys[0] !== "notes" ||
-        typeof submittedRubric.notes !== "string" ||
-        returnedKeys.length !== 1 ||
-        returnedKeys[0] !== "notes" ||
-        returnedRubric.notes !== submittedRubric.notes
-      ) {
-        return invalid;
-      }
-    }
-    if (submittedPayload.aiContextRefs !== undefined) {
-      const submittedRefs = readAiContextRefs(submittedPayload.aiContextRefs);
-      if (JSON.stringify(task.aiContextRefs) !== JSON.stringify(submittedRefs)) {
-        return invalid;
-      }
-    }
+      !isSameObjectId(task.id, current.id) ||
+      !isSameObjectId(task.createdById, current.createdById) ||
+      !isNextRecordVersion(current.version, task.version)
+    ) return invalid;
+
+    if (write === "publish") {
+      if (current.status !== "DRAFT" || task.status !== "PUBLISHED") return invalid;
+    } else if (write === "archive") {
+      if (current.status !== "PUBLISHED" || task.status !== "ARCHIVED") return invalid;
+    } else if (
+      current.status === "ARCHIVED" || task.status !== current.status ||
+      write.expectedVersion !== current.version || !matchesSubmittedFields(task, write)
+    ) return invalid;
+
     return { kind: "valid", task, draft: toTaskTemplateEditDraft(task) };
   } catch {
     return invalid;
   }
+}
+
+export async function writeTaskTemplate(
+  fetchJson: PageFetch,
+  current: LearningTaskDetailResponse,
+  write: TaskTemplateWrite,
+  prepareRecovery?: Parameters<PageFetch>[2],
+): Promise<LearningTaskDetailResponse> {
+  const lifecycle = typeof write === "string";
+  const path = `learning-tasks/tasks/${encodeURIComponent(current.id)}`;
+  const raw = await fetchJson(lifecycle ? `${path}/${write}` : path, {
+    method: lifecycle ? "POST" : "PATCH",
+    expectedStatus: lifecycle ? 201 : 200,
+    headers: { "content-type": "application/json", accept: "application/json" },
+    body: JSON.stringify(lifecycle ? { expectedVersion: requireRecordVersion(current.version) } : write),
+    signal: AbortSignal.timeout(30_000),
+  }, prepareRecovery);
+  const receipt = confirmTaskTemplateEditReceipt(current, raw, write);
+  if (receipt.kind === "invalid") throw new Error(receipt.message);
+  return receipt.task;
+}
+
+const stateRejections = {
+  save: ["Archived tasks cannot be updated", "模板已归档，无法保存修改。请核对最新模板。"],
+  publish: ["Archived task templates cannot be published", "模板已归档，无法发布。请核对最新模板。"],
+  archive: ["Only published task templates can be archived", "只有已发布的模板才能归档。请核对最新模板。"],
+} as const;
+
+export type TaskTemplateWriteProblem = { message: string } & (
+  | { kind: "conflict" | "state" | "rejected" | "denied" | "account"; status: number }
+  | { kind: "unknown"; status?: number }
+);
+
+export function taskTemplateWriteProblem(
+  action: TaskTemplateAction,
+  error: unknown,
+): TaskTemplateWriteProblem {
+  if (isPageAccountMismatch(error)) {
+    return { kind: "account", status: 409, message: PAGE_ACCOUNT_MISMATCH_MESSAGE };
+  }
+  if (isRecordVersionConflict(error)) {
+    return { kind: "conflict", status: 409, message: "记录版本不一致，请核对最新内容后再操作。" };
+  }
+  const status = error instanceof BrowserFetchJsonError ? error.status : undefined;
+  if (status === 401 || status === 403 || status === 404) {
+    const message = describeTaskTemplateReadProblem({ mode: "denied", status }).description;
+    return { kind: "denied", status, message };
+  }
+  if (error instanceof BrowserFetchJsonError && error.status >= 400 && error.status < 500) {
+    const [reason, message] = stateRejections[action];
+    if (status === 400 && isRecord(error.data) && error.data.message === reason) {
+      return { kind: "state", status, message };
+    }
+    return {
+      kind: "rejected",
+      status: error.status,
+      message: action === "save" && status === 400
+        ? "保存失败，请检查模板内容及资料引用。"
+        : `${actionLabels[action]}请求被拒绝，请核对模板后再操作。`,
+    };
+  }
+  return { kind: "unknown", status, message: `${actionLabels[action]}结果无法确认，请核对最新模板后再操作。` };
 }

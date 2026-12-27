@@ -346,18 +346,13 @@ export type CreateLearningTaskRequest = {
   knowledgeModule: string;
   courseLabel?: string;
   visibility?: TaskTemplateVisibility;
-  status: LearningTaskStatus;
+  status: "DRAFT" | "PUBLISHED";
   rubric?: Record<string, unknown>;
   aiContextRefs?: TaskAiContextRef[];
 };
 
-export type TaskTemplateEditExpected = {
-  description?: { value: string };
-  rubric?: { value?: Record<string, unknown> | null };
-  aiContextRefs?: { value?: TaskAiContextRef[] };
-};
-
 export type UpdateLearningTaskRequest = {
+  expectedVersion: number;
   difficulty?: TaskDifficultyInputValue;
   title?: string;
   description?: string;
@@ -366,7 +361,6 @@ export type UpdateLearningTaskRequest = {
   visibility?: TaskTemplateVisibility;
   rubric?: Record<string, unknown>;
   aiContextRefs?: TaskAiContextRef[];
-  expected?: TaskTemplateEditExpected;
 };
 
 export type ListLearningTasksRequest = {
@@ -399,6 +393,7 @@ export type PublishableTaskTemplate = {
 };
 
 export type LearningTaskOption = PublishableTaskTemplate & {
+  version: number;
   createdById: string;
   createdAt: string;
   updatedAt: string;
@@ -1404,6 +1399,7 @@ const toLearningTaskFields = (record: UnknownRecord) => {
   }
   return {
     ...toTaskTemplateFields(record),
+    version: requireRecordVersion(record.version, "Invalid task template response"),
     createdById,
     createdAt: requireTaskTemplateTimestamp(record.createdAt),
     updatedAt: requireTaskTemplateTimestamp(record.updatedAt),
@@ -1480,9 +1476,17 @@ export const toLearningTaskDetailResponse = (
   payload: unknown,
 ): LearningTaskDetailResponse => toLearningTaskOption(payload);
 
+function requireCreatedTask(task: LearningTaskDetailResponse) {
+  if (task.version !== 0 || task.status === "ARCHIVED" ||
+    !isObjectIdString(task.id) || !isObjectIdString(task.createdById)) {
+    throw new Error("Invalid task template creation response");
+  }
+  return task;
+}
+
 export const toLearningTaskCreateResponse = (
   payload: unknown,
-): LearningTaskCreateResponse => toLearningTaskOption(payload);
+): LearningTaskCreateResponse => requireCreatedTask(toLearningTaskOption(payload));
 
 export function isConfirmedLearningTaskCreateResponse(
   payload: unknown,
@@ -1490,9 +1494,8 @@ export function isConfirmedLearningTaskCreateResponse(
   viewerId: string,
 ): boolean {
   try {
-    const task = toLearningTaskDetailFields(asRecord(payload));
-    return task.status === status && isObjectIdString(task.id) &&
-      isSameObjectId(task.createdById, viewerId);
+    const task = toLearningTaskCreateResponse(payload);
+    return task.status === status && isSameObjectId(task.createdById, viewerId);
   } catch {
     return false;
   }

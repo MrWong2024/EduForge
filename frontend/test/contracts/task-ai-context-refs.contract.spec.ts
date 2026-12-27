@@ -21,13 +21,14 @@ const refs = [
   { archivePath: "教材/学生.zip", entryPaths: ["work/demo.cpp"] },
 ];
 const template = {
-  id: "task",
+  id: "65cc0011bb22cc33dd44ee50",
+  version: 0,
   title: "任务",
   knowledgeModule: "输入与输出",
   visibility: "PRIVATE",
   description: "任务说明",
   status: "DRAFT",
-  createdBy: "teacher",
+  createdBy: "65cc0011bb22cc33dd44ee51",
   createdAt: "2026-11-28T02:50:05.000Z",
   updatedAt: "2026-11-29T02:50:05.100Z",
 };
@@ -137,6 +138,7 @@ test("sends the full modified configuration and explicit clear, preserving signi
 test("the successful response is the next baseline; subsequent unrelated saves omit references", () => {
   const saved = toLearningTaskUpdateResponse({
     ...template,
+    version: 1,
     aiContextRefs: [refs[1]],
   });
   expect(buildAiContextRefsPatch(JSON.stringify([refs[1]]), refs)).toEqual({
@@ -151,22 +153,24 @@ test("the successful response is the next baseline; subsequent unrelated saves o
 });
 
 test("editing requires known identity, exact author match and a mutable template status", () => {
+  const author = template.createdBy;
   for (const status of ["DRAFT", "PUBLISHED"])
-    expect(canEditTaskTemplate("a", "a", status)).toBe(true);
+    expect(canEditTaskTemplate(author, author, status)).toBe(true);
   for (const [user, owner, status] of [
-    [undefined, "a", "DRAFT"],
-    ["a", undefined, "DRAFT"],
+    [undefined, author, "DRAFT"],
+    [author, undefined, "DRAFT"],
     [undefined, undefined, "DRAFT"],
-    ["a", "b", "PUBLISHED"],
-    ["a", "a", "ARCHIVED"],
-    ["a", "a", undefined],
-    ["a", "a", "UNKNOWN"],
+    ["invalid", "invalid", "PUBLISHED"],
+    [author, "65cc0011bb22cc33dd44ee52", "PUBLISHED"],
+    [author, author, "ARCHIVED"],
+    [author, author, undefined],
+    [author, author, "UNKNOWN"],
   ])
     expect(canEditTaskTemplate(user, owner, status)).toBe(false);
 });
 
 test("an archived author remains identifiable while editing is forbidden", () => {
-  expect(isTaskTemplateAuthor("author", "author")).toBe(true);
-  expect(canEditTaskTemplate("author", "author", "ARCHIVED")).toBe(false);
-  expect(isTaskTemplateAuthor(undefined, "author")).toBe(false);
+  expect(isTaskTemplateAuthor(template.createdBy.toUpperCase(), template.createdBy)).toBe(true);
+  expect(canEditTaskTemplate(template.createdBy, template.createdBy, "ARCHIVED")).toBe(false);
+  expect(isTaskTemplateAuthor(undefined, template.createdBy)).toBe(false);
 });

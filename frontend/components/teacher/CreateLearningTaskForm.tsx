@@ -11,12 +11,10 @@ import {
 import { CreateOutcomeReview } from "@/components/teacher/CreateOutcomeReview";
 import { isDefiniteCreateRejection } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
-import {
-  buildErrorDescription,
-  extractRawDetail,
-} from "@/lib/api/error-presenter";
+import { PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE } from "@/lib/api/page-account";
 import {
   isConfirmedLearningTaskCreateResponse,
+  toLearningTaskListResponse,
   type CreateLearningTaskRequest,
 } from "@/lib/api/types-teacher";
 import {
@@ -38,6 +36,7 @@ import {
 } from "@/lib/learning-tasks/template-visibility-scope";
 import { buildCreateTaskRubric } from "@/lib/learning-tasks/rubric";
 import { paths } from "@/lib/routes/paths";
+import { useCurrentPage } from "@/lib/routes/use-current-page";
 
 type CreateLearningTaskFormErrorState = {
   status?: number;
@@ -65,6 +64,7 @@ const getCreateErrorSummary = (status: number): string => {
 export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
   const layout = usePageLayoutAccount();
   const fetchJson = usePageFetch();
+  const capturePage = useCurrentPage();
   const router = useRouter();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
@@ -81,6 +81,11 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
   const [errorState, setErrorState] =
     useState<CreateLearningTaskFormErrorState | null>(null);
   const [outcomeUncertain, setOutcomeUncertain] = useState(false);
+  const [unconfirmedAccount, setUnconfirmedAccount] = useState(false);
+  const [recovery, setRecovery] = useState<{
+    resume: () => boolean;
+    phase: "waiting" | "checking" | "failed";
+  } | null>(null);
 
   const isSubmitting = pendingAction !== null;
 
@@ -130,6 +135,7 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
       });
       return;
     }
+    const current = capturePage();
     submitLocked.current = true;
     setPendingAction(action);
     setSuccessMessage(null);
@@ -153,13 +159,16 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
     try {
       const payload = await fetchJson<unknown>("learning-tasks/tasks", {
         method: "POST",
+        expectedStatus: 201,
+        signal: AbortSignal.timeout(30_000),
         headers: {
           "content-type": "application/json",
           accept: "application/json",
         },
         body: JSON.stringify(requestBody),
-      });
+      }, () => (resume) => setRecovery({ resume, phase: "waiting" }));
 
+      if (!current()) return;
       if (!isConfirmedLearningTaskCreateResponse(payload, requestBody.status, viewerId)) {
         setOutcomeUncertain(true);
         return;
@@ -174,19 +183,22 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
       router.refresh();
       submitLocked.current = false;
     } catch (error) {
+      if (!current()) return;
       if (isDefiniteCreateRejection(error)) {
         const summary = getCreateErrorSummary(error.status);
-        const detail = extractRawDetail(error);
         setErrorState({
           status: error.status,
-          description: buildErrorDescription(summary, detail),
+          description: summary,
         });
         submitLocked.current = false;
       } else {
+        if (error instanceof Error && error.message === PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE) {
+          setUnconfirmedAccount(true);
+        }
         setOutcomeUncertain(true);
       }
     } finally {
-      setPendingAction(null);
+      if (current()) setPendingAction(null);
     }
   };
 
@@ -196,6 +208,50 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
   };
 
   if (layout?.suspended) return <LayoutIdentityUnavailable />;
+
+  if (recovery) {
+    const { resume, phase } = recovery;
+    const recheckAccess = async () => {
+      const current = capturePage();
+      setRecovery({ resume, phase: "checking" });
+      try {
+        const list = await fetchJson<unknown>("learning-tasks/tasks?scope=mine&limit=1", {
+          expectedStatus: 200,
+          verifyPageAccount: true,
+          signal: AbortSignal.timeout(30_000),
+        });
+        // This read restores access only. It cannot confirm the earlier POST.
+        toLearningTaskListResponse(list);
+        if (!current()) return;
+        if (resume()) {
+          setUnconfirmedAccount(false);
+          setRecovery(null);
+          return;
+        }
+      } catch {
+        // Keep the original input hidden until both checks succeed.
+      }
+      if (current()) setRecovery({ resume, phase: "failed" });
+    };
+    return (
+      <div className="space-y-3">
+        <p role="alert" className="text-sm text-amber-900">
+          {phase === "failed" ? "仍无法确认当前账号和模板列表访问权限。" : "创建后暂时无法确认当前账号。"}
+          输入已保留，请先确认账号，再核对模板列表。
+        </p>
+        <button
+          type="button"
+          disabled={phase === "checking"}
+          className="rounded-md border border-amber-300 px-3 py-1.5 text-sm disabled:opacity-60"
+          onClick={recheckAccess}
+        >
+          {phase === "checking" ? "确认中..." : "重试确认当前账号"}
+        </button>
+      </div>
+    );
+  }
+
+  if (unconfirmedAccount) return null;
 
   const form = (
     <section

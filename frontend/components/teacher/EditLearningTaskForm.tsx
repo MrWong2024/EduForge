@@ -6,17 +6,11 @@ import { useRouter } from "next/navigation";
 import { ConfirmDialog } from "@/components/blocks/ConfirmDialog";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
-import { BrowserFetchJsonError, createPageFetch } from "@/lib/api/browser-client";
-import { PageAccountContext } from "@/lib/api/use-page-fetch";
-import {
-  buildErrorDescription,
-  extractRawDetail,
-} from "@/lib/api/error-presenter";
-import type {
-  LearningTaskDetailResponse,
-  LearningTaskStatus,
-  TaskTemplateEditExpected,
-} from "@/lib/api/types-teacher";
+import { isSameObjectId } from "@/lib/api/object-id";
+import { PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE } from "@/lib/api/page-account";
+import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
+import type { LearningTaskDetailResponse } from "@/lib/api/types-teacher";
+import { TaskTemplateReview } from "@/components/teacher/TaskTemplateReview";
 import { TASK_COURSE_LABEL_FORM_OPTIONS } from "@/lib/learning-tasks/course-labels";
 import {
   TASK_DIFFICULTY_HELP,
@@ -31,7 +25,7 @@ import {
 } from "@/lib/learning-tasks/template-visibility-scope";
 import { toSafeTaskListReturnTo } from "@/lib/routes/task-list-return-to";
 import { paths } from "@/lib/routes/paths";
-import { getPublisherLabel, safeGet, toDisplayText } from "@/lib/ui/format";
+import { getPublisherLabel, toDisplayText } from "@/lib/ui/format";
 import { getTaskTemplateStatusLabel } from "@/lib/ui/status";
 import {
   TaskAiContextRefsEditor,
@@ -39,20 +33,20 @@ import {
 } from "@/components/teacher/TaskAiContextRefs";
 import { canEditTaskTemplate, isTaskTemplateAuthor } from "@/lib/learning-tasks/ai-context-refs";
 import {
-  advanceTaskTemplateLifecycle,
-  buildConditionalTaskTemplateEditRequest,
-  confirmTaskTemplateConflict,
-  confirmTaskTemplateEditReceipt,
+  buildTaskTemplateEditRequest,
   describeTaskTemplateReadProblem,
-  getTaskTemplateConflictFields,
-  getTaskTemplateUpdateErrorSummary,
-  reconcileTaskTemplateEditSession,
+  isCurrentTaskTemplate,
+  observeTaskTemplate,
   resolveTaskTemplateReviewRead,
   startTaskTemplateEditSession,
-  taskTemplateConflictText,
+  taskTemplateWriteProblem,
+  toTaskTemplateEditDraft,
+  writeTaskTemplate,
+  type TaskTemplateAction,
+  type TaskTemplateWrite,
   type TaskTemplateEditDraft,
   type TaskTemplateEditReadProblem,
-  type TaskTemplateProtectedField,
+  type TaskTemplateEditSession,
 } from "@/lib/learning-tasks/template-edit";
 
 type EditLearningTaskFormProps = {
@@ -64,87 +58,32 @@ type EditLearningTaskFormProps = {
   onAccessDenied: (problem: TaskTemplateEditReadProblem) => void;
 };
 
-type EditLearningTaskFormErrorState = {
-  status?: number;
-  title?: string;
-  description: string;
-};
-
-type TaskLifecycleAction = "publish" | "archive";
-
-type ContentConflict = {
-  expected: TaskTemplateEditExpected;
-  reviewed?: { task: LearningTaskDetailResponse; fields: TaskTemplateProtectedField[] };
-};
-
-const CONTENT_CONFLICT_FIELDS = {
-  description: "描述",
-  rubric: "评阅标准",
-  aiContextRefs: "AI 评阅参考资料",
-};
-
-const TASK_LIFECYCLE_CONFIRMATION = {
+const confirmations = {
   publish: {
     label: "发布模板",
-    description:
-      "发布后，该模板将进入班级发布候选列表，可用于创建课堂任务。未保存的编辑草稿会保留。",
+    description: "发布后，该模板将进入班级发布候选列表，可用于创建课堂任务。",
   },
   archive: {
     label: "归档模板",
-    description:
-      "归档后，模板将从班级发布候选列表移除。已发布的课堂任务、学生提交和统计会保留。当前未保存的修改将舍弃，页面会展示正式保存的内容。",
+    description: "归档后，模板将从班级发布候选列表移除，不能再编辑。已发布的课堂任务、学生提交和统计会保留。",
+  },
+  discard: {
+    label: "放弃修改",
+    description: "将恢复到本次编辑开始时的已保存内容，当前修改会丢失。",
+  },
+  adopt: {
+    label: "放弃原稿",
+    description: "将采用核对到的完整记录，当前原稿会丢失。",
   },
 };
 
-const isLearningTaskStatus = (value: string): value is LearningTaskStatus =>
-  value === "DRAFT" || value === "PUBLISHED" || value === "ARCHIVED";
-
-const toRawStatusUpper = (value: unknown): string =>
-  typeof value === "string" ? value.trim().toUpperCase() : "";
-
-const getLifecycleActionErrorSummary = (
-  action: TaskLifecycleAction,
-  status: number,
-): string => {
-  if (status === 409) {
-    return "任务模板已变化，请刷新后再操作。";
-  }
-  if (action === "publish") {
-    if (status === 400) {
-      return "当前模板状态不允许发布。";
-    }
-    if (status === 401) {
-      return "登录状态已失效，请重新登录。";
-    }
-    if (status === 403) {
-      return "无权限发布该任务模板。";
-    }
-    if (status === 404) {
-      return "任务模板不存在或已不可用。";
-    }
-    if (status >= 500) {
-      return "发布结果无法确认，请刷新核对后再操作。草稿已保留。";
-    }
-    return "发布任务模板失败，请稍后重试。";
-  }
-
-  if (status === 400) {
-    return "当前模板状态不允许归档。";
-  }
-  if (status === 401) {
-    return "登录状态已失效，请重新登录。";
-  }
-  if (status === 403) {
-    return "无权限归档该任务模板。";
-  }
-  if (status === 404) {
-    return "任务模板不存在或已不可用。";
-  }
-  if (status >= 500) {
-    return "归档结果无法确认，请刷新核对后再操作。草稿已保留。";
-  }
-  return "归档任务模板失败，请稍后重试。";
+type Confirmation = {
+  action: keyof typeof confirmations;
+  task: LearningTaskDetailResponse;
+  isCurrent: () => boolean;
 };
+
+type Review = { message: string; latest?: LearningTaskDetailResponse };
 
 export function EditLearningTaskForm({
   taskId,
@@ -156,339 +95,206 @@ export function EditLearningTaskForm({
 }: EditLearningTaskFormProps) {
   const router = useRouter();
   const account = useContext(PageAccountContext);
-  const [readProblem, setReadProblem] = useState<TaskTemplateEditReadProblem | null>(null);
-  // This editor can verify an uncertain receipt in place without releasing its write guard.
-  const fetchJson = useMemo(() => createPageFetch(account ? {
-    ...account,
-    onUnconfirmedSuccess() {
-      setReadProblem({ mode: "unavailable", status: 503, identity: true });
-    },
-  } : undefined), [account]);
+  const fetchJson = usePageFetch();
   const taskListReturnTo = toSafeTaskListReturnTo(returnTo);
-  const [lastObservedTask, setLastObservedTask] = useState(observedTask);
-  const [lifecycleTask, setLifecycleTask] = useState(initialTask);
   const [session, setSession] = useState(() => startTaskTemplateEditSession(initialTask));
-  const [keepArchivedDraft, setKeepArchivedDraft] = useState(initialTask.status !== "ARCHIVED");
-  const [conflict, setConflict] = useState<ContentConflict | null>(null);
-  const [showAiContextEditor] = useState(
-    () => (initialTask.aiContextRefs?.length ?? 0) > 0,
-  );
-  const [aiContextError, setAiContextError] = useState<string | null>(null);
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isPublishing, setIsPublishing] = useState(false);
-  const [isArchiving, setIsArchiving] = useState(false);
-  const [isReading, setIsReading] = useState(false);
-  const [pendingLifecycleAction, setPendingLifecycleAction] =
-    useState<TaskLifecycleAction | null>(null);
+  const [reference, setReference] = useState<TaskTemplateEditSession | null>(null);
+  const [review, setReview] = useState<Review | null>(null);
+  const [readProblem, setReadProblem] = useState<TaskTemplateEditReadProblem | null>(null);
+  const [requiresReopen, setRequiresReopen] = useState(false);
+  const [confirmation, setConfirmation] = useState<Confirmation | null>(null);
+  const [busy, setBusy] = useState<TaskTemplateAction | "read" | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [errorState, setErrorState] =
-    useState<EditLearningTaskFormErrorState | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [aiContextError, setAiContextError] = useState<string | null>(null);
+  const [showAiContextEditor, setShowAiContextEditor] = useState(false);
   const operationInProgress = useRef(false);
   const readView = useRef<symbol | null>(null);
-  const acceptedTask = useRef(initialTask);
+  const resume = useRef<(() => boolean) | null>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const lifecycleTriggerRef = useRef<HTMLButtonElement>(null);
 
   useLayoutEffect(() => {
     readView.current = Symbol();
     return () => { readView.current = null; };
-  }, [currentUserId, observedTask, taskId]);
+  }, [currentUserId, taskId]);
 
-  useLayoutEffect(() => {
-    acceptedTask.current = lifecycleTask;
-  }, [lifecycleTask]);
+  const { baseline, draft } = session;
+  const lifecycleTask = review?.latest ?? baseline;
+  const readOnly = !isTaskTemplateAuthor(currentUserId, lifecycleTask.createdById);
+  const isArchived = lifecycleTask.status === "ARCHIVED";
+  const effectiveReadOnly = !canEditTaskTemplate(currentUserId, lifecycleTask.createdById, lifecycleTask.status);
+  const publisherLabel = getPublisherLabel(lifecycleTask.publisher, currentUserId);
+  const requestPlan = useMemo(() => buildTaskTemplateEditRequest(baseline, draft), [baseline, draft]);
+  const dirty = requestPlan.kind !== "unchanged";
+  const isBusy = !!busy || !!confirmation;
+  const locked = isBusy || !!review;
+  const { title, knowledgeModule, description, courseLabel, visibility, difficulty, rubricNotes, aiContextText } =
+    effectiveReadOnly ? toTaskTemplateEditDraft(lifecycleTask) : draft;
 
-  if (lastObservedTask !== observedTask) {
-    setLastObservedTask(observedTask);
-    setPendingLifecycleAction(null);
-    if (observedTask) {
-      const refreshed = advanceTaskTemplateLifecycle(lifecycleTask, observedTask);
-      if (refreshed !== lifecycleTask) {
-        setLifecycleTask(refreshed);
-        setSession((current) => reconcileTaskTemplateEditSession(current, refreshed));
-      }
+  // Keep the newest observation across in-flight operations. A read never splices
+  // fields into a draft or supplies a replacement version for an outstanding write.
+  const [newest, setNewest] = useState(initialTask);
+  if (observedTask && observedTask.version > newest.version && isCurrentTaskTemplate(newest, observedTask)) {
+    setNewest(observedTask);
+  }
+  if (!observedTask && confirmation) setConfirmation(null);
+  if (!showAiContextEditor && lifecycleTask.aiContextRefs?.length) setShowAiContextEditor(true);
+  if (!busy && newest.version > lifecycleTask.version && isCurrentTaskTemplate(lifecycleTask, newest)) {
+    setConfirmation(null);
+    setSuccessMessage(null);
+    setErrorMessage(null);
+    const observation = observeTaskTemplate(session, newest);
+    if (!review && observation.kind === "adopt") {
+      setSession(observation.session);
+      setAiContextError(null);
+    } else {
+      setReview({ message: review?.message ?? "任务模板已有更新，请核对最新内容。", latest: newest });
     }
   }
 
-  const readOnly = !isTaskTemplateAuthor(currentUserId, lifecycleTask.createdById);
-  const { draft } = session;
-  const {
-    title,
-    description,
-    knowledgeModule,
-    courseLabel,
-    visibility,
-    difficulty,
-    rubricNotes,
-    aiContextText,
-  } = draft;
-  const requestPlan = useMemo(
-    () => buildConditionalTaskTemplateEditRequest(session),
-    [session],
-  );
-  const rawStatus = toRawStatusUpper(lifecycleTask.status);
-  const hasKnownStatus = isLearningTaskStatus(rawStatus);
-  const currentStatus = hasKnownStatus ? rawStatus : "DRAFT";
-  const publisherLabel = getPublisherLabel(
-    lifecycleTask.publisher,
-    currentUserId,
-  );
-  const isArchived = currentStatus === "ARCHIVED";
-  const showArchivedDraft = isArchived && keepArchivedDraft && !readOnly;
-  const ownerCanEdit = canEditTaskTemplate(
-    currentUserId,
-    lifecycleTask.createdById,
-    hasKnownStatus ? currentStatus : undefined,
-  );
-  const canPublish = ownerCanEdit && currentStatus === "DRAFT";
-  const canArchive = ownerCanEdit && currentStatus === "PUBLISHED";
-  const isActionPending = isPublishing || isArchiving;
-  const effectiveReadOnly = !ownerCanEdit;
-  const isBusy = isSubmitting || isActionPending || isReading;
-  const taskPath = `learning-tasks/tasks/${encodeURIComponent(taskId)}`;
-  const reviewed = conflict?.reviewed;
+  function captureVisit() {
+    const page = account?.capturePage();
+    const viewer = account?.capture();
+    const generation = readView.current;
+    return () => !!generation && generation === readView.current && !!page?.() && !!viewer?.();
+  }
 
   function updateDraft<Field extends keyof TaskTemplateEditDraft>(
     field: Field,
     value: TaskTemplateEditDraft[Field],
   ) {
-    if (effectiveReadOnly || operationInProgress.current) return;
+    if (effectiveReadOnly || locked || operationInProgress.current) return;
+    setSuccessMessage(null);
+    setErrorMessage(null);
     setSession((current) => ({ ...current, draft: { ...current.draft, [field]: value } }));
   }
 
-  const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    if (effectiveReadOnly || readProblem || conflict || pendingLifecycleAction || operationInProgress.current) {
-      return;
-    }
-
-    if (requestPlan.kind === "unchanged") return;
-    if (requestPlan.kind === "invalid") {
-      if (requestPlan.field === "aiContextText") {
-        setAiContextError(requestPlan.message);
-      } else {
-        setErrorState({ description: requestPlan.message });
-      }
-      return;
-    }
+  function resetEditor(task: LearningTaskDetailResponse) {
+    setSession(startTaskTemplateEditSession(task));
+    setReview(null);
     setAiContextError(null);
-    operationInProgress.current = true;
-    setIsSubmitting(true);
     setSuccessMessage(null);
-    setErrorState(null);
+    setErrorMessage(null);
+  }
 
-    const requestBody = requestPlan.payload;
+  function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (locked || effectiveReadOnly || operationInProgress.current) return;
+    if (requestPlan.kind === "changed") void write(requestPlan.payload);
+    if (requestPlan.kind === "invalid") {
+      if (requestPlan.field === "aiContextText") setAiContextError(requestPlan.message);
+      else setErrorMessage(requestPlan.message);
+    }
+  }
 
+  async function write(payload: TaskTemplateWrite) {
+    const action = typeof payload === "string" ? payload : "save";
+    if (operationInProgress.current || effectiveReadOnly || review || readProblem || !account?.canWrite()) return;
+    if (action !== "save" && (dirty || baseline.status !== (action === "publish" ? "DRAFT" : "PUBLISHED"))) return;
+    const isCurrent = captureVisit();
+    if (!isCurrent()) return;
+    operationInProgress.current = true;
+    setBusy(action);
+    setSuccessMessage(null);
+    setErrorMessage(null);
     try {
-      const payload = await fetchJson<unknown>(
-        taskPath,
-        {
-          method: "PATCH",
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json",
-          },
-          body: JSON.stringify(requestBody),
-          signal: AbortSignal.timeout(30_000),
-        },
+      const saved = await writeTaskTemplate(
+        fetchJson, baseline, payload,
+        () => (release) => { resume.current = release; },
       );
-
-      const receipt = confirmTaskTemplateEditReceipt(
-        taskId,
-        payload,
-        requestBody,
-        acceptedTask.current,
-      );
-      if (receipt.kind === "invalid") {
-        setErrorState({
-          description: "保存结果无法确认，请刷新核对后再操作。草稿已保留。",
-        });
-        return;
-      }
-      setLifecycleTask(receipt.task);
-      setSession(startTaskTemplateEditSession(receipt.task));
-      setAiContextError(null);
-      setSuccessMessage("任务模板更新成功。");
+      if (!isCurrent()) return;
+      resetEditor(saved);
+      setReference(null);
+      setSuccessMessage(action === "save" ? "任务模板已保存。" : action === "publish" ? "任务模板已发布。" : "任务模板已归档。");
+      if (action !== "save") headingRef.current?.focus();
       router.refresh();
     } catch (error) {
-      if (
-        error instanceof BrowserFetchJsonError &&
-        error.status === 409 &&
-        safeGet<unknown>(error.data, "code", undefined) === "TASK_TEMPLATE_CONTENT_CONFLICT" &&
-        requestBody.expected
-      ) {
-        setConflict({ expected: requestBody.expected });
-      } else if (error instanceof BrowserFetchJsonError) {
-        setErrorState({
-          status: error.status,
-          description: getTaskTemplateUpdateErrorSummary(error),
-        });
-      } else {
-        setErrorState({
-          description: "保存结果无法确认，请刷新核对后再操作。草稿已保留。",
-        });
+      if (!isCurrent()) return;
+      const problem = taskTemplateWriteProblem(action, error);
+      if (problem.kind === "account") account.onMismatch();
+      else if (problem.kind === "denied") onAccessDenied({ mode: "denied", status: problem.status });
+      else if (problem.kind === "rejected") setErrorMessage(problem.message);
+      else {
+        setReview({ message: problem.message });
+        if (error instanceof Error && error.message === PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE) {
+          if (resume.current) setReadProblem({ mode: "unavailable", status: 503, identity: true });
+          else setRequiresReopen(true);
+        }
       }
     } finally {
       operationInProgress.current = false;
-      setIsSubmitting(false);
+      setBusy(null);
     }
-  };
+  }
 
-  const openLifecycleConfirmation = (
-    action: TaskLifecycleAction,
-    trigger: HTMLButtonElement,
-  ) => {
-    if (readProblem || pendingLifecycleAction || operationInProgress.current) return;
-    if (action === "publish" ? !canPublish : !canArchive) return;
-
-    lifecycleTriggerRef.current = trigger;
-    trigger.focus();
-    setPendingLifecycleAction(action);
-  };
-
-  const handleLifecycleAction = async () => {
-    const action = pendingLifecycleAction;
-    if (!action || readProblem || operationInProgress.current) return;
-
-    setPendingLifecycleAction(null);
-    if (action === "publish" ? !canPublish : !canArchive) return;
-
+  async function readLatest() {
+    const generation = readView.current;
+    const isCurrent = captureVisit();
+    if (!review || !generation || !isCurrent() || confirmation || operationInProgress.current) return;
     operationInProgress.current = true;
-    if (action === "publish") {
-      setIsPublishing(true);
-    } else {
-      setIsArchiving(true);
-    }
-    setSuccessMessage(null);
-    setErrorState(null);
-
+    setBusy("read");
     try {
-      const payload = await fetchJson<unknown>(
-        `${taskPath}/${action}`,
-        {
-          method: "POST",
-          headers: {
-            accept: "application/json",
-          },
-          signal: AbortSignal.timeout(30_000),
-        },
-      );
-      const nextStatus = action === "publish" ? "PUBLISHED" : "ARCHIVED";
-      const receipt = confirmTaskTemplateEditReceipt(taskId, payload, {}, acceptedTask.current);
-      if (
-        receipt.kind === "invalid" ||
-        receipt.task.status !== nextStatus
-      ) {
-        setErrorState({
-          title: action === "publish" ? "发布任务模板失败" : "归档任务模板失败",
-          description: "操作结果无法确认，请刷新核对后再操作。草稿已保留。",
-        });
-        return;
-      }
-      if (document.activeElement === lifecycleTriggerRef.current) {
-        headingRef.current?.focus();
-      }
-      setLifecycleTask(receipt.task);
-      setSession((current) => action === "publish"
-        ? reconcileTaskTemplateEditSession(current, receipt.task)
-        : startTaskTemplateEditSession(receipt.task));
-      if (action === "archive") {
-        setKeepArchivedDraft(false);
-        setConflict(null);
-        setAiContextError(null);
-      }
-      setSuccessMessage(
-        action === "publish" ? "任务模板已发布。" : "任务模板已归档。",
-      );
-      router.refresh();
-    } catch (error) {
-      if (error instanceof BrowserFetchJsonError) {
-        const summary = getLifecycleActionErrorSummary(action, error.status);
-        const detail = extractRawDetail(error);
-        setErrorState({
-          status: error.status,
-          title: action === "publish" ? "发布任务模板失败" : "归档任务模板失败",
-          description: buildErrorDescription(summary, detail),
-        });
-      } else {
-        setErrorState({
-          title: action === "publish" ? "发布任务模板失败" : "归档任务模板失败",
-          description: "操作结果无法确认，请刷新核对后再操作。草稿已保留。",
-        });
-      }
-    } finally {
-      operationInProgress.current = false;
-      if (action === "publish") {
-        setIsPublishing(false);
-      } else {
-        setIsArchiving(false);
-      }
-    }
-  };
-
-  const readLatest = async () => {
-    if ((!conflict && !readProblem) || operationInProgress.current) return;
-    const startedFor = readView.current;
-    if (!startedFor) return;
-    operationInProgress.current = true;
-    setIsReading(true);
-    if (conflict) setConflict({ expected: conflict.expected });
-    try {
-      const options = { cache: "no-store", signal: AbortSignal.timeout(30_000) } as const;
-      const [detail, identity] = await Promise.allSettled([
-        fetchJson<unknown>(taskPath, options),
-        fetchJson<unknown>("users/me", options),
+      const options = { cache: "no-store", expectedStatus: 200, signal: AbortSignal.timeout(30_000) } as const;
+      const [detail] = await Promise.allSettled([
+        fetchJson<unknown>(`learning-tasks/tasks/${encodeURIComponent(taskId)}`, options),
       ]);
+      if (!isCurrent()) return;
+      // Recheck the original teacher after reading, including on a hidden resource.
+      const [identity] = await Promise.allSettled([fetchJson<unknown>("users/me", options)]);
+      if (!isCurrent()) return;
       const latest = resolveTaskTemplateReviewRead(
-        { taskId, viewerId: currentUserId, generation: startedFor },
-        readView.current,
-        detail,
-        identity,
+        { taskId, viewerId: currentUserId, generation }, readView.current, detail, identity,
       );
       if (!latest) return;
-      if (latest.mode === "denied") {
-        onAccessDenied(latest);
+      if (latest.mode === "denied") return onAccessDenied(latest);
+      if (latest.mode === "unavailable") return setReadProblem(latest);
+      if (!isSameObjectId(latest.task.createdById, baseline.createdById)) {
+        return onAccessDenied({ mode: "denied", status: 403 });
+      }
+      if (!isCurrentTaskTemplate(lifecycleTask, latest.task)) {
+        setReadProblem({ mode: "unavailable", status: 503 });
         return;
       }
-      if (latest.mode === "unavailable") {
-        setReadProblem(latest);
+      if (resume.current && !resume.current()) {
+        setReadProblem({ mode: "unavailable", status: 503, identity: true });
         return;
       }
-      const current = acceptedTask.current;
-      if (latest.task.createdById !== current.createdById) {
-        onAccessDenied({ mode: "denied", status: 403 });
-        return;
-      }
-      const refreshed = advanceTaskTemplateLifecycle(current, latest.task);
-      if (refreshed !== latest.task) return;
+      resume.current = null;
       setReadProblem(null);
-      setErrorState(null);
-      setLifecycleTask(refreshed);
-      setSession((current) => reconcileTaskTemplateEditSession(current, refreshed));
-      if (conflict) {
-        setConflict({
-          expected: conflict.expected,
-          reviewed: { task: refreshed, fields: getTaskTemplateConflictFields(conflict.expected, refreshed) },
-        });
-      }
+      setReview({ ...review, latest: latest.task });
     } finally {
       operationInProgress.current = false;
-      setIsReading(false);
+      setBusy(null);
     }
-  };
+  }
 
-  const confirmLatest = () => {
-    if (!conflict?.reviewed || operationInProgress.current || effectiveReadOnly) return;
-    const { task, fields } = conflict.reviewed;
-    if (advanceTaskTemplateLifecycle(lifecycleTask, task) !== task) {
-      setConflict({ expected: conflict.expected });
-      return;
+  function ask(action: Confirmation["action"]) {
+    if (effectiveReadOnly || isBusy || operationInProgress.current || !account?.canWrite()) return;
+    if (action === "adopt" ? !review?.latest : review || dirty !== (action === "discard")) return;
+    setConfirmation({ action, task: lifecycleTask, isCurrent: captureVisit() });
+  }
+
+  function confirm() {
+    setConfirmation(null);
+    if (!confirmation || !confirmation.isCurrent() || operationInProgress.current || !account?.canWrite()) return;
+    const { action, task } = confirmation;
+    if (!isCurrentTaskTemplate(task, lifecycleTask) || task.version !== lifecycleTask.version) return;
+    if (action === "discard" || action === "adopt") {
+      resetEditor(task);
+      if (action === "adopt") setReference(null);
+    } else {
+      void write(action);
     }
-    setSession((current) => confirmTaskTemplateConflict(current, task, fields));
-    setConflict(null);
-  };
+  }
 
-  if (!observedTask) return null;
+  function restart() {
+    if (!review?.latest || effectiveReadOnly || isBusy || operationInProgress.current || !account?.canWrite()) return;
+    if (dirty) setReference(session);
+    resetEditor(review.latest);
+    headingRef.current?.focus();
+  }
+
+  if (!observedTask || requiresReopen) return null;
   if (readProblem) {
     return (
       <div className="space-y-4">
@@ -525,20 +331,14 @@ export function EditLearningTaskForm({
       ) : null}
       {isArchived && !readOnly ? (
         <p className="mt-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
-          {showArchivedDraft
-            ? "当前任务模板已归档。此标签页保留了你的草稿，可以选择、复制内容。"
-            : "当前任务模板已归档，不能直接编辑。后续如需复用，可复制为新草稿。"}
+          当前任务模板已归档，不能直接编辑。后续如需复用，可复制为新草稿。
         </p>
       ) : null}
-      {!readOnly && !hasKnownStatus ? (
-        <p className="mt-2 rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-700">
-          当前任务模板状态暂不可用，暂不允许编辑。
-        </p>
-      ) : null}
+      {reference ? <TaskTemplateReview original={reference} /> : null}
 
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
         <fieldset
-          disabled={!effectiveReadOnly && isBusy}
+          disabled={!effectiveReadOnly && locked}
           className="min-w-0 space-y-4"
         >
           <div className="grid gap-4 md:grid-cols-2">
@@ -674,9 +474,7 @@ export function EditLearningTaskForm({
             <div className="block text-sm">
               <span className="mb-1 block text-zinc-700">当前状态</span>
               <div className="rounded-md border border-zinc-200 bg-zinc-50 px-3 py-2 text-zinc-700">
-                {getTaskTemplateStatusLabel(
-                  hasKnownStatus ? currentStatus : lifecycleTask.status,
-                )}
+                {getTaskTemplateStatusLabel(lifecycleTask.status)}
               </div>
               <p className="mt-1 text-xs text-zinc-500">
                 普通保存只更新内容；修改状态请使用下方按钮。
@@ -717,122 +515,118 @@ export function EditLearningTaskForm({
           </label>
         </fieldset>
 
-        {showAiContextEditor && (!effectiveReadOnly || showArchivedDraft) ? (
+        {showAiContextEditor && !effectiveReadOnly ? (
           <TaskAiContextRefsEditor
             value={aiContextText}
             onChange={(value) => updateDraft("aiContextText", value)}
-            error={effectiveReadOnly ? null : aiContextError}
+            error={aiContextError}
             onError={setAiContextError}
-            disabled={!effectiveReadOnly && isBusy}
-            readOnly={effectiveReadOnly}
+            disabled={locked}
+            readOnly={false}
           />
         ) : effectiveReadOnly ? (
           <TaskAiContextRefsReadOnly refs={lifecycleTask.aiContextRefs ?? []} />
         ) : null}
 
+        {!effectiveReadOnly && !review && dirty ? (
+          <p className="text-sm text-amber-800">
+            请先保存或放弃当前修改，再{baseline.status === "DRAFT" ? "发布" : "归档"}模板。
+          </p>
+        ) : null}
         <div className="flex flex-wrap items-center gap-3">
-          {!effectiveReadOnly ? (
-            <button
-              type="submit"
-              disabled={
-                isBusy ||
-                Boolean(conflict) ||
-                requestPlan.kind === "unchanged"
-              }
-              className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-zinc-400"
-            >
-              {isSubmitting ? "保存中..." : "保存修改"}
+          {!effectiveReadOnly && !review ? (
+            <>
+              <button
+                type="submit"
+                disabled={isBusy || !dirty}
+                className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-zinc-400"
+              >
+                {busy === "save" ? "保存中..." : "保存修改"}
+              </button>
+              {dirty ? (
+                <button type="button" disabled={isBusy} onClick={() => ask("discard")} aria-haspopup="dialog"
+                  className="text-sm text-red-700 underline disabled:text-zinc-500">
+                  放弃修改
+                </button>
+              ) : null}
+              {baseline.status === "DRAFT" ? (
+                <button
+                  type="button"
+                  onClick={() => ask("publish")}
+                  disabled={isBusy || dirty}
+                  aria-haspopup="dialog"
+                  className="rounded-md border border-emerald-300 px-4 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {busy === "publish" ? "发布中..." : "发布模板"}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => ask("archive")}
+                  disabled={isBusy || dirty}
+                  aria-haspopup="dialog"
+                  className="rounded-md border border-amber-300 px-4 py-2 text-sm font-medium text-amber-700 hover:bg-amber-50 disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {busy === "archive" ? "归档中..." : "归档模板"}
+                </button>
+              )}
+            </>
+          ) : null}
+          {!review ? (
+            <button type="button" disabled={isBusy} onClick={() => router.refresh()}
+              className="text-sm text-blue-700 underline disabled:text-zinc-500">
+              刷新模板详情
             </button>
           ) : null}
-          {canPublish ? (
-            <button
-              type="button"
-              onClick={(event) => openLifecycleConfirmation("publish", event.currentTarget)}
-              aria-disabled={isBusy}
-              aria-haspopup="dialog"
-              className="rounded-md border border-emerald-300 px-4 py-2 text-sm font-medium text-emerald-700 hover:bg-emerald-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
-            >
-              {isPublishing ? "发布中..." : "发布模板"}
-            </button>
-          ) : null}
-          {canArchive ? (
-            <button
-              type="button"
-              onClick={(event) => openLifecycleConfirmation("archive", event.currentTarget)}
-              aria-disabled={isBusy}
-              aria-haspopup="dialog"
-              className="rounded-md border border-amber-300 px-4 py-2 text-sm font-medium text-amber-700 hover:bg-amber-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-60"
-            >
-              {isArchiving ? "归档中..." : "归档模板"}
-            </button>
-          ) : null}
-          <Link
-            href={taskListReturnTo}
-            className="text-sm text-blue-700 hover:underline"
-          >
+          <Link href={taskListReturnTo} className="text-sm text-blue-700 hover:underline">
             返回任务模板列表
           </Link>
         </div>
       </form>
 
-      {conflict && !effectiveReadOnly ? (
+      {review ? (
         <section className="mt-4 space-y-3 rounded-md border border-amber-300 bg-amber-50 p-3 text-sm text-zinc-900">
-          <h3 className="font-semibold">任务模板内容冲突</h3>
-          <p>草稿已保留。核对当前已保存值，确认后可再次主动保存。</p>
-          {reviewed?.fields.map((field) => {
-            const { local, saved } = taskTemplateConflictText(field, draft, reviewed.task);
-            return (
-              <div key={field} className="space-y-1">
-                <h4 className="font-medium">{CONTENT_CONFLICT_FIELDS[field]}</h4>
-                <div className="grid gap-2 md:grid-cols-2">
-                  <div className="min-w-0">
-                    <p>我的草稿</p>
-                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded border bg-white p-2">{local}</pre>
-                  </div>
-                  <div className="min-w-0">
-                    <p>当前已保存值</p>
-                    <pre className="max-h-56 overflow-auto whitespace-pre-wrap break-words rounded border bg-white p-2">{saved}</pre>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-          <div className="flex flex-wrap gap-3">
-            <button type="button" disabled={isBusy} onClick={readLatest} className="text-blue-700 underline disabled:text-zinc-500">
-              {isReading ? "读取中…" : "核对已保存内容"}
-            </button>
-            {reviewed ? (
-              <button type="button" disabled={isBusy} onClick={confirmLatest} className="rounded border border-blue-300 bg-white px-3 py-1.5 text-blue-700 disabled:text-zinc-500">
-                已核对，保留草稿
+          <h3 role="alert" className="font-semibold">{review.message}</h3>
+          {review.latest ? (
+            <TaskTemplateReview original={session} latest={review.latest} />
+          ) : null}
+          {!isArchived ? (
+            <div className="flex flex-wrap gap-3">
+              <button type="button" disabled={isBusy} onClick={readLatest} className="text-blue-700 underline disabled:text-zinc-500">
+                {busy === "read" ? "读取中…" : "核对最新模板"}
               </button>
-            ) : null}
-          </div>
+              {review.latest ? (
+                <>
+                  <button type="button" disabled={isBusy} onClick={() => ask("adopt")} aria-haspopup="dialog"
+                    className="rounded border border-red-200 bg-white px-3 py-1.5 text-red-700 disabled:text-zinc-500">
+                    放弃原稿，采用最新记录
+                  </button>
+                  <button type="button" disabled={isBusy} onClick={restart}
+                    className="rounded border border-blue-300 bg-white px-3 py-1.5 text-blue-700 disabled:text-zinc-500">
+                    基于最新记录重新编辑
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
         </section>
       ) : null}
 
-      {pendingLifecycleAction ? (
+      {confirmation ? (
         <ConfirmDialog
-          title={`${TASK_LIFECYCLE_CONFIRMATION[pendingLifecycleAction].label}：${toDisplayText(lifecycleTask.title, "未命名模板")}`}
-          description={TASK_LIFECYCLE_CONFIRMATION[pendingLifecycleAction].description}
-          confirmLabel={TASK_LIFECYCLE_CONFIRMATION[pendingLifecycleAction].label}
-          destructive={pendingLifecycleAction === "archive"}
-          onCancel={() => setPendingLifecycleAction(null)}
-          onConfirm={handleLifecycleAction}
+          title={`${confirmations[confirmation.action].label}：${confirmation.task.title}`}
+          description={confirmations[confirmation.action].description}
+          confirmLabel={confirmations[confirmation.action].label}
+          destructive={confirmation.action !== "publish"}
+          onCancel={() => setConfirmation(null)}
+          onConfirm={confirm}
         />
       ) : null}
-
       {successMessage ? (
         <p role="status" className="mt-3 text-sm text-emerald-700">{successMessage}</p>
       ) : null}
-
-      {errorState ? (
-        <div className="mt-4">
-          <ErrorState
-            status={errorState.status}
-            title={errorState.title ?? "更新任务模板失败"}
-            description={errorState.description}
-          />
-        </div>
+      {errorMessage ? (
+        <p role="alert" className="mt-3 text-sm text-red-700">{errorMessage}</p>
       ) : null}
     </section>
   );

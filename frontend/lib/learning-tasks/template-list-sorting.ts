@@ -1,3 +1,4 @@
+import { isSameObjectId } from "@/lib/api/object-id";
 import type { LearningTaskOption } from "@/lib/api/types-teacher";
 import type { TaskTemplateScope } from "@/lib/learning-tasks/template-visibility-scope";
 
@@ -16,7 +17,7 @@ const isOwnerTask = (
   if (!currentUserId) {
     return true;
   }
-  return task.createdById === currentUserId;
+  return isSameObjectId(task.createdById, currentUserId);
 };
 
 const compareByUpdatedThenCreatedDesc = (

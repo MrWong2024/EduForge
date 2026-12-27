@@ -1,3 +1,5 @@
+import { isSameObjectId } from "../api/object-id";
+
 export type TaskAiContextRef = {
   archivePath: string;
   entryPaths: string[];
@@ -126,7 +128,7 @@ export function isTaskTemplateAuthor(
   currentUserId: string | undefined,
   authorId: string | undefined,
 ): boolean {
-  return currentUserId !== undefined && currentUserId === authorId;
+  return isSameObjectId(currentUserId, authorId);
 }
 
 export function canEditTaskTemplate(

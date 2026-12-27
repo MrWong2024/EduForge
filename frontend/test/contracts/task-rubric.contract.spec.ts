@@ -47,13 +47,14 @@ test("notes reading and summaries use string notes only", () => {
 
 test("successful response notes can seed consecutive edit, clear and refill saves", () => {
   const template = {
-    id: "task",
+    id: "65cc0011bb22cc33dd44ee50",
+    version: 1,
     title: "任务",
     knowledgeModule: "输入与输出",
     visibility: "PRIVATE",
     description: "任务说明",
     status: "DRAFT",
-    createdBy: "teacher",
+    createdBy: "65cc0011bb22cc33dd44ee51",
     createdAt: "2026-11-28T02:50:05.000Z",
     updatedAt: "2026-11-29T02:50:05.100Z",
   };
@@ -65,6 +66,7 @@ test("successful response notes can seed consecutive edit, clear and refill save
   expect(buildUpdateTaskRubric("")).toEqual({});
   const cleared = toLearningTaskUpdateResponse({
     ...template,
+    version: 2,
     rubric: {},
   });
   expect(cleared.rubric).toEqual({});
