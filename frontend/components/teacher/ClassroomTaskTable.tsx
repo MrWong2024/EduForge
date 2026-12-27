@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useContext, useLayoutEffect, useRef, useState } from "react";
+import { FormPageAccountBoundary } from "@/components/layout/PageAccountBoundary";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { isSameObjectId } from "@/lib/api/object-id";
 import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
@@ -24,6 +25,7 @@ import { ClassroomTaskLifecycleActions, taskActionDetails } from "./ClassroomTas
 import { EditClassroomTaskForm } from "./EditClassroomTaskForm";
 
 type Task = ClassroomTaskSummary;
+const columns = ["任务标题", "截止时间", "允许迟交", "模板模块", "任务状态", "管理", "任务分析"];
 type TableProps = {
   items: Task[];
   currentUserId: string;
@@ -99,7 +101,7 @@ export function ClassroomTaskTable({ items, ...common }: TableProps) {
       <table className="min-w-full border-collapse text-sm">
         <thead className="bg-zinc-50 text-left text-zinc-600">
           <tr>
-            {["任务标题", "截止时间", "允许迟交", "模板模块", "任务状态", "管理", "任务分析"].map((title) => (
+            {columns.map((title) => (
               <th key={title} className="px-4 py-3">{title}</th>
             ))}
           </tr>
@@ -108,21 +110,22 @@ export function ClassroomTaskTable({ items, ...common }: TableProps) {
           {rows.map((id) => {
             const task = records.get(id);
             return task ? (
-              <ClassroomTaskRow
-                key={id}
-                {...common}
-                task={task}
-                onPage={ids.has(id)}
-                hold={(keep) => setHeld((current) => {
-                  const next = new Set(current);
-                  if (keep) next.add(id);
-                  else next.delete(id);
-                  return next;
-                })}
-                accept={(saved) => setRecords((current) => saved
-                  ? mergeTaskRecords(current, [saved])
-                  : new Map(current).set(id, null))}
-              />
+              <FormPageAccountBoundary key={id} reopenColSpan={columns.length}>
+                <ClassroomTaskRow
+                  {...common}
+                  task={task}
+                  onPage={ids.has(id)}
+                  hold={(keep) => setHeld((current) => {
+                    const next = new Set(current);
+                    if (keep) next.add(id);
+                    else next.delete(id);
+                    return next;
+                  })}
+                  accept={(saved) => setRecords((current) => saved
+                    ? mergeTaskRecords(current, [saved])
+                    : new Map(current).set(id, null))}
+                />
+              </FormPageAccountBoundary>
             ) : null;
           })}
         </tbody>
@@ -302,7 +305,7 @@ function ClassroomTaskRow({
   );
   if (review?.protected) {
     return (
-      <tr><td className="p-4" colSpan={7}><div ref={reviewPanel} tabIndex={-1}>
+      <tr><td className="p-4" colSpan={columns.length}><div ref={reviewPanel} tabIndex={-1}>
         <p role="alert">操作后暂时无法确认当前账号，已保留原操作。请核对任务后再继续。</p>
         {review.failed ? <p role="alert">核对失败，请重试。</p> : null}
         {compareButton}

@@ -17,7 +17,7 @@
 | StudentShell | `components/layout/StudentShell.tsx` | 学生端顶栏、主导航、登出与账户入口的组合；窄屏按组换行，短入口保持整词、账户摘要允许收缩截断；不要在业务页重复学生导航 |
 | Teacher Gate | `app/teacher/layout.tsx` | 统一调用教师 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立教师业务页面的账号边界 |
 | Student Gate | `app/student/layout.tsx` | 统一调用学生 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立学生业务页面的账号边界 |
-| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。作品详情、学生课堂任务详情、教师课程、班级和模板编辑页、班级成员页、教师课堂任务列表及模板创建所在列表的布局身份暂态不可读时，仅在原标签内存保留该路径的业务子树，由页面隐藏业务内容并暂停操作。恢复展示须确认同一访问者。明确拒绝、换号或离开原路径结束暂存会话。已成功写入的身份核对在发起操作的页面访问内提示并限制再次写入。同路径客户端刷新延续该访问，离开再返回建立新的访问。建班、模板创建及模板编辑表单、课堂发布表单和课堂实例表格的内层边界沿用账号保护，按各自挂载周期管理写后核对 |
+| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。作品详情、学生课堂任务详情、教师课程、班级和模板编辑页、班级成员页、教师课堂任务列表及模板创建所在列表的布局身份暂态不可读时，仅在原标签内存保留该路径的业务子树，由页面隐藏业务内容并暂停操作。恢复展示须确认同一访问者。明确拒绝、换号或离开原路径结束暂存会话。已成功写入的身份核对在发起操作的页面访问内提示并限制再次写入。同路径客户端刷新延续该访问，离开再返回建立新的访问。建班、模板创建及模板编辑表单、课堂发布表单和每个课堂任务实例的内层边界均受页面账号与访问保护，按各自挂载周期管理写后核对 |
 | LogoutButton | `components/auth/LogoutButton.tsx` | 师生 Shell 以服务端页面账号绑定顶栏退出，并单独处理退出回执。账号缺失或不匹配时提示重新打开页面，成功后回首页 |
 
 ## 3) Shared Blocks
@@ -87,11 +87,11 @@
 | ai-context-refs | `lib/learning-tasks/ai-context-refs.ts` | 引用基本结构解析、稳定格式化、语义差异与局部作者编辑判断；保持路径及数组顺序，不复制后端 ZIP 安全校验 |
 | TeacherLearningTasksPage | `app/teacher/tasks/page.tsx` | 模板列表 SSR 参数解析与数据加载，负责常规分页链接、页码及总数和当前展示数量摘要；根据可信总数纠正越界页，保留列表和来源班级上下文；难度复用共享筛选解析并传给 LearningTaskFilters，不在页面过滤已分页结果 |
 | LearningTaskFilters | `components/teacher/LearningTaskFilters.tsx` | 模板视图/筛选（含难度）的 URL 状态、列表展示与编辑/查看入口；负责空页“返回上一页”及“清空筛选”，清空及活动筛选判断包含难度，导航中的连续筛选以最近选择的组合构造 URL，页面提交或浏览器前进后退后按当前 URL 恢复控件；“评阅标准”列复用纯 helper 显示文字已填写/未填写，“分类”单元格内复用共享难度显示；桌面五列、窄屏纵向条目，无需横向滚动；保留列表返回上下文，筛选后回首屏；复用共享可见性和排序模块，不在当前页伪造完整候选或发起发布/归档 |
-| ClassroomTasksPage | `app/teacher/classrooms/[classroomId]/tasks/page.tsx` | SSR 核对教师、班级及列表归属。进行中班级按 URL 条件取候选首页，归档班级保留历史和管理入口，跳过候选和发布表单，模板导航进入普通模板列表。发布表单和实例表格分别使用 FormPageAccountBoundary。按正式总数提供有效页地址和列表标题焦点目标 |
+| ClassroomTasksPage | `app/teacher/classrooms/[classroomId]/tasks/page.tsx` | SSR 核对教师、班级及列表归属。进行中班级按 URL 条件取候选首页，归档班级保留历史和管理入口，跳过候选和发布表单，模板导航进入普通模板列表。发布表单独立使用 `FormPageAccountBoundary`，实例的局部恢复由各行管理。按正式总数提供有效页地址和列表标题焦点目标 |
 | PublishClassroomTaskForm | `components/teacher/PublishClassroomTaskForm.tsx` | 筛选和清空重置分页，追加失败可重试同一页。按去重前条数和分页决定能否继续，按模板 ID 去重，过期读取不覆盖新结果。选中时固定 ID、版本和候选内容，展示发布者、原文、难度和评阅标准核对提示。筛选刷新或原选择未加载时禁止发布，取完仍缺失才清除普通选择。版本变化须重新选择。发布期间锁住筛选、候选、截止和迟交。沿用共享课程分类和难度显示，不创建或编辑模板，不提供 AI 策略选择 |
 | 课堂发布与核对 | `lib/learning-tasks/classroom-task-publish.ts` + PublishClassroomTaskForm | 按原选择版本提交，核实正式回执，刷新列表和候选。成功清空选择，保留截止和迟交，以回执展示实例 ID、版本、设置和详情链接。编辑下一笔草稿不清除上次提示，下一次请求通过校验并锁定后清除。版本冲突或结果未知保留原输入，显式核对候选及列表后主动重选，不自动重发 |
 | ClassroomTaskListInteractions / TaskListSession | `components/teacher/ClassroomTaskListInteractions.tsx` | 在原教师和班级访问内共享发布回执，按完整实例 ID 隔离删除在途状态和提示。删除成功、404 或结果未知只清除对应发布提示，非空拒绝保留。列表越界时同页替换，保留筛选、发布草稿和焦点。布局身份或列表暂态不可读时隐藏业务子树并暂停操作，同账号恢复后可继续核对。拒绝访问或换号终止旧会话 |
-| ClassroomTaskTable / ClassroomTaskRow | `components/teacher/ClassroomTaskTable.tsx` | 表格按实例 ID 接纳列表、详情和回执，不回退版本或恢复已删除行，换页保留待处理行。行内统一持有设置草稿、动作确认和待核对状态。同实例须先保存或放弃设置，在途及待核对期间不能改用其他动作写入。不同实例独立。删除行消失时由列表标题承接行内焦点 |
+| ClassroomTaskTable / ClassroomTaskRow | `components/teacher/ClassroomTaskTable.tsx` | 表格按实例 ID 接纳列表、详情和回执，不回退版本或恢复已删除行，换页保留待处理行。每行以规范化的完整实例 ID 为 key，由独立的 `FormPageAccountBoundary` 包住 `ClassroomTaskRow`。同一实例的设置、状态和删除共用写后保护，须先保存或放弃设置，在途及待核对期间不能改用其他动作写入。不同实例的局部核对与解除互不阻塞。删除行消失时由列表标题承接行内焦点 |
 | 实例写入与核对 | `lib/classroom-task-version.ts` + ClassroomTaskRow | 固定编辑或确认时的实例、模板关联、源状态、版本和动作。接纳新版后保留原稿，旧确认失效。写入按原版本校验请求和回执，重开采用已确认的新记录。冲突、结果未知或写后身份暂不可确认时提供详情核对，失败可重试。对照原稿与最新事实，主动放弃或以最新整条记录重新编辑，不自动合并。状态和删除须重新发起并确认 |
 | TeacherTaskDetailPage | `app/teacher/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 加载课堂任务正式投影，基础信息展示难度并组合共享 rubric；难度显示复用共享 helper，字段读源见 API Map |
 | ClassroomTaskLifecycleActions | `components/teacher/ClassroomTaskLifecycleActions.tsx` | 展示状态及可用动作，通过 ConfirmDialog 核对动作、实例 ID 和版本，交由对应行提交。归档班级对 CLOSED 显示「重新开放任务」，确认和成功提示均说明归档期间学生仍不能提交。RECALLED 仅保留删除动作 |
@@ -154,7 +154,7 @@
 | Component / Module | File | Responsibility / Boundary |
 |---|---|---|
 | Server API Client | `lib/api/client.ts` | Server/RSC 请求入口；调用合同见 Frontend API Map，不在页面拼后端绝对 URL |
-| Browser API Client | `lib/api/browser-client.ts`、`lib/api/use-page-fetch.ts` | Client 请求与错误处理。表单和业务动作通过 `usePageFetch` 使用页面原账号。写后账号探针暂不可用或同账号布局仍暂停时，按预期状态和调用方回执校验登记局部恢复。仅布局暂停且没有回执回调时沿用业务自身核对。局部解除须匹配原账号、原访问及当前待核对操作，布局已恢复。多笔待核对或无法安全登记时提供重新打开入口。编辑显式核对读取也可要求确认原访问及当前账号 |
+| Browser API Client | `lib/api/browser-client.ts`、`lib/api/use-page-fetch.ts` | Client 请求与错误处理。表单和业务动作通过 `usePageFetch` 使用页面原账号。写后账号探针暂不可用或同账号布局仍暂停时，按预期状态和调用方回执校验登记局部恢复。仅布局暂停且没有回执回调时沿用业务自身核对。局部解除须匹配原账号、原访问及当前待核对操作，布局已恢复。同一恢复边界内多笔待核对或无法安全登记时提供重新打开入口。编辑显式核对读取也可要求确认原访问及当前账号 |
 | Record Version | `lib/api/record-version.ts` | 共用整条记录版本校验、写后递增判定、删除查询与回执核验、版本冲突精确识别。业务归属、状态和本次提交内容由具体调用方核对 |
 | Teacher Record Edit | `lib/teacher-record-edit.ts`、`lib/course-edit.ts`、`lib/classroom-edit.ts` | 建立编辑起点，区分非法输入、无净变化和有版本的更新请求。核对保存回执与显式读取的目标、归属、版本及对应业务字段 |
 | Teacher Resource Lifecycle | `lib/teacher-resource-lifecycle.ts` | 课程和班级创建、状态切换及删除的请求和回执核对，区分操作拒绝、版本冲突和结果未知 |

@@ -73,10 +73,12 @@ function ReopenPage({ message }: { message: string }) {
 function PageWriteBoundary({
   account,
   suspended = false,
+  reopenColSpan,
   children,
 }: {
   account: AccountWriteScope;
   suspended?: boolean;
+  reopenColSpan?: number;
   children: ReactNode;
 }) {
   const capturePage = useCurrentPage();
@@ -87,21 +89,29 @@ function PageWriteBoundary({
     [account, capturePage, bindPage],
   );
 
+  const needsReopen = unconfirmedWrite?.page === capturePage && !unconfirmedWrite.recoverable;
+  const notice = needsReopen && !suspended
+    ? <ReopenPage message={PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE} />
+    : null;
+  if (needsReopen && reopenColSpan !== undefined) {
+    return notice && <tr><td colSpan={reopenColSpan}>{notice}</td></tr>;
+  }
+
   return (
     <PageAccountContext.Provider value={scope}>
-      {!suspended && unconfirmedWrite?.page === capturePage && !unconfirmedWrite.recoverable ? (
-        <ReopenPage message={PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE} />
-      ) : null}
+      {notice}
       {children}
     </PageAccountContext.Provider>
   );
 }
 
-export function FormPageAccountBoundary({ children }: { children: ReactNode }) {
+export function FormPageAccountBoundary({
+  children, reopenColSpan,
+}: { children: ReactNode; reopenColSpan?: number }) {
   const account = useContext(PageAccountContext);
   const layout = usePageLayoutAccount();
   return account ? (
-    <PageWriteBoundary account={account} suspended={layout?.suspended}>
+    <PageWriteBoundary account={account} suspended={layout?.suspended} reopenColSpan={reopenColSpan}>
       {children}
     </PageWriteBoundary>
   ) : children;

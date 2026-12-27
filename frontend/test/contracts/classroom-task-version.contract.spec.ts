@@ -2,7 +2,10 @@ import { expect, test } from "@playwright/test";
 import {
   BrowserFetchJsonError, createPageFetch, createPageWriteBoundary, type PageAccountScope,
 } from "../../lib/api/browser-client";
-import { PAGE_ACCOUNT_HEADER, PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE } from "../../lib/api/page-account";
+import {
+  PAGE_ACCOUNT_HEADER, PAGE_ACCOUNT_MISMATCH_MESSAGE, PAGE_ACCOUNT_UNAVAILABLE_MESSAGE,
+  PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE,
+} from "../../lib/api/page-account";
 import { toClassroomTaskSummary, type ClassroomTaskStatus } from "../../lib/api/types-teacher";
 import {
   canApplyTaskOperation, classifyTaskFailure, mergeTaskRecords, readClassroomTaskForReview,
@@ -275,4 +278,172 @@ test("layout pause during the write probe requires a verified, retryable classro
   expect(releases[0]()).toBe(true);
   expect(releases[0]()).toBe(false);
   expect(headers).toEqual([teacher, null, null, null, null, null]);
+});
+
+const second = {
+  ...base, id: "1".repeat(24), taskId: "2".repeat(24), version: 12, dueAt: undefined, settings: { allowLate: false },
+};
+const secondResource = `/api/proxy/classrooms/${classroomId}/tasks/${second.id}`;
+const secondSaved = { ...second, version: 13, settings: { allowLate: true } };
+const firstPatch = [resource, "PATCH", teacher, { expectedVersion: 4, allowLate: false }];
+const secondPatch = [secondResource, "PATCH", teacher, { expectedVersion: 12, allowLate: true }];
+const probeRequest = ["/api/proxy/users/me", "GET", null, undefined];
+const verified = () => Response.json({ id: teacher, roles: ["teacher"] });
+const unavailable = () => new Response(null, { status: 503 });
+
+function recordRequests(...replies: Array<Response | Promise<Response>>) {
+  const calls: unknown[] = [];
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init?.method ?? "GET", new Headers(init?.headers).get(PAGE_ACCOUNT_HEADER),
+      init?.body && JSON.parse(String(init.body))]);
+    const reply = replies.shift();
+    if (!reply) throw new Error("Unexpected request");
+    return reply;
+  };
+  return calls;
+}
+
+function classroomRows(account = scope) {
+  const parent = createPageWriteBoundary(() => { throw new Error("Unexpected page suspension"); })(account, account.capturePage);
+  function row(operation: TaskOperation) {
+    const releases: Array<() => boolean> = [];
+    const registrations: Array<boolean | null> = [];
+    const boundary = createPageWriteBoundary((entry) => registrations.push(entry?.recoverable ?? null))(
+      parent, account.capturePage,
+    );
+    const request = createPageFetch(boundary);
+    return {
+      releases, registrations, canWrite: boundary.canWrite,
+      send: (next = operation) => writeClassroomTask(request, next, next.task, () => (resume) => releases.push(resume)),
+      read: () => readClassroomTaskForReview(request, operation.task),
+    };
+  }
+  return {
+    a: row(edit),
+    b: row({ action: "SETTINGS", task: toClassroomTaskSummary(second), draft: { dueAtLocal: "", allowLate: true } }),
+  };
+}
+
+test("one pending instance and a failed check do not block another instance's save, check or close", async () => {
+  const { a, b } = classroomRows();
+  const calls = recordRequests(
+    Response.json(saved), unavailable(),
+    Response.json(secondSaved), verified(),
+    unavailable(), verified(),
+    Response.json({ ...second, version: 13, settings: { allowLate: true } }), verified(),
+    Response.json({ ...secondSaved, status: "CLOSED", version: 14 }), verified(),
+    Response.json({ ...base, version: 5, settings: { allowLate: false } }), verified(),
+    Response.json({ ...saved, status: "CLOSED", version: 6 }), verified(),
+  );
+  await expect(a.send()).rejects.toThrow(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
+  await expect(a.send()).rejects.toThrow(PAGE_ACCOUNT_UNAVAILABLE_MESSAGE);
+  expect(calls).toEqual([firstPatch, probeRequest]);
+  expect([a.canWrite(), b.canWrite()]).toEqual([false, true]);
+  await expect(b.send()).resolves.toMatchObject({ classroomTaskId: second.id, version: 13, allowLate: true });
+  await expect(a.read()).rejects.toMatchObject({ status: 503 });
+  const checkedB = await b.read();
+  expect(checkedB).toMatchObject({ classroomTaskId: second.id, version: 13, allowLate: true });
+  await expect(b.send({ action: "CLOSED", task: checkedB })).resolves.toMatchObject({ version: 14, status: "CLOSED" });
+  expect(a.canWrite()).toBe(false);
+  expect(b.registrations).toEqual([]);
+  const checkedA = await a.read();
+  expect(checkedA).toMatchObject({ classroomTaskId: id, version: 5, allowLate: false });
+  expect(a.canWrite()).toBe(false);
+  expect(a.releases[0]()).toBe(true);
+  await expect(a.send({ action: "CLOSED", task: checkedA })).resolves.toMatchObject({ version: 6, status: "CLOSED" });
+  expect(a.registrations).toEqual([true, null]);
+  expect(calls).toEqual([
+    firstPatch, probeRequest, secondPatch, probeRequest,
+    [resource, "GET", null, undefined], probeRequest, [secondResource, "GET", null, undefined], probeRequest,
+    [secondResource + "/status", "PATCH", teacher, { expectedVersion: 13, status: "CLOSED" }], probeRequest,
+    [resource, "GET", null, undefined], probeRequest,
+    [resource + "/status", "PATCH", teacher, { expectedVersion: 5, status: "CLOSED" }], probeRequest,
+  ]);
+});
+
+for (const first of ["A", "B"]) {
+  test(`both instances dispatch and only A needs recovery when ${first} finishes first`, async () => {
+    const { a, b } = classroomRows();
+    const receiptA = Promise.withResolvers<Response>();
+    const receiptB = Promise.withResolvers<Response>();
+    const calls = recordRequests(receiptA.promise, receiptB.promise,
+      first === "A" ? unavailable() : verified(), first === "A" ? verified() : unavailable());
+    const pendingA = a.send();
+    const pendingB = b.send();
+    expect(calls).toEqual([firstPatch, secondPatch]);
+    for (const row of first === "A" ? [a, b] : [b, a]) {
+      if (row === a) {
+        receiptA.resolve(Response.json(saved));
+        await expect(pendingA).rejects.toThrow(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
+        expect(a.registrations).toEqual([true]);
+      } else {
+        receiptB.resolve(Response.json(secondSaved));
+        await expect(pendingB).resolves.toMatchObject({ classroomTaskId: second.id, version: 13, allowLate: true });
+      }
+      expect(b.canWrite()).toBe(true);
+      expect(b.registrations).toEqual([]);
+    }
+    expect(calls).toEqual([firstPatch, secondPatch, probeRequest, probeRequest]);
+    expect(a.canWrite()).toBe(false);
+  });
+}
+
+test("both local recoveries require parent permission and each releases only its own instance", async () => {
+  let ready = false;
+  const { a, b } = classroomRows({ ...scope, canWrite: () => ready });
+  const receiptA = Promise.withResolvers<Response>();
+  const receiptB = Promise.withResolvers<Response>();
+  const calls = recordRequests(
+    receiptA.promise, receiptB.promise, unavailable(), unavailable(),
+    Response.json({ ...base, version: 5, settings: { allowLate: false } }), verified(),
+    Response.json({ ...second, version: 13, settings: { allowLate: true } }), verified(),
+  );
+  await expect(a.send()).rejects.toThrow(PAGE_ACCOUNT_UNAVAILABLE_MESSAGE);
+  await expect(b.send()).rejects.toThrow(PAGE_ACCOUNT_UNAVAILABLE_MESSAGE);
+  expect([calls, a.registrations, b.registrations]).toEqual([[], [], []]);
+  ready = true;
+  const pendingA = a.send();
+  const pendingB = b.send();
+  expect(calls).toEqual([firstPatch, secondPatch]);
+  receiptA.resolve(Response.json(saved));
+  await expect(pendingA).rejects.toThrow(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
+  receiptB.resolve(Response.json(secondSaved));
+  await expect(pendingB).rejects.toThrow(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
+  expect([a.registrations, b.registrations]).toEqual([[true], [true]]);
+  ready = false;
+  expect([a.releases[0](), b.releases[0]()]).toEqual([false, false]);
+  ready = true;
+  await expect(a.read()).resolves.toMatchObject({ classroomTaskId: id, version: 5, allowLate: false });
+  expect(a.releases[0]()).toBe(true);
+  expect(a.releases[0]()).toBe(false);
+  expect([a.canWrite(), b.canWrite()]).toEqual([true, false]);
+  await expect(b.read()).resolves.toMatchObject({ classroomTaskId: second.id, version: 13, allowLate: true });
+  expect(b.releases[0]()).toBe(true);
+  expect([a.canWrite(), b.canWrite()]).toEqual([true, true]);
+  expect([a.registrations, b.registrations]).toEqual([[true, null], [true, null]]);
+  expect(calls).toEqual([firstPatch, secondPatch, probeRequest, probeRequest,
+    [resource, "GET", null, undefined], probeRequest, [secondResource, "GET", null, undefined], probeRequest]);
+});
+
+test("a new account or visit invalidates one instance's release and its sibling's late receipt", async () => {
+  for (const change of ["account", "visit"]) {
+    let active = true;
+    let current = true;
+    const { a, b } = classroomRows({
+      ...scope, capture: () => () => active, onMismatch: () => { active = false; }, capturePage: () => () => current,
+    });
+    const receipt = Promise.withResolvers<Response>();
+    const calls = recordRequests(Response.json(saved), unavailable(), receipt.promise,
+      change === "account" ? Response.json({ id: other, roles: ["teacher"] }) : verified());
+    await expect(a.send()).rejects.toThrow(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
+    const pending = b.send();
+    expect(calls).toEqual([firstPatch, probeRequest, secondPatch]);
+    if (change === "visit") current = false;
+    receipt.resolve(Response.json(secondSaved));
+    await expect(pending).rejects.toThrow(PAGE_ACCOUNT_MISMATCH_MESSAGE);
+    expect(active).toBe(change === "visit");
+    expect(a.releases[0]()).toBe(false);
+    expect(b.registrations).toEqual([]);
+    expect(calls).toEqual([firstPatch, probeRequest, secondPatch, probeRequest]);
+  }
 });

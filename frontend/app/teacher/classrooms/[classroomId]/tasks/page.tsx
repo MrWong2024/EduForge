@@ -349,15 +349,13 @@ export default async function ClassroomTasksPage({
           }
         />
       ) : null}
-      <FormPageAccountBoundary>
-        <ClassroomTaskTable
-          items={viewModel.taskList.items}
-          currentUserId={viewModel.currentUserId}
-          classroomArchived={viewModel.classroomArchived}
-          listHeadingId={PUBLISHED_TASKS_HEADING_ID}
-          now={viewModel.readAt}
-        />
-      </FormPageAccountBoundary>
+      <ClassroomTaskTable
+        items={viewModel.taskList.items}
+        currentUserId={viewModel.currentUserId}
+        classroomArchived={viewModel.classroomArchived}
+        listHeadingId={PUBLISHED_TASKS_HEADING_ID}
+        now={viewModel.readAt}
+      />
 
       {showPublishedTasksPagination ? (
         <div className="flex items-center gap-4 text-sm">
