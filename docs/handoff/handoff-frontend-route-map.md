@@ -39,7 +39,7 @@
 | `/teacher/classrooms/[classroomId]/edit` | 班级基础信息编辑 | Classroom 详情 / 更新 | 当前只编辑班级名称，所属课程、状态及加入码只读；保存后回看板，不影响成员、课堂任务和历史提交；不提供归档/恢复/删除，生命周期动作在列表“更多”菜单 | Done |
 | `/teacher/classrooms/[classroomId]` | 班级入口 | 无数据依赖 | 重定向到本班 dashboard | Done |
 | `/teacher/classrooms/[classroomId]/dashboard` | 班级看板 | Classroom dashboard API | 默认展示 ACTIVE 任务，可显式包含 CLOSED；展示模板归档提示和非本人模板发布者，进入任务与分析页。空结果说明当前筛选暂无可展示任务，归档班级提供「查看任务列表」。统计及归档建议直接消费后端结果，不二次过滤重算或自动归档 | Done |
-| `/teacher/classrooms/[classroomId]/tasks` | 课堂任务列表与发布 | ClassroomTask / 发布候选池 | 进行中班级按课程分类、仅我的、知识模块或难度检索已发布模板，支持加载更多并按截止、迟交设置发布。归档班级保留任务分页、历史和按实例状态可用的管理入口，页面提示当前无法发布或新提交；提交窗口显示不可提交，仍展示实例状态及原设置。关闭、恢复提交或重新开放任务、撤回、删除均须确认。撤回后保留历史入口，空实例删除资格由后端判定 | Done |
+| `/teacher/classrooms/[classroomId]/tasks` | 课堂任务列表与发布 | ClassroomTask / 发布候选池 | 进行中班级按课程分类、仅我的、知识模块或难度检索已发布模板，加载更多并按所选模板版本、截止和迟交设置发布。按实例版本编辑设置，确认关闭、恢复提交或重新开放、撤回和删除。冲突或结果未知可核对候选、列表或实例详情。归档班级不能发布或新提交，仍显示实例状态、原设置及不可提交提示，保留分页、历史和可用管理入口。撤回保留历史，空实例删除资格由后端判定 | Done |
 | `/teacher/classrooms/[classroomId]/tasks/[classroomTaskId]` | 课堂任务详情 | ClassroomTask 详情 | 只读展示发布时的教学说明及评阅标准，提示师生在提交详情主动申请 AI，进入三件套或提交管理；实例状态动作在任务列表，模板生命周期在模板层 | Done |
 | `/teacher/classrooms/[classroomId]/tasks/[classroomTaskId]/submissions` | 课堂任务提交管理 | [ClassroomTask submissions](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) | 按课堂任务实例查看与分页，进入提交批阅。可信提交记录总数确认越界时回到同一课堂任务的最后有效页。保留班级看板、任务列表/详情及三件套导航上下文 | Done |
 | `/teacher/submissions/[submissionId]` | 教师提交详情与批阅 | 正式 submission detail / feedback（[调用链](./handoff-frontend-api-map.md)） | 查看完整源码、独立说明、已有声明、实例评阅标准及安全 AI 摘要，按后端资格申请辅助反馈；AI 申请局部显示结果，仅显式刷新，保护人工反馈草稿；查看首次提交与最近修改时间；新增评语绑定查看的作品版本，冲突保留草稿，重新查看并明确确认后继续。仅当前教师在本作品上撰写的教师反馈可原地编辑，其他教师反馈与 AI 反馈只读。未知反馈来源进入读取失败。页面不展示或编辑 scoreHint。按可用上下文返回班级看板、任务提交列表或详情；导航上下文不作为主体数据 SoT | Done |

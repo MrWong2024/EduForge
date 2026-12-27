@@ -8,6 +8,7 @@ import {
 } from "../../lib/api/types-student";
 import {
   groupTeacherFeedbackItems,
+  readPublishedClassroomTask,
   toClassroomTask,
   toClassroomTaskSubmissionsResponse,
   toClassroomTaskSummary,
@@ -19,7 +20,6 @@ import {
   toPublishableTaskTemplateListResponse,
   toSubmissionDetailResponse as toTeacherDetail,
   toTeacherFeedbackListResponse,
-  toSubmitTaskResponse,
 } from "../../lib/api/types-teacher";
 import {
   acceptSubmissionEditingRead,
@@ -176,21 +176,26 @@ test("teacher classroom submissions preserve nullable names, zero feedback, gaps
 });
 
 const templateFields = {
+  version: 0,
   title: "任务",
   description: "任务说明",
   knowledgeModule: "输入与输出",
   visibility: "PRIVATE",
   status: "PUBLISHED",
-  createdBy: "publisher-1",
-  createdById: "publisher-1",
+  createdBy: "a".repeat(24),
+  createdById: "a".repeat(24),
+  publisher: { id: "a".repeat(24) },
   createdAt: "2026-11-28T02:50:05.000Z",
   updatedAt: "2026-11-29T02:50:05.100Z",
 };
 
 test("publishable template pages advance through repeat rows and stop on an empty response", () => {
   const items = [
-    { ...templateFields, id: "A", visibility: "PRIVATE", description: "任务 A" },
-    { ...templateFields, id: "B", visibility: "SHARED", description: "任务 B" },
+    { ...templateFields, id: "1".repeat(24), visibility: "PRIVATE", description: "任务 A" },
+    {
+      ...templateFields, id: "2".repeat(24), version: 17, visibility: "SHARED", description: "任务 B",
+      createdBy: "b".repeat(24), createdById: "b".repeat(24), publisher: { id: "b".repeat(24) },
+    },
   ];
   const first = toPublishableTaskTemplateListResponse({
     items,
@@ -205,12 +210,14 @@ test("publishable template pages advance through repeat rows and stop on an empt
     total: 5,
   });
   const cursor = resolvePublishableTemplatePage(first);
+  expect(first.items.map(({ version, publisher }) => [version, publisher?.id]))
+    .toEqual([[0, "a".repeat(24)], [17, "b".repeat(24)]]);
   expect(cursor).toEqual({ page: 1, limit: 2, total: 5, hasMore: true });
   const next = resolvePublishableTemplatePage(second);
   expect(next).toEqual({ page: 2, limit: 2, total: 5, hasMore: true });
   expect(
     mergePublishableTemplates(first.items, second.items).map(({ id }) => id),
-  ).toEqual(["A", "B"]);
+  ).toEqual(["1".repeat(24), "2".repeat(24)]);
   // A candidate can become ineligible after the independent total read for page 3.
   expect(
     resolvePublishableTemplatePage({ items: [], total: 5, page: 3, limit: 2 }),
@@ -218,7 +225,7 @@ test("publishable template pages advance through repeat rows and stop on an empt
 });
 
 test("publishable template pagination stops on a short page despite a stale count or on a full last page", () => {
-  const items = ["C", "D"].map((id) => ({ ...templateFields, id, visibility: "SHARED", description: `任务 ${id}` }));
+  const items = ["C", "D"].map((id) => ({ ...templateFields, id: id.repeat(24), visibility: "SHARED", description: `任务 ${id}` }));
   for (const [total, rows] of [[5, items.slice(0, 1)], [4, items]] as const) {
     const response = toPublishableTaskTemplateListResponse({ page: 2, limit: 2, total, items: rows });
     expect(resolvePublishableTemplatePage(response)).toEqual({ page: 2, limit: 2, total, hasMore: false });
@@ -254,6 +261,61 @@ const activeStudentTask = {
 };
 
 const teacherAuthor = "a".repeat(24);
+const publishedInstance = {
+  id: "64aa0011bb22cc33dd44ae01",
+  version: 0,
+  classroomId: "64aa0011bb22cc33dd44ce01",
+  taskId: "64aa0011bb22cc33dd44ee01",
+  status: "ACTIVE",
+  createdBy: teacherAuthor,
+  createdAt: publishedAt,
+  updatedAt: publishedAt,
+  publishedAt,
+  settings: { allowLate: true },
+  taskPublisher: { id: "b".repeat(24) },
+  task: { ...publishedTeachingContent, status: "PUBLISHED" },
+};
+
+test("classroom task projections require the instance version, independent of the source and classroom", () => {
+  const listItem = (row: unknown) =>
+    toClassroomTasksResponse({ items: [row], total: 1, page: 1, limit: 10 }).items[0];
+  for (const version of [0, 42, Number.MAX_SAFE_INTEGER]) {
+    const row = { ...publishedInstance, version, settings: {} };
+    for (const read of [toClassroomTask, listItem]) {
+      expect(read(row)).toMatchObject({
+        classroomId: row.classroomId, taskId: row.taskId, version, createdBy: teacherAuthor,
+        taskPublisher: { id: "b".repeat(24) }, allowLate: undefined,
+      });
+    }
+    expect(listItem(row).classroomTaskId).toBe(row.id);
+  }
+  for (const version of [undefined, null, "0", -1, 0.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity, true, [], {}]) {
+    const row = {
+      ...publishedInstance, version, __v: 1, raw: publishedInstance, coordinationSeq: 2,
+      classroom: { version: 5 }, task: { ...publishedInstance.task, version: 17 },
+    };
+    expect(() => toClassroomTask(row)).toThrow("Invalid classroom task response");
+    expect(() => listItem(row)).toThrow("Invalid classroom task response");
+  }
+});
+
+test("shared-template publication binds the complete instance to the acting teacher and version zero", () => {
+  const { classroomId, taskId, createdBy, task, id } = publishedInstance;
+  const request = { taskId: taskId.toUpperCase(), expectedTaskVersion: 17, settings: { allowLate: true } };
+  const read = (row: unknown) =>
+    readPublishedClassroomTask(row, classroomId.toUpperCase(), request, createdBy.toUpperCase());
+  expect(read(publishedInstance)).toEqual({ id, version: 0, allowLate: true, dueAt: undefined });
+  for (const invalid of [
+    { version: 17 }, { version: "0" }, { version: undefined, __v: 0 },
+    { createdBy: publishedInstance.taskPublisher.id }, { createdBy: undefined },
+    { createdAt: null }, { updatedAt: undefined }, { publishedAt: "not a date" },
+    { taskPublisher: undefined }, { taskPublisher: {} }, { settings: undefined },
+    { task: { ...task, status: undefined } }, { task: { ...task, description: undefined } },
+    { task: { ...task, knowledgeModule: undefined } },
+  ]) {
+    expect(() => read({ ...publishedInstance, ...invalid })).toThrow();
+  }
+});
 
 test("student detail accepts a missing deadline but rejects a malformed official date before submission", () => {
   const publishedAt = "1970-01-01T00:00:00.000Z";
@@ -275,14 +337,13 @@ test("student detail accepts a missing deadline but rejects a malformed official
 });
 
 test("teacher classroom difficulty uses only the formal task projection", () => {
-  const instance = { id: "64aa0011bb22cc33dd44ae01", taskId: "template-task", status: "ACTIVE", publishedAt };
   const task = Object.freeze({
     ...publishedTeachingContent,
     status: "PUBLISHED",
     difficulty: "  综合\n设计  ",
   });
   const payload = Object.freeze({
-    ...instance,
+    ...publishedInstance,
     task,
     difficulty: "hard",
     taskSnapshot: Object.freeze({ difficulty: "medium" }),
@@ -290,6 +351,7 @@ test("teacher classroom difficulty uses only the formal task projection", () => 
   });
   const detail = toClassroomTask(payload);
   expect(detail.difficulty).toBe("  综合\n设计  ");
+  expect(toClassroomTaskSummary(payload).difficulty).toBe("  综合\n设计  ");
   expect(detail.raw).toBe(payload);
   expect(detail.raw.task).toBe(task);
   for (const difficulty of [undefined, null, 1, ""]) {
@@ -346,12 +408,7 @@ test("student difficulty preserves the formal task and server state without live
 
 test("teacher list, detail and publish receipt preserve teaching text and require a nested task title", () => {
   const instance = {
-    id: "64aa0011bb22cc33dd44ae01",
-    classroomId: "classroom",
-    taskId: "template",
-    status: "ACTIVE",
-    publishedAt,
-    settings: { allowLate: true },
+    ...publishedInstance,
     title: "旧标题",
     name: "旧名称",
     description: "旧说明",
@@ -360,21 +417,27 @@ test("teacher list, detail and publish receipt preserve teaching text and requir
   const valid = { ...instance, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
   const loadListItem = (item: unknown) =>
     toClassroomTasksResponse({ items: [item], page: 1, total: 1, limit: 20 }).items[0];
-  for (const read of [toClassroomTask, loadListItem, toSubmitTaskResponse]) {
-    expect(read(valid)).toMatchObject(publishedTeachingContent);
+  const confirm = (item: unknown) => readPublishedClassroomTask(item, instance.classroomId, {
+    taskId: instance.taskId, expectedTaskVersion: 17, settings: { allowLate: true },
+  }, instance.createdBy);
+  expect(toClassroomTask(valid)).toMatchObject(publishedTeachingContent);
+  expect(loadListItem(valid)).toMatchObject(publishedTeachingContent);
+  expect(confirm(valid)).toMatchObject({ id: instance.id, version: 0 });
+  for (const read of [toClassroomTask, loadListItem, confirm]) {
     for (const task of [
       undefined,
       null,
       [publishedTeachingContent],
-      { ...publishedTeachingContent, title: " \t " },
+      { ...valid.task, title: " \t " },
     ]) {
       expect(() => read({ ...instance, task })).toThrow(
         "Invalid classroom task teaching content",
       );
     }
   }
-  expect(toSubmitTaskResponse(valid)).toMatchObject({
+  expect(toClassroomTask(valid)).toMatchObject({
     id: instance.id,
+    version: 0,
     classroomId: instance.classroomId,
     taskId: instance.taskId,
     status: "ACTIVE",
@@ -1722,10 +1785,7 @@ test("allows an empty note and rejects whitespace-only source", () => {
 
 test("keeps published teaching content and allowLate without projecting retired classroom settings", () => {
   const payload = {
-    id: "64aa0011bb22cc33dd44ae01",
-    taskId: "template",
-    status: "ACTIVE",
-    publishedAt: "2026-10-01T00:00:00.000Z",
+    ...publishedInstance,
     dueAt: "2026-10-20T00:00:00.000Z",
     settings: { allowLate: false },
     task: {
@@ -1801,15 +1861,14 @@ test("course and classroom states require exact official values while brief cour
 });
 
 test("the instance state is independent from the template state in lists and task details", () => {
-  const id = "64aa0011bb22cc33dd44ae01";
   for (const status of ["ACTIVE", "CLOSED", "RECALLED"]) {
-    const instance = { id, taskId: "template-1", status, publishedAt, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+    const instance = { ...publishedInstance, status };
     expect(toClassroomTask(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toClassroomTaskSummary(instance)).toMatchObject({ status, taskStatus: "PUBLISHED" });
     expect(toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance }).classroomTask.status).toBe(status);
   }
   for (const status of [undefined, null, "", "active", " ACTIVE ", "ARCHIVED", "PUBLISHED", false]) {
-    const instance = { id, taskId: "template-1", status, publishedAt, task: { ...publishedTeachingContent, status: "PUBLISHED" } };
+    const instance = { ...publishedInstance, status };
     expect(() => toClassroomTask(instance)).toThrow("Invalid classroom task response");
     expect(() => toClassroomTaskSummary(instance)).toThrow("Invalid classroom task response");
     expect(() => toMyTaskDetailResponse({ ...activeStudentTask, classroomTask: instance })).toThrow("Invalid classroom task response");

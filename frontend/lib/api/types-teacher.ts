@@ -197,19 +197,8 @@ export type CourseOverviewResponse = {
   items: CourseOverviewItem[];
 };
 
-export type ClassroomTaskSummary = {
-  rubric?: Record<string, unknown>;
+export type ClassroomTaskSummary = Omit<ClassroomTask, "id" | "raw"> & {
   classroomTaskId: string;
-  taskId: string;
-  title: string;
-  description: string;
-  status: ClassroomTaskStatus;
-  taskStatus: LearningTaskStatus;
-  knowledgeModule: string;
-  dueAt?: string;
-  allowLate?: boolean;
-  taskPublisher?: PublisherSummary | null;
-  publishedAt: string;
 };
 
 export type CreateClassroomRequest = {
@@ -287,7 +276,9 @@ export type ClassroomTask = {
   difficulty?: string;
   rubric?: Record<string, unknown>;
   id: string;
-  classroomId?: string;
+  version: number;
+  classroomId: string;
+  createdBy: string;
   taskId: string;
   status: ClassroomTaskStatus;
   title: string;
@@ -296,14 +287,9 @@ export type ClassroomTask = {
   dueAt?: string;
   allowLate?: boolean;
   taskStatus: LearningTaskStatus;
-  taskPublisher?: PublisherSummary | null;
+  taskPublisher: PublisherSummary;
   publishedAt: string;
   raw: UnknownRecord;
-};
-
-export type SubmitTaskResponse = Omit<ClassroomTask, "publishedAt" | "taskStatus"> & {
-  publishedAt: unknown;
-  taskStatus: LearningTaskStatus | undefined;
 };
 
 export type TaskCreateRequest = {
@@ -317,17 +303,20 @@ export type TaskCreateRequest = {
 
 export type PublishClassroomTaskRequest = {
   taskId: string;
+  expectedTaskVersion: number;
   dueAt?: string;
-  settings?: {
-    allowLate?: boolean;
+  settings: {
+    allowLate: boolean;
   };
 };
 
 export type UpdateClassroomTaskStatusRequest = {
+  expectedVersion: number;
   status: ClassroomTaskStatus;
 };
 
 export type UpdateClassroomTaskRequest = {
+  expectedVersion: number;
   dueAt?: string | null;
   allowLate?: boolean;
 };
@@ -383,6 +372,7 @@ export type ListPublishableTaskTemplatesRequest = {
 export type PublishableTaskTemplate = {
   difficulty?: TaskDifficultyInputValue;
   id: string;
+  version: number;
   title: string;
   description: string;
   status: LearningTaskStatus;
@@ -393,7 +383,6 @@ export type PublishableTaskTemplate = {
 };
 
 export type LearningTaskOption = PublishableTaskTemplate & {
-  version: number;
   createdById: string;
   createdAt: string;
   updatedAt: string;
@@ -1244,8 +1233,12 @@ const readTaskId = (value: unknown): string | undefined => {
 export const toClassroomTaskSummary = (value: unknown): ClassroomTaskSummary => {
   const task = toClassroomTask(value);
   return {
+    difficulty: task.difficulty,
     rubric: task.rubric,
     classroomTaskId: task.id,
+    version: task.version,
+    classroomId: task.classroomId,
+    createdBy: task.createdBy,
     taskId: task.taskId,
     title: task.title,
     description: task.description,
@@ -1259,19 +1252,23 @@ export const toClassroomTaskSummary = (value: unknown): ClassroomTaskSummary => 
   };
 };
 
-const readClassroomTaskFields = (
+export const toClassroomTask = (
   payload: unknown,
   expected?: { classroomId: string; classroomTaskId: string },
-): Omit<SubmitTaskResponse, "publishedAt"> => {
+): ClassroomTask => {
   const record = asRecord(payload);
   const status = requireClassroomTaskStatus(record.status);
   const taskRecord = requireClassroomTaskContent(record.task);
-  const { id, classroomId } = record;
-  const taskId = readTaskId(record.taskId);
+  const { id, classroomId, taskId, createdBy } = record;
   const taskStatus = readTemplateStatus(taskRecord.status);
-  const allowLate = readClassroomTaskAllowLate(record.settings);
+  const taskPublisher = toPublisherSummary(record.taskPublisher);
   if (
-    !isObjectIdString(id) || !taskId ||
+    !isObjectIdString(id) || !isObjectIdString(classroomId) || !isObjectIdString(taskId) ||
+    !isObjectIdString(createdBy) || !taskPublisher || !isObjectIdString(taskPublisher.id) ||
+    !isClassroomTaskTimestamp(record.createdAt) || !isClassroomTaskTimestamp(record.updatedAt) ||
+    record.settings === undefined || taskStatus === undefined ||
+    typeof taskRecord.description !== "string" ||
+    typeof taskRecord.knowledgeModule !== "string" || !taskRecord.knowledgeModule.trim() ||
     (expected !== undefined && (
       !isSameObjectId(classroomId, expected.classroomId) ||
       !isSameObjectId(id, expected.classroomTaskId)
@@ -1292,62 +1289,44 @@ const readClassroomTaskFields = (
         ? asRecord(taskRecord.rubric)
         : undefined,
     id,
-    classroomId: readTaskId(classroomId),
+    version: requireRecordVersion(record.version, "Invalid classroom task response"),
+    classroomId,
+    createdBy,
     taskId,
     status,
     title: taskRecord.title,
     description: taskRecord.description,
     knowledgeModule: taskRecord.knowledgeModule,
     dueAt: readClassroomTaskDueAt(record.dueAt),
-    allowLate,
-    taskPublisher: toPublisherSummary(record.taskPublisher),
+    allowLate: readClassroomTaskAllowLate(record.settings),
+    taskPublisher,
     taskStatus,
+    publishedAt: requireClassroomTaskPublishedAt(record.publishedAt),
     raw: record,
   };
-};
-
-export const toClassroomTask = (
-  payload: unknown,
-  expected?: { classroomId: string; classroomTaskId: string },
-): ClassroomTask => {
-  const task = readClassroomTaskFields(payload, expected);
-  const { taskStatus } = task;
-  if (taskStatus === undefined) {
-    throw new Error("Invalid classroom task response");
-  }
-  return {
-    ...task,
-    taskStatus,
-    publishedAt: requireClassroomTaskPublishedAt(task.raw.publishedAt),
-  };
-};
-
-export const toSubmitTaskResponse = (payload: unknown): SubmitTaskResponse => {
-  const task = readClassroomTaskFields(payload);
-  return { ...task, publishedAt: task.raw.publishedAt };
 };
 
 export const readPublishedClassroomTask = (
   payload: unknown,
   classroomId: string,
   request: PublishClassroomTaskRequest,
-): { id: string; dueAt?: string; allowLate: boolean } => {
-  const task = toSubmitTaskResponse(payload);
-  const requestedAllowLate = request.settings?.allowLate;
+  currentUserId: string,
+): { id: string; version: number; dueAt?: string; allowLate: boolean } => {
+  const task = toClassroomTask(payload);
   const matchesDeadline = request.dueAt === undefined
     ? task.dueAt === undefined
     : task.dueAt !== undefined && Date.parse(task.dueAt) === Date.parse(request.dueAt);
   if (
     !isSameObjectId(task.classroomId, classroomId) ||
     !isSameObjectId(task.taskId, request.taskId) ||
-    task.status !== "ACTIVE" ||
-    typeof task.allowLate !== "boolean" ||
-    (requestedAllowLate !== undefined && task.allowLate !== requestedAllowLate) ||
+    !isSameObjectId(task.createdBy, currentUserId) ||
+    task.version !== 0 || task.status !== "ACTIVE" ||
+    task.allowLate !== request.settings.allowLate ||
     !matchesDeadline
   ) {
     throw new Error("Unexpected classroom task publish response");
   }
-  return { id: task.id, dueAt: task.dueAt, allowLate: task.allowLate };
+  return { id: task.id, version: task.version, dueAt: task.dueAt, allowLate: task.allowLate };
 };
 
 const toTaskTemplateFields = (record: UnknownRecord) => {
@@ -1369,6 +1348,7 @@ const toTaskTemplateFields = (record: UnknownRecord) => {
   return {
     difficulty,
     id,
+    version: requireRecordVersion(record.version, "Invalid task template response"),
     title,
     description,
     status,
@@ -1399,7 +1379,6 @@ const toLearningTaskFields = (record: UnknownRecord) => {
   }
   return {
     ...toTaskTemplateFields(record),
-    version: requireRecordVersion(record.version, "Invalid task template response"),
     createdById,
     createdAt: requireTaskTemplateTimestamp(record.createdAt),
     updatedAt: requireTaskTemplateTimestamp(record.updatedAt),
@@ -1466,11 +1445,17 @@ export const toLearningTaskListResponse = (
 export const toPublishableTaskTemplateListResponse = (
   payload: unknown,
 ): PublishableTaskTemplateListResponse =>
-  toTaskPage(payload, (record) => ({
-    ...toTaskTemplateFields(record),
-    courseLabel: asOptionalString(record.courseLabel),
-    visibility: asOptionalString(record.visibility),
-  }));
+  toTaskPage(payload, (record) => {
+    const task = toTaskTemplateFields(record);
+    if (!isObjectIdString(task.id) || task.status !== "PUBLISHED") {
+      throw new Error("Invalid publishable task template response");
+    }
+    return {
+      ...task,
+      courseLabel: asOptionalString(record.courseLabel),
+      visibility: requireTaskTemplateResponseVisibility(record.visibility),
+    };
+  });
 
 export const toLearningTaskDetailResponse = (
   payload: unknown,

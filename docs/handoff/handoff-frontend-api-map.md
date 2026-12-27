@@ -102,7 +102,7 @@
 ### 3.3 Teacher 任务 / 提交 / 反馈
 
 - 任务模板列表：`/teacher/tasks/page.tsx` -> `/api/proxy/learning-tasks/tasks?...` -> `GET /api/learning-tasks/tasks`。
-  - 列表读取顶层分页和每个 `items[]` 元素，详情和写回执读取根对象。完整模板均读取 `id`、作者 `createdBy` 和必填 `version`。版本只接受 0 至 `Number.MAX_SAFE_INTEGER` 的安全整数，不补缺省值，不从时间推算。课堂发布候选、课堂实例和冻结快照不依赖此版本。
+  - 列表读取顶层分页和每个 `items[]` 元素，详情和写回执读取根对象。完整模板均读取 `id`、作者 `createdBy` 和必填 `version`。版本只接受 0 至 `Number.MAX_SAFE_INTEGER` 的安全整数，不补缺省值，不从时间推算。课堂发布候选读取同一模板的版本。发布后的课堂实例独立使用自身版本，冻结的教学快照不另取版本。
   - 完整模板使用正式 `updatedAt/createdAt`。当前页按 `scope` 排序，`mine` 最近更新优先，`shared` 已发布优先，`all` 本人模板优先。排序职责见 [Component Map](./handoff-frontend-component-map.md#9-shared-lib--pure-modules)。编辑和显式刷新只采纳合法且未早于已接受版本的回执或详情。
   - 普通模板列表和课堂发布候选的 `description` 必须为字符串，适配时保留首尾空白、换行和缩进。
   - 注意：`scope/courseLabel/status/knowledgeModule/difficulty/page` 由 URL 驱动并透传后端。模板列表与课堂候选页忽略旧 URL 的 `stage`，筛选、分页和回跳链接不再携带它；后端参数合同见 [DTO Cheatsheet](./handoff-backend-dto-cheatsheet.md#learning-tasks)。
@@ -123,18 +123,24 @@
   - 当前模板从响应顶层读取可省略的 `difficulty`，保留三档或空串的原值及 raw 引用。表单只读、模板列表、发布选择及师生课堂详情复用同一套标签。师生课堂详情继续读取实例发布时冻结的原字符串，历史非标准字符串显示为未设置。难度只用于教学定位，不影响评阅标准或统计校正。
 - 班级发布候选：`PublishClassroomTaskForm` -> `/api/proxy/classrooms/:id/publishable-task-templates`。
   - 对应后端：`GET /api/classrooms/:id/publishable-task-templates`。
-  - 候选使用顶层分页与自身的教学投影，读取 `id`、正式状态和可空 `publisher`，保留后端返回顺序。
-  - 注意：模板可见性、发布资格及本班已发布排除由后端候选接口决定，前端不自行伪造候选全集。当前候选 DTO 不提供 rubric，缺少该字段只能提示到模板详情核对，不能判断模板未填写评阅标准。
-  - 进行中班级的任务页首次 SSR 查询和加载更多使用同一规范化条件，归档班级跳过候选读取。候选难度沿用上述口径，URL/权威 props 恢复控件与已应用条件。同一班级内更改或清空筛选会使旧加载更多请求失效，按新条件刷新候选，保留截止/迟交草稿。筛选操作本身不清除已选 `taskId`，选择规则见 [Component Map](./handoff-frontend-component-map.md#5-teacher-交互组件)。更新期间禁止选择、加载更多及发布，submit handler 同时校验等待状态和当前候选成员。权威新结果替换候选池并同步页码/总数/limit，旧请求的成功、错误及 finally 均不得覆盖新状态，不自动选首条或重放发布；失败沿用原错误呈现并允许显式重试。
-- 班级任务实例：`/teacher/classrooms/:id/tasks/page.tsx` + 发布/生命周期/编辑组件 -> `/api/proxy/classrooms/:id/tasks*`。
+  - 顶层分页 `{ items, total, page, limit }`。每项读取模板自身的 `id`、`version`、正式状态、教学原文、难度及可空 `publisher`。候选仅取后端返回的本人私有及可见共享已发布模板，保留课程分类优先的返回顺序。已布置到本班的模板由后端排除，撤回仍占用同班模板位置，物理删除后以新候选为准。
+  - 候选 DTO 不提供 `rubric`、`aiContextRefs`，不能据此判断模板没有评阅标准或资料引用。评阅标准提示到模板详情核对。
+  - 进行中班级首次 SSR 和加载更多使用同一规范化 `courseLabel`、`onlyMine`、`knowledgeModule`、`difficulty`，归档班级跳过候选读取。按去重前条数和正式分页判断能否继续，展示按模板 ID 去重。切换筛选后同步新结果的页码、总数和页大小，旧加载的成功、失败及结束处理均失效。加载失败可显式重试。
+  - 选择绑定当时的模板 ID、版本和候选内容。筛选或翻页后原候选尚未加载时保留原选择和发布设置，不允许直接发布。同 ID 版本变化须核对并重新选择，即使内容相同也不自动换版。见 [Component Map](./handoff-frontend-component-map.md#5-teacher-交互组件)。
+- 班级任务实例：`/teacher/classrooms/:id/tasks/page.tsx`、`lib/learning-tasks/classroom-task-publish.ts` 和 `lib/classroom-task-version.ts` -> `/api/proxy/classrooms/:id/tasks*`。
   - 对应后端：`GET/POST /api/classrooms/:classroomId/tasks`、`GET/PATCH/DELETE /api/classrooms/:classroomId/tasks/:classroomTaskId` 及 `PATCH /api/classrooms/:classroomId/tasks/:classroomTaskId/status`。
-  - 列表各项、详情和写回执使用正式实例 `id`、模板关联 `taskId` 和可按合同省略的 `settings.allowLate`。列表和详情要求合法的模板状态 `task.status`。发布与设置写回执核对实例和关联，来源模板状态可在合法时附带。教学内容取嵌套发布快照。详情核对班级和实例身份。修改截止时，设置回执须回显同一时刻或确认清空，无法确认时沿用核对流程。实例配置与状态动作分开发送。学生或教师可在提交详情主动申请 AI 反馈。
-  - 发布回执核对班级、实例、模板、实例 `ACTIVE` 和本次发送的迟交布尔值。来源模板须已发布，由服务端在同一模板上执行准入并冻结快照。请求省略截止时，回执须表示无截止。显式截止按同一时刻核对。矛盾时保留选择并提示核对课堂任务列表，刷新只读取。普通任务详情仍展示归档模板状态。
-  - 开放实例的迟交缺省和显式 `true` 同样允许迟交，显式 `false` 保留截止限制。教师窗口和学生表单使用同一规则，课堂、实例状态和参与资格优先。非法设置走已有读取失败。
-  - 课堂实例列表、详情及学生任务详情校验其所需的正式日期字符串 `publishedAt`。前端确认发布和设置成功时核对各自请求的截止与迟交设置，无法确认时进入原核对流程。`dueAt` 省略时表示无截止，看板和导出保留各自约定的 `null`。学生任务详情日期无效时，在显式重试取得合法响应前暂不展示提交表单。
-  - `ClassroomTaskLifecycleActions` 用实例的 `classroomTaskId` 发起状态 PATCH 或实例 DELETE；源模板 `taskId` 用于发布。删除仅凭 `409` 且 `code=CLASSROOM_TASK_NOT_EMPTY` 展示非空拒绝，空实例资格由后端判定。删除请求失败或结果不明时，后续写入须由教师重新确认；状态、删除与历史读取合同见 [Backend API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
-  - 删除成功后以服务端返回的列表和总数刷新当前筛选视图，进行中班级同时刷新候选；当前已发布列表页超出有效范围时按服务端总数回到有效页。撤回成功后以服务端状态更新保留的实例行。
-  - 发布请求中的 `taskId` 必填，取所选模板 ID。表单同时发送迟交设置 `settings.allowLate`，仅在设置截止时间时发送 `dueAt`，不传 `difficulty` 或 AI 策略。教师课堂详情的难度由 `toClassroomTask` 读取正式 `task.difficulty` 原值，后端负责发布快照。模板修改不覆盖已发布快照，前端不另查实时模板或回填缺失难度。
+  - 列表各项、详情及 POST、PATCH 成功回执按完整实例读取。根 `id` 映射为 `classroomTaskId`，`version` 为实例自身版本，`classroomId`、`taskId` 为关联，`status` 为实例状态。核对正式日期、`settings`、`createdBy`、`taskPublisher` 及嵌套 `task`。列表核对班级，详情同时核对班级和实例。合法 ObjectId 比较忽略大小写，保留原值。列表摘要保留实例版本，看板、报表等局部投影不因此要求版本。
+  - 教学内容、评阅标准和 `task.difficulty` 取发布快照，`task.status` 表示来源模板资产状态。后端选定快照后模板可能更新、归档或改变可见性，不据此否定可信发布回执或另查实时模板回填快照。普通详情仍展示归档模板状态。学生或教师可在提交详情主动申请 AI 反馈。
+  - 发布 POST 只发送所选模板 `taskId`、取自该次选择的 `expectedTaskVersion`、明确的 `settings.allowLate` 和可选 ISO 截止 `dueAt`，不传教学内容、难度、AI 策略或新实例版本。要求 201、新实例 ID、目标班级及模板、`createdBy` 为本次教师、`ACTIVE`、实例版本 0、迟交值一致。截止按同一时刻核对，无截止时请求和回执均省略。班级版本不参与发布或实例写入。
+  - 设置 PATCH 仅限 `ACTIVE`、`CLOSED`。以打开编辑器时的实例版本为 `expectedVersion`，另传有净变化的顶层 `dueAt`、`allowLate`。清空截止传 `null`，回执应省略截止。未修改本地分钟时省略截止并保留原始精度。非法日期或无净变化均不发送。后端匹配版本但设置无变化时允许返回原版本。
+  - 状态 PATCH `/status` 仅传确认时的实例 `expectedVersion` 和目标 `status`。`ACTIVE` 与 `CLOSED` 可互转，均可撤回至终态 `RECALLED`。关闭与撤回均保留历史，撤回退出过程性评价。
+  - 两种 PATCH 的实际变更均要求 200、同班同实例、模板关联及创建人不变、实例版本恰好加一。设置保存须保持原状态，核实所改值和未改设置。状态变更须达到目标状态并保持原设置。
+  - 三种状态均可独立确认 DELETE，唯一 Query 为 `?expectedVersion=<确认时的实例版本>`，使用规范十进制，无 Body。要求 200 和 `{ ok: true, id, version }`，核对实例 ID 和删除前版本。仅删除返回 409 且根 `code=CLASSROOM_TASK_NOT_EMPTY` 时提示作品或 AI 作业引用，保留实例和发布提示。资格由后端判定，见 [Backend API](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源)。
+  - 仅 409 且根 `code=RECORD_VERSION_CONFLICT` 表示版本冲突，发布对应模板，设置、状态和删除对应实例。`PAGE_ACCOUNT_MISMATCH`、401/403、普通 409 独立处理。班级已归档、模板不再可发布、同班重复发布及不允许的状态动作可返回 400，资源不可见或已删除可返回 404。
+  - 写入带预期账号头。版本冲突或结果未知保留原操作依据并暂停重发。网络中断、可能已受理的超时、5xx、非预期成功状态或无法核实的回执均不确认成功。显式核对验证原访问及账号，不带写入账号头。发布复读候选和任务列表后须重新选择，实例复读同班同实例详情后主动重新编辑或确认。核对失败可重试读取。候选消失、列表缺项、值或版本恰好吻合及详情 404 均不能补判成功。
+  - 删除成功后按正式列表和总数刷新，越界时回到有效页，进行中班级同时刷新候选。撤回成功按回执更新保留的实例行。
+  - 开放实例的迟交缺省和显式 `true` 同样允许迟交，显式 `false` 保留截止限制。教师窗口和学生表单使用同一规则，班级、实例状态和参与资格优先。非法设置走已有读取失败。
+  - 课堂实例列表、详情及学生任务详情校验正式日期字符串 `publishedAt`。`dueAt` 省略表示无截止，看板和导出保留各自约定的 `null`。学生任务详情日期无效时，在显式重试取得合法响应前暂不展示提交表单。
   - 班级页面的 difficulty 只作用于待发布候选，已发布课堂任务请求不带该参数；已发布任务的分页链接保留规范化候选难度，避免翻页丢失候选条件。
 - 课堂任务工作区名称：现有 Server `tasks/:classroomTaskId/layout.tsx` 经固定 SSR origin、请求内 Cookie/BFF 与 `no-store` 并行读取 `GET classrooms/:classroomId` 和 `GET classrooms/:classroomId/tasks/:classroomTaskId`，分别由 `toClassroomDetailResponse`、`toClassroomTask` 提取展示名称；任务标题沿用课堂实例正式投影，不另查当前模板。两项辅助读取各自有限超时、独立降级为明确占位，不替换 children 或子页主体错误处理。
 - 课堂任务提交列表：`submissions/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/submissions`。

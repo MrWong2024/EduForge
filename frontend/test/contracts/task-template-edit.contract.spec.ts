@@ -115,12 +115,14 @@ test("both create actions confirm the complete receipt, the acting author and th
   }
 });
 
-test("only complete template reads require their own safe version and creation starts at zero", () => {
+test("templates and publishable candidates require their own safe version and creation starts at zero", () => {
   const versions = [0, 27, Number.MAX_SAFE_INTEGER];
   const items = versions.map((version, i) => ({ ...receipt, id: (i + 1).toString().padStart(24, "0"), version }));
   expect(toLearningTaskListResponse({ items, page: 1, limit: 20, total: 3 }).items.map(t => t.version))
     .toEqual(versions);
   for (const item of items) {
+    expect(toPublishableTaskTemplateListResponse(templatePage({ ...candidate, version: item.version })).items[0].version)
+      .toBe(item.version);
     expect(toLearningTaskDetailResponse(item).version).toBe(item.version);
     expect(toLearningTaskUpdateResponse(item).version).toBe(item.version);
     if (item.version === 0) expect(toLearningTaskCreateResponse(item).version).toBe(0);
@@ -132,8 +134,9 @@ test("only complete template reads require their own safe version and creation s
     expect(() => toLearningTaskDetailResponse(invalid)).toThrow();
     expect(() => toLearningTaskUpdateResponse(invalid)).toThrow();
     expect(() => toLearningTaskCreateResponse(invalid)).toThrow();
-    expect(toPublishableTaskTemplateListResponse(templatePage({ ...candidate, version })).items[0])
-      .not.toHaveProperty("version");
+    expect(() => toPublishableTaskTemplateListResponse(templatePage({
+      ...candidate, version, __v: 0, raw: receipt, task: { version: 1 },
+    }))).toThrow("Invalid task template response");
   }
 });
 
@@ -159,6 +162,7 @@ test("template lists project visibility and edit entry points require the exact 
   }
   for (const visibility of [undefined, null, "", "PUBLIC", " shared "]) {
     const value = { ...receipt, visibility };
+    expect(() => toPublishableTaskTemplateListResponse(templatePage({ ...candidate, visibility }))).toThrow();
     expect(resolveTaskTemplateEditRead(receipt.id, { status: "fulfilled", value }, identity))
       .toMatchObject({ mode: "unavailable" });
     expect(isConfirmedLearningTaskCreateResponse({ ...createReceipt, visibility }, "DRAFT", creationActorId)).toBe(false);
@@ -527,6 +531,7 @@ test("candidate projections omit references and complete template reads enter th
   const malformed = { ...receipt, aiContextRefs: null };
   const projected = toPublishableTaskTemplateListResponse(templatePage({
     id: receipt.id,
+    version: receipt.version,
     title: receipt.title,
     description: receipt.description,
     knowledgeModule: receipt.knowledgeModule,

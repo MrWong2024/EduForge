@@ -1,9 +1,11 @@
 import { isSameObjectId } from "./api/object-id";
 import {
-  toSubmitTaskResponse,
+  toClassroomTaskSummary,
+  type ClassroomTaskSummary,
   type ClassroomTask,
   type UpdateClassroomTaskRequest,
 } from "./api/types-teacher";
+import { isNextRecordVersion } from "./api/record-version";
 import type { ClassroomTaskStatus } from "./classroom-status";
 import { allowsClassroomTaskLateSubmission } from "./classroom-task-allow-late";
 
@@ -15,6 +17,7 @@ export const getClassroomTaskSubmissionWindowStatus = (
   status: ClassroomTaskStatus,
   dueAt: string | null | undefined,
   allowLate: boolean | undefined,
+  now = Date.now(),
 ): {
   label: "可提交" | "允许迟交" | "不可提交";
   title: string;
@@ -44,7 +47,7 @@ export const getClassroomTaskSubmissionWindowStatus = (
     };
   }
 
-  if (Date.parse(dueAt) >= Date.now()) {
+  if (Date.parse(dueAt) >= now) {
     return {
       label: "可提交",
       title: "课堂任务开放且尚未截止；能否提交还需符合当前任务要求。",
@@ -73,10 +76,12 @@ export type ClassroomTaskSettingsDraft = {
   allowLate: boolean;
 };
 
+export type ClassroomTaskChanges = Omit<UpdateClassroomTaskRequest, "expectedVersion">;
+
 export type ClassroomTaskSettingsRequestResult =
   | { kind: "unchanged" }
   | { kind: "invalid-date" }
-  | { kind: "changed"; payload: UpdateClassroomTaskRequest };
+  | { kind: "changed"; payload: ClassroomTaskChanges };
 
 const formatLocalMinute = (date: Date): string => {
   const year = String(date.getFullYear()).padStart(4, "0");
@@ -101,25 +106,30 @@ export function toClassroomTaskSettingsBaseline({
   };
 }
 
+export function sameClassroomTask(a: ClassroomTaskSummary, b: ClassroomTaskSummary) {
+  return isSameObjectId(a.classroomId, b.classroomId) &&
+    isSameObjectId(a.classroomTaskId, b.classroomTaskId) &&
+    isSameObjectId(a.taskId, b.taskId) && isSameObjectId(a.createdBy, b.createdBy);
+}
+
 export function readSavedClassroomTaskSettings(
   payload: unknown,
-  classroomId: string,
-  classroomTaskId: string,
-  { dueAt, allowLate }: UpdateClassroomTaskRequest = {},
-): ClassroomTaskSettingsDraft {
-  const task = toSubmitTaskResponse(payload);
-  const deadlineMatches = dueAt === undefined || (dueAt === null
-    ? task.dueAt === undefined
-    : task.dueAt !== undefined && Date.parse(task.dueAt) === Date.parse(dueAt));
+  baseline: ClassroomTaskSummary,
+  changes: ClassroomTaskChanges,
+  status = baseline.status,
+): ClassroomTaskSummary {
+  const task = toClassroomTaskSummary(payload);
+  const due = changes.dueAt === undefined ? baseline.dueAt : changes.dueAt;
+  const deadlineMatches = due == null ? task.dueAt === undefined
+    : task.dueAt !== undefined && Date.parse(task.dueAt) === Date.parse(due);
   if (
-    !isSameObjectId(task.classroomId, classroomId) ||
-    !isSameObjectId(task.id, classroomTaskId) ||
-    !canEditClassroomTaskSettings(task.status) ||
-    !deadlineMatches || (allowLate !== undefined && task.allowLate !== allowLate)
+    !sameClassroomTask(task, baseline) || !canEditClassroomTaskSettings(baseline.status) ||
+    task.status !== status || !isNextRecordVersion(baseline.version, task.version) ||
+    !deadlineMatches || task.allowLate !== (changes.allowLate ?? baseline.allowLate)
   ) {
     throw new Error("Unexpected classroom task settings response");
   }
-  return toClassroomTaskSettingsBaseline(task);
+  return task;
 }
 
 export function buildClassroomTaskSettingsRequest(
@@ -132,7 +142,7 @@ export function buildClassroomTaskSettingsRequest(
     return { kind: "unchanged" };
   }
 
-  const payload: UpdateClassroomTaskRequest = {};
+  const payload: ClassroomTaskChanges = {};
   if (dueAtChanged) {
     if (draft.dueAtLocal === "") {
       payload.dueAt = null;

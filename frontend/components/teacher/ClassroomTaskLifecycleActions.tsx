@@ -1,41 +1,10 @@
 "use client";
 
-import { type ReactNode, useLayoutEffect, useRef, useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
+import type { RefObject } from "react";
 import { ConfirmDialog } from "@/components/blocks/ConfirmDialog";
-import { ErrorState } from "@/components/blocks/ErrorState";
-import { BrowserFetchJsonError } from "@/lib/api/browser-client";
-import { usePageFetch } from "@/lib/api/use-page-fetch";
-import {
-  toClassroomTask,
-  type ClassroomTaskStatus,
-  type UpdateClassroomTaskStatusRequest,
-} from "@/lib/api/types-teacher";
+import type { ClassroomTaskStatus, ClassroomTaskSummary } from "@/lib/api/types-teacher";
+import type { TaskAction } from "@/lib/classroom-task-version";
 import { getClassroomTaskStatusLabel } from "@/lib/ui/status";
-import { useClassroomTaskListInteractions } from "./ClassroomTaskListInteractions";
-
-type ClassroomTaskLifecycleActionsProps = {
-  classroomId: string;
-  classroomArchived: boolean;
-  classroomTaskId?: string;
-  taskTitle: string;
-  status: ClassroomTaskStatus;
-  submissionWindowBadge?: ReactNode;
-  listHeadingId: string;
-};
-
-type LifecycleAction = ClassroomTaskStatus | "DELETE";
-
-type PendingAction = {
-  action: LifecycleAction;
-  classroomTaskId: string;
-};
-
-type ActionError = {
-  action: LifecycleAction;
-  status?: number;
-  reason?: "notEmpty" | "unconfirmed";
-};
 
 const STATUS_BADGE: Record<ClassroomTaskStatus, string> = {
   ACTIVE: "border-emerald-300 bg-emerald-50 text-emerald-700",
@@ -68,7 +37,7 @@ const ACTION_DETAILS = {
     success: "已删除任务。",
     style: "border-red-300 text-red-700 hover:bg-red-50",
   },
-} satisfies Record<LifecycleAction, {
+} satisfies Record<TaskAction, {
   label: string;
   description: string;
   success: string;
@@ -89,165 +58,36 @@ const ARCHIVED_CLASSROOM_ACTION_DETAILS = {
   },
 };
 
-const ERROR_SUMMARY: Record<number, string> = {
-  400: "当前任务状态不允许此操作，请核对任务状态后再操作。",
-  401: "登录状态已失效，请重新登录。",
-  403: "无权限管理该课堂任务。",
-  404: "课堂任务不存在或已不可用。",
-  409: "课堂任务状态已变化，请核对最新状态后再操作。",
-};
-
-function describeActionError(error: ActionError, label: string, canRecall: boolean) {
-  if (error.reason === "notEmpty") {
-    return canRecall
-      ? "该任务已有作品或 AI 反馈任务，无法删除。若要停止提交并保留记录，可选择撤回任务。"
-      : "该任务已有作品或 AI 反馈任务，无法删除。";
-  }
-  if (error.reason === "unconfirmed") {
-    return `无法确认是否已完成“${label}”，请核对任务列表后再操作。`;
-  }
-  return (error.status ? ERROR_SUMMARY[error.status] : undefined)
-    ?? `${label}失败，请稍后再试。`;
+export function taskActionDetails(archived: boolean) {
+  return archived ? ARCHIVED_CLASSROOM_ACTION_DETAILS : ACTION_DETAILS;
 }
 
 export function ClassroomTaskLifecycleActions({
-  classroomId,
-  classroomArchived,
-  classroomTaskId,
-  taskTitle,
-  status: statusValue,
-  submissionWindowBadge,
-  listHeadingId,
-}: ClassroomTaskLifecycleActionsProps) {
-  const fetchJson = usePageFetch();
-  const router = useRouter();
-  const { receipt: [, setPublishReceipt], deletions, updateDeletion } = useClassroomTaskListInteractions();
-  const [pendingAction, setPendingAction] = useState<PendingAction | null>(null);
-  const [runningAction, setRunningAction] = useState<LifecycleAction | null>(null);
-  const [isRefreshing, startRefresh] = useTransition();
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  const [errorState, setErrorState] = useState<ActionError | null>(null);
-  const confirmingRef = useRef(false);
-  const actionsRef = useRef<HTMLDivElement>(null);
-  const deleteButtonRef = useRef<HTMLButtonElement>(null);
-  const restoreListFocusOnRemoval = useRef(false);
-
-  const actionDetails = classroomArchived ? ARCHIVED_CLASSROOM_ACTION_DETAILS : ACTION_DETAILS;
-  const statusBadge = STATUS_BADGE[statusValue];
-  const canRecall = statusValue === "ACTIVE" || statusValue === "CLOSED";
-  const deletionPending = classroomTaskId !== undefined
-    && deletions.get(classroomTaskId)?.kind === "pending";
-  const isBusy = runningAction !== null || isRefreshing || deletionPending;
-  const primaryAction = statusValue === "ACTIVE" ? "CLOSED" : "ACTIVE";
-  const currentAction = pendingAction &&
-    pendingAction.classroomTaskId === classroomTaskId && (
-      pendingAction.action === "DELETE" ||
-      (canRecall && (pendingAction.action === "RECALLED" || pendingAction.action === primaryAction))
-    ) ? pendingAction : null;
-
-  useLayoutEffect(() => {
-    const row = actionsRef.current?.closest("tr");
-    return () => {
-      if (restoreListFocusOnRemoval.current && row?.contains(document.activeElement)) {
-        document.getElementById(listHeadingId)?.focus();
-      }
-    };
-  }, [listHeadingId]);
-
-  const handleConfirm = async () => {
-    if (!currentAction || isBusy || confirmingRef.current) return;
-
-    const { action, classroomTaskId: targetId } = currentAction;
-    const path = `classrooms/${encodeURIComponent(classroomId)}/tasks/${encodeURIComponent(targetId)}`;
-    const signal = AbortSignal.timeout(30_000);
-    confirmingRef.current = true;
-    setPendingAction(null);
-    setRunningAction(action);
-    setSuccessMessage(null);
-    setErrorState(null);
-    let deletionNotice: string | null = null;
-    if (action === "DELETE") {
-      updateDeletion({ classroomTaskId: targetId, result: { kind: "pending" } });
-    }
-
-    const clearMatchingReceipt = () => {
-      setPublishReceipt((receipt) => receipt?.id === targetId ? null : receipt);
-    };
-
-    try {
-      if (action === "DELETE") {
-        const response = await fetchJson<{ ok?: boolean } | null>(path, { method: "DELETE", signal });
-        if (response?.ok !== true) throw new Error("Unexpected classroom task deletion response");
-
-        clearMatchingReceipt();
-        if (actionsRef.current?.closest("tr")?.contains(document.activeElement)) {
-          document.getElementById(listHeadingId)?.focus();
-        }
-      } else {
-        const payload: UpdateClassroomTaskStatusRequest = { status: action };
-        const response = toClassroomTask(await fetchJson<unknown>(`${path}/status`, {
-          method: "PATCH",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
-          signal,
-        }), { classroomId, classroomTaskId: targetId });
-        if (response.status !== action) {
-          throw new Error("Unexpected classroom task status response");
-        }
-        if (action === "RECALLED" && actionsRef.current?.contains(document.activeElement)) {
-          deleteButtonRef.current?.focus();
-        }
-      }
-      setSuccessMessage(actionDetails[action].success);
-      startRefresh(() => router.refresh());
-    } catch (error) {
-      const httpStatus = error instanceof BrowserFetchJsonError ? error.status : undefined;
-      const data = error instanceof BrowserFetchJsonError ? error.data : null;
-      const notEmpty = action === "DELETE" && httpStatus === 409
-        && data !== null && typeof data === "object" && "code" in data
-        && data.code === "CLASSROOM_TASK_NOT_EMPTY";
-      const unconfirmed = httpStatus === undefined || httpStatus >= 500
-        || (action === "DELETE" && httpStatus === 408);
-      if (action === "DELETE" && (httpStatus === 404 || unconfirmed)) {
-        clearMatchingReceipt();
-        restoreListFocusOnRemoval.current = true;
-        deletionNotice = httpStatus === 404
-          ? `“${taskTitle}”已不可用，请核对任务列表。`
-          : `无法确认是否已删除“${taskTitle}”，请核对任务列表后再操作。`;
-      } else {
-        setErrorState({
-          action,
-          status: httpStatus,
-          reason: notEmpty ? "notEmpty" : unconfirmed ? "unconfirmed" : undefined,
-        });
-      }
-      if (unconfirmed || httpStatus === 404 || httpStatus === 409) {
-        startRefresh(() => router.refresh());
-      }
-    } finally {
-      if (action === "DELETE") {
-        updateDeletion({
-          classroomTaskId: targetId,
-          result: deletionNotice === null ? null : { kind: "notice", text: deletionNotice },
-        });
-      }
-      confirmingRef.current = false;
-      setRunningAction(null);
-    }
-  };
-
-  const renderAction = (action: LifecycleAction, ref?: typeof deleteButtonRef) => {
-    const { label, style } = actionDetails[action];
+  task, classroomArchived, disabled, confirmation, onRequest, onConfirm, onCancel, deleteButtonRef,
+}: {
+  task: ClassroomTaskSummary;
+  classroomArchived: boolean;
+  disabled: boolean;
+  confirmation?: TaskAction;
+  onRequest: (action: TaskAction) => void;
+  onConfirm: () => void;
+  onCancel: () => void;
+  deleteButtonRef: RefObject<HTMLButtonElement | null>;
+}) {
+  const details = taskActionDetails(classroomArchived);
+  const canRecall = task.status !== "RECALLED";
+  const renderAction = (action: TaskAction) => {
+    const { label, style } = details[action];
     return (
       <button
-        ref={ref}
+        ref={action === "DELETE" ? deleteButtonRef : undefined}
         type="button"
         aria-haspopup="dialog"
-        aria-disabled={isBusy}
+        aria-disabled={disabled}
         onClick={(event) => {
-          if (!classroomTaskId || isBusy || currentAction || confirmingRef.current) return;
+          if (disabled || confirmation) return;
           event.currentTarget.focus();
-          setPendingAction({ action, classroomTaskId });
+          onRequest(action);
         }}
         className={`rounded-md border px-2.5 py-1 text-xs font-medium aria-disabled:cursor-not-allowed aria-disabled:bg-zinc-100 aria-disabled:text-zinc-400 ${style}`}
       >
@@ -257,46 +97,25 @@ export function ClassroomTaskLifecycleActions({
   };
 
   return (
-    <div ref={actionsRef} className="space-y-2">
-      <span className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${statusBadge}`}>
-        {getClassroomTaskStatusLabel(statusValue)}
+    <>
+      <span className={`inline-flex rounded border px-2 py-0.5 text-xs font-semibold ${STATUS_BADGE[task.status]}`}>
+        {getClassroomTaskStatusLabel(task.status)}
       </span>
-      {submissionWindowBadge ? <div>{submissionWindowBadge}</div> : null}
-
-      {!classroomTaskId ? (
-        <p className="text-xs text-zinc-500">缺少课堂任务标识，无法管理任务。</p>
-      ) : (
-        <div className="flex flex-wrap gap-2">
-          {canRecall ? renderAction(primaryAction) : null}
-          {canRecall ? renderAction("RECALLED") : null}
-          {renderAction("DELETE", deleteButtonRef)}
-        </div>
-      )}
-
-      {currentAction ? (
+      <div className="flex flex-wrap gap-2">
+        {canRecall ? renderAction(task.status === "ACTIVE" ? "CLOSED" : "ACTIVE") : null}
+        {canRecall ? renderAction("RECALLED") : null}
+        {renderAction("DELETE")}
+      </div>
+      {confirmation ? (
         <ConfirmDialog
-          title={`${actionDetails[currentAction.action].label}：${taskTitle}`}
-          description={actionDetails[currentAction.action].description}
-          confirmLabel={actionDetails[currentAction.action].label}
-          destructive={currentAction.action === "DELETE" || currentAction.action === "RECALLED"}
-          onCancel={() => setPendingAction(null)}
-          onConfirm={handleConfirm}
+          title={`${details[confirmation].label}：${task.title}`}
+          description={`${details[confirmation].description} 实例 ID：${task.classroomTaskId}，版本 ${task.version}。`}
+          confirmLabel={details[confirmation].label}
+          destructive={confirmation === "DELETE" || confirmation === "RECALLED"}
+          onCancel={onCancel}
+          onConfirm={onConfirm}
         />
       ) : null}
-
-      {runningAction || deletionPending ? (
-        <p role="status" className="text-xs text-zinc-600">正在处理…</p>
-      ) : successMessage ? (
-        <p role="status" className="text-xs text-emerald-700">{successMessage}</p>
-      ) : null}
-
-      {errorState ? (
-        <ErrorState
-          status={errorState.status}
-          title={`${actionDetails[errorState.action].label}失败`}
-          description={describeActionError(errorState, actionDetails[errorState.action].label, canRecall)}
-        />
-      ) : null}
-    </div>
+    </>
   );
 }

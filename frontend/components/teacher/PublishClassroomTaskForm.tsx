@@ -3,16 +3,21 @@
 import Link from "next/link";
 import { useLayoutEffect, useMemo, useRef, useState, useTransition } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { ErrorState } from "@/components/blocks/ErrorState";
+import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
+import { isSameObjectId } from "@/lib/api/object-id";
+import { PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE } from "@/lib/api/page-account";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
-import { buildErrorDescription } from "@/lib/api/error-presenter";
+import type { PublishableTaskTemplate, PublishableTaskTemplateListResponse } from "@/lib/api/types-teacher";
 import {
-  readPublishedClassroomTask,
-  toPublishableTaskTemplateListResponse,
-  type PublishClassroomTaskRequest,
-  type PublishableTaskTemplateListResponse,
-} from "@/lib/api/types-teacher";
+  matchPublicationSelection,
+  prepareClassroomTaskPublication,
+  publicationProblem,
+  publishClassroomTask,
+  readPublicationCandidates,
+  readPublicationList,
+} from "@/lib/learning-tasks/classroom-task-publish";
+import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { TASK_COURSE_LABELS } from "@/lib/learning-tasks/course-labels";
 import { paths } from "@/lib/routes/paths";
 import {
@@ -21,16 +26,20 @@ import {
   parseDifficultyFilter,
 } from "@/lib/learning-tasks/difficulty";
 import {
-  mergePublishableTemplates,
-  resolvePublishableTemplatePage,
+  acceptCandidatePage,
+  createCandidateReads,
+  rejectCandidateVersion,
 } from "@/lib/learning-tasks/publishable-template-pagination";
-import { buildQueryString, getPublisherLabel, toDisplayDate } from "@/lib/ui/format";
+import { getPublisherLabel, toDisplayDate } from "@/lib/ui/format";
 import { getTaskTemplateStatusLabel } from "@/lib/ui/status";
-import { useClassroomTaskPublishReceipt } from "./ClassroomTaskListInteractions";
+import {
+  ClassroomTaskInstanceLabel,
+  useClassroomTaskListInteractions,
+} from "./ClassroomTaskListInteractions";
 
 type PublishClassroomTaskFormProps = {
   classroomId: string;
-  currentUserId?: string;
+  currentUserId: string;
   initialCandidatePage: PublishableTaskTemplateListResponse;
   initialCourseLabelFilter?: string;
   initialOnlyMineFilter: boolean;
@@ -38,37 +47,11 @@ type PublishClassroomTaskFormProps = {
   initialDifficultyFilter?: string;
 };
 
-type PublishErrorState = {
-  status?: number;
-  summary: string;
-  detail?: string;
-  unconfirmedTask?: PublishableTaskTemplateListResponse["items"][number];
-};
-
-const extractRawDetail = (data: unknown): string | undefined => {
-  if (typeof data === "string" && data.trim()) {
-    return data;
-  }
-
-  if (!data || typeof data !== "object") {
-    return undefined;
-  }
-
-  const message =
-    "message" in data &&
-    typeof (data as { message?: unknown }).message === "string"
-      ? String((data as { message: string }).message)
-      : "";
-  const code =
-    "code" in data && typeof (data as { code?: unknown }).code === "string"
-      ? String((data as { code: string }).code)
-      : "";
-
-  if (message && code) {
-    return `${message} (code: ${code})`;
-  }
-
-  return message || code || undefined;
+type PublishReview = {
+  message: string;
+  resume?: () => boolean;
+  phase: "waiting" | "failed" | "checked";
+  observedId?: string;
 };
 
 const toDisplayText = (value: unknown, fallback = "—"): string => {
@@ -90,18 +73,6 @@ const toDescriptionSnippet = (description: string, maxLength = 90): string => {
 
 const candidateRubricSummary = "候选列表未提供评阅标准，请到模板详情核对";
 
-const toIsoDateTime = (value: string): string | undefined => {
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-  const date = new Date(trimmed);
-  if (Number.isNaN(date.getTime())) {
-    return undefined;
-  }
-  return date.toISOString();
-};
-
 export function PublishClassroomTaskForm({
   classroomId,
   currentUserId,
@@ -112,13 +83,16 @@ export function PublishClassroomTaskForm({
   initialDifficultyFilter,
 }: PublishClassroomTaskFormProps) {
   const fetchJson = usePageFetch();
+  const capturePage = useCurrentPage();
+  const layout = usePageLayoutAccount();
+  const { receipt: [publishReceipt, setPublishReceipt], denyAccess, paused } = useClassroomTaskListInteractions();
   const router = useRouter();
   const pathname = usePathname();
   const searchParams = useSearchParams();
   const [isFilterPending, startFilterTransition] = useTransition();
   const initialDifficulty = parseDifficultyFilter(initialDifficultyFilter) ?? "";
 
-  const [taskId, setTaskId] = useState<string>("");
+  const [selectedTask, setSelectedTask] = useState<PublishableTaskTemplate | null>(null);
   const [courseLabelFilter, setCourseLabelFilter] = useState<string>(
     initialCourseLabelFilter ?? "",
   );
@@ -132,13 +106,14 @@ export function PublishClassroomTaskForm({
   const [allowLate, setAllowLate] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const inFlight = useRef(false);
-  const [errorState, setErrorState] = useState<PublishErrorState | null>(null);
-  const [publishReceipt, setPublishReceipt] = useClassroomTaskPublishReceipt();
-  const getInitialCandidates = () => ({
-    items: mergePublishableTemplates([], initialCandidatePage.items),
-    cursor: resolvePublishableTemplatePage(initialCandidatePage),
-  });
-  const [candidates, setCandidates] = useState(getInitialCandidates);
+  const [errorState, setErrorState] = useState<string | null>(null);
+  const reviewRef = useRef<HTMLDivElement>(null);
+  const [review, setReview] = useState<PublishReview | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [requiresReopen, setRequiresReopen] = useState(false);
+  const [candidateReads] = useState(createCandidateReads);
+  const [candidates, setCandidates] = useState(() => acceptCandidatePage(initialCandidatePage));
+  const selectionLocked = paused || isSubmitting || (!!review && review.phase !== "checked");
   const loadedTasks = candidates.items;
   const {
     page: loadedPage,
@@ -148,8 +123,6 @@ export function PublishClassroomTaskForm({
   } = candidates.cursor;
   const [isLoadingMore, setIsLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  const loadMoreEpochRef = useRef(0);
-  const loadMoreInFlightEpoch = useRef<number | null>(null);
   const [previousFilterProps, setPreviousFilterProps] = useState({
     initialCourseLabelFilter,
     initialOnlyMineFilter,
@@ -192,18 +165,19 @@ export function PublishClassroomTaskForm({
     setOnlyMine(initialOnlyMineFilter);
     setKnowledgeModuleFilter(initialKnowledgeModuleFilter ?? "");
     setDifficultyFilter(initialDifficulty);
-    setCandidates(getInitialCandidates());
+    setCandidates(acceptCandidatePage(initialCandidatePage, classroomChanged ? undefined : candidates));
     if (classroomChanged) {
-      setTaskId("");
+      setSelectedTask(null);
+      setReview(null);
       setErrorState(null);
     }
     setLoadMoreError(null);
     setIsLoadingMore(false);
+    setChecking(false);
   }
 
-  useLayoutEffect(() => {
-    loadMoreEpochRef.current += 1;
-  }, [
+  useLayoutEffect(() => candidateReads.invalidate, [
+    candidateReads,
     classroomId,
     initialCandidatePage,
     initialCourseLabelFilter,
@@ -212,12 +186,12 @@ export function PublishClassroomTaskForm({
     initialDifficulty,
   ]);
 
-  const selectedCandidate = useMemo(
-    () => loadedTasks.find((task) => task.id === taskId),
-    [loadedTasks, taskId],
-  );
-  const unconfirmedTask = errorState?.unconfirmedTask;
-  const selectedTask = selectedCandidate ?? (unconfirmedTask?.id === taskId ? unconfirmedTask : undefined);
+  const selection = matchPublicationSelection(selectedTask, loadedTasks);
+  useLayoutEffect(() => {
+    if (!paused && (review || selection.changed)) reviewRef.current?.focus();
+  }, [paused, review, selection.changed]);
+
+  const selectedId = !review && selection.confirmed && selection.current ? selection.current.id : "";
   const selectedPublisherLabel = useMemo(
     () => getPublisherLabel(selectedTask?.publisher, currentUserId),
     [currentUserId, selectedTask],
@@ -254,15 +228,14 @@ export function PublishClassroomTaskForm({
     !isSubmitting &&
     !isRefreshingCandidates &&
     !candidatePropsChanged &&
-    taskId &&
-    !selectedTask &&
+    selectedTask && !selection.current && !review &&
     !hasMoreTasks
   ) {
-    setTaskId("");
+    setSelectedTask(null);
   }
 
   const invalidateCandidateRequests = () => {
-    loadMoreEpochRef.current += 1;
+    candidateReads.invalidate();
     setIsLoadingMore(false);
     setLoadMoreError(null);
   };
@@ -290,7 +263,7 @@ export function PublishClassroomTaskForm({
   };
 
   const setCourseLabelFilterAndSync = (nextValue: string) => {
-    if (isFilterPending || isSubmitting || inFlight.current) {
+    if (isFilterPending || selectionLocked || inFlight.current) {
       return;
     }
     if (nextValue !== courseLabelFilter) {
@@ -307,7 +280,7 @@ export function PublishClassroomTaskForm({
   };
 
   const setOnlyMineAndSync = (nextValue: boolean) => {
-    if (isFilterPending || isSubmitting || inFlight.current) {
+    if (isFilterPending || selectionLocked || inFlight.current) {
       return;
     }
     if (nextValue !== onlyMine) {
@@ -324,7 +297,7 @@ export function PublishClassroomTaskForm({
   };
 
   const setKnowledgeModuleFilterAndSync = (nextValue: string) => {
-    if (isFilterPending || isSubmitting || inFlight.current) {
+    if (isFilterPending || selectionLocked || inFlight.current) {
       return;
     }
     if (nextValue !== knowledgeModuleFilter) {
@@ -341,7 +314,7 @@ export function PublishClassroomTaskForm({
   };
 
   const setDifficultyFilterAndSync = (value: string) => {
-    if (isFilterPending || isSubmitting || inFlight.current) {
+    if (isFilterPending || selectionLocked || inFlight.current) {
       return;
     }
     const nextValue = parseDifficultyFilter(value) ?? "";
@@ -359,7 +332,7 @@ export function PublishClassroomTaskForm({
   };
 
   const resetFilters = () => {
-    if (isFilterPending || isSubmitting || inFlight.current) {
+    if (isFilterPending || selectionLocked || inFlight.current) {
       return;
     }
     invalidateCandidateRequests();
@@ -383,163 +356,167 @@ export function PublishClassroomTaskForm({
   const dueAtInputType =
     dueAt || isDueAtPickerActive ? "datetime-local" : "text";
 
+  const filters = {
+    courseLabel: courseLabelFilter, onlyMine, knowledgeModule: knowledgeModuleFilter,
+    difficulty: difficultyFilter,
+  };
+
   const handleLoadMore = async () => {
-    if (
-      isSubmitting ||
-      inFlight.current ||
-      isRefreshingCandidates ||
-      isLoadingMore ||
-      loadMoreInFlightEpoch.current === loadMoreEpochRef.current ||
-      !hasMoreTasks
-    ) {
-      return;
-    }
-
-    const nextPage = loadedPage + 1;
-    const query = buildQueryString({
-      page: nextPage,
-      limit: loadedLimit,
-      courseLabel: courseLabelFilter || undefined,
-      onlyMine: onlyMine ? "true" : undefined,
-      knowledgeModule: knowledgeModuleFilter || undefined,
-      difficulty: parseDifficultyFilter(difficultyFilter),
-    });
-
+    if (selectionLocked || inFlight.current || isRefreshingCandidates || !hasMoreTasks) return;
+    const request = candidateReads.begin();
+    if (!request) return;
+    const current = capturePage();
     setIsLoadingMore(true);
     setLoadMoreError(null);
-    const requestEpoch = loadMoreEpochRef.current;
-    loadMoreInFlightEpoch.current = requestEpoch;
-
     try {
-      const payload = await fetchJson<unknown>(
-        `classrooms/${encodeURIComponent(classroomId)}/publishable-task-templates?${query}`,
+      const page = await readPublicationCandidates(
+        fetchJson, classroomId, loadedPage + 1, loadedLimit, filters,
       );
-      const response = toPublishableTaskTemplateListResponse(payload);
-      if (requestEpoch !== loadMoreEpochRef.current) {
-        return;
-      }
-
-      setCandidates((previous) =>
-        requestEpoch === loadMoreEpochRef.current
-          ? {
-              items: mergePublishableTemplates(previous.items, response.items),
-              cursor: resolvePublishableTemplatePage(response),
-            }
-          : previous,
-      );
+      if (!current() || !request.current()) return;
+      setCandidates((previous) => acceptCandidatePage(page, previous, true));
     } catch (error) {
-      if (requestEpoch !== loadMoreEpochRef.current) {
+      if (!current() || !request.current()) return;
+      if (error instanceof BrowserFetchJsonError && [401, 403, 404].includes(error.status)) {
+        denyAccess(error.status);
         return;
       }
-      if (error instanceof BrowserFetchJsonError) {
-        const detail = extractRawDetail(error.data);
-        const summaryByStatus: Record<number, string> = {
-          401: "登录状态已失效，请重新登录。",
-          403: "无权限加载更多候选模板。",
-          404: "候选模板暂不可用或不存在。",
-        };
-        const summary =
-          summaryByStatus[error.status] ?? "加载更多候选模板失败，请稍后重试。";
-        setLoadMoreError(buildErrorDescription(summary, detail));
-      } else {
-        setLoadMoreError("加载更多候选模板失败，请稍后重试。");
-      }
+      setLoadMoreError("加载更多候选模板失败，请稍后重试。");
     } finally {
-      if (loadMoreInFlightEpoch.current === requestEpoch) {
-        loadMoreInFlightEpoch.current = null;
-      }
-      if (requestEpoch === loadMoreEpochRef.current) {
-        setIsLoadingMore(false);
-      }
+      if (current() && request.finish()) setIsLoadingMore(false);
     }
   };
 
   const selectTask = (nextTaskId: string) => {
-    if (isSubmitting || inFlight.current || isRefreshingCandidates) {
-      return;
-    }
-    setTaskId(
-      loadedTasks.some((task) => task.id === nextTaskId) ? nextTaskId : "",
-    );
+    if (selectionLocked || inFlight.current || isRefreshingCandidates) return;
+    setSelectedTask(loadedTasks.find((task) => isSameObjectId(task.id, nextTaskId)) ?? null);
+    setReview(null);
+    setErrorState(null);
   };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isSubmitting || inFlight.current || isRefreshingCandidates) {
+    if (selectionLocked || inFlight.current || review || isRefreshingCandidates || layout?.suspended) return;
+    if (!selectedTask || !selection.confirmed) return;
+    const body = prepareClassroomTaskPublication(selectedTask, loadedTasks, dueAt, allowLate);
+    if (!body) {
+      setErrorState("请填写有效的截止时间。");
       return;
     }
 
-    if (!selectedCandidate) {
-      if (!hasMoreTasks) setTaskId("");
-      setErrorState({
-        summary: "请先选择一个已发布任务模板。",
-      });
-      return;
-    }
-
-    const dueAtIso = toIsoDateTime(dueAt);
-    const body: PublishClassroomTaskRequest = {
-      taskId: selectedCandidate.id,
-      settings: { allowLate },
-    };
-    if (dueAtIso) {
-      body.dueAt = dueAtIso;
-    }
-
+    invalidateCandidateRequests();
     inFlight.current = true;
     setIsSubmitting(true);
     setErrorState(null);
     setPublishReceipt(null);
-
+    const current = capturePage();
+    let resume: (() => boolean) | undefined;
     try {
-      const payload = await fetchJson<unknown>(
-        `classrooms/${encodeURIComponent(classroomId)}/tasks`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json",
-          },
-          body: JSON.stringify(body),
-        },
+      const receipt = await publishClassroomTask(
+        fetchJson, classroomId, currentUserId, body, (release) => { resume = release; },
       );
-
-      setPublishReceipt(readPublishedClassroomTask(payload, classroomId, body));
-      setTaskId("");
+      if (!current()) return;
+      setPublishReceipt(receipt);
+      setSelectedTask(null);
+      setCandidates((previous) => ({
+        ...previous,
+        items: previous.items.filter((task) => !isSameObjectId(task.id, body.taskId)),
+      }));
       router.refresh();
     } catch (error) {
-      if (error instanceof BrowserFetchJsonError) {
-        const detail = extractRawDetail(error.data);
-        const summaryByStatus: Record<number, string> = {
-          401: "登录状态已失效，请重新登录。",
-          403: "无权限管理任务。",
-          404: "任务发布功能未启用、不可用或资源不存在。",
-        };
-        const summary =
-          summaryByStatus[error.status] ?? "发布任务失败，请稍后重试。";
-
-        setErrorState({
-          status: error.status,
-          summary,
-          detail,
-        });
-      } else {
-        setErrorState({
-          summary: "发布结果未确认，请先核对课堂任务列表再操作。",
-          unconfirmedTask: selectedCandidate,
-        });
-        router.refresh();
+      if (!current()) return;
+      const problem = publicationProblem(error);
+      if (problem.kind === "mismatch") return;
+      if (problem.kind === "denied") {
+        denyAccess(problem.status);
+        return;
       }
+      if (problem.kind === "conflict") {
+        setCandidates((previous) => rejectCandidateVersion(previous, selectedTask));
+      }
+      if (error instanceof Error && error.message === PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE && !resume) {
+        setRequiresReopen(true);
+        return;
+      }
+      setReview({ message: problem.message, phase: "waiting", resume });
+      if (problem.kind === "archived") router.refresh();
     } finally {
-      inFlight.current = false;
-      setIsSubmitting(false);
+      if (current()) {
+        inFlight.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
+
+  const checkPublication = async () => {
+    if (!selectedTask || !review || checking || paused || layout?.suspended || isRefreshingCandidates) return;
+    const request = candidateReads.begin();
+    if (!request) return;
+    const current = capturePage();
+    setChecking(true);
+    try {
+      const page = await readPublicationCandidates(fetchJson, classroomId, 1, loadedLimit, filters);
+      if (!current() || !request.current()) return;
+      const list = await readPublicationList(fetchJson, classroomId);
+      if (!current() || !request.current()) return;
+      if (review.resume && !review.resume()) {
+        setReview({ ...review, phase: "failed" });
+        return;
+      }
+      // These reads verify access and show current facts only. A matching row
+      // cannot identify which POST created it.
+      const observed = list.items.find((item) => isSameObjectId(item.taskId, selectedTask.id));
+      setCandidates((previous) => acceptCandidatePage(page, previous));
+      setReview({ message: review.message, phase: "checked", observedId: observed?.classroomTaskId });
+      router.refresh();
+    } catch (error) {
+      if (!current() || !request.current()) return;
+      if (error instanceof BrowserFetchJsonError && [401, 403, 404].includes(error.status)) {
+        denyAccess(error.status);
+        return;
+      }
+      setReview({ ...review, phase: "failed" });
+    } finally {
+      if (current() && request.finish()) setChecking(false);
+    }
+  };
+
+  if (requiresReopen) return null;
+
+  const reviewPanel = review ? (
+    <div ref={reviewRef} tabIndex={-1} role="alert" className="mt-4 space-y-2 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+      <p>{review.resume ? "发布后暂时无法确认当前账号。输入已保留，请核对发布结果。" : review.message}</p>
+      {review.phase === "failed" ? <p>核对失败，原输入已保留。请稍后重新核对。</p> : null}
+      {review.phase === "checked" ? (
+        <>
+          <p>
+            {review.observedId ? (
+              <>列表中有使用该模板的课堂任务，<ClassroomTaskInstanceLabel classroomTaskId={review.observedId} />。</>
+            ) : "已读取最新候选和课堂任务列表首页，请核对列表。"}
+            如需继续发布，请重新选择模板。
+          </p>
+          <button type="button" className="rounded-md border px-3 py-2" onClick={() => selectTask("")}>
+            已核对，清除原选择
+          </button>
+        </>
+      ) : (
+        <button
+          type="button"
+          className="rounded-md border border-amber-400 bg-white px-3 py-2"
+          disabled={checking || isRefreshingCandidates}
+          onClick={checkPublication}
+        >
+          {checking ? "核对中..." : "核对发布结果"}
+        </button>
+      )}
+    </div>
+  ) : null;
+
+  if (review?.resume) return reviewPanel;
 
   return (
     <section
       id="publish-task-form"
-      className="rounded-lg border border-zinc-200 bg-white p-4 text-zinc-900"
+      className="min-w-0 rounded-lg border border-zinc-200 bg-white p-4 text-zinc-900 [overflow-wrap:anywhere]"
     >
       <h2 className="text-base font-semibold text-zinc-900">发布任务到班级</h2>
       <p className="mt-1 text-sm text-zinc-600">
@@ -568,7 +545,7 @@ export function PublishClassroomTaskForm({
               <button
                 type="button"
                 onClick={resetFilters}
-                disabled={isFilterPending || isSubmitting}
+                disabled={isFilterPending || selectionLocked}
                 className="mx-1 text-blue-700 underline"
               >
                 重置筛选
@@ -597,6 +574,14 @@ export function PublishClassroomTaskForm({
         </div>
       ) : null}
 
+      {reviewPanel}
+      {selection.changed && !review ? (
+        <div ref={reviewRef} tabIndex={-1} role="alert" className="mt-3 rounded-md bg-amber-50 p-3 text-sm text-amber-950">
+          模板已经更新（原版本 {selectedTask?.version}，当前版本 {selection.current?.version}），
+          请核对候选内容并重新选择。
+        </div>
+      ) : null}
+
       <form onSubmit={handleSubmit} className="mt-4 space-y-4">
         <section className="rounded-md border border-zinc-200 bg-zinc-50 p-3">
           <p className="text-sm font-medium text-zinc-900">
@@ -610,7 +595,7 @@ export function PublishClassroomTaskForm({
               <span className="mb-1 block text-zinc-700">课程分类</span>
               <select
                 value={courseLabelFilter}
-                disabled={isFilterPending || isSubmitting}
+                disabled={isFilterPending || selectionLocked}
                 onChange={(event) =>
                   setCourseLabelFilterAndSync(event.target.value)
                 }
@@ -629,7 +614,7 @@ export function PublishClassroomTaskForm({
               <span className="mb-1 block text-zinc-700">知识模块</span>
               <select
                 value={knowledgeModuleFilter}
-                disabled={isFilterPending || isSubmitting}
+                disabled={isFilterPending || selectionLocked}
                 onChange={(event) =>
                   setKnowledgeModuleFilterAndSync(event.target.value)
                 }
@@ -648,7 +633,7 @@ export function PublishClassroomTaskForm({
               <span className="mb-1 block text-zinc-700">任务难度</span>
               <select
                 value={difficultyFilter}
-                disabled={isFilterPending || isSubmitting}
+                disabled={isFilterPending || selectionLocked}
                 onChange={(event) =>
                   setDifficultyFilterAndSync(event.target.value)
                 }
@@ -669,7 +654,7 @@ export function PublishClassroomTaskForm({
                 <input
                   type="checkbox"
                   checked={onlyMine}
-                  disabled={isFilterPending || isSubmitting}
+                  disabled={isFilterPending || selectionLocked}
                   onChange={(event) => setOnlyMineAndSync(event.target.checked)}
                 />
                 仅看我的模板
@@ -680,7 +665,7 @@ export function PublishClassroomTaskForm({
               <button
                 type="button"
                 onClick={resetFilters}
-                disabled={isFilterPending || isSubmitting}
+                disabled={isFilterPending || selectionLocked}
                 className="rounded-md border border-zinc-300 px-3 py-2 text-sm text-zinc-700 hover:bg-zinc-100"
               >
                 重置筛选
@@ -694,11 +679,14 @@ export function PublishClassroomTaskForm({
           </p>
         </section>
 
-        <label className="block text-sm">
+        {selectedTask && !selection.current && hasMoreTasks ? (
+          <p role="status" className="text-sm text-amber-800">加载更多候选模板以核对原有选择。</p>
+        ) : null}
+        <label className="block min-w-0 text-sm">
           <span className="mb-1 block text-zinc-700">选择任务模板</span>
           <select
-            value={taskId}
-            disabled={isSubmitting || isRefreshingCandidates}
+            value={selectedId}
+            disabled={selectionLocked || isRefreshingCandidates}
             onChange={(event) => selectTask(event.target.value)}
             className="w-full rounded-md border border-zinc-300 px-3 py-2"
           >
@@ -707,9 +695,6 @@ export function PublishClassroomTaskForm({
                 ? "当前筛选下无可选模板"
                 : "请选择已发布任务"}
             </option>
-            {taskId && !selectedTask ? (
-              <option value={taskId} disabled>加载更多候选模板以核对原有选择</option>
-            ) : null}
             {loadedTasks.map((task) => (
               <option key={task.id} value={task.id}>
                 {task.title} | {task.knowledgeModule} | 难度：
@@ -727,7 +712,7 @@ export function PublishClassroomTaskForm({
             </p>
             <ul className="mt-3 space-y-2">
               {loadedTasks.map((task) => {
-                const isActive = task.id === taskId;
+                const isActive = task.id === selectedId;
                 const publisherLabel = getPublisherLabel(
                   task.publisher,
                   currentUserId,
@@ -756,7 +741,7 @@ export function PublishClassroomTaskForm({
                       </div>
                       <button
                         type="button"
-                        disabled={isSubmitting || isRefreshingCandidates}
+                        disabled={selectionLocked || isRefreshingCandidates}
                         onClick={() => selectTask(task.id)}
                         className="rounded-md border border-zinc-300 px-2 py-1 text-xs text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
                       >
@@ -764,7 +749,7 @@ export function PublishClassroomTaskForm({
                       </button>
                     </div>
                     <p className="mt-1 text-xs text-zinc-500">
-                      模块：{toDisplayText(task.knowledgeModule)} | 评阅标准：
+                      版本 {task.version} | 模块：{toDisplayText(task.knowledgeModule)} | 评阅标准：
                       {candidateRubricSummary}
                     </p>
                     <p className="mt-1 whitespace-pre-wrap break-words text-xs text-zinc-500">
@@ -789,7 +774,7 @@ export function PublishClassroomTaskForm({
                   type="button"
                   onClick={handleLoadMore}
                   disabled={
-                    isSubmitting || isRefreshingCandidates || isLoadingMore
+                    selectionLocked || isRefreshingCandidates || isLoadingMore
                   }
                   className="rounded-md border border-zinc-300 px-3 py-1.5 text-xs text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
                 >
@@ -802,7 +787,7 @@ export function PublishClassroomTaskForm({
 
         {selectedTask ? (
           <div className="rounded-md border border-zinc-200 bg-zinc-50 p-3 text-sm text-zinc-700">
-            <p className="font-medium text-zinc-900">已选任务模板摘要</p>
+            <p className="font-medium text-zinc-900">已选任务模板摘要 · 版本 {selectedTask.version}</p>
             <div className="mt-2 grid gap-2 md:grid-cols-2">
               <p>
                 <span className="text-zinc-500">标题：</span>
@@ -810,7 +795,6 @@ export function PublishClassroomTaskForm({
               </p>
               {selectedPublisherLabel ? (
                 <p>
-                  <span className="text-zinc-500">模板发布者：</span>
                   {selectedPublisherLabel}
                 </p>
               ) : null}
@@ -851,7 +835,7 @@ export function PublishClassroomTaskForm({
               type={dueAtInputType}
               placeholder="YYYY/MM/DD HH:mm"
               value={dueAt}
-              disabled={isSubmitting}
+              disabled={isSubmitting || !!review}
               onChange={(event) => {
                 if (!inFlight.current) setDueAt(event.target.value);
               }}
@@ -871,7 +855,7 @@ export function PublishClassroomTaskForm({
           <input
             type="checkbox"
             checked={allowLate}
-            disabled={isSubmitting}
+            disabled={isSubmitting || !!review}
             onChange={(event) => {
               if (!inFlight.current) setAllowLate(event.target.checked);
             }}
@@ -881,7 +865,7 @@ export function PublishClassroomTaskForm({
 
         <button
           type="submit"
-          disabled={isSubmitting || isRefreshingCandidates || !selectedCandidate}
+          disabled={isSubmitting || isRefreshingCandidates || !!review || !selection.confirmed}
           className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-zinc-400"
         >
           {isSubmitting ? "发布中..." : "发布任务"}
@@ -889,8 +873,9 @@ export function PublishClassroomTaskForm({
       </form>
 
       {publishReceipt ? (
-        <div className="mt-4 rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
+        <div role="status" className="mt-4 rounded-md border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-800">
           <p>任务发布成功。</p>
+          <p><ClassroomTaskInstanceLabel classroomTaskId={publishReceipt.id} /> · 版本 {publishReceipt.version}</p>
           <p>截止时间：{publishReceipt.dueAt ? toDisplayDate(publishReceipt.dueAt) : "未设置"}</p>
           <p>允许迟交：{publishReceipt.allowLate ? "是" : "否"}</p>
           <div className="mt-1 flex flex-wrap gap-3">
@@ -908,16 +893,7 @@ export function PublishClassroomTaskForm({
       ) : null}
 
       {errorState ? (
-        <div className="mt-4">
-          <ErrorState
-            status={errorState.status}
-            title="发布任务失败"
-            description={buildErrorDescription(
-              errorState.summary,
-              errorState.detail,
-            )}
-          />
-        </div>
+        <p role="alert" className="mt-4 text-sm text-rose-700">{errorState}</p>
       ) : null}
     </section>
   );

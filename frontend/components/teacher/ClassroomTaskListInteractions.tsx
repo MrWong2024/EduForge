@@ -1,11 +1,16 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { createContext, useContext, useEffect, useReducer, useState } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useReducer, useRef, useState } from "react";
 import type { Dispatch, ReactNode, SetStateAction } from "react";
+import { ErrorState } from "@/components/blocks/ErrorState";
+import { RefreshButton } from "@/components/blocks/RefreshButton";
+import { LayoutIdentityUnavailable, usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
+import { isSameObjectId } from "@/lib/api/object-id";
 
 type ClassroomTaskPublishReceipt = {
   id: string;
+  version: number;
   dueAt?: string;
   allowLate: boolean;
 };
@@ -32,6 +37,8 @@ export function updateClassroomTaskDeletions(
 }
 
 type ListInteractions = {
+  denyAccess: (status: number) => void;
+  paused: boolean;
   receipt: [
     ClassroomTaskPublishReceipt | null,
     Dispatch<SetStateAction<ClassroomTaskPublishReceipt | null>>,
@@ -44,22 +51,74 @@ const TaskListContext = createContext<ListInteractions | null>(null);
 
 export function ClassroomTaskListInteractions({
   children,
+  viewerId,
   validPageHref,
 }: {
   children: ReactNode;
+  viewerId?: string;
   validPageHref?: string;
 }) {
+  const layout = usePageLayoutAccount();
+  const displayed = useRef(children);
+  useLayoutEffect(() => { displayed.current = children; }, [children]);
+  const [denial, setDenial] = useState<{ view: ReactNode; status: number } | null>(null);
+  const denied = denial?.view === children ? denial?.status : undefined;
+  const mismatch = viewerId && !layout?.suspended && !isSameObjectId(layout?.accountId, viewerId);
+  const ready = viewerId && !layout?.suspended && !mismatch && !denied;
+  const [retained, setRetained] = useState<ReactNode>(null);
+  if (ready && retained !== children) setRetained(children);
+  if ((denied || mismatch) && retained) setRetained(null);
+  if (denied || mismatch) {
+    return (
+      <section className="space-y-4">
+        <ErrorState status={denied ?? 403} title="当前账号无法管理该班级的任务" />
+        <RefreshButton label="重试加载课堂任务" />
+      </section>
+    );
+  }
+
+  // Keep the same form and row owners through a transient SSR failure.
+  return (
+    <>
+      {layout?.suspended ? <LayoutIdentityUnavailable /> : !viewerId ? (
+        <section className="space-y-4">
+          {children}
+          <RefreshButton label="重试加载课堂任务" />
+        </section>
+      ) : null}
+      <TaskListSession
+        paused={!ready}
+        validPageHref={ready ? validPageHref : undefined}
+        denyAccess={(status) => setDenial({ view: displayed.current, status })}
+      >
+        {ready ? children : retained}
+      </TaskListSession>
+    </>
+  );
+}
+
+function TaskListSession({
+  children, paused, validPageHref, denyAccess,
+}: Pick<ListInteractions, "paused" | "denyAccess"> & { children: ReactNode; validPageHref?: string }) {
   const router = useRouter();
-  const receipt = useState<ClassroomTaskPublishReceipt | null>(null);
+  const [lastReceipt, setReceipt] = useState<ClassroomTaskPublishReceipt | null>(null);
   const [deletions, updateDeletion] = useReducer(updateClassroomTaskDeletions, NO_TASK_DELETIONS);
+  // Deletion can finish while the original publish response is still in flight.
+  const receipt: ListInteractions["receipt"] = [
+    lastReceipt && !Array.from(deletions).some(([id, result]) =>
+      result.kind === "notice" && isSameObjectId(id, lastReceipt.id)) ? lastReceipt : null,
+    setReceipt,
+  ];
 
   useEffect(() => {
     if (validPageHref) router.replace(validPageHref, { scroll: false });
   }, [router, validPageHref]);
 
   return (
-    <TaskListContext.Provider value={{ receipt, deletions, updateDeletion }}>
-      {children}
+    <TaskListContext.Provider value={{ receipt, deletions, updateDeletion, denyAccess, paused }}>
+      <div hidden={paused} inert={paused} className="min-w-0">
+        {children}
+      </div>
     </TaskListContext.Provider>
   );
 }

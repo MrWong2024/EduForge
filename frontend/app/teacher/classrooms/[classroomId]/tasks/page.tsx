@@ -2,11 +2,13 @@ import Link from "next/link";
 import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
-import { EditClassroomTaskForm } from "@/components/teacher/EditClassroomTaskForm";
-import { ClassroomTaskLifecycleActions } from "@/components/teacher/ClassroomTaskLifecycleActions";
+import { RefreshButton } from "@/components/blocks/RefreshButton";
+import { FormPageAccountBoundary } from "@/components/layout/PageAccountBoundary";
+import { ClassroomTaskTable } from "@/components/teacher/ClassroomTaskTable";
+import { isSameObjectId } from "@/lib/api/object-id";
+import { readPageAccountId } from "@/lib/api/page-account";
 import {
   ClassroomTaskDeletionNotice,
-  ClassroomTaskInstanceLabel,
   ClassroomTaskListInteractions,
 } from "@/components/teacher/ClassroomTaskListInteractions";
 import { PublishClassroomTaskForm } from "@/components/teacher/PublishClassroomTaskForm";
@@ -20,19 +22,15 @@ import {
   toClassroomTasksResponse,
   toPublishableTaskTemplateListResponse,
 } from "@/lib/api/types-teacher";
-import { getMe } from "@/lib/auth/session";
-import { getClassroomTaskSubmissionWindowStatus } from "@/lib/classroom-task-settings";
-import { allowsClassroomTaskLateSubmission } from "@/lib/classroom-task-allow-late";
+import { getMe, hasRole } from "@/lib/auth/session";
 import { normalizeTaskCourseLabel } from "@/lib/learning-tasks/course-labels";
 import { parseDifficultyFilter } from "@/lib/learning-tasks/difficulty";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
 import {
   buildQueryString,
-  getPublisherLabel,
   getSingleSearchParam,
   parsePositiveInt,
-  toDisplayDate,
   toDisplayText,
 } from "@/lib/ui/format";
 
@@ -55,13 +53,14 @@ type TasksViewModel =
       mode: "ready";
       classroomName?: string;
       classroomArchived: boolean;
+      readAt: number;
       taskList: ReturnType<typeof toClassroomTasksResponse>;
       availableTemplates?: ReturnType<typeof toPublishableTaskTemplateListResponse>;
       initialCourseLabelFilter?: string;
       initialOnlyMineFilter: boolean;
       initialKnowledgeModuleFilter?: string;
       initialDifficultyFilter?: ReturnType<typeof parseDifficultyFilter>;
-      currentUserId?: string;
+      currentUserId: string;
     }
   | { mode: "error"; status: number; description: string };
 
@@ -73,48 +72,16 @@ const parseOnlyMine = (value: string | undefined): boolean => {
   return normalized === "1" || normalized === "true";
 };
 
-const getDueTimeStatus = (
-  dueAt: string | undefined,
-): {
-  label: "未截止" | "已截止" | "无截止时间";
-  title: string;
-  badgeClassName: string;
-} => {
-  if (dueAt === undefined) {
-    return {
-      label: "无截止时间",
-      title: "该课堂任务未设置截止时间。",
-      badgeClassName: "border-slate-200 bg-slate-50 text-slate-600",
-    };
+async function readTaskList(classroomId: string, query: string) {
+  const payload = await fetchJson<unknown>(
+    `classrooms/${encodeURIComponent(classroomId)}/tasks?${query}`, { cache: "no-store" },
+  );
+  const taskList = toClassroomTasksResponse(payload);
+  if (taskList.items.some((item) => !isSameObjectId(item.classroomId, classroomId))) {
+    throw new Error("Unexpected classroom task list");
   }
-
-  if (Date.parse(dueAt) < Date.now()) {
-    return {
-      label: "已截止",
-      title: "截止时间已过；是否允许迟交取决于任务设置。",
-      badgeClassName: "border-amber-200 bg-amber-50 text-amber-700",
-    };
-  }
-
-  return {
-    label: "未截止",
-    title: "截止时间尚未到达。",
-    badgeClassName: "border-emerald-200 bg-emerald-50 text-emerald-700",
-  };
-};
-
-const getTemplateStatusBadge = (
-  status: string | null | undefined,
-): { label: string; className: string } | null => {
-  if (status === "ARCHIVED") {
-    return {
-      label: "模板已归档",
-      className: "border-zinc-200 bg-zinc-50 text-zinc-600",
-    };
-  }
-
-  return null;
-};
+  return { taskList, readAt: Date.now() };
+}
 
 export default async function ClassroomTasksPage({
   params,
@@ -159,12 +126,9 @@ export default async function ClassroomTasksPage({
       `classrooms/${encodeURIComponent(classroomId)}`,
       { cache: "no-store" },
     ).then((payload) => toClassroomSummary(payload, classroomId));
-    const [classroom, tasksPayload, learningTasks, me] = await Promise.all([
+    const [classroom, tasks, learningTasks, me] = await Promise.all([
       classroomPromise,
-      fetchJson<unknown>(
-        `classrooms/${encodeURIComponent(classroomId)}/tasks?${publishedTasksQuery}`,
-        { cache: "no-store" },
-      ),
+      readTaskList(classroomId, publishedTasksQuery),
       classroomPromise.then(async ({ status }) => {
         if (status !== "ACTIVE") {
           return undefined;
@@ -175,21 +139,23 @@ export default async function ClassroomTasksPage({
         );
         return toPublishableTaskTemplateListResponse(candidates);
       }),
-      getMe().catch(() => null),
+      getMe(),
     ]);
 
+    const currentUserId = readPageAccountId(me.id);
+    if (!currentUserId) throw new Error("Invalid page account");
+    if (!hasRole(me, "TEACHER")) throw new FetchJsonError(403, null);
     viewModel = {
       mode: "ready",
       classroomName: classroom.name,
       classroomArchived: classroom.status === "ARCHIVED",
-      taskList: toClassroomTasksResponse(tasksPayload),
+      ...tasks,
       availableTemplates: learningTasks,
       initialCourseLabelFilter,
       initialOnlyMineFilter,
       initialKnowledgeModuleFilter,
       initialDifficultyFilter,
-      currentUserId:
-        typeof me?.id === "string" && me.id.trim() ? me.id.trim() : undefined,
+      currentUserId,
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {
@@ -214,14 +180,12 @@ export default async function ClassroomTasksPage({
         description={viewModel.description}
       />
     );
-    if (viewModel.status < 500) return listError;
-
+    if (viewModel.status < 500) {
+      return <section className="space-y-4">{listError}<RefreshButton label="重试加载课堂任务" /></section>;
+    }
     return (
       <ClassroomTaskListInteractions key={classroomId}>
-        <section className="space-y-4">
-          <ClassroomTaskDeletionNotice />
-          {listError}
-        </section>
+        {listError}
       </ClassroomTaskListInteractions>
     );
   }
@@ -261,6 +225,7 @@ export default async function ClassroomTasksPage({
         description={toDisplayText(viewModel.classroomName, "班级")}
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
+            <RefreshButton label="刷新课堂任务" />
             <Link
               href={paths.teacher.classrooms}
               className="text-blue-700 hover:underline"
@@ -322,15 +287,17 @@ export default async function ClassroomTasksPage({
             </p>
           </section>
           {viewModel.availableTemplates ? (
-            <PublishClassroomTaskForm
-              classroomId={classroomId}
-              currentUserId={viewModel.currentUserId}
-              initialCandidatePage={viewModel.availableTemplates}
-              initialCourseLabelFilter={viewModel.initialCourseLabelFilter}
-              initialOnlyMineFilter={viewModel.initialOnlyMineFilter}
-              initialKnowledgeModuleFilter={viewModel.initialKnowledgeModuleFilter}
-              initialDifficultyFilter={viewModel.initialDifficultyFilter}
-            />
+            <FormPageAccountBoundary>
+              <PublishClassroomTaskForm
+                classroomId={classroomId}
+                currentUserId={viewModel.currentUserId}
+                initialCandidatePage={viewModel.availableTemplates}
+                initialCourseLabelFilter={viewModel.initialCourseLabelFilter}
+                initialOnlyMineFilter={viewModel.initialOnlyMineFilter}
+                initialKnowledgeModuleFilter={viewModel.initialKnowledgeModuleFilter}
+                initialDifficultyFilter={viewModel.initialDifficultyFilter}
+              />
+            </FormPageAccountBoundary>
           ) : null}
         </>
       )}
@@ -381,173 +348,16 @@ export default async function ClassroomTasksPage({
             </div>
           }
         />
-      ) : (
-        <div className="overflow-x-auto rounded-lg border border-zinc-200 bg-white">
-          <table className="min-w-full border-collapse text-sm">
-            <thead className="bg-zinc-50 text-left text-zinc-600">
-              <tr>
-                <th className="px-4 py-3">任务标题</th>
-                <th className="px-4 py-3">截止时间</th>
-                <th className="px-4 py-3">允许迟交</th>
-                <th className="px-4 py-3">模板模块</th>
-                <th className="px-4 py-3">任务状态</th>
-                <th className="px-4 py-3">管理</th>
-                <th className="px-4 py-3">任务分析</th>
-              </tr>
-            </thead>
-            <tbody>
-              {viewModel.taskList.items.map((task) => {
-                const classroomTaskId = task.classroomTaskId;
-                const taskTitle = task.title;
-                const dueTimeStatus = getDueTimeStatus(task.dueAt);
-                const submissionWindowStatus = getClassroomTaskSubmissionWindowStatus(
-                  viewModel.classroomArchived,
-                  task.status,
-                  task.dueAt,
-                  task.allowLate,
-                );
-                const templateStatusBadge = getTemplateStatusBadge(
-                  task.taskStatus,
-                );
-                const publisherLabel = getPublisherLabel(
-                  task.taskPublisher,
-                  viewModel.currentUserId,
-                );
-                return (
-                  <tr
-                    key={classroomTaskId}
-                    className="border-t border-zinc-100 align-top"
-                  >
-                    <td className="px-4 py-3">
-                      <div className="space-y-1">
-                        <p className="font-medium text-zinc-900">
-                          {taskTitle}
-                        </p>
-                        <p className="text-xs text-zinc-500">
-                          <ClassroomTaskInstanceLabel classroomTaskId={classroomTaskId} />
-                        </p>
-                        {publisherLabel ? (
-                          <div>
-                            <span className="inline-flex w-fit items-center rounded-full border border-sky-200 bg-sky-50 px-2 py-0.5 text-[11px] font-medium text-sky-700">
-                              {publisherLabel}
-                            </span>
-                          </div>
-                        ) : null}
-                        {templateStatusBadge ? (
-                          <div>
-                            <span
-                              className={`inline-flex w-fit items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${templateStatusBadge.className}`}
-                            >
-                              {templateStatusBadge.label}
-                            </span>
-                          </div>
-                        ) : null}
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <span
-                        title={dueTimeStatus.title}
-                        className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${dueTimeStatus.badgeClassName}`}
-                      >
-                        {dueTimeStatus.label}
-                      </span>
-                      <p className="mt-1 text-xs text-zinc-500">
-                        {toDisplayDate(task.dueAt)}
-                      </p>
-                    </td>
-                    <td className="px-4 py-3">
-                      {allowsClassroomTaskLateSubmission(task.allowLate) ? "是" : "否"}
-                    </td>
-                    <td className="px-4 py-3">
-                      {task.knowledgeModule}
-                    </td>
-                    <td className="px-4 py-3">
-                      <ClassroomTaskLifecycleActions
-                        classroomId={classroomId}
-                        classroomTaskId={classroomTaskId}
-                        taskTitle={taskTitle}
-                        status={task.status}
-                        classroomArchived={viewModel.classroomArchived}
-                        listHeadingId={PUBLISHED_TASKS_HEADING_ID}
-                        submissionWindowBadge={
-                          <span
-                            title={submissionWindowStatus.title}
-                            className={`inline-flex items-center rounded-full border px-2 py-0.5 text-xs font-medium whitespace-nowrap ${submissionWindowStatus.badgeClassName}`}
-                          >
-                            {submissionWindowStatus.label}
-                          </span>
-                        }
-                      />
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="space-y-2">
-                        <div className="flex flex-wrap gap-3">
-                          <Link
-                            href={paths.teacher.classroomTaskDetail(
-                              classroomId,
-                              classroomTaskId,
-                            )}
-                            className="text-blue-700 hover:underline"
-                          >
-                            任务详情
-                          </Link>
-                          <Link
-                            href={paths.teacher.classroomTaskSubmissions(
-                              classroomId,
-                              classroomTaskId,
-                            )}
-                            className="text-blue-700 hover:underline"
-                          >
-                            提交管理
-                          </Link>
-                        </div>
-                        <EditClassroomTaskForm
-                          classroomId={classroomId}
-                          classroomTaskId={classroomTaskId}
-                          status={task.status}
-                          dueAt={task.dueAt}
-                          allowLate={task.allowLate}
-                        />
-                      </div>
-                    </td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-3">
-                        <Link
-                          href={paths.teacher.classroomTaskTrajectory(
-                            classroomId,
-                            classroomTaskId,
-                          )}
-                          className="text-blue-700 hover:underline"
-                        >
-                          学习轨迹
-                        </Link>
-                        <Link
-                          href={paths.teacher.classroomTaskReviewPack(
-                            classroomId,
-                            classroomTaskId,
-                          )}
-                          className="text-blue-700 hover:underline"
-                        >
-                          课堂复盘
-                        </Link>
-                        <Link
-                          href={paths.teacher.classroomTaskAiMetrics(
-                            classroomId,
-                            classroomTaskId,
-                          )}
-                          className="text-blue-700 hover:underline"
-                        >
-                          AI 指标
-                        </Link>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
-      )}
+      ) : null}
+      <FormPageAccountBoundary>
+        <ClassroomTaskTable
+          items={viewModel.taskList.items}
+          currentUserId={viewModel.currentUserId}
+          classroomArchived={viewModel.classroomArchived}
+          listHeadingId={PUBLISHED_TASKS_HEADING_ID}
+          now={viewModel.readAt}
+        />
+      </FormPageAccountBoundary>
 
       {showPublishedTasksPagination ? (
         <div className="flex items-center gap-4 text-sm">
@@ -580,7 +390,7 @@ export default async function ClassroomTasksPage({
   );
 
   return (
-    <ClassroomTaskListInteractions key={classroomId} validPageHref={validPageHref}>
+    <ClassroomTaskListInteractions key={classroomId} viewerId={viewModel.currentUserId} validPageHref={validPageHref}>
       {taskPage}
     </ClassroomTaskListInteractions>
   );
