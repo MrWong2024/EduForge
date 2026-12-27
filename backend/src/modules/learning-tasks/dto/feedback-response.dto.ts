@@ -14,6 +14,6 @@ type FeedbackResponseFields = {
 
 export type FeedbackResponseDto = FeedbackResponseFields &
   (
-    | { source: FeedbackSource.Teacher; createdBy: string }
+    | { source: FeedbackSource.Teacher; createdBy: string; version: number }
     | { source: FeedbackSource.AI; createdBy?: string }
   );

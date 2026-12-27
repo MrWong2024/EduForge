@@ -196,7 +196,7 @@ const submissionResponseProjection = {
   ...submissionTextProjection,
 };
 type SubmissionViewer = Pick<AuthenticatedUser, 'id' | 'roles'>;
-type FeedbackWithMeta = Feedback & WithId & WithTimestamps;
+type FeedbackWithMeta = Feedback & WithId & WithTimestamps & { __v?: unknown };
 type FeedbackReadRow = Omit<FeedbackWithMeta, 'source' | 'createdBy'> &
   Required<WithTimestamps> &
   (
@@ -1075,10 +1075,7 @@ export class LearningTasksService {
               throw error;
             });
           const created: FeedbackWithMeta = feedback[0];
-          return this.toFeedbackWriteResponse(
-            created,
-            requirePersistedDate(created.createdAt, 'Feedback.createdAt'),
-          );
+          return this.toTeacherFeedbackResponse(created);
         },
         { snapshot: true, distinguishUnconfirmedCommit: true },
       );
@@ -1115,14 +1112,10 @@ export class LearningTasksService {
             !this.readTeacherFeedbackAuthor(existing).equals(userId) ||
             existing.suggestion !== payload.suggestion ||
             existing.scoreHint !== payload.scoreHint ||
-            JSON.stringify([...(existing.tags ?? [])].sort()) !==
-              JSON.stringify([...payload.tags].sort())
+            !this.sameFeedbackTags(existing.tags, payload.tags)
           )
             return null;
-          return this.toFeedbackWriteResponse(
-            existing,
-            requirePersistedDate(existing.createdAt, 'Feedback.createdAt'),
-          );
+          return this.toTeacherFeedbackResponse(existing);
         },
         { snapshot: true },
       );
@@ -1158,17 +1151,7 @@ export class LearningTasksService {
       throw new NotFoundException('Submission not found');
     }
 
-    const feedback = await this.feedbackModel
-      .findById(feedbackId)
-      .lean<FeedbackWithMeta>()
-      .exec();
-    if (!feedback) {
-      throw new NotFoundException('Feedback not found');
-    }
-    if (feedback.submissionId.toString() !== submissionId) {
-      throw new NotFoundException('Feedback not found');
-    }
-
+    const feedback = await this.readFeedbackForUpdate(submissionId, feedbackId);
     const { classroom } = await this.loadSubmissionAuthContext(submission);
     this.ensureTeacherCanManageSubmission(
       classroom,
@@ -1176,61 +1159,39 @@ export class LearningTasksService {
       'Not allowed to update feedback',
     );
 
-    if (feedback.source !== FeedbackSource.Teacher) {
-      throw new ForbiddenException('Only teacher feedback can be updated');
+    const { authorId, version } = this.checkFeedbackEdit(
+      feedback,
+      userId,
+      dto.expectedVersion,
+    );
+    const fields = this.feedbackChanges(feedback, dto);
+    if (!Object.keys(fields).length) {
+      // The first read preceded asynchronous authorization. Recheck the same
+      // record on primary before acknowledging an unchanged edit.
+      const current = await this.readFeedbackForUpdate(
+        submissionId,
+        feedbackId,
+      );
+      this.checkFeedbackEdit(current, userId, dto.expectedVersion);
+      return this.toTeacherFeedbackResponse(current);
     }
-    const authorId = this.readTeacherFeedbackAuthor(feedback);
-    if (!authorId.equals(userId)) {
-      throw new ForbiddenException('Not allowed to update feedback');
-    }
-    requirePersistedDate(feedback.createdAt, 'Feedback.createdAt');
 
-    const expectedText: NonNullable<UpdateFeedbackDto['expected']> = {};
-    const fields: Partial<Feedback> = {};
-    if (dto.severity !== undefined) {
-      fields.severity = dto.severity;
-    }
-    if (dto.message !== undefined) {
-      fields.message = dto.message;
-      if (dto.expected?.message !== undefined) {
-        expectedText.message = dto.expected.message;
-      }
-    }
-    if (dto.suggestion !== undefined) {
-      fields.suggestion = dto.suggestion;
-      if (dto.expected?.suggestion !== undefined) {
-        expectedText.suggestion = dto.expected.suggestion;
-      }
-    }
-    if (dto.tags !== undefined || dto.severity === FeedbackSeverity.Info) {
-      fields.tags = this.normalizeTeacherFeedbackTags(dto.severity, dto.tags);
-    }
-    if (dto.scoreHint !== undefined) {
-      fields.scoreHint = dto.scoreHint;
-    }
-    const feedbackScope: QueryFilter<Feedback> = {
-      _id: feedback._id,
-      submissionId: feedback.submissionId,
-      source: FeedbackSource.Teacher,
-      createdBy: { $eq: authorId, $not: { $type: 'array' } },
-    };
-    const requiresProblemSeverity =
-      dto.severity === undefined && (fields.tags?.length ?? 0) > 0;
-    const filter: QueryFilter<Feedback> = { ...feedbackScope, ...expectedText };
-    if (requiresProblemSeverity) {
-      filter.severity = {
-        $in: [FeedbackSeverity.Warn, FeedbackSeverity.Error],
-      };
-    }
-    let updated: (FeedbackWithMeta & { createdAt: Date }) | null;
+    nextRecordVersion(version);
+    let updated: FeedbackWithMeta | null;
     try {
       updated = await this.feedbackModel
         .findOneAndUpdate(
-          filter,
-          { $set: fields },
+          {
+            _id: feedback._id,
+            submissionId: feedback.submissionId,
+            source: FeedbackSource.Teacher,
+            createdBy: { $eq: authorId, $not: { $type: 'array' } },
+            ...recordVersionFilter(dto.expectedVersion),
+          },
+          { $set: fields, $inc: { __v: 1 } },
           { returnDocument: 'after', runValidators: true },
         )
-        .lean<FeedbackWithMeta & { createdAt: Date }>()
+        .lean<FeedbackWithMeta>()
         .exec();
     } catch (error) {
       if (this.isFeedbackUniqueKeyViolation(error)) {
@@ -1242,38 +1203,77 @@ export class LearningTasksService {
     }
 
     if (!updated) {
-      const current = await this.feedbackModel
-        .findOne(feedbackScope)
-        .read('primary')
-        .select({ _id: 1, message: 1, suggestion: 1 })
-        .lean<Pick<FeedbackWithMeta, '_id' | 'message' | 'suggestion'>>()
-        .exec();
-      if (!current) {
-        throw new NotFoundException('Feedback not found');
-      }
-      if (
-        requiresProblemSeverity &&
-        (expectedText.message === undefined ||
-          expectedText.message === current.message) &&
-        (expectedText.suggestion === undefined ||
-          expectedText.suggestion === (current.suggestion ?? null))
-      ) {
-        throw new ConflictException(
-          '反馈状态与本次标签修改冲突，请核对严重级别后再保存。',
-        );
-      }
-      if (
-        expectedText.message !== undefined ||
-        expectedText.suggestion !== undefined
-      ) {
-        throw new ConflictException({
-          code: 'TEACHER_FEEDBACK_TEXT_CONFLICT',
-          message: '这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。',
-        });
-      }
+      const current = await this.readFeedbackForUpdate(
+        submissionId,
+        feedbackId,
+      );
+      this.checkFeedbackEdit(current, userId, dto.expectedVersion);
+      throw new InternalServerErrorException();
+    }
+    return this.toTeacherFeedbackResponse(updated);
+  }
+
+  private async readFeedbackForUpdate(
+    submissionId: string,
+    feedbackId: string,
+  ) {
+    const feedback = await this.feedbackModel
+      .findById(feedbackId)
+      .read('primary')
+      .lean<FeedbackWithMeta>()
+      .exec();
+    if (!feedback || feedback.submissionId.toString() !== submissionId) {
+      throw new NotFoundException('Feedback not found');
+    }
+    return feedback;
+  }
+
+  private checkFeedbackEdit(
+    feedback: FeedbackWithMeta,
+    userId: string,
+    expectedVersion: number,
+  ) {
+    if (feedback.source !== FeedbackSource.Teacher) {
+      throw new ForbiddenException('Only teacher feedback can be updated');
+    }
+    const authorId = this.readTeacherFeedbackAuthor(feedback);
+    if (!authorId.equals(userId)) {
       throw new ForbiddenException('Not allowed to update feedback');
     }
-    return this.toFeedbackWriteResponse(updated, updated.createdAt);
+    requirePersistedDate(feedback.createdAt, 'Feedback.createdAt');
+    requirePersistedDate(feedback.updatedAt, 'Feedback.updatedAt');
+    const version = requirePersistedRecordVersion(feedback.__v);
+    assertRecordVersion(version, expectedVersion);
+    return { authorId, version };
+  }
+
+  private feedbackChanges(feedback: FeedbackWithMeta, dto: UpdateFeedbackDto) {
+    const fields: Partial<Feedback> = {};
+    if (dto.severity !== undefined && dto.severity !== feedback.severity)
+      fields.severity = dto.severity;
+    if (dto.message !== undefined && dto.message !== feedback.message)
+      fields.message = dto.message;
+    if (dto.suggestion !== undefined && dto.suggestion !== feedback.suggestion)
+      fields.suggestion = dto.suggestion;
+    if (dto.scoreHint !== undefined && dto.scoreHint !== feedback.scoreHint)
+      fields.scoreHint = dto.scoreHint;
+
+    if (dto.tags !== undefined || dto.severity === FeedbackSeverity.Info) {
+      const tags = this.normalizeTeacherFeedbackTags(dto.severity, dto.tags);
+      if (
+        dto.severity === undefined &&
+        feedback.severity === FeedbackSeverity.Info &&
+        tags.length
+      ) {
+        throw new BadRequestException('当前反馈为 INFO，不能添加问题标签。');
+      }
+      if (!this.sameFeedbackTags(feedback.tags, tags)) fields.tags = tags;
+    }
+    return fields;
+  }
+
+  private sameFeedbackTags(stored: string[] | undefined, requested: string[]) {
+    return isDeepStrictEqual(new Set(stored), new Set(requested));
   }
 
   async listFeedback(submissionId: string, user: SubmissionViewer) {
@@ -2902,20 +2902,13 @@ export class LearningTasksService {
   }
 
   private toFeedbackResponse(feedback: FeedbackReadRow): FeedbackResponseDto {
-    const fields = {
+    if (feedback.source === FeedbackSource.Teacher) {
+      return this.toTeacherFeedbackResponse(feedback);
+    }
+    return {
       ...this.feedbackResponseFields(feedback),
       createdAt: feedback.createdAt,
       updatedAt: feedback.updatedAt,
-    };
-    if (feedback.source === FeedbackSource.Teacher) {
-      return {
-        ...fields,
-        source: feedback.source,
-        createdBy: feedback.createdBy.toHexString(),
-      };
-    }
-    return {
-      ...fields,
       source: feedback.source,
       createdBy:
         feedback.createdBy instanceof Types.ObjectId
@@ -2924,29 +2917,16 @@ export class LearningTasksService {
     };
   }
 
-  private toFeedbackWriteResponse(
+  private toTeacherFeedbackResponse(
     feedback: FeedbackWithMeta,
-    createdAt: Date,
   ): FeedbackResponseDto {
-    const fields = {
-      ...this.feedbackResponseFields(feedback),
-      createdAt,
-      updatedAt: requirePersistedDate(feedback.updatedAt, 'Feedback.updatedAt'),
-    };
-    if (feedback.source === FeedbackSource.Teacher) {
-      return {
-        ...fields,
-        source: feedback.source,
-        createdBy: this.readTeacherFeedbackAuthor(feedback).toHexString(),
-      };
-    }
     return {
-      ...fields,
-      source: feedback.source,
-      createdBy:
-        feedback.createdBy instanceof Types.ObjectId
-          ? feedback.createdBy.toHexString()
-          : undefined,
+      ...this.feedbackResponseFields(feedback),
+      source: FeedbackSource.Teacher,
+      createdBy: this.readTeacherFeedbackAuthor(feedback).toHexString(),
+      version: requirePersistedRecordVersion(feedback.__v),
+      createdAt: requirePersistedDate(feedback.createdAt, 'Feedback.createdAt'),
+      updatedAt: requirePersistedDate(feedback.updatedAt, 'Feedback.updatedAt'),
     };
   }
 

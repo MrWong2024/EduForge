@@ -65,8 +65,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
               candidate === 'PAGE_ACCOUNT_MISMATCH' ||
               candidate === 'RECORD_VERSION_CONFLICT' ||
               candidate === 'ENROLLMENT_REJOIN_REQUIRED' ||
-              candidate === 'SUBMISSION_REVISION_CONFLICT' ||
-              candidate === 'TEACHER_FEEDBACK_TEXT_CONFLICT')) ||
+              candidate === 'SUBMISSION_REVISION_CONFLICT')) ||
           (status === 429 && candidate === 'SUBMISSION_COOLDOWN_ACTIVE')
         ) {
           code = candidate;

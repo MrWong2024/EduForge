@@ -2737,9 +2737,9 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     const other = await submit(studentB, classB, otherInstance);
     expect(own.classroomTaskId).toBe(ownInstance.id);
     expect(other.classroomTaskId).toBe(otherInstance.id);
-    const database = submissions.db.db;
-    if (!database) throw new Error('Missing connected test database');
-    const nativeSubmissions = database.collection(submissions.collection.name);
+    const writeDb = submissions.db.db;
+    if (!writeDb) throw new Error('Missing connected test database');
+    const nativeSubmissions = writeDb.collection(submissions.collection.name);
     // Native writes preserve invalid BSON shapes instead of Mongoose casting them.
     // Every record belongs to this spec's student IDs and existing exact cleanup.
     const invalid = [
@@ -2764,7 +2764,12 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       },
       status: SubmissionStatus.Submitted,
     }));
-    await nativeSubmissions.insertMany(invalid);
+    // Read the teacher's edit start while the first association is still valid.
+    const linkedId = new Types.ObjectId(ownInstance.id);
+    await nativeSubmissions.insertMany([
+      { ...invalid[0], classroomTaskId: linkedId },
+      ...invalid.slice(1),
+    ]);
     const [existingFeedback] = await feedback.insertMany(
       invalid.map(({ _id }) => ({
         submissionId: _id,
@@ -2775,14 +2780,30 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
         tags: ['naming'],
       })),
     );
+    const url = '/api/learning-tasks/submissions/' + invalid[0]._id.toString();
+    const initial = await teacherA.get(url + '/feedback').expect(200);
+    const [start] = initial.body as FeedbackResponseDto[];
+    expect(start.id).toBe(existingFeedback._id.toString());
+    if (start.source !== FeedbackSource.Teacher) {
+      throw new Error('Expected teacher feedback');
+    }
+    expect(
+      await nativeSubmissions.updateOne(
+        { _id: invalid[0]._id, classroomTaskId: linkedId },
+        { $unset: { classroomTaskId: '' } },
+      ),
+    ).toMatchObject({ modifiedCount: 1 });
     const filter = { _id: { $in: invalid.map((item) => item._id) } };
     const before = await nativeSubmissions
       .find(filter)
       .sort({ _id: 1 })
       .toArray();
-    const feedbackBefore = await feedback.collection.findOne({
-      _id: existingFeedback._id,
-    });
+    const readFeedback = () =>
+      database()
+        .collection(feedback.collection.name)
+        .findOne({ _id: existingFeedback._id }, { timeoutMS: 5000 });
+    const feedbackBefore = await readFeedback();
+    expect(feedbackBefore).toHaveProperty('__v', start.version);
 
     const list = (
       await teacherA
@@ -2836,7 +2857,6 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     expect(report).not.toHaveProperty('topTypes');
     expect(report.examples).toEqual([]);
 
-    const url = '/api/learning-tasks/submissions/' + invalid[0]._id.toString();
     const invalidMessage = 'Submission has no valid classroom task';
     await studentB.get(url + '/feedback').expect(403);
     for (const agent of [teacherA, studentA]) {
@@ -2862,8 +2882,11 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
       invalidMessage,
     );
     const deniedPatch = await teacherA
-      .patch(url + '/feedback/' + existingFeedback._id.toString())
-      .send({ message: 'Must not replace historical feedback' })
+      .patch(url + '/feedback/' + start.id)
+      .send({
+        expectedVersion: start.version,
+        message: 'Must not replace historical feedback',
+      })
       .expect(409);
     expect((deniedPatch.body as { message: string }).message).toBe(
       invalidMessage,
@@ -2877,9 +2900,7 @@ describe('A1 classroom text task backend contract (HTTP)', () => {
     expect(
       await nativeSubmissions.find(filter).sort({ _id: 1 }).toArray(),
     ).toEqual(before);
-    expect(
-      await feedback.collection.findOne({ _id: existingFeedback._id }),
-    ).toEqual(feedbackBefore);
+    expect(await readFeedback()).toEqual(feedbackBefore);
     const related = { submissionId: { $in: invalid.map((item) => item._id) } };
     expect(await feedback.countDocuments(related)).toBe(invalid.length);
     expect(await jobs.countDocuments(related)).toBe(0);

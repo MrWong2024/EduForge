@@ -67,11 +67,15 @@ type Receipt = Omit<Detail, 'language' | 'classroomTaskVersion'>;
 type ReviewStart = Pick<Detail, 'id' | 'contentRevision'>;
 type EditStart = Pick<Detail, 'id' | 'version'> &
   ({ instance: Published } | { classroomTaskVersion: number });
-type FeedbackReceipt = Omit<FeedbackResponseDto, 'createdAt' | 'updatedAt'> & {
+type FeedbackReceipt = Omit<
+  Extract<FeedbackResponseDto, { source: FeedbackSource.Teacher }>,
+  'createdAt' | 'updatedAt'
+> & {
   createdAt: string;
   updatedAt: string;
 };
 type StoredFeedback = Feedback & {
+  __v: number;
   _id: Types.ObjectId;
   createdAt: Date;
   updatedAt: Date;
@@ -233,7 +237,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     submissions: Model<Submission>,
     feedback: Model<Feedback>,
     jobs: Model<AiFeedbackJob>;
-  let teacher: Agent, student: Agent, otherStudent: Agent;
+  let teacher: Agent, student: Agent, otherStudent: Agent, otherTeacher: Agent;
   let classroom: Resource & { version: number };
   const userIds: Types.ObjectId[] = [],
     classroomIds: string[] = [];
@@ -623,6 +627,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       'teacher',
       'student',
       'student',
+      'teacher',
     ] satisfies User['roles']) {
       const email = namespace + '-' + agents.length + '@example.invalid';
       const _id = new Types.ObjectId();
@@ -643,7 +648,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .expect(201);
       agents.push(agent);
     }
-    [teacher, student, otherStudent] = agents;
+    [teacher, student, otherStudent, otherTeacher] = agents;
     const course = (
       await teacher
         .post('/api/courses')
@@ -866,17 +871,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       ...reviewPayload,
       message: 'Another review',
     }).expect(201);
-    await teacher
-      .patch(
-        submissionUrl(created.id) +
-          '/feedback/' +
-          (firstReview.body as Resource).id,
-      )
-      .send({
-        suggestion: 'Revised',
-        expected: { suggestion: reviewPayload.suggestion },
-      })
-      .expect(200);
+    await patchReview(firstReview.body as FeedbackReceipt, {
+      suggestion: 'Revised',
+    }).expect(200);
     await askAi(fixed, student).expect(200);
     for (const agent of [student, teacher]) {
       const combined = await agent
@@ -1267,13 +1264,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     await noReviewRecords(created.id);
   });
 
-  function expectTagConflict(response: request.Response) {
-    expect(response.status).toBe(409);
-    expect(response.body).toMatchObject({
-      statusCode: 409,
-      message: '反馈状态与本次标签修改冲突，请核对严重级别后再保存。',
-    });
-    expect(response.body).not.toHaveProperty('code');
+  function patchReview(start: FeedbackReceipt, changes: object) {
+    return teacher
+      .patch(submissionUrl(start.submissionId) + '/feedback/' + start.id)
+      .send({ expectedVersion: start.version, ...changes });
   }
 
   const readFeedback = (submissionId: string) =>
@@ -1300,6 +1294,20 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         .expect(400);
       expect(rejected.body).toHaveProperty('message', retiredFieldError);
     }
+    for (const key of ['version', '__v', 'expected']) {
+      const rejected = await teacher
+        .post(url)
+        .send({
+          ...reviewPayload,
+          expectedRevision: created.contentRevision,
+          [key]: created.version,
+        })
+        .expect(400);
+      expect(rejected.body).toHaveProperty(
+        'message',
+        'property ' + key + ' should not exist',
+      );
+    }
     expect(await readStoredSubmission(created.id)).toStrictEqual(before);
     await noReviewRecords(created.id);
 
@@ -1308,20 +1316,21 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(first.body).toMatchObject({
       ...reviewPayload,
       id: stored._id.toHexString(),
+      version: 0,
     });
     expect(first.body).not.toHaveProperty('type');
     expect(stored).not.toHaveProperty('type');
-    const target = url + '/' + stored._id.toHexString();
+    const start = first.body as FeedbackReceipt;
     for (const input of [
       { type: 'BUG' },
       { type: null },
       { type: 'STYLE', message: 'Rejected change', scoreHint: 0 },
       { type: null, severity: 'INFO' },
     ]) {
-      const rejected = await teacher.patch(target).send(input).expect(400);
+      const rejected = await patchReview(start, input).expect(400);
       expect(rejected.body).toHaveProperty('message', retiredFieldError);
     }
-    const empty = await teacher.patch(target).send({}).expect(400);
+    const empty = await patchReview(start, {}).expect(400);
     expect(empty.body).toHaveProperty(
       'message',
       'At least one feedback field is required',
@@ -1370,10 +1379,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const other = winner === a ? b : a;
       const payload = winner === a ? reviewPayload : second;
       expect(winner.status).toBe(201);
-      expect(stored).toMatchObject({ ...payload, createdBy: userIds[0] });
+      expect(stored).toMatchObject({
+        ...payload,
+        createdBy: userIds[0],
+        __v: 0,
+      });
       expect(stored).not.toHaveProperty('type');
       expect(winner.body).toEqual({
         ...payload,
+        version: 0,
         id: stored._id.toHexString(),
         submissionId: created.id,
         createdBy: userIds[0].toHexString(),
@@ -1402,22 +1416,24 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
 
   it('allows only one of two teacher edits to move to the same key', async () => {
     const created = await submit(await publish());
+    const starts: FeedbackReceipt[] = [];
     for (const message of ['First', 'Second']) {
-      await giveFeedback(created, {
+      const start = await giveFeedback(created, {
         ...reviewPayload,
         message,
       }).expect(201);
+      starts.push(start.body as FeedbackReceipt);
     }
     const before = await readFeedback(created.id);
     expect(before).toHaveLength(2);
-    const update = (row: StoredFeedback) =>
-      teacher
-        .patch(submissionUrl(created.id) + '/feedback/' + row._id.toHexString())
-        .send({
-          message: 'Shared',
-          suggestion: row.message,
-          expected: { message: row.message },
-        });
+    const update = (row: StoredFeedback) => {
+      const start = starts.find(({ id }) => row._id.equals(id));
+      if (!start) throw new Error('Missing teacher feedback receipt');
+      return patchReview(start, {
+        message: 'Shared',
+        suggestion: start.message,
+      });
+    };
     const responses = await runConcurrentOperations([
       () => update(before[0]),
       () => update(before[1]),
@@ -1442,11 +1458,13 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         expect(result.body).toMatchObject({
           ...changes,
           id: originalRow._id.toHexString(),
+          version: 1,
           updatedAt: after[i].updatedAt.toISOString(),
         });
         expect(after[i]).toStrictEqual({
           ...originalRow,
           ...changes,
+          __v: 1,
           updatedAt: after[i].updatedAt,
         });
       }
@@ -1473,6 +1491,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       const id = stored._id.toHexString();
       expect(response.body).toMatchObject({
         id,
+        version: stored.__v,
         submissionId,
         source: FeedbackSource.Teacher,
         createdBy: userIds[0].toHexString(),
@@ -1588,7 +1607,8 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       }).expect(201);
       expect(first.body).toMatchObject({ severity: FeedbackSeverity.Error });
       const id = await checkTags(created.id, first, ['naming']);
-      const target = submissionUrl(created.id) + '/feedback/' + id;
+      let start = first.body as FeedbackReceipt;
+      expect(start.version).toBe(0);
       const retry = await giveFeedback(created, {
         ...reviewPayload,
         severity: FeedbackSeverity.Error,
@@ -1604,8 +1624,15 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         input: object,
         severity: FeedbackSeverity,
         tags: string[],
+        advances = true,
       ) => {
-        const edited = await teacher.patch(target).send(input).expect(200);
+        const edited = await patchReview(start, input).expect(200);
+        expect(edited.body).toHaveProperty(
+          'version',
+          start.version + Number(advances),
+        );
+        if (!advances) expect(edited.body).toEqual(start);
+        start = edited.body as FeedbackReceipt;
         expect(edited.body).toMatchObject({
           ...reviewPayload,
           id,
@@ -1617,9 +1644,9 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       await patch({ severity: warn }, warn, ['naming']);
       await patch({ severity: error }, error, ['naming']);
       await patch({ severity: info, tags: ['style'] }, info, []);
-      await patch({ severity: info, tags: ['naming'] }, info, []);
-      await patch({ tags: [] }, info, []);
-      await patch({ tags: [' '] }, info, []);
+      await patch({ severity: info, tags: ['naming'] }, info, [], false);
+      await patch({ tags: [] }, info, [], false);
+      await patch({ tags: [' '] }, info, [], false);
       await patch({ severity: warn }, warn, []);
       await patch({ tags: ['style'] }, warn, ['style']);
       await patch({ severity: info }, info, []);
@@ -1633,45 +1660,31 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       }
     });
 
-    it('distinguishes label conflicts from mismatched text and rejects the whole INFO edit', async () => {
+    it('rejects problem labels on current INFO without partially applying other fields', async () => {
       const created = await submit(await publish());
       const first = await giveFeedback(created, {
         ...reviewPayload,
         severity: FeedbackSeverity.Info,
       }).expect(201);
-      const id = await checkTags(created.id, first, []);
-      const target = submissionUrl(created.id) + '/feedback/' + id;
+      await checkTags(created.id, first, []);
       const before = await readFeedback(created.id);
-      const expected = {
-        message: reviewPayload.message,
-        suggestion: reviewPayload.suggestion,
-      };
+      const start = first.body as FeedbackReceipt;
       const changes = {
         tags: ['style'],
         message: 'New message',
         suggestion: 'New suggestion',
         scoreHint: 0,
       };
-      expectTagConflict(
-        await teacher.patch(target).send({ tags: changes.tags }),
-      );
-      expectTagConflict(
-        await teacher.patch(target).send({ ...changes, expected }),
-      );
-      await teacher
-        .patch(target)
-        .send({ tags: ['other'] })
-        .expect(400);
-      for (const stale of [{ message: 'Stale' }, { suggestion: 'Stale' }]) {
-        const conflict = await teacher
-          .patch(target)
-          .send({ ...changes, expected: { ...expected, ...stale } })
-          .expect(409);
-        expect(conflict.body).toMatchObject({
-          code: 'TEACHER_FEEDBACK_TEXT_CONFLICT',
-          message: '这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。',
-        });
+      for (const input of [{ tags: changes.tags }, changes]) {
+        const rejected = await patchReview(start, input).expect(400);
+        expect(rejected.body).toHaveProperty(
+          'message',
+          '当前反馈为 INFO，不能添加问题标签。',
+        );
+        expect(rejected.body).not.toHaveProperty('code');
+        expect(await readFeedback(created.id)).toStrictEqual(before);
       }
+      await patchReview(start, { tags: ['other'] }).expect(400);
       expect(await readFeedback(created.id)).toEqual(before);
       await checkTags(created.id, first, []);
     });
@@ -1693,7 +1706,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect(before).toHaveLength(2);
       const conflict = await teacher
         .patch(url + '/' + id)
-        .send({ severity: FeedbackSeverity.Info, suggestion: 'Unsaved' })
+        .send({
+          expectedVersion: (first.body as FeedbackReceipt).version,
+          severity: FeedbackSeverity.Info,
+          suggestion: 'Unsaved',
+        })
         .expect(409);
       expect(conflict.body).toMatchObject({
         message:
@@ -1707,64 +1724,6 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
         expect.arrayContaining([first.body, second.body]),
       );
     });
-
-    const labels = { tags: ['style'] };
-    const toInfo = { severity: FeedbackSeverity.Info };
-    const toError = { severity: FeedbackSeverity.Error };
-    it.each([
-      {
-        label: 'tags then INFO',
-        first: labels,
-        second: toInfo,
-        final: { ...toInfo, tags: [] },
-      },
-      { label: 'INFO then tags', first: toInfo, second: labels, final: null },
-      {
-        label: 'ERROR then tags',
-        first: toError,
-        second: labels,
-        final: { ...toError, ...labels },
-      },
-      {
-        label: 'INFO then tags with matching expected message',
-        first: toInfo,
-        second: {
-          ...labels,
-          message: 'Not saved',
-          expected: { message: reviewPayload.message },
-        },
-        final: null,
-      },
-    ])(
-      'checks severity at write time for overlapping PATCH requests ($label)',
-      async ({ first, second, final }) => {
-        const created = await submit(await publish());
-        const initialResponse = await giveFeedback(created).expect(201);
-        const initial = initialResponse.body as FeedbackReceipt;
-        expect(initial).toMatchObject(reviewPayload);
-        await checkTags(created.id, initialResponse, ['naming']);
-        const [a, b] = await overlapFeedbackEdits(initial, first, second);
-        expect(a.status).toBe(200);
-        expect(a.body).toMatchObject({
-          ...reviewPayload,
-          id: initial.id,
-          ...first,
-          ...(first === toInfo ? { tags: [] } : {}),
-        });
-        if (!final) {
-          expectTagConflict(b);
-          await checkTags(created.id, a, []);
-        } else {
-          expect(b.status).toBe(200);
-          expect(b.body).toMatchObject({
-            ...reviewPayload,
-            id: initial.id,
-            ...final,
-          });
-          await checkTags(created.id, b, final.tags);
-        }
-      },
-    );
 
     it.each([
       { post: FeedbackSeverity.Warn, patch: FeedbackSeverity.Error },
@@ -1820,6 +1779,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
           const rejected = await teacher
             .patch(target)
             .send({
+              expectedVersion: (first.body as FeedbackReceipt).version,
               message: 'Changed message',
               suggestion: 'Changed suggestion',
               severity: patch,
@@ -3565,6 +3525,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     initial: FeedbackReceipt,
     payloadA: object,
     payloadB: object,
+    missedWrite = true,
   ) {
     const target =
       submissionUrl(initial.submissionId) + '/feedback/' + initial.id;
@@ -3574,252 +3535,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     // Pause both real reads before either request can reach its write.
     const reached = Array.from({ length: 2 }, requestCheckpoint);
     const released = Array.from({ length: 2 }, requestCheckpoint);
-    const readSnapshots: Array<Pick<Feedback, 'message' | 'severity'>> = [];
-    const collection: {
-      findOne(
-        filter: mongo.Filter<StoredFeedback>,
-        options?: mongo.FindOptions,
-      ): Promise<StoredFeedback | null>;
-    } = feedback.collection;
-    const findOne = collection.findOne.bind(
-      collection,
-    ) as typeof collection.findOne;
-    const spy = jest
-      .spyOn(collection, 'findOne')
-      .mockImplementation(async (filter, options) => {
-        const record = await findOne(filter, options);
-        const index = readSnapshots.length;
-        if (record && id.equals(record._id) && index < reached.length) {
-          readSnapshots.push({
-            message: record.message,
-            severity: record.severity,
-          });
-          reached[index].resolve();
-          await released[index].promise;
-        }
-        return record;
-      });
-    const pending: Promise<request.Response>[] = [];
-    try {
-      const requestA = teacher
-        .patch(target)
-        .timeout(timeout)
-        .send(payloadA)
-        .then((response) => response);
-      pending.push(requestA);
-      await waitForRequestCheckpoint(
-        reached[0].promise,
-        requestA,
-        'Feedback read A',
-      );
-      const requestB = teacher
-        .patch(target)
-        .timeout(timeout)
-        .send(payloadB)
-        .then((response) => response);
-      pending.push(requestB);
-      await waitForRequestCheckpoint(
-        reached[1].promise,
-        requestB,
-        'Feedback read B',
-      );
-      expect(readSnapshots).toEqual([
-        { message: initial.message, severity: initial.severity },
-        { message: initial.message, severity: initial.severity },
-      ]);
-
-      released[0].resolve();
-      const a = await requestA;
-      released[1].resolve();
-      const b = await requestB;
-      return [a, b] as const;
-    } finally {
-      for (const pause of released) pause.resolve();
-      try {
-        await Promise.allSettled(pending);
-      } finally {
-        spy.mockRestore();
-      }
-    }
-  }
-
-  it('returns each teacher feedback PATCH from its own write with overlapping disjoint edits', async () => {
-    const created = await submit(await publish());
-    const url = submissionUrl(created.id) + '/feedback';
-    const initial = (
-      await giveFeedback(created, {
-        ...reviewPayload,
-        message: '旧正文',
-        severity: FeedbackSeverity.Info,
-      }).expect(201)
-    ).body as FeedbackReceipt;
-    expect(initial).toMatchObject({
-      message: '旧正文',
-      severity: FeedbackSeverity.Info,
-      tags: [],
-    });
-    const id = new Types.ObjectId(initial.id);
-    const payloadA = { message: '新正文' };
-    const payloadB = { severity: FeedbackSeverity.Warn };
-    const [a, b] = await overlapFeedbackEdits(initial, payloadA, payloadB);
-    expect(a.status).toBe(200);
-    expect(b.status).toBe(200);
-    const receiptA = a.body as FeedbackReceipt;
-    const receiptB = b.body as FeedbackReceipt;
-    const { updatedAt: updatedAtA, ...bodyA } = receiptA;
-    const { updatedAt: updatedAtB, ...bodyB } = receiptB;
-    const { updatedAt: initialUpdatedAt, ...initialBody } = initial;
-    expect(initialBody).toEqual({
-      ...reviewPayload,
-      id: id.toHexString(),
-      submissionId: created.id,
-      createdBy: userIds[0].toHexString(),
-      message: '旧正文',
-      severity: FeedbackSeverity.Info,
-      tags: [],
-      createdAt: initial.createdAt,
-    });
-    expect(bodyA).toEqual({ ...initialBody, ...payloadA });
-    expect(bodyB).toEqual({ ...initialBody, ...payloadA, ...payloadB });
-    for (const time of [
-      initial.createdAt,
-      initialUpdatedAt,
-      updatedAtA,
-      updatedAtB,
-    ])
-      expect(new Date(time).toISOString()).toBe(time);
-
-    const stored = await feedback.findById(id).lean<StoredFeedback>().exec();
-    expect(stored).toMatchObject({
-      ...reviewPayload,
-      _id: id,
-      submissionId: new Types.ObjectId(created.id),
-      createdBy: userIds[0],
-      ...payloadA,
-      ...payloadB,
-      tags: [],
-      createdAt: new Date(initial.createdAt),
-      updatedAt: new Date(updatedAtB),
-    });
-    const list = (await teacher.get(url).expect(200)).body as FeedbackReceipt[];
-    expect(list).toEqual([receiptB]);
-    console.info('Concurrent teacher feedback PATCH verified', {
-      writeOrder: 'A then B; both reads held before A completed',
-      a: {
-        request: payloadA,
-        message: receiptA.message,
-        severity: receiptA.severity,
-      },
-      b: {
-        request: payloadB,
-        message: receiptB.message,
-        severity: receiptB.severity,
-      },
-      mongo: { message: stored?.message, severity: stored?.severity },
-      list: { message: list[0].message, severity: list[0].severity },
-    });
-  });
-
-  it.each([
-    ['message', 'message'],
-    ['suggestion', 'suggestion'],
-    ['message', 'suggestion'],
-  ] as const)(
-    'compares only the teacher feedback text edited when saving %s then %s',
-    async (firstField, secondField) => {
-      const submission = await submit(await publish());
-      const listUrl = submissionUrl(submission.id) + '/feedback';
-      const initialMessage = '  初始正文\r\n\t详情\r\n  ';
-      const initialSuggestion = '  初始建议\r\n\t详情\r\n  ';
-      const { id } = (
-        await giveFeedback(submission, {
-          ...reviewPayload,
-          message: initialMessage,
-          suggestion: initialSuggestion,
-        }).expect(201)
-      ).body as FeedbackReceipt;
-      const patchUrl = listUrl + '/' + id;
-      const firstOpening = (await teacher.get(listUrl).expect(200))
-        .body as FeedbackReceipt[];
-      const secondOpening = (await teacher.get(listUrl).expect(200))
-        .body as FeedbackReceipt[];
-      expect(firstOpening).toEqual(secondOpening);
-      expect(firstOpening).toEqual([
-        expect.objectContaining({
-          id,
-          message: initialMessage,
-          suggestion: initialSuggestion,
-        }),
-      ]);
-      const firstValue = '  率先保存\r\n\t完整原文\r\n  ';
-      const secondValue = '  后来保存\r\n\t完整原文\r\n  ';
-      const first = await teacher.patch(patchUrl).send({
-        [firstField]: firstValue,
-        expected: { [firstField]: firstOpening[0][firstField] },
-      });
-      const second = await teacher.patch(patchUrl).send({
-        [secondField]: secondValue,
-        expected: {
-          message: secondOpening[0].message,
-          suggestion: secondOpening[0].suggestion,
-        },
-      });
-      const readback = readbackConnection?.db;
-      if (!readback) throw new Error('Missing guarded feedback readback');
-      const stored = await readback
-        .collection<StoredFeedback>(feedback.collection.name)
-        .findOne(
-          { _id: new Types.ObjectId(id) },
-          { readPreference: 'primary', signal: AbortSignal.timeout(5000) },
-        );
-      const finalText = {
-        message: initialMessage,
-        suggestion: initialSuggestion,
-        [firstField]: firstValue,
-      };
-      expect(first.status).toBe(200);
-      expect(first.body).toMatchObject({ id, ...finalText });
-      if (firstField === secondField) {
-        expect(second.status).toBe(409);
-        expect(second.body).toMatchObject({
-          code: 'TEACHER_FEEDBACK_TEXT_CONFLICT',
-          message: '这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。',
-        });
-      } else {
-        finalText[secondField] = secondValue;
-        expect(second.status).toBe(200);
-        expect(second.body).toMatchObject({ id, ...finalText });
-      }
-      expect(stored).toMatchObject(finalText);
-      console.info('Teacher feedback long text comparison', {
-        firstField,
-        secondField,
-        statuses: [first.status, second.status],
-        mongo: { message: stored?.message, suggestion: stored?.suggestion },
-      });
-    },
-  );
-
-  it('rejects every field of a conflicting teacher feedback patch and saves after reviewing the latest text', async () => {
-    const submission = await submit(await publish());
-    const listUrl = submissionUrl(submission.id) + '/feedback';
-    const { id } = (await giveFeedback(submission).expect(201))
-      .body as FeedbackReceipt;
-    const patchUrl = listUrl + '/' + id;
-    const updatedSuggestion = '  已保存建议\r\n\t保留原样\r\n  ';
-    await teacher
-      .patch(patchUrl)
-      .send({ suggestion: updatedSuggestion })
-      .expect(200);
-    const draft = {
-      message: '  本地正文\r\n\t详情  ',
-      suggestion: '  本地建议\r\n\t详情  ',
-      severity: FeedbackSeverity.Info,
-    };
-    const operations: Array<
-      | { kind: 'read'; preference: string | null }
-      | { kind: 'write'; matched: boolean }
+    const readSnapshots: Array<
+      Pick<StoredFeedback, 'message' | 'severity' | '__v'>
     > = [];
+    const operations: string[] = [];
     const collection: {
       findOne(
         filter: mongo.Filter<StoredFeedback>,
@@ -3834,178 +3553,836 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const findOne = collection.findOne.bind(
       collection,
     ) as typeof collection.findOne;
-    const findOneAndUpdate = collection.findOneAndUpdate.bind(
-      collection,
-    ) as typeof collection.findOneAndUpdate;
-    const readSpy = jest
+    const spy = jest
       .spyOn(collection, 'findOne')
       .mockImplementation(async (filter, options) => {
-        const result = await findOne(filter, options);
-        if (matchesId(filter._id, id)) {
-          const preference = options?.readPreference;
-          operations.push({
-            kind: 'read',
-            preference:
-              typeof preference === 'string'
-                ? preference
-                : (preference?.mode ?? null),
+        const record = await findOne(filter, options);
+        const preference = options?.readPreference;
+        operations.push(
+          typeof preference === 'string'
+            ? preference
+            : (preference?.mode ?? 'unset'),
+        );
+        const index = readSnapshots.length;
+        if (record && id.equals(record._id) && index < reached.length) {
+          readSnapshots.push({
+            __v: record.__v,
+            message: record.message,
+            severity: record.severity,
           });
+          reached[index].resolve();
+          await released[index].promise;
         }
-        return result;
+        return record;
       });
-    const writeSpy = jest
+    const actual = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const write = jest
       .spyOn(collection, 'findOneAndUpdate')
       .mockImplementation(async (filter, update, options) => {
-        const result = await findOneAndUpdate(filter, update, options);
-        if (matchesId(filter._id, id))
-          operations.push({ kind: 'write', matched: result !== null });
+        const result = await actual(filter, update, options);
+        operations.push(result ? 'match' : 'miss');
         return result;
       });
+    const pending: Promise<request.Response>[] = [];
     try {
-      const conflict = await teacher
-        .patch(patchUrl)
-        .timeout({ response: 15000, deadline: 20000 })
-        .send({
-          ...draft,
-          expected: {
-            message: reviewPayload.message,
-            suggestion: reviewPayload.suggestion,
-          },
-        })
-        .expect(409)
-        .expect(({ body }) => {
-          expect(body).toMatchObject({
-            code: 'TEACHER_FEEDBACK_TEXT_CONFLICT',
-          });
-        });
-      expect(operations).toEqual([
-        { kind: 'read', preference: null },
-        { kind: 'write', matched: false },
-        { kind: 'read', preference: 'primary' },
-      ]);
-      console.info('Teacher feedback conditional miss read preference', {
-        status: conflict.status,
-        operations,
-      });
-    } finally {
-      writeSpy.mockRestore();
-      readSpy.mockRestore();
-    }
-    const readback = readbackConnection?.db;
-    if (!readback) throw new Error('Missing guarded feedback readback');
-    const readStored = () =>
-      readback
-        .collection<StoredFeedback>(feedback.collection.name)
-        .findOne(
-          { _id: new Types.ObjectId(id) },
-          { readPreference: 'primary', signal: AbortSignal.timeout(5000) },
-        );
-    expect(await readStored()).toMatchObject({
-      message: reviewPayload.message,
-      suggestion: updatedSuggestion,
-      severity: reviewPayload.severity,
-    });
-    const latest = (await teacher.get(listUrl).expect(200))
-      .body as FeedbackReceipt[];
-    expect(latest[0]).toMatchObject({ id, suggestion: updatedSuggestion });
-    const saved = await teacher
-      .patch(patchUrl)
-      .send({
-        ...draft,
-        expected: {
-          message: latest[0].message,
-          suggestion: latest[0].suggestion,
+      const requestA = teacher
+        .patch(target)
+        .timeout(timeout)
+        .send({ expectedVersion: initial.version, ...payloadA })
+        .then((response) => response);
+      pending.push(requestA);
+      await waitForRequestCheckpoint(
+        reached[0].promise,
+        requestA,
+        'Feedback read A',
+      );
+      const requestB = teacher
+        .patch(target)
+        .timeout(timeout)
+        .send({ expectedVersion: initial.version, ...payloadB })
+        .then((response) => response);
+      pending.push(requestB);
+      await waitForRequestCheckpoint(
+        reached[1].promise,
+        requestB,
+        'Feedback read B',
+      );
+      expect(readSnapshots).toEqual([
+        {
+          __v: initial.version,
+          message: initial.message,
+          severity: initial.severity,
         },
-      })
-      .expect(200);
-    expect(saved.body).toMatchObject({ id, ...draft, tags: [] });
-    expect(await readStored()).toMatchObject({ ...draft, tags: [] });
-  });
+        {
+          __v: initial.version,
+          message: initial.message,
+          severity: initial.severity,
+        },
+      ]);
 
-  it.each(['missing', 'null', 'empty'] as const)(
-    'compares historical %s feedback suggestions using their wire meaning',
-    async (kind) => {
-      const submission = await submit(await publish());
-      const listUrl = submissionUrl(submission.id) + '/feedback';
-      const { id } = (
-        await giveFeedback(submission, {
-          ...reviewPayload,
-          suggestion: kind === 'empty' ? '' : reviewPayload.suggestion,
-        }).expect(201)
-      ).body as FeedbackReceipt;
-      const selector = { _id: new Types.ObjectId(id) };
-      const database = feedback.db.db;
-      if (!database) throw new Error('Missing guarded fixture connection');
-      const collection = database.collection<{
-        _id: Types.ObjectId;
-        suggestion?: string | null;
-      }>(feedback.collection.name);
-      if (kind === 'missing') {
-        await collection.updateOne(selector, { $unset: { suggestion: '' } });
-      } else if (kind === 'null') {
-        await collection.updateOne(selector, { $set: { suggestion: null } });
-      }
-      const patchUrl = listUrl + '/' + id;
-      const draft = '  新建议\r\n\t细节\r\n  ';
-      const info = await teacher
-        .patch(patchUrl)
-        .send({ severity: FeedbackSeverity.Info })
-        .expect(200);
-      expect(info.body).toMatchObject({ tags: [] });
-      const expectedSuggestion = kind === 'empty' ? '' : null;
-      const withTag = (suggestion: string | null) =>
-        teacher
-          .patch(patchUrl)
-          .send({
-            suggestion: draft,
-            tags: ['style'],
-            expected: { suggestion },
-          })
-          .expect(409);
-      expectTagConflict(await withTag(expectedSuggestion));
-      expect((await withTag(kind === 'empty' ? null : '')).body).toMatchObject({
-        code: 'TEACHER_FEEDBACK_TEXT_CONFLICT',
-      });
-      if (kind === 'empty') {
-        expect(await collection.findOne(selector)).toMatchObject({
-          suggestion: '',
+      released[0].resolve();
+      const a = await requestA;
+      released[1].resolve();
+      const b = await requestB;
+      expect(operations).toEqual([
+        'primary',
+        'primary',
+        'match',
+        ...(missedWrite ? ['miss'] : []),
+        'primary',
+      ]);
+      for (const [filter] of write.mock.calls) {
+        expect(filter).toMatchObject({
+          _id: id,
+          submissionId: new Types.ObjectId(initial.submissionId),
+          source: FeedbackSource.Teacher,
+          createdBy: { $eq: userIds[0], $not: { $type: 'array' } },
+          $expr: { $eq: ['$__v', initial.version] },
         });
-        await teacher
-          .patch(patchUrl)
-          .send({ suggestion: draft, expected: { suggestion: null } })
-          .expect(409);
       }
-      const response = await teacher
-        .patch(patchUrl)
-        .send({
-          suggestion: draft,
-          expected: { suggestion: kind === 'empty' ? '' : null },
-        })
-        .expect(200);
-      expect(response.body).toMatchObject({ id, suggestion: draft });
-      expect(await collection.findOne(selector)).toMatchObject({
-        suggestion: draft,
+      return [a, b] as const;
+    } finally {
+      for (const pause of released) pause.resolve();
+      try {
+        await Promise.allSettled(pending);
+      } finally {
+        write.mockRestore();
+        spy.mockRestore();
+      }
+    }
+  }
+
+  const newMessage = { message: '  率先保存😀\r\n\t完整原文\r\n  ' };
+  const newSuggestion = { suggestion: '  已保存建议\r\n\t保留原样\r\n  ' };
+  const labels = { tags: ['style'] };
+  const toInfo = { severity: FeedbackSeverity.Info };
+  const toError = { severity: FeedbackSeverity.Error };
+  const textAndTags = { ...newMessage, ...labels };
+  const fullDraft = {
+    ...newMessage,
+    ...newSuggestion,
+    scoreHint: 0,
+    ...toInfo,
+  };
+  it.each([
+    ['different messages', newMessage, { message: 'Different' }],
+    ['identical messages', newMessage, newMessage],
+    ['different suggestions', newSuggestion, { suggestion: 'Other' }],
+    ['message then suggestion', newMessage, newSuggestion],
+    ['message then tags', newMessage, labels],
+    ['suggestion then score', newSuggestion, { scoreHint: 0 }],
+    ['different tags', labels, { tags: ['correctness'] }],
+    ['identical tags', labels, labels],
+    ['different severities', toError, toInfo],
+    ['one field then many', newSuggestion, fullDraft],
+    ['tags then INFO', labels, toInfo],
+    ['INFO then tags', toInfo, labels],
+    ['message and tags then severity', textAndTags, toError],
+    ['severity then message and tags', toError, textAndTags],
+    ['INFO then message and tags', toInfo, textAndTags],
+  ] as const)(
+    'only accepts the first same-version edit for %s',
+    async (scenario, first, second) => {
+      const created = await submit(await publish());
+      const initial = (await giveFeedback(created).expect(201))
+        .body as FeedbackReceipt;
+      const url = submissionUrl(created.id) + '/feedback';
+      const before = await readStoredSubmission(created.id);
+      const [stored] = await readFeedback(created.id);
+      expect(initial).toEqual({
+        ...reviewPayload,
+        version: 0,
+        id: stored._id.toHexString(),
+        submissionId: created.id,
+        createdBy: userIds[0].toHexString(),
+        createdAt: stored.createdAt.toISOString(),
+        updatedAt: stored.updatedAt.toISOString(),
       });
+      expect(stored).toMatchObject({
+        __v: 0,
+        createdBy: userIds[0],
+        ...reviewPayload,
+      });
+      const [a, b] = await overlapFeedbackEdits(initial, first, second);
+      expect(a.status).toBe(200);
+      expectVersionConflict(b);
+      const winner = a.body as FeedbackReceipt;
+      const changes = first === toInfo ? { ...first, tags: [] } : first;
+      expect(winner).toEqual({
+        ...initial,
+        ...changes,
+        version: 1,
+        updatedAt: expect.any(String) as unknown,
+      });
+      expect(new Date(winner.updatedAt).toISOString()).toBe(winner.updatedAt);
+      expect((await teacher.get(url).expect(200)).body).toEqual([winner]);
+      expect(await readFeedback(created.id)).toStrictEqual([
+        {
+          ...stored,
+          ...changes,
+          __v: 1,
+          updatedAt: new Date(winner.updatedAt),
+        },
+      ]);
+      expect(before).toMatchObject({ __v: 1, contentRevision: 0 });
+      expect(await readStoredSubmission(created.id)).toEqual(before);
+      if (scenario === 'one field then many') {
+        const [latest] = (await teacher.get(url).expect(200))
+          .body as FeedbackReceipt[];
+        const saved = await patchReview(latest, fullDraft).expect(200);
+        expect(saved.body).toMatchObject({
+          ...fullDraft,
+          version: 2,
+          tags: [],
+        });
+        expect(await readFeedback(created.id)).toMatchObject([
+          { ...fullDraft, __v: 2, tags: [] },
+        ]);
+      }
     },
   );
 
-  it('rejects expectations without a patch and rejects invalid expected text values', async () => {
-    const submission = await submit(await publish());
-    const { id } = (await giveFeedback(submission).expect(201))
+  it('checks no-op versions after authorization, including two valid no-ops and a stale draft', async () => {
+    const created = await submit(await publish());
+    const initial = (await giveFeedback(created).expect(201))
       .body as FeedbackReceipt;
-    const url = submissionUrl(submission.id) + '/feedback/' + id;
-    await teacher
-      .patch(url)
-      .send({ expected: { message: reviewPayload.message } })
-      .expect(400)
-      .expect(({ body }) => {
-        expect(body).toMatchObject({
-          message: 'At least one feedback field is required',
-        });
-      });
-    for (const expected of [null, [], { message: null }, { suggestion: 1 }]) {
-      await teacher.patch(url).send({ message: 'New', expected }).expect(400);
+    const same = { message: initial.message };
+    const [original] = await readFeedback(created.id);
+    const write = jest.spyOn(feedback.collection, 'findOneAndUpdate');
+    try {
+      const results = await runConcurrentOperations([
+        () => patchReview(initial, same),
+        () => patchReview(initial, { tags: [' NAMING ', 'naming'] }),
+      ]);
+      for (const response of results) {
+        expect(response.status).toBe(200);
+        expect(response.body).toEqual(initial);
+      }
+      expect(write).not.toHaveBeenCalled();
+      expect(await readFeedback(created.id)).toStrictEqual([original]);
+    } finally {
+      write.mockRestore();
     }
+    const [saved, stale] = await overlapFeedbackEdits(
+      initial,
+      newMessage,
+      same,
+      false,
+    );
+    expect(saved.status).toBe(200);
+    expectVersionConflict(stale);
+    expect(await readFeedback(created.id)).toMatchObject([
+      { __v: 1, ...newMessage },
+    ]);
+    expectVersionConflict(await patchReview(initial, newMessage));
+    const url = submissionUrl(created.id) + '/feedback';
+    const [current] = (await teacher.get(url).expect(200))
+      .body as FeedbackReceipt[];
+    expect(current).toEqual(saved.body);
+    const restored = await patchReview(current, same).expect(200);
+    expect(restored.body).toMatchObject({ ...reviewPayload, version: 2 });
+    const snapshot = await readFeedback(created.id);
+    expect(snapshot).toMatchObject([{ ...reviewPayload, __v: 2 }]);
+    expectVersionConflict(await patchReview(initial, same));
+    expectVersionConflict(await patchReview(initial, newSuggestion));
+    expect(await readFeedback(created.id)).toStrictEqual(snapshot);
+  });
+
+  it('keeps a delayed v1 PATCH receipt when another authorized editor read v1 and already saved v2', async () => {
+    const created = await submit(await publish());
+    const url = submissionUrl(created.id) + '/feedback';
+    const initial = (
+      await giveFeedback(created, {
+        ...reviewPayload,
+        message: '旧正文',
+        severity: FeedbackSeverity.Info,
+      }).expect(201)
+    ).body as FeedbackReceipt;
+    const [stored] = await readFeedback(created.id);
+    expect(initial).toEqual({
+      ...reviewPayload,
+      id: stored._id.toHexString(),
+      submissionId: created.id,
+      createdBy: userIds[0].toHexString(),
+      version: 0,
+      message: '旧正文',
+      severity: FeedbackSeverity.Info,
+      tags: [],
+      createdAt: stored.createdAt.toISOString(),
+      updatedAt: stored.updatedAt.toISOString(),
+    });
+    const pause = requestPause('First feedback PATCH after the real write');
+    const collection: {
+      findOneAndUpdate(
+        filter: mongo.Filter<mongo.Document>,
+        update: mongo.UpdateFilter<mongo.Document> | mongo.Document[],
+        options?: mongo.FindOneAndUpdateOptions,
+      ): Promise<mongo.Document | null>;
+    } = feedback.collection;
+    const actual = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const write = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        const result = await actual(...args);
+        await pause.hold();
+        return result;
+      });
+    const first = patchReview(initial, newMessage).then((response) => response);
+    try {
+      await pause.wait(first);
+      const [v1] = (await teacher.get(url).expect(200))
+        .body as FeedbackReceipt[];
+      const [firstStored] = await readFeedback(created.id);
+      expect(v1).toEqual({
+        ...initial,
+        ...newMessage,
+        version: 1,
+        updatedAt: firstStored.updatedAt.toISOString(),
+      });
+      expect(firstStored).toStrictEqual({
+        ...stored,
+        ...newMessage,
+        __v: 1,
+        updatedAt: new Date(v1.updatedAt),
+      });
+      const second = await patchReview(v1, {
+        severity: FeedbackSeverity.Warn,
+      }).expect(200);
+      const [final] = await readFeedback(created.id);
+      expect(second.body).toEqual({
+        ...v1,
+        severity: FeedbackSeverity.Warn,
+        version: 2,
+        updatedAt: final.updatedAt.toISOString(),
+      });
+      pause.release();
+      const delayed = await first;
+      expect(delayed.status).toBe(200);
+      expect(delayed.body).toEqual(v1);
+      expect(final).toStrictEqual({
+        ...firstStored,
+        severity: FeedbackSeverity.Warn,
+        __v: 2,
+        updatedAt: final.updatedAt,
+      });
+      expect((await teacher.get(url).expect(200)).body).toEqual([second.body]);
+      expect(await readFeedback(created.id)).toStrictEqual([final]);
+    } finally {
+      pause.release();
+      await Promise.allSettled([first]);
+      write.mockRestore();
+    }
+  });
+
+  it('keeps feedback content and version together in a snapshot opened before a PATCH', async () => {
+    const created = await submit(await publish());
+    const initial = (await giveFeedback(created).expect(201))
+      .body as FeedbackReceipt;
+    const url = submissionUrl(created.id) + '/with-feedback';
+    const pause = requestPause('Feedback snapshot after submission read');
+    const spy = holdNextRead(
+      Submission.name,
+      (query) =>
+        Boolean(query.getOptions().session) &&
+        matchesId(query.getFilter()._id, created.id),
+      pause,
+    );
+    const pending = student.get(url).then((response) => response);
+    try {
+      await pause.wait(pending);
+      const changed = await patchReview(initial, newMessage).expect(200);
+      expect(changed.body).toMatchObject({ ...newMessage, version: 1 });
+      pause.release();
+      const earlier = await pending;
+      expect(earlier.status).toBe(200);
+      expect(earlier.body).toHaveProperty('feedback', [initial]);
+      expect((await student.get(url).expect(200)).body).toHaveProperty(
+        'feedback',
+        [changed.body],
+      );
+      expect(await readFeedback(created.id)).toMatchObject([
+        { ...newMessage, __v: 1 },
+      ]);
+    } finally {
+      pause.release();
+      await Promise.allSettled([pending]);
+      spy.mockRestore();
+    }
+  });
+
+  it('does not replay a real feedback write after losing its result', async () => {
+    const created = await submit(await publish());
+    const initial = (await giveFeedback(created).expect(201))
+      .body as FeedbackReceipt;
+    const collection = feedback.collection;
+    const actual = collection.findOneAndUpdate.bind(
+      collection,
+    ) as typeof collection.findOneAndUpdate;
+    const spy = jest
+      .spyOn(collection, 'findOneAndUpdate')
+      .mockImplementationOnce(async (...args) => {
+        await actual(...args);
+        throw new Error(
+          'Synthetic feedback PATCH reply lost after persistence',
+        );
+      });
+    try {
+      expectPersistedDataError(await patchReview(initial, newMessage));
+      const saved = await readFeedback(created.id);
+      expect(saved).toMatchObject([{ ...newMessage, __v: 1 }]);
+      expectVersionConflict(await patchReview(initial, newMessage));
+      expect(spy).toHaveBeenCalledTimes(1);
+      const list = await teacher
+        .get(submissionUrl(created.id) + '/feedback')
+        .expect(200);
+      expect(list.body).toEqual([
+        {
+          ...initial,
+          ...newMessage,
+          version: 1,
+          updatedAt: saved[0].updatedAt.toISOString(),
+        },
+      ]);
+      expect(await readFeedback(created.id)).toStrictEqual(saved);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('requires a numeric teacher feedback body version and rejects retired and read-only keys', async () => {
+    const created = await submit(await publish());
+    const start = (await giveFeedback(created).expect(201))
+      .body as FeedbackReceipt;
+    const url = submissionUrl(created.id) + '/feedback/' + start.id;
+    const before = await readFeedback(created.id);
+    const invalid = async (input: object, reason: string) => {
+      const response = await teacher.patch(url).send(input).expect(400);
+      expect(response.body).toHaveProperty(
+        'message',
+        expect.stringContaining(reason),
+      );
+    };
+    for (const expectedVersion of [
+      undefined,
+      null,
+      '0',
+      -1,
+      0.5,
+      true,
+      false,
+      [0],
+      {},
+      Number.MAX_SAFE_INTEGER + 1,
+    ]) {
+      await invalid({ expectedVersion, ...newMessage }, 'expectedVersion');
+    }
+    const queryOnly = await teacher
+      .patch(url)
+      .query({ expectedVersion: start.version })
+      .send(newMessage)
+      .expect(400);
+    expect(queryOnly.body).toHaveProperty(
+      'message',
+      expect.stringContaining('expectedVersion'),
+    );
+    for (const expected of [
+      { message: start.message },
+      { suggestion: start.suggestion },
+      { suggestion: null },
+      null,
+      [],
+    ]) {
+      await teacher
+        .patch(url)
+        .send({ ...newMessage, expected })
+        .expect(400);
+      await invalid(
+        { ...newMessage, expected, expectedVersion: start.version },
+        'property expected should not exist',
+      );
+    }
+    for (const key of [
+      'version',
+      '__v',
+      'source',
+      'expectedRevision',
+      'expectedClassroomTaskVersion',
+      'submissionId',
+      'createdBy',
+      'createdAt',
+      'updatedAt',
+      'coordinationSeq',
+      'extra',
+    ]) {
+      await invalid(
+        { ...newMessage, expectedVersion: start.version, [key]: 1 },
+        'property ' + key + ' should not exist',
+      );
+    }
+    for (const input of [
+      { message: null },
+      { message: '' },
+      { suggestion: null },
+      { severity: null },
+      { scoreHint: null },
+      { scoreHint: -1 },
+      { scoreHint: 101 },
+      { scoreHint: '0' },
+    ]) {
+      await patchReview(start, input).expect(400);
+    }
+    expectVersionConflict(
+      await teacher
+        .patch(url)
+        .query({ sensitive: 'not-in-error-path' })
+        .send({ expectedVersion: Number.MAX_SAFE_INTEGER, ...newMessage })
+        .expect(409)
+        .expect(({ body }) => {
+          expect(body).toHaveProperty('path', url);
+        }),
+    );
+    expect(await readFeedback(created.id)).toStrictEqual(before);
+  });
+
+  it.each(['missing', 'null', 'empty'] as const)(
+    'preserves a %s suggestion until explicitly updated, distinguishing missing fields from empty text and zero score',
+    async (kind) => {
+      const created = await submit(await publish());
+      const url = submissionUrl(created.id) + '/feedback';
+      const payload = {
+        ...reviewPayload,
+        suggestion: kind === 'empty' ? '' : undefined,
+        scoreHint: undefined,
+      };
+      const first = (await giveFeedback(created, payload).expect(201))
+        .body as FeedbackReceipt;
+      const scope = {
+        _id: new Types.ObjectId(first.id),
+        submissionId: new Types.ObjectId(created.id),
+      };
+      const collection = independentDatabase().collection(
+        feedback.collection.name,
+      );
+      if (kind === 'null') {
+        expect(
+          await collection.updateOne(
+            scope,
+            { $set: { suggestion: null } },
+            { timeoutMS: 5000 },
+          ),
+        ).toMatchObject({ modifiedCount: 1 });
+      }
+      const [initial] = (await teacher.get(url).expect(200))
+        .body as FeedbackReceipt[];
+      expect(initial).not.toHaveProperty('scoreHint');
+      if (kind === 'missing') expect(initial).not.toHaveProperty('suggestion');
+      else expect(initial.suggestion).toBe(kind === 'empty' ? '' : null);
+      const before = await readFeedback(created.id);
+      for (const alternate of [
+        { ...payload, suggestion: kind === 'empty' ? undefined : '' },
+        { ...payload, scoreHint: 0 },
+      ]) {
+        const conflict = await giveFeedback(created, alternate).expect(409);
+        expect(conflict.body).toHaveProperty(
+          'message',
+          '已有反馈与本次内容不同，请核对反馈列表后再继续。',
+        );
+        expect(conflict.body).not.toHaveProperty('code');
+      }
+      expect(await readFeedback(created.id)).toStrictEqual(before);
+      const score = (await patchReview(initial, { scoreHint: 0 }).expect(200))
+        .body as FeedbackReceipt;
+      expect(score).toEqual({
+        ...initial,
+        scoreHint: 0,
+        version: 1,
+        updatedAt: expect.any(String) as unknown,
+      });
+      const clear = (await patchReview(score, { suggestion: '' }).expect(200))
+        .body as FeedbackReceipt;
+      expect(clear).toMatchObject({
+        suggestion: '',
+        scoreHint: 0,
+        version: kind === 'empty' ? 1 : 2,
+      });
+      if (kind === 'empty') expect(clear).toEqual(score);
+      const saved = (await patchReview(clear, newSuggestion).expect(200))
+        .body as FeedbackReceipt;
+      expect(saved).toMatchObject({
+        ...newSuggestion,
+        version: clear.version + 1,
+      });
+      const retried = await giveFeedback(created, {
+        ...payload,
+        ...newSuggestion,
+        scoreHint: 0,
+      }).expect(201);
+      expect(retried.body).toEqual(saved);
+      expect((await student.get(url).expect(200)).body).toEqual([saved]);
+      expect(await readFeedback(created.id)).toStrictEqual([
+        {
+          ...before[0],
+          ...newSuggestion,
+          __v: saved.version,
+          scoreHint: 0,
+          updatedAt: new Date(saved.updatedAt),
+        },
+      ]);
+    },
+  );
+
+  it.each([FeedbackSeverity.Warn, FeedbackSeverity.Error])(
+    'treats equivalent %s tag sets, including omitted tags, as no-ops',
+    async (severity) => {
+      const created = await submit(await publish());
+      const payload = { ...reviewPayload, severity, tags: ['style', 'naming'] };
+      const start = (await giveFeedback(created, payload).expect(201))
+        .body as FeedbackReceipt;
+      const before = await readFeedback(created.id);
+      for (const tags of [
+        ['naming', 'style'],
+        [' Naming ', 'style', 'naming'],
+      ]) {
+        expect((await patchReview(start, { tags }).expect(200)).body).toEqual(
+          start,
+        );
+        expect(
+          (await giveFeedback(created, { ...payload, tags }).expect(201)).body,
+        ).toEqual(start);
+      }
+      expect(await readFeedback(created.id)).toStrictEqual(before);
+      const scope = {
+        _id: new Types.ObjectId(start.id),
+        submissionId: new Types.ObjectId(created.id),
+      };
+      const collection = independentDatabase().collection(
+        feedback.collection.name,
+      );
+      expect(
+        await collection.updateOne(
+          scope,
+          { $unset: { tags: '' } },
+          { timeoutMS: 5000 },
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      const [missing] = (
+        await teacher.get(submissionUrl(created.id) + '/feedback').expect(200)
+      ).body as FeedbackReceipt[];
+      const absent = await readFeedback(created.id);
+      expect(absent[0]).not.toHaveProperty('tags');
+      expect(
+        (await patchReview(missing, { tags: [] }).expect(200)).body,
+      ).toEqual(missing);
+      expect(await readFeedback(created.id)).toStrictEqual(absent);
+    },
+  );
+
+  it('isolates independent feedback versions from the reviewed submission, classroom, AI row and Job', async () => {
+    const instance = await publish();
+    const configured = await teacher
+      .patch(instanceUrl(instance.id))
+      .send({ expectedVersion: instance.version, allowLate: false })
+      .expect(200);
+    const created = await submit(configured.body as Published);
+    const first = (await edit(created).expect(200)).body as Detail;
+    const current = (await edit(first, original).expect(200)).body as Detail;
+    const url = submissionUrl(current.id);
+    const secondPayload = { ...reviewPayload, message: 'Other review' };
+    const a = (await giveFeedback(current).expect(201)).body as FeedbackReceipt;
+    const b = (await giveFeedback(current, secondPayload).expect(201))
+      .body as FeedbackReceipt;
+    await askAi(current, student).expect(200);
+    const submissionId = new Types.ObjectId(current.id);
+    const ai = await feedback.create({
+      submissionId,
+      source: FeedbackSource.AI,
+      severity: FeedbackSeverity.Info,
+      message: 'AI',
+    });
+    const stored = independentDatabase().collection(feedback.collection.name);
+    for (const [id, version] of [
+      [a.id, 7],
+      [b.id, 9],
+    ] as const) {
+      expect(
+        await stored.updateOne(
+          { _id: new Types.ObjectId(id), submissionId },
+          { $set: { __v: version } },
+          { timeoutMS: 5000 },
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+    }
+    // AI responses must not depend on the teacher's version contract.
+    const aiFilter = { _id: ai._id, submissionId };
+    await stored.updateOne(
+      aiFilter,
+      { $unset: { __v: '' } },
+      { timeoutMS: 5000 },
+    );
+    const related = async () => ({
+      parent: await readStoredParent(instance.id),
+      submission: await readStoredSubmission(current.id),
+      ai: await independentDatabase()
+        .collection<StoredFeedback>(feedback.collection.name)
+        .findOne(aiFilter, readOptions()),
+      jobs: await independentDatabase()
+        .collection(jobs.collection.name)
+        .find({ submissionId }, readOptions())
+        .toArray(),
+    });
+    const before = await related();
+    expect(before.jobs).toHaveLength(1);
+    expect(before.ai).not.toHaveProperty('__v');
+    expect(before.parent).toMatchObject({ __v: 1, coordinationSeq: 1 });
+    expect(before.submission).toMatchObject({ __v: 3, contentRevision: 2 });
+    const check = async (left: FeedbackReceipt, right: FeedbackReceipt) => {
+      const rows = await readFeedback(current.id);
+      expect(rows).toHaveLength(3);
+      const expected = [
+        left,
+        right,
+        {
+          id: ai._id.toHexString(),
+          source: FeedbackSource.AI,
+          message: 'AI',
+          submissionId: current.id,
+          severity: FeedbackSeverity.Info,
+          tags: [],
+          createdAt: before.ai?.createdAt.toISOString(),
+          updatedAt: before.ai?.updatedAt.toISOString(),
+        },
+      ];
+      for (const agent of [teacher, student]) {
+        const list = await agent.get(url + '/feedback').expect(200);
+        const combined = await agent.get(url + '/with-feedback').expect(200);
+        expect(list.body).toEqual(expected);
+        expect(combined.body).toMatchObject({
+          detail: { version: 3, contentRevision: 2, classroomTaskVersion: 1 },
+          feedback: expected,
+        });
+        for (const result of [list, combined]) {
+          expect(result.text).not.toMatch(
+            /"(__v|expectedVersion|expectedRevision|coordinationSeq|expected|type)":/,
+          );
+        }
+      }
+      for (const item of [left, right]) {
+        const row = rows.find(({ _id }) => _id.equals(item.id));
+        expect(row).toMatchObject({
+          __v: item.version,
+          message: item.message,
+          suggestion: item.suggestion,
+          scoreHint: item.scoreHint,
+          createdBy: userIds[0],
+          updatedAt: new Date(item.updatedAt),
+        });
+        for (const key of [
+          'expectedVersion',
+          'version',
+          'expectedRevision',
+          'expected',
+        ])
+          expect(row).not.toHaveProperty(key);
+      }
+    };
+    await check({ ...a, version: 7 }, { ...b, version: 9 });
+    const [left, right] = (
+      (await teacher.get(url + '/feedback').expect(200)).body as Array<
+        FeedbackReceipt | { source: FeedbackSource.AI }
+      >
+    ).filter((item) => item.source === FeedbackSource.Teacher);
+    const [firstSaved, secondSaved] = await runConcurrentOperations([
+      () => patchReview(left, newSuggestion),
+      () => patchReview(right, { scoreHint: 0 }),
+    ]);
+    expect([firstSaved.status, secondSaved.status]).toEqual([200, 200]);
+    expect(firstSaved.body).toMatchObject({
+      id: left.id,
+      ...newSuggestion,
+      version: 8,
+    });
+    expect(secondSaved.body).toMatchObject({
+      id: right.id,
+      scoreHint: 0,
+      version: 10,
+    });
+    await check(
+      firstSaved.body as FeedbackReceipt,
+      secondSaved.body as FeedbackReceipt,
+    );
+    expect(await related()).toStrictEqual(before);
+  });
+
+  it('fails closed for missing or malformed teacher versions and permits only reads or no-ops at the maximum', async () => {
+    const created = await submit(await publish());
+    const initial = (await giveFeedback(created).expect(201))
+      .body as FeedbackReceipt;
+    const url = submissionUrl(created.id);
+    const pinned = await readStoredSubmission(created.id);
+    const collection = independentDatabase().collection(
+      feedback.collection.name,
+    );
+    const scope = {
+      _id: new Types.ObjectId(initial.id),
+      submissionId: new Types.ObjectId(created.id),
+    };
+    const maximum = Number.MAX_SAFE_INTEGER;
+    for (const value of [
+      undefined,
+      null,
+      '0',
+      -1,
+      0.5,
+      false,
+      [0],
+      {},
+      maximum + 1,
+    ]) {
+      expect(
+        await collection.updateOne(
+          scope,
+          value === undefined
+            ? { $unset: { __v: '' } }
+            : { $set: { __v: value } },
+          { timeoutMS: 5000 },
+        ),
+      ).toMatchObject({ modifiedCount: 1 });
+      const before = await readFeedback(created.id);
+      for (const operation of [
+        () => teacher.get(url + '/feedback'),
+        () => student.get(url + '/with-feedback'),
+        () => patchReview(initial, newMessage),
+        () => giveFeedback(created),
+      ])
+        expectPersistedDataError(await operation());
+      expect(await readFeedback(created.id)).toStrictEqual(before);
+    }
+    expect(
+      await collection.updateOne(
+        scope,
+        { $set: { __v: maximum } },
+        { timeoutMS: 5000 },
+      ),
+    ).toMatchObject({ modifiedCount: 1 });
+    const before = await readFeedback(created.id);
+    const [start] = (await teacher.get(url + '/feedback').expect(200))
+      .body as FeedbackReceipt[];
+    expect(start).toEqual({ ...initial, version: maximum });
+    expect(
+      (await student.get(url + '/with-feedback').expect(200)).body,
+    ).toHaveProperty('feedback', [start]);
+    expect((await giveFeedback(created).expect(201)).body).toEqual(start);
+    expect(
+      (await patchReview(start, { message: start.message }).expect(200)).body,
+    ).toEqual(start);
+    expectVersionConflict(await patchReview(initial, newMessage));
+    expectPersistedDataError(await patchReview(start, fullDraft));
+    expect(await readFeedback(created.id)).toStrictEqual(before);
+    expect(await readStoredSubmission(created.id)).toStrictEqual(pinned);
   });
 
   it('requires the stored teacher feedback author and preserves explicit clears and same-value saves', async () => {
@@ -4018,21 +4395,39 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const target = `${url}/${initial.id}`;
     expect(initial.createdBy).toBe(userIds[0].toHexString());
     expect(await feedback.collection.findOne(scope)).toMatchObject({
+      __v: 0,
       createdBy: userIds[0],
       createdAt: new Date(initial.createdAt),
     });
-    await student.patch(target).send({ suggestion: 'denied' }).expect(403);
-    await teacher.patch(target).send({}).expect(400);
-    await teacher.patch(target).send({ severity: 'invalid' }).expect(400);
+    const [originalRow] = await readFeedback(created.id);
+    const valid = { expectedVersion: initial.version, suggestion: 'denied' };
+    for (const expectedVersion of [initial.version, initial.version + 1]) {
+      const input = { ...valid, expectedVersion };
+      await student.patch(target).send(input).expect(403);
+      await otherTeacher.patch(target).send(input).expect(403);
+      const mismatch = await teacher
+        .patch(target)
+        .set('X-Expected-User-Id', userIds[3].toHexString())
+        .send(input)
+        .expect(409);
+      expect(mismatch.body).toHaveProperty('code', 'PAGE_ACCOUNT_MISMATCH');
+    }
+    await patchReview(initial, {}).expect(400);
+    await patchReview(initial, { severity: 'invalid' }).expect(400);
+    expect(await readFeedback(created.id)).toStrictEqual([originalRow]);
     expect((await teacher.get(url).expect(200)).body).toEqual([initial]);
 
     const changedAuthor = await feedback.collection.updateOne(
       { ...scope, createdBy: userIds[0] },
-      { $set: { createdBy: userIds[1] } },
+      { $set: { createdBy: userIds[3] } },
     );
     expect(changedAuthor.modifiedCount).toBe(1);
     const mismatchedAuthor = await feedback.collection.findOne(scope);
-    await teacher.patch(target).send({ suggestion: 'denied' }).expect(403);
+    await teacher.patch(target).send(valid).expect(403);
+    await teacher
+      .patch(target)
+      .send({ ...valid, expectedVersion: initial.version + 1 })
+      .expect(403);
     const conflict = await giveFeedback(created).expect(409);
     expect(conflict.body).toMatchObject({
       message: '已有反馈与本次内容不同，请核对反馈列表后再继续。',
@@ -4040,11 +4435,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(conflict.body).not.toHaveProperty('code');
     expect(await readFeedback(created.id)).toEqual([mismatchedAuthor]);
     expect((await teacher.get(url).expect(200)).body).toEqual([
-      { ...initial, createdBy: userIds[1].toHexString() },
+      { ...initial, createdBy: userIds[3].toHexString() },
     ]);
 
     const removedAuthor = await feedback.collection.updateOne(
-      { ...scope, createdBy: userIds[1] },
+      { ...scope, createdBy: userIds[3] },
       { $unset: { createdBy: '' } },
     );
     expect(removedAuthor.modifiedCount).toBe(1);
@@ -4055,7 +4450,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     expect(missingAuthor).toMatchObject({ _id: id });
     expect(missingAuthor).not.toHaveProperty('createdBy');
     const invalidResponses = [
-      await teacher.patch(target).send({ suggestion: 'denied' }),
+      await teacher.patch(target).send(valid),
       await giveFeedback(created),
     ];
     for (const response of invalidResponses) expectPersistedDataError(response);
@@ -4074,15 +4469,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     );
     expect(restoredAuthor.modifiedCount).toBe(1);
 
-    const response = await teacher
-      .patch(target)
-      .send({ suggestion: '', tags: [], scoreHint: 0 })
-      .expect(200);
+    const response = await patchReview(initial, {
+      suggestion: '',
+      tags: [],
+      scoreHint: 0,
+    }).expect(200);
     const edited = response.body as FeedbackReceipt;
     const { updatedAt: editedAt, ...editedBody } = edited;
     const { updatedAt: originalAt, ...initialBody } = initial;
     expect(editedBody).toEqual({
       ...initialBody,
+      version: initial.version + 1,
       suggestion: '',
       tags: [],
       scoreHint: 0,
@@ -4091,10 +4488,11 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       new Date(originalAt).getTime(),
     );
     const sameValue = (
-      await teacher.patch(target).send({ message: edited.message }).expect(200)
+      await patchReview(edited, { message: edited.message }).expect(200)
     ).body as FeedbackReceipt;
     const { updatedAt, ...sameBody } = sameValue;
     expect(sameBody).toEqual(editedBody);
+    expect(updatedAt).toBe(editedAt);
     expect(
       await feedback.findById(id).lean<StoredFeedback>().exec(),
     ).toMatchObject({
@@ -4117,13 +4515,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const storedAi = await feedback.collection.findOne(aiScope);
     expect(storedAi).not.toHaveProperty('createdBy');
     const readable = (await student.get(url).expect(200))
-      .body as FeedbackReceipt[];
+      .body as FeedbackResponseDto[];
     const aiResponse = readable.find(({ id }) => id === ai._id.toHexString());
     expect(aiResponse).toMatchObject({ source: FeedbackSource.AI });
     expect(aiResponse).not.toHaveProperty('createdBy');
+    expect(aiResponse).not.toHaveProperty('version');
     await teacher
       .patch(`${url}/${ai._id.toHexString()}`)
-      .send({ suggestion: 'denied' })
+      .send(valid)
       .expect(403);
     expect(await feedback.collection.findOne(aiScope)).toEqual(storedAi);
 
@@ -4132,7 +4531,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     );
     const readAi = async () => {
       const response = await student.get(url).expect(200);
-      return (response.body as FeedbackReceipt[]).find(
+      return (response.body as FeedbackResponseDto[]).find(
         ({ id }) => id === ai._id.toHexString(),
       );
     };
@@ -4217,9 +4616,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const prior = await collection.findOne(filter, readOptions());
     const submissionBefore = await readStoredSubmission(created.id);
     expectPersistedDataError(
-      await teacher
-        .patch(`${url}/${initial.id}`)
-        .send({ suggestion: 'Rejected change' }),
+      await teacher.patch(`${url}/${initial.id}`).send({
+        expectedVersion: initial.version,
+        suggestion: 'Rejected change',
+      }),
     );
     expectPersistedDataError(await giveFeedback(created));
     await otherStudent.get(url).expect(403);
@@ -4305,7 +4705,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const a = (await giveFeedback(created, payloadA).expect(201))
       .body as Resource;
     const b = (await giveFeedback(created, payloadB).expect(201))
-      .body as Resource;
+      .body as FeedbackReceipt;
     expect(a.id).not.toBe(b.id);
 
     const readPersisted = async () => {
@@ -4326,6 +4726,7 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const duplicate = await teacher
       .patch(target)
       .send({
+        expectedVersion: b.version,
         message: payloadA.message,
         suggestion: 'B19 unsaved draft suggestion.',
         tags: ['correctness'],
@@ -4352,7 +4753,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     try {
       await teacher
         .patch(target)
-        .send({ suggestion: 'Should not be persisted.' })
+        .send({
+          expectedVersion: b.version,
+          suggestion: 'Should not be persisted.',
+        })
         .expect(500);
     } finally {
       failNextWrite.mockRestore();
@@ -4362,15 +4766,17 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const correctedMessage = 'B19 feedback C.';
     const corrected = await teacher
       .patch(target)
-      .send({ message: correctedMessage })
+      .send({ expectedVersion: b.version, message: correctedMessage })
       .expect(200);
     expect(corrected.body).toMatchObject({
       id: b.id,
+      version: 1,
       message: correctedMessage,
     });
     const afterCorrected = await readPersisted();
     expect(afterCorrected.recordA).toStrictEqual(before.recordA);
     expect(afterCorrected.recordB).toMatchObject({
+      __v: 1,
       ...payloadB,
       message: correctedMessage,
     });
@@ -4378,16 +4784,21 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
     const suggestion = 'B19 corrected suggestion.';
     const suggestionOnly = await teacher
       .patch(target)
-      .send({ suggestion })
+      .send({
+        expectedVersion: (corrected.body as FeedbackReceipt).version,
+        suggestion,
+      })
       .expect(200);
     expect(suggestionOnly.body).toMatchObject({
       id: b.id,
+      version: 2,
       message: correctedMessage,
       suggestion,
     });
     const afterSuggestion = await readPersisted();
     expect(afterSuggestion.recordA).toStrictEqual(before.recordA);
     expect(afterSuggestion.recordB).toMatchObject({
+      __v: 2,
       ...payloadB,
       message: correctedMessage,
       suggestion,
@@ -4777,9 +5188,10 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       expect(duplicate).toEqual({ code: 11000, keyPattern: uniqueKey });
       const patch = await teacher
         .patch(`${url}/${initial.id}`)
-        .send({ message: updatedMessage })
+        .send({ expectedVersion: initial.version, message: updatedMessage })
         .expect(200);
       expect(patch.body).toMatchObject({
+        version: 1,
         id: initial.id,
         message: updatedMessage,
       });
@@ -4804,9 +5216,14 @@ describe('B1-2 submission content edits and review admission (HTTP)', () => {
       )
       .toArray();
     expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({ id: initial.id, message: updatedMessage });
+    expect(list[0]).toMatchObject({
+      id: initial.id,
+      version: 1,
+      message: updatedMessage,
+    });
     expect(documents).toHaveLength(1);
     expect(documents[0]).toMatchObject({
+      __v: 1,
       _id: new Types.ObjectId(initial.id),
       message: updatedMessage,
     });

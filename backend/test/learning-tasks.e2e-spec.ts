@@ -56,13 +56,15 @@ type TaskListResponse = {
 
 type CreatedSubmissionResponse = {
   id: string;
+  contentRevision: number;
   attemptNo: number;
   aiFeedbackStatus?: string;
 };
 
 type CreatedFeedbackResponse = {
   id: string;
-  createdBy?: string;
+  version: number;
+  createdBy: string;
   message: string;
   severity?: string;
   tags?: string[];
@@ -1347,9 +1349,10 @@ describe('LearningTasks (e2e)', () => {
       tags: ['clarity'],
     };
 
+    const expectedRevision = submissionBody.contentRevision;
     const invalidFeedback = await teacherAgent
       .post(`/api/learning-tasks/submissions/${submissionId}/feedback`)
-      .send({ expectedRevision: 0, ...invalidFeedbackPayload })
+      .send({ expectedRevision, ...invalidFeedbackPayload })
       .expect(400);
     const invalidFeedbackBody =
       invalidFeedback.body as InvalidFeedbackTagsResponse;
@@ -1368,13 +1371,13 @@ describe('LearningTasks (e2e)', () => {
       await denied
         .post(feedbackPath)
         .timeout(httpBudget)
-        .send({ expectedRevision: 0, ...feedbackPayload })
+        .send({ expectedRevision, ...feedbackPayload })
         .expect(403);
     }
     await teacherAgent
       .post(feedbackPath)
       .timeout(httpBudget)
-      .send({ expectedRevision: 0, ...feedbackPayload, source: 'AI' })
+      .send({ expectedRevision, ...feedbackPayload, source: 'AI' })
       .expect(400);
     const scope = { submissionId: new Types.ObjectId(submissionId) };
     expect(
@@ -1390,12 +1393,13 @@ describe('LearningTasks (e2e)', () => {
     ).not.toHaveProperty('reviewStartedAt');
     const createdFeedback = await teacherAgent
       .post(feedbackPath)
-      .send({ expectedRevision: 0, ...feedbackPayload })
+      .send({ expectedRevision, ...feedbackPayload })
       .expect(201);
 
     const feedbackBody = createdFeedback.body as CreatedFeedbackResponse;
 
     expect(feedbackBody).not.toHaveProperty('type');
+    expect(feedbackBody.version).toBe(0);
     expect(typeof feedbackBody.id).toBe('string');
     expect(feedbackBody.message).toBe(feedbackPayload.message);
     expect(feedbackBody.tags).toEqual([]);
@@ -1417,45 +1421,61 @@ describe('LearningTasks (e2e)', () => {
         collection: feedbackModel.collection.name,
       });
     }
-    expect(persistedFeedback).toBeTruthy();
+    expect(persistedFeedback).toHaveProperty('__v', feedbackBody.version);
     expect(persistedFeedback).not.toHaveProperty('type');
     expect(persistedFeedback?.message).toBe(feedbackPayload.message);
     expect(persistedFeedback?.tags).toEqual([]);
     expect(persistedFeedback?.createdBy?.toString()).toBe(teacherId);
 
-    await studentAgent
-      .patch(
-        `/api/learning-tasks/submissions/${submissionId}/feedback/${feedbackId}`,
-      )
-      .send({ message: 'Student cannot update teacher feedback.' })
+    const expectedVersion = feedbackBody.version;
+    const editPath = `${feedbackPath}/${feedbackId}`;
+    const patch = { expectedVersion, message: 'Must not replace feedback' };
+    await request(app.getHttpServer()).patch(editPath).send(patch).expect(401);
+    await studentAgent.patch(editPath).send(patch).expect(403);
+    await otherTeacherAgent.patch(editPath).send(patch).expect(403);
+    const unauthorized = await otherTeacherAgent
+      .patch(editPath)
+      .send({ ...patch, expectedVersion: expectedVersion + 1 })
       .expect(403);
+    expect(unauthorized.body).not.toHaveProperty('code');
 
-    await otherTeacherAgent
+    const missing = new Types.ObjectId().toHexString();
+    const missingFeedback = await teacherAgent
+      .patch(`${feedbackPath}/${missing}`)
+      .send(patch)
+      .expect(404);
+    expect(missingFeedback.body).toHaveProperty(
+      'message',
+      'Feedback not found',
+    );
+    const missingSubmission = await teacherAgent
       .patch(
-        `/api/learning-tasks/submissions/${submissionId}/feedback/${feedbackId}`,
+        `/api/learning-tasks/submissions/${missing}/feedback/${feedbackId}`,
       )
-      .send({ message: 'Other teacher cannot update this feedback.' })
-      .expect(403);
+      .send(patch)
+      .expect(404);
+    expect(missingSubmission.body).toHaveProperty(
+      'message',
+      'Submission not found',
+    );
 
-    await teacherAgent
-      .patch(
-        `/api/learning-tasks/submissions/${submissionId}/feedback/${feedbackId}`,
-      )
-      .send({})
+    const empty = await teacherAgent
+      .patch(editPath)
+      .send({ expectedVersion })
       .expect(400);
+    expect(empty.body).toHaveProperty(
+      'message',
+      'At least one feedback field is required',
+    );
 
     await teacherAgent
-      .patch(
-        `/api/learning-tasks/submissions/${submissionId}/feedback/${feedbackId}`,
-      )
-      .send({ message: '' })
+      .patch(editPath)
+      .send({ expectedVersion, message: '' })
       .expect(400);
 
     const invalidUpdate = await teacherAgent
-      .patch(
-        `/api/learning-tasks/submissions/${submissionId}/feedback/${feedbackId}`,
-      )
-      .send({ tags: ['not-in-vocabulary'] })
+      .patch(editPath)
+      .send({ expectedVersion, tags: ['not-in-vocabulary'] })
       .expect(400);
     expect((invalidUpdate.body as InvalidFeedbackTagsResponse).message).toBe(
       'Invalid tag(s), please select from predefined tags',
@@ -1493,13 +1513,16 @@ describe('LearningTasks (e2e)', () => {
         });
       }
     }
-    const mismatchedFeedbackId = mismatchedFeedback._id.toString();
+    const readFeedback = (id: Types.ObjectId) =>
+      independent
+        .collection(feedbackModel.collection.name)
+        .findOne({ _id: id }, { signal: AbortSignal.timeout(5000) });
+    const beforeMismatch = await readFeedback(mismatchedFeedback._id);
     await teacherAgent
-      .patch(
-        `/api/learning-tasks/submissions/${submissionId}/feedback/${mismatchedFeedbackId}`,
-      )
-      .send({ message: 'Should not reveal cross-submission feedback.' })
+      .patch(`${feedbackPath}/${mismatchedFeedback._id.toString()}`)
+      .send(patch)
       .expect(404);
+    expect(await readFeedback(mismatchedFeedback._id)).toEqual(beforeMismatch);
 
     const sharedMessage = 'Naming and decomposition should be improved.';
     const aiFeedback = await feedbackModel.create({
@@ -1511,21 +1534,24 @@ describe('LearningTasks (e2e)', () => {
     });
     aiFeedbackId = aiFeedback._id.toString();
 
+    const beforeAi = await readFeedback(aiFeedback._id);
     const aiUpdate = await teacherAgent
-      .patch(
-        `/api/learning-tasks/submissions/${submissionId}/feedback/${aiFeedbackId}`,
-      )
-      .send({ message: 'Trying to edit AI feedback.' })
+      .patch(`${feedbackPath}/${aiFeedbackId}`)
+      .send(patch)
       .expect(403);
     expect((aiUpdate.body as InvalidFeedbackTagsResponse).message).toBe(
       'Only teacher feedback can be updated',
     );
 
+    expect(await readFeedback(aiFeedback._id)).toEqual(beforeAi);
+    expect(await readFeedback(new Types.ObjectId(feedbackId))).toEqual(
+      persistedFeedback,
+    );
+
     const updatedFeedback = await teacherAgent
-      .patch(
-        `/api/learning-tasks/submissions/${submissionId}/feedback/${feedbackId}`,
-      )
+      .patch(editPath)
       .send({
+        expectedVersion,
         message: sharedMessage,
         severity: 'ERROR',
         tags: ['readability', 'naming'],
@@ -1536,6 +1562,7 @@ describe('LearningTasks (e2e)', () => {
     const updatedFeedbackBody = updatedFeedback.body as CreatedFeedbackResponse;
     expect(updatedFeedbackBody).not.toHaveProperty('type');
     expect(updatedFeedbackBody.id).toBe(feedbackId);
+    expect(updatedFeedbackBody.version).toBe(expectedVersion + 1);
     expect(updatedFeedbackBody.createdBy).toBe(teacherId);
     expect(updatedFeedbackBody.message).toBe(
       'Naming and decomposition should be improved.',
@@ -1562,7 +1589,18 @@ describe('LearningTasks (e2e)', () => {
         tags: ['bug-risk'],
       }),
     );
-    for (const item of listArr) expect(item).not.toHaveProperty('type');
+    for (const item of listArr) {
+      expect(item).not.toHaveProperty('type');
+      expect(item).not.toHaveProperty('__v');
+      if (
+        item &&
+        typeof item === 'object' &&
+        'source' in item &&
+        item.source === 'AI'
+      ) {
+        expect(item).not.toHaveProperty('version');
+      }
+    }
     for (const viewer of [studentAgent, teacherAgent]) {
       const combined = await viewer
         .get(`/api/learning-tasks/submissions/${submissionId}/with-feedback`)
@@ -1575,6 +1613,9 @@ describe('LearningTasks (e2e)', () => {
       .find(scope, { signal: AbortSignal.timeout(5000) })
       .toArray();
     expect(saved).toHaveLength(2);
+    expect(
+      saved.find((item) => item.source === FeedbackSource.Teacher),
+    ).toHaveProperty('__v', updatedFeedbackBody.version);
     expect(saved.map((item) => item.source).sort()).toEqual(['AI', 'TEACHER']);
     for (const item of saved) {
       expect(item).toMatchObject({ message: sharedMessage, severity: 'ERROR' });

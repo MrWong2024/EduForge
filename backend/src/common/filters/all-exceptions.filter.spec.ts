@@ -152,11 +152,6 @@ describe('AllExceptionsFilter', () => {
     ],
     [
       409,
-      'TEACHER_FEEDBACK_TEXT_CONFLICT',
-      '这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。',
-    ],
-    [
-      409,
       'SUBMISSION_REVISION_CONFLICT',
       '作品内容已变化，请查看最新提交并核对草稿后明确继续。',
     ],
@@ -371,7 +366,6 @@ describe('AllExceptionsFilter', () => {
     [409, 'RECORD_VERSION_CONFLICT'],
     [409, 'ENROLLMENT_REJOIN_REQUIRED'],
     [409, 'SUBMISSION_REVISION_CONFLICT'],
-    [409, 'TEACHER_FEEDBACK_TEXT_CONFLICT'],
     [429, 'SUBMISSION_COOLDOWN_ACTIVE'],
   ];
   const wrongStatusPairs = publicCodePairs.flatMap(([allowedStatus, code]) =>
@@ -382,8 +376,10 @@ describe('AllExceptionsFilter', () => {
 
   it.each([
     ...wrongStatusPairs,
-    ...[400, 401, 403, 409, 429].map(
-      (status) => [status, 'TASK_TEMPLATE_CONTENT_CONFLICT'] as const,
+    ...[400, 401, 403, 409, 429].flatMap((status) =>
+      ['TASK_TEMPLATE_CONTENT_CONFLICT', 'TEACHER_FEEDBACK_TEXT_CONFLICT'].map(
+        (code) => [status, code] as const,
+      ),
     ),
   ])(
     'does not project a retired or wrong-status code or cooldown fields for %s %s',

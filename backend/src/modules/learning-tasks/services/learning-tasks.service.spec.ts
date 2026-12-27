@@ -1898,7 +1898,7 @@ describe('Submission with feedback (no database)', () => {
             submissionId: h.ids.submissionId,
             source: expected.source,
             ...(expected.source === FeedbackSource.Teacher
-              ? { createdBy: h.ids.teacherId }
+              ? { createdBy: h.ids.teacherId, __v: 3 }
               : {}),
             severity: FeedbackSeverity.Error,
             message: 'Recorded feedback',
@@ -1954,6 +1954,12 @@ describe('Submission with feedback (no database)', () => {
         submissionId: h.ids.submissionId.toString(),
         source: expected.source,
       });
+      if (expected.source === FeedbackSource.Teacher) {
+        expect(result.feedback[0]).toHaveProperty('version', 3);
+      } else {
+        expect(result.feedback[0]).not.toHaveProperty('version');
+      }
+      expect(result.feedback[0]).not.toHaveProperty('__v');
     }
     expect(h.aiFeedbackJobService.getReviewJob).toHaveBeenCalledWith(
       h.ids.submissionId,
@@ -2333,6 +2339,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
           {
             ...payload,
             _id: objectId(),
+            __v: 0,
             createdAt: new Date(),
             updatedAt: new Date(),
           },
@@ -2340,6 +2347,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
       );
       await expect(create(h, { severity, ...input })).resolves.toMatchObject({
         ...base,
+        version: 0,
         severity,
         tags: expected,
       });
@@ -2363,10 +2371,12 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
     expect(h.feedbackModel.create).not.toHaveBeenCalled();
 
     const id = objectId();
+    const start = { version: 3 };
     h.feedbackModel.findById.mockReturnValueOnce(
       makeQuery({
         ...base,
         _id: id,
+        __v: start.version,
         submissionId: h.ids.submissionId,
         createdBy: h.ids.teacherId,
         createdAt: new Date(),
@@ -2375,6 +2385,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
       }),
     );
     const patch = plainToInstance(UpdateFeedbackDto, {
+      expectedVersion: start.version,
       message: 'Edit',
       severity: FeedbackSeverity.Info,
       tags,
@@ -2397,6 +2408,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
     [FeedbackSeverity.Info, [], { tags: concrete }, true],
     [FeedbackSeverity.Info, [], { tags: concrete, scoreHint: 0 }, false],
     [FeedbackSeverity.Info, [], { suggestion: 'Changed' }, false],
+    [FeedbackSeverity.Info, [], { suggestion: '' }, false],
     [
       FeedbackSeverity.Warn,
       ['style', 'naming'],
@@ -2420,6 +2432,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
           ...base,
           severity,
           _id: id,
+          __v: 7,
           submissionId: h.ids.submissionId,
           createdBy: h.ids.teacherId,
           createdAt: new Date(),
@@ -2431,6 +2444,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
       if (same) {
         await expect(result).resolves.toMatchObject({
           id: id.toString(),
+          version: 7,
           tags: existing,
         });
       } else {
@@ -2512,6 +2526,7 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
         severity: dto.severity,
         message: dto.message,
         tags: dto.tags,
+        __v: 2,
         createdAt: '1970-01-01T00:00:00.000Z',
         updatedAt: new Date(0),
       }),
@@ -2532,11 +2547,59 @@ describe('Teacher feedback tags and duplicate creation (no database)', () => {
   });
 });
 
+describe('Teacher feedback edit DTO (no database)', () => {
+  const validate = (fields: object) =>
+    validateSync(plainToInstance(UpdateFeedbackDto, fields), {
+      whitelist: true,
+      forbidNonWhitelisted: true,
+    });
+
+  it.each([0, 5, Number.MAX_SAFE_INTEGER])(
+    'accepts a JSON record version of %s',
+    (expectedVersion) => {
+      expect(validate({ expectedVersion, message: 'Updated' })).toEqual([]);
+    },
+  );
+
+  it.each(
+    [
+      undefined,
+      null,
+      '0',
+      true,
+      [],
+      {},
+      -1,
+      1.5,
+      Number.MAX_SAFE_INTEGER + 1,
+    ].map((value) => ({ value })),
+  )('rejects invalid expectedVersion $value', ({ value }) => {
+    const errors = validate({ expectedVersion: value, tags: [] });
+    expect(errors.map((error) => error.property)).toEqual(['expectedVersion']);
+  });
+
+  it.each([{ message: 'Original' }, { suggestion: null }])(
+    'rejects the retired expected object %j even with a valid version',
+    (expected) => {
+      const errors = validate({ expectedVersion: 2, expected, message: 'New' });
+      expect(errors.map((error) => error.property)).toEqual(['expected']);
+    },
+  );
+});
+
 describe('Teacher feedback atomic edit (no database)', () => {
-  const setup = (severity = FeedbackSeverity.Error) => {
+  const versionConflict = {
+    status: 409,
+    response: {
+      code: 'RECORD_VERSION_CONFLICT',
+      message: '记录版本不一致，请核对最新内容后再操作。',
+    },
+  };
+  const setup = (severity = FeedbackSeverity.Error, version = 7) => {
     const h = createHarness();
     const feedback = {
       _id: objectId(),
+      __v: version,
       submissionId: h.ids.submissionId,
       source: FeedbackSource.Teacher,
       createdBy: h.ids.teacherId,
@@ -2548,7 +2611,8 @@ describe('Teacher feedback atomic edit (no database)', () => {
       createdAt: new Date('2026-01-01T00:00:00.000Z'),
       updatedAt: new Date('2026-01-01T01:00:00.000Z'),
     };
-    h.feedbackModel.findById.mockReturnValue(makeQuery(feedback));
+    const initial = makeQuery(feedback);
+    h.feedbackModel.findById.mockReturnValue(initial);
     const update = (dto: UpdateFeedbackDto) =>
       h.service.updateFeedback(
         h.ids.submissionId.toString(),
@@ -2561,223 +2625,202 @@ describe('Teacher feedback atomic edit (no database)', () => {
       submissionId: h.ids.submissionId,
       source: FeedbackSource.Teacher,
       createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
+      $expr: { $eq: ['$__v', version] },
     };
-    return { ...h, feedback, update, scope };
+    return { ...h, feedback, initial, version, update, scope };
   };
 
-  it('does not overwrite a concurrent tag replacement when only severity is supplied', async () => {
+  it('rejects a version with no editable fields before attempting a write', async () => {
     const h = setup();
-    h.feedbackModel.findOneAndUpdate.mockReturnValue(
-      makeQuery({
-        ...h.feedback,
-        tags: ['naming'],
-        severity: FeedbackSeverity.Warn,
-      }),
-    );
     await expect(
-      h.update({ severity: FeedbackSeverity.Warn }),
-    ).resolves.toMatchObject({
-      severity: FeedbackSeverity.Warn,
-      tags: ['naming'],
+      h.update({ expectedVersion: h.version }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: 'At least one feedback field is required',
     });
-    expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][1]).toEqual({
-      $set: { severity: FeedbackSeverity.Warn },
-    });
-    expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][0]).toEqual(h.scope);
+    expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
   });
 
-  it.each([
-    { initial: FeedbackSeverity.Warn, input: {} },
-    { initial: FeedbackSeverity.Error, input: { tags: ['style'] } },
-    { initial: FeedbackSeverity.Info, input: { tags: ['naming'] } },
+  it.each<[FeedbackSeverity, object, object]>([
+    [
+      FeedbackSeverity.Error,
+      { severity: FeedbackSeverity.Warn },
+      { severity: FeedbackSeverity.Warn },
+    ],
+    [
+      FeedbackSeverity.Warn,
+      { severity: FeedbackSeverity.Info },
+      { severity: FeedbackSeverity.Info, tags: [] },
+    ],
+    [
+      FeedbackSeverity.Error,
+      { severity: FeedbackSeverity.Info, tags: ['style'] },
+      { severity: FeedbackSeverity.Info, tags: [] },
+    ],
+    [
+      FeedbackSeverity.Info,
+      { severity: FeedbackSeverity.Warn, tags: ['naming'] },
+      { severity: FeedbackSeverity.Warn, tags: ['naming'] },
+    ],
+    [FeedbackSeverity.Warn, { tags: [] }, { tags: [] }],
+    [FeedbackSeverity.Error, { tags: [' ', '\t'] }, { tags: [] }],
+    [
+      FeedbackSeverity.Error,
+      { tags: [' Naming ', 'style', 'naming'] },
+      { tags: ['naming', 'style'] },
+    ],
+    [
+      FeedbackSeverity.Warn,
+      { message: 'Original feedback', tags: [' STYLE '], scoreHint: 0 },
+      { scoreHint: 0 },
+    ],
   ])(
-    'sets INFO and clears tags in one write from $initial',
-    async ({ initial, input }) => {
+    'applies only changed fields and one version increment for %s with %j',
+    async (initial, input, fields) => {
       const h = setup(initial);
       const patch = plainToInstance(UpdateFeedbackDto, {
-        severity: FeedbackSeverity.Info,
+        expectedVersion: h.version,
         ...input,
       });
       expect(validateSync(patch)).toEqual([]);
-      const fields = { severity: FeedbackSeverity.Info, tags: [] };
-      h.feedbackModel.findOneAndUpdate.mockReturnValue(
-        makeQuery({ ...h.feedback, ...fields }),
-      );
-      await expect(h.update(patch)).resolves.toMatchObject(fields);
+      const after = { ...h.feedback, ...fields, __v: h.version + 1 };
+      h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(after));
+      await expect(h.update(patch)).resolves.toMatchObject({
+        version: after.__v,
+        severity: after.severity,
+        tags: after.tags,
+        ...fields,
+      });
       expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
       expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
         h.scope,
-        { $set: fields },
+        { $set: fields, $inc: { __v: 1 } },
         { returnDocument: 'after', runValidators: true },
       );
     },
   );
 
-  it('allows an explicit WARN with tags even when the previous severity is INFO', async () => {
-    const h = setup(FeedbackSeverity.Info);
-    const fields = { severity: FeedbackSeverity.Warn, tags: ['naming'] };
-    h.feedbackModel.findOneAndUpdate.mockReturnValue(
-      makeQuery({ ...h.feedback, ...fields }),
-    );
-    await expect(
-      h.update({ severity: FeedbackSeverity.Warn, tags: ['naming'] }),
-    ).resolves.toMatchObject(fields);
-    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
-      h.scope,
-      { $set: fields },
-      { returnDocument: 'after', runValidators: true },
-    );
-  });
-
-  const problemSeverity = {
-    $in: [FeedbackSeverity.Warn, FeedbackSeverity.Error],
-  };
   it.each([
-    { tags: [], expected: [] },
-    { tags: [' ', '\t'], expected: [] },
-    { tags: [' Naming ', 'style', 'naming'], expected: ['naming', 'style'] },
-  ])('allows a tag-only replacement with $tags', async ({ tags, expected }) => {
-    const h = setup();
-    const patch = plainToInstance(UpdateFeedbackDto, { tags });
-    expect(validateSync(patch)).toEqual([]);
-    h.feedbackModel.findOneAndUpdate.mockReturnValue(
-      makeQuery({ ...h.feedback, tags: expected }),
-    );
-    await expect(h.update(patch)).resolves.toMatchObject({ tags: expected });
-    expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][0]).toEqual(
-      expected.length ? { ...h.scope, severity: problemSeverity } : h.scope,
-    );
-    expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][1]).toEqual({
-      $set: { tags: expected },
-    });
-  });
-
-  it('accepts tags after a concurrent switch from INFO to WARN', async () => {
-    const h = setup(FeedbackSeverity.Info);
-    const changed = { severity: FeedbackSeverity.Warn, tags: ['naming'] };
-    h.feedbackModel.findOneAndUpdate.mockReturnValue(
-      makeQuery({ ...h.feedback, ...changed }),
-    );
-    await expect(h.update({ tags: ['naming'] })).resolves.toMatchObject(
-      changed,
-    );
-    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
-      { ...h.scope, severity: problemSeverity },
-      { $set: { tags: ['naming'] } },
-      { returnDocument: 'after', runValidators: true },
-    );
-  });
-
-  it.each([
-    { expected: null, current: {}, textConflict: false },
-    { expected: null, current: { suggestion: null }, textConflict: false },
-    { expected: '', current: { suggestion: '' }, textConflict: false },
-    { expected: null, current: { suggestion: '' }, textConflict: true },
-    { expected: '', current: {}, textConflict: true },
-    {
-      expected: '',
-      current: { message: 'Edited', suggestion: '' },
-      textConflict: true,
-    },
-  ])(
-    'classifies a tag write miss for expected suggestion $expected and $current',
-    async ({ expected, current, textConflict }) => {
-      const h = setup(FeedbackSeverity.Warn);
-      const reread = makeQuery({
-        _id: h.feedback._id,
-        message: h.feedback.message,
-        ...current,
+    [
+      FeedbackSeverity.Info,
+      { severity: FeedbackSeverity.Info, tags: ['naming'] },
+    ],
+    [FeedbackSeverity.Info, { tags: [' ', '\t'] }],
+    [FeedbackSeverity.Warn, { tags: [' Style ', 'STYLE'] }],
+    [FeedbackSeverity.Error, { message: 'Original feedback', scoreHint: 50 }],
+  ] as const)(
+    'does not update %s for equivalent input %j',
+    async (severity, input) => {
+      const h = setup(severity, Number.MAX_SAFE_INTEGER);
+      const patch = plainToInstance(UpdateFeedbackDto, {
+        expectedVersion: h.version,
+        ...input,
       });
-      h.feedbackModel.findOne.mockReturnValueOnce(reread);
-      h.feedbackModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(null));
-      const expectedText = {
-        message: h.feedback.message,
-        suggestion: expected,
-      };
-      const result = h.update({
-        message: 'New text',
-        suggestion: 'New suggestion',
-        tags: ['naming'],
-        expected: expectedText,
+      const latest = makeQuery(h.feedback);
+      h.feedbackModel.findById
+        .mockReturnValueOnce(h.initial)
+        .mockReturnValueOnce(latest);
+      await expect(h.update(patch)).resolves.toMatchObject({
+        version: h.version,
+        tags: h.feedback.tags,
+        updatedAt: h.feedback.updatedAt,
       });
-      if (textConflict) {
-        await expect(result).rejects.toMatchObject({
-          status: 409,
-          response: { code: 'TEACHER_FEEDBACK_TEXT_CONFLICT' },
-        });
-      } else {
-        await expect(result).rejects.toMatchObject({
-          status: 409,
-          message: '反馈状态与本次标签修改冲突，请核对严重级别后再保存。',
-        });
-        await expect(result).rejects.not.toHaveProperty('response.code');
-      }
-      expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-      expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][0]).toEqual({
-        ...h.scope,
-        ...expectedText,
-        severity: problemSeverity,
-      });
-      expect(h.feedbackModel.findOne).toHaveBeenCalledTimes(1);
-      expect(h.feedbackModel.findOne).toHaveBeenCalledWith(h.scope);
-      expect(reread.read).toHaveBeenCalledWith('primary');
-      expect(reread.select).toHaveBeenCalledWith({
-        _id: 1,
-        message: 1,
-        suggestion: 1,
-      });
+      expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
+      expect(h.initial.read).toHaveBeenCalledWith('primary');
+      expect(latest.read).toHaveBeenCalledWith('primary');
+      expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
     },
   );
 
-  it('updates only supplied fields and serializes the record returned by the write', async () => {
+  it('does not commit an INFO tag-only request or its accompanying edits', async () => {
+    const h = setup(FeedbackSeverity.Info);
+    await expect(
+      h.update({
+        expectedVersion: h.version,
+        tags: ['naming'],
+        message: 'Changed',
+        suggestion: '',
+        scoreHint: 0,
+      }),
+    ).rejects.toMatchObject({
+      status: 400,
+      message: '当前反馈为 INFO，不能添加问题标签。',
+    });
+    expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each([{ tags: ['naming' as const] }, { message: 'Original feedback' }])(
+    'rejects a stale %j before applying the INFO rule or accepting a no-op',
+    async (fields) => {
+      const h = setup(FeedbackSeverity.Info);
+      await expect(
+        h.update({ expectedVersion: h.version - 1, ...fields }),
+      ).rejects.toMatchObject(versionConflict);
+      expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('detects an edit during authorization before accepting an apparent no-op', async () => {
     const h = setup();
-    const dto = {
-      message: '  Updated feedback\n',
+    const latest = makeQuery({
+      ...h.feedback,
+      __v: h.version + 1,
+      scoreHint: 0,
+    });
+    h.feedbackModel.findById
+      .mockReturnValueOnce(h.initial)
+      .mockReturnValueOnce(latest);
+    await expect(
+      h.update({ expectedVersion: h.version, message: h.feedback.message }),
+    ).rejects.toMatchObject(versionConflict);
+    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
+    expect(latest.read).toHaveBeenCalledWith('primary');
+    expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('checks overflow only when an edit needs a real increment', async () => {
+    const h = setup(FeedbackSeverity.Warn, Number.MAX_SAFE_INTEGER);
+    await expect(
+      h.update({ expectedVersion: h.version, scoreHint: 0 }),
+    ).rejects.toMatchObject({ status: 500 });
+    expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
+  });
+
+  it('updates supplied fields together and serializes the actual write result', async () => {
+    const h = setup();
+    const fields = {
+      message: '  Updated feedback\r\n\t修改 😀  ',
       suggestion: '',
       tags: [],
       scoreHint: 0,
     };
     const after = {
       ...h.feedback,
-      severity: FeedbackSeverity.Warn,
-      message: dto.message,
-      suggestion: '',
-      tags: [],
-      scoreHint: 0,
+      ...fields,
+      __v: h.version + 1,
       updatedAt: new Date('2026-01-01T02:00:00.000Z'),
     };
     h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(after));
 
-    await expect(h.update(dto)).resolves.toEqual({
+    await expect(
+      h.update({ expectedVersion: h.version, ...fields }),
+    ).resolves.toEqual({
       id: h.feedback._id.toString(),
       submissionId: h.ids.submissionId.toString(),
       createdBy: h.ids.teacherId.toString(),
       source: FeedbackSource.Teacher,
-      severity: FeedbackSeverity.Warn,
-      message: dto.message,
-      suggestion: '',
-      tags: [],
-      scoreHint: 0,
+      severity: h.feedback.severity,
+      version: after.__v,
+      ...fields,
       createdAt: h.feedback.createdAt,
       updatedAt: after.updatedAt,
     });
+    expect(h.initial.read).toHaveBeenCalledWith('primary');
     expect(h.feedbackModel.findById).toHaveBeenCalledTimes(1);
     expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
     expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
-      {
-        _id: h.feedback._id,
-        submissionId: h.ids.submissionId,
-        source: FeedbackSource.Teacher,
-        createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
-      },
-      {
-        $set: {
-          message: dto.message,
-          suggestion: '',
-          tags: [],
-          scoreHint: 0,
-        },
-      },
+      h.scope,
+      { $set: fields, $inc: { __v: 1 } },
       { returnDocument: 'after', runValidators: true },
     );
   });
@@ -2797,7 +2840,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
       );
 
       await expect(
-        h.update({ message: h.feedback.message }),
+        h.update({ expectedVersion: h.version, message: h.feedback.message }),
       ).rejects.toMatchObject({
         status: 500,
       });
@@ -2805,81 +2848,67 @@ describe('Teacher feedback atomic edit (no database)', () => {
     },
   );
 
-  it('filters the atomic update on the raw expected text of supplied fields', async () => {
-    const h = setup();
-    const message = '  Existing\r\n\ttext  ';
-    h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(h.feedback));
-    await h.update({
-      message: 'New text',
-      expected: { message, suggestion: 'Another tab edited this field' },
-    });
-    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
-      {
-        _id: h.feedback._id,
-        submissionId: h.ids.submissionId,
-        source: FeedbackSource.Teacher,
-        createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
-        message,
-      },
-      { $set: { message: 'New text' } },
-      { returnDocument: 'after', runValidators: true },
-    );
-  });
-
-  it('rereads the primary once to classify a missed conditional write as a text conflict', async () => {
-    const h = setup();
-    const initialRead = makeQuery({ ...h.feedback, suggestion: undefined });
-    const reread = makeQuery(h.feedback);
-    h.feedbackModel.findById.mockReturnValueOnce(initialRead);
-    h.feedbackModel.findOne.mockReturnValueOnce(reread);
-    h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
-
-    await expect(
-      h.update({ suggestion: '', expected: { suggestion: null } }),
-    ).rejects.toMatchObject({
-      status: 409,
-      response: { code: 'TEACHER_FEEDBACK_TEXT_CONFLICT' },
-    });
-    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ suggestion: null }),
-      { $set: { suggestion: '' } },
-      { returnDocument: 'after', runValidators: true },
-    );
-    expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-    expect(h.feedbackModel.findById).toHaveBeenCalledTimes(1);
-    expect(h.feedbackModel.findOne).toHaveBeenCalledTimes(1);
-    expect(h.feedbackModel.findOne).toHaveBeenCalledWith({
-      _id: h.feedback._id,
-      submissionId: h.ids.submissionId,
-      source: FeedbackSource.Teacher,
-      createdBy: { $eq: h.ids.teacherId, $not: { $type: 'array' } },
-    });
-    expect(initialRead.read).not.toHaveBeenCalled();
-    expect(reread.read).toHaveBeenCalledTimes(1);
-    expect(reread.read).toHaveBeenCalledWith('primary');
-    expect(reread.exec).toHaveBeenCalledTimes(1);
-  });
-
-  it.each<UpdateFeedbackDto>([{}, { tags: ['naming'] }])(
-    'classifies a missed write with %j when the record is gone',
+  it.each([
+    { __v: undefined },
+    { __v: null },
+    { __v: [7] },
+    { __v: '7' },
+    { __v: 0.5 },
+    { __v: Number.MAX_SAFE_INTEGER + 1 },
+    { createdAt: null },
+    { updatedAt: '2026-01-01T01:00:00.000Z' },
+  ])(
+    'rejects invalid stored facts %j before dispatching an edit',
     async (fields) => {
       const h = setup();
-      h.feedbackModel.findOne.mockReturnValueOnce(makeQuery(null));
-      h.feedbackModel.findOneAndUpdate.mockReturnValue(makeQuery(null));
-
+      h.feedbackModel.findById.mockReturnValue(
+        makeQuery({ ...h.feedback, ...fields }),
+      );
       await expect(
-        h.update({
-          ...fields,
-          message: 'Updated feedback',
-          expected: { message: h.feedback.message },
-        }),
-      ).rejects.toMatchObject({
-        status: 404,
-        message: 'Feedback not found',
-      });
+        h.update({ expectedVersion: h.version, suggestion: 'Updated' }),
+      ).rejects.toMatchObject({ status: 500 });
+      expect(h.feedbackModel.findOneAndUpdate).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each([
+    ['missing', null, { status: 404 }],
+    ['different submission', { submissionId: objectId() }, { status: 404 }],
+    ['different author', { createdBy: objectId() }, { status: 403 }],
+    ['AI feedback', { source: FeedbackSource.AI }, { status: 403 }],
+    ['broken author', { createdBy: null }, { status: 500 }],
+    ['invalid version', { __v: '7' }, { status: 500 }],
+    ['broken timestamp', { updatedAt: null }, { status: 500 }],
+    ['unchanged version', {}, { status: 500 }],
+    ['different field edited', { __v: 8, scoreHint: 45 }, versionConflict],
+    [
+      'same target already saved',
+      { __v: 8, message: 'Updated' },
+      versionConflict,
+    ],
+  ] as const)(
+    'rechecks primary once without retry after a missed update (%s)',
+    async (_, fields, rejection) => {
+      const h = setup();
+      const current = makeQuery(fields && { ...h.feedback, ...fields });
+      h.feedbackModel.findById
+        .mockReturnValueOnce(h.initial)
+        .mockReturnValueOnce(current);
+      h.feedbackModel.findOneAndUpdate.mockReturnValueOnce(makeQuery(null));
+      await expect(
+        h.update({ expectedVersion: h.version, message: 'Updated' }),
+      ).rejects.toMatchObject(rejection);
       expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
-      expect(h.feedbackModel.findById).toHaveBeenCalledTimes(1);
-      expect(h.feedbackModel.findOne).toHaveBeenCalledTimes(1);
+      expect(h.feedbackModel.findOneAndUpdate.mock.calls[0][0]).toEqual(
+        h.scope,
+      );
+      expect(h.feedbackModel.findById).toHaveBeenCalledTimes(2);
+      expect(h.feedbackModel.findById).toHaveBeenLastCalledWith(
+        h.feedback._id.toString(),
+      );
+      expect(h.initial.read).toHaveBeenCalledWith('primary');
+      expect(current.read).toHaveBeenCalledWith('primary');
+      expect(current.exec).toHaveBeenCalledTimes(1);
     },
   );
 
@@ -2907,7 +2936,9 @@ describe('Teacher feedback atomic edit (no database)', () => {
     write.exec.mockRejectedValue(error);
     h.feedbackModel.findOneAndUpdate.mockReturnValue(write);
 
-    await expect(h.update({ message: 'Updated feedback' })).rejects.toBe(error);
+    await expect(
+      h.update({ expectedVersion: h.version, message: 'Updated feedback' }),
+    ).rejects.toBe(error);
     expect(h.feedbackModel.findOneAndUpdate).toHaveBeenCalledTimes(1);
   });
 
@@ -2928,7 +2959,7 @@ describe('Teacher feedback atomic edit (no database)', () => {
     h.feedbackModel.findOneAndUpdate.mockReturnValue(write);
 
     await expect(
-      h.update({ message: 'Updated feedback' }),
+      h.update({ expectedVersion: h.version, message: 'Updated feedback' }),
     ).rejects.toMatchObject({
       status: 409,
       message: '该作品已有相同严重程度和正文的教师反馈，请核对后修改本条反馈。',

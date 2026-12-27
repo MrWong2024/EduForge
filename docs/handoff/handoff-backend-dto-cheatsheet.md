@@ -41,8 +41,8 @@
 - 新密码先 trim，规范化后至少 8 个 Unicode 码点，UTF-8 最多 72 字节；登录密码与 `currentPassword` 保留原文、不 trim，分别至少 6 个和 1 个 Unicode 码点，UTF-8 同样最多 72 字节。字符数量不使用 UTF-16 length，超字节输入不截断，也不进行旧超长密码兼容比较。
 - DTO 负责字符串等结构校验，Service 与正式导入复用共享密码 helper；字符串密码策略拒绝返回 400 与 `PASSWORD_POLICY_VIOLATION`，非字符串、非法邮箱等结构校验仍为 400。
 - 登录后的自助改密拒绝与当前密码相同的新密码。凭有效令牌重置时，密码校验仅执行新密码策略，允许再次使用符合策略的旧密码。
-- 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；仅当 HTTP 状态与业务码的组合命中白名单时才公开 `code`。[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 约定的非空删除冲突（409）、禁止迟交（403）和提交冷却（429）保留对应 `code`。409 还可公开 `RECORD_VERSION_CONFLICT`、`PAGE_ACCOUNT_MISMATCH`、`SUBMISSION_REVISION_CONFLICT` 和 `TEACHER_FEEDBACK_TEXT_CONFLICT`。仅 409 `ENROLLMENT_REJOIN_REQUIRED` 可额外公开 `classroomId` 和 `enrollmentVersion`，合法 MongoId 与非负安全整数须同时有效才成组输出。其他冲突不返回这两个字段。指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。异常对象中的内部原因及其他扩展字段保持私有。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
-- 仅在确认合法的当前记录版本与预期版本不一致时返回 409 `RECORD_VERSION_CONFLICT`，message 为 `记录版本不一致，请核对最新内容后再操作。`。单凭条件写入未命中无法判定版本冲突。
+- 全局错误 JSON 的基础结构为 `{statusCode,timestamp,path,message}`；仅当 HTTP 状态与业务码的组合命中白名单时才公开 `code`。[API Courses](./handoff-backend-api-map.md#courses)、[Classrooms](./handoff-backend-api-map.md#classrooms) 与 [Classroom Tasks](./handoff-backend-api-map.md#classroom-tasksclassrooms-子资源) 约定的非空删除冲突（409）、禁止迟交（403）和提交冷却（429）保留对应 `code`。409 还可公开 `RECORD_VERSION_CONFLICT`、`PAGE_ACCOUNT_MISMATCH` 和 `SUBMISSION_REVISION_CONFLICT`。仅 409 `ENROLLMENT_REJOIN_REQUIRED` 可额外公开 `classroomId` 和 `enrollmentVersion`，合法 MongoId 与非负安全整数须同时有效才成组输出。其他冲突不返回这两个字段。指定冷却响应额外公开四项数值，完整形状与单位见 [Submission](#submission-request--response-family)。异常对象中的内部原因及其他扩展字段保持私有。4xx 保留现有中英文 message 原文及格式；所有 5xx 仅保留基础结构，message 统一为 `Internal server error`。
+- 仅在确认合法的当前记录版本与预期版本不一致时返回 409 `RECORD_VERSION_CONFLICT`，message 为 `记录版本不一致，请核对最新内容后再操作。`。该冲突的 `path` 不含查询串。单凭条件写入未命中无法判定版本冲突。
 - 认证 400 继续仅公开 `PASSWORD_POLICY_VIOLATION`、`RESET_TOKEN_INVALID` 两个 code；无效重置凭据的 message 为 `Reset token is invalid`。
 
 ### Auth public responses
@@ -189,7 +189,7 @@ my-task-detail 另稳定返回 `participationStatus={readOnly,canSubmit,canReque
 - 创建和完整替换均须提供非 null 对象 `content={codeText:string,language:string,submissionNote?:string}` 并校验嵌套字段。仅创建时可选 `meta={aiUsageDeclaration?:string}`，父字段或声明显式为 null、父字段为数组均返回 400；声明允许空串并保留原文。创建与修改共用的 codeText/language 使用 `IsString + IsNotEmpty`，必须为非空字符串，空字符串 "" 在 DTO 阶段返回 400；保留原文、不 trim，不改变纯空白字符串的既有口径，language 无枚举白名单。submissionNote 可省略/空字符串，null、非字符串或超过 20,000 Unicode 码点返回 400；通过 ValidateIf 跳过 undefined、IsString 与 Unicode Matches 校验，保留原文/换行/缩进，省略时完整 content 响应统一为 ""。限制是产品字段长度，不是模型 Token 预算。多源码保持 `===== FILE: 相对路径 =====` 文本约定，仍要求源码，不提供纯文字提交类型。请求不接受客户端指定 submission 归属或 attemptNo。
 - 课堂提交成功、模板下学生本人列表及教师分页列表的 `SubmissionResponseDto` 包含 `{id,version,taskId,classroomTaskId,studentId,attemptNo,contentRevision,lastEditedAt,lastEditIsLate,reviewStartedAt,editing,content,meta?,status,aiFeedbackStatus,submittedAt,isLate,lateBySeconds,createdAt,updatedAt}`；`content={codeText,language,submissionNote}`，submissionNote 始终为字符串；meta 只白名单投影 aiUsageDeclaration。`submittedAt` 来自已保存的有效 BSON Date，响应使用 ISO 字符串。`isLate` 是布尔标量，`lateBySeconds` 是非负安全整数。`isLate=false` 时秒数为 0，`true` 时允许为 0，表示迟交不足一秒。
 - 独立详情 GET 和编辑回执的 `SubmissionDetailResponseDto` 包含 `{id,version,classroomTaskVersion,taskId,classroomTaskId,studentId,studentName,taskTitle,language,content,meta?,submittedAt,attemptNo,contentRevision,lastEditedAt,lastEditIsLate,reviewStartedAt,editing,isLate,lateBySeconds,aiFeedbackStatus,aiReview}`。`submittedAt/isLate/lateBySeconds` 为必需的首次提交事实，`studentName` 可为 null，`attemptNo` 为保存的正安全整数。`content={language:string,codeText:string,submissionNote:string}`，源码和语言为原样保存的非空字符串，顶层与嵌套 `language` 为同一持久值。`taskTitle` 为实例发布时保存的标题。meta 仅返回已有 aiUsageDeclaration，不暴露任意内部字段、不从说明派生声明。
-- [SubmissionWithFeedbackResponseDto](../../backend/src/modules/learning-tasks/dto/submission-with-feedback-response.dto.ts) 的 `detail` 为 `SubmissionDetailResponseDto`，版本字段只在 `detail` 内，`feedback` 为按 `createdAt` 升序的 [FeedbackResponseDto](#feedback-dto--response-family) 数组，保留独立反馈 GET 的字段省略规则与空数组。
+- [SubmissionWithFeedbackResponseDto](../../backend/src/modules/learning-tasks/dto/submission-with-feedback-response.dto.ts) 的 `detail` 为 `SubmissionDetailResponseDto`，`detail.version`、`detail.contentRevision` 和 `detail.classroomTaskVersion` 分别属于作品、作品内容及关联课堂实例。`feedback` 为按 `createdAt` 升序的 [FeedbackResponseDto](#feedback-dto--response-family) 数组，每条教师反馈包含自身的 `version`，AI 反馈不含 `version`。保留独立反馈 GET 的字段省略规则与空数组。
 - `SubmissionResponseDto` 和 `SubmissionDetailResponseDto` 的 `classroomTaskId` 均为必需的 `string`，来自已验证的保存值，不输出 undefined/null 或从请求参数补造。`SubmissionWithFeedbackResponseDto` 仅通过 `detail.classroomTaskId` 承载该字段。关联异常不再作为正常详情返回，列表排除无关联及非法类型记录。权限与关联错误语义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
 - `version` 取作品自身 `Submission.__v`，`classroomTaskVersion` 取详情判定编辑资格所用的关联 `ClassroomTask.__v`。后者仅在作品详情中返回，不从模板、提交时的实例版本或 URL 推算。课堂摘要和历史尝试预览不增加版本字段。
 - 两种作品响应共有 `contentRevision:number`、`lastEditedAt:Date|null`、`lastEditIsLate:boolean|null`、`reviewStartedAt:Date|null` 和 `editing={canEdit:boolean,reason:string|null,message:string|null}`。版本均为非负安全整数。`contentRevision` 只随内容变化，供评阅、内容形成时间及学习分析使用。历史作品的业务版本与内容版本可不相等，分别读取，不相互推算。
@@ -482,18 +482,18 @@ CreateTaskDto / UpdateTaskDto 通过继承 `TaskAiContextDto` 接受嵌套 `aiCo
 
 | 字段 | 公开合同 |
 | --- | --- |
-| `expectedRevision` | 创建必填作品 `contentRevision`，为非负安全整数，拒绝缺失/null/字符串/负数/小数。版本前置不进入 Feedback 业务内容。历史更新使用 `expected` 核对字段原文。 |
+| `expectedRevision` | 仅 `CreateFeedbackDto` 必填，取所见作品的 `contentRevision`，为非负安全整数 JSON 数字。 |
+| `expectedVersion` | 仅 `UpdateFeedbackDto` 必填，取编辑起点的教师反馈 `version`。Body 须提供 0 至 `Number.MAX_SAFE_INTEGER` 的整数 JSON 数字，Query 不能替代。两种版本前置条件均不写入 Feedback。 |
 | `source` | 合法来源仅 AI / TEACHER；公开创建只允许 TEACHER（Equals），其余值及 null 为 400；更新不可写。 |
 | `severity` | 创建必填，更新可选；`INFO \| WARN \| ERROR`。 |
-| `message` | 创建必填字符串，更新可选字符串。两者提供时均要求 `MinLength(1)`。 |
-| `suggestion` | 可选字符串，创建与更新均保留空字符串。创建显式 null 视为省略。 |
-| `expected` | 仅更新可选对象，允许 `message?: string`、`suggestion?: string \| null`。使用服务端原文，保留换行和首尾空白。只用于同次提交更新的对应字段。`expected.suggestion: null` 表示原建议缺省，现有 MongoDB 条件也匹配存储中的显式 null。空字符串精确匹配空字符串。省略整个对象保持旧合同。 |
-| `tags` | 可选字符串数组，IsArray + IsString(each)。取值限于 [FEEDBACK_TAGS_LIST](../../backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts) 中的 37 个具体问题标签。所有来源的 INFO 均无问题标签，WARN、ERROR 可无标签或标注具体问题。无标签可缺省或为 `[]`。教师创建时省略或传 `null`，保存并返回 `[]`。编辑时拒绝 `null`。教师提交的标签先校验，清洗后含非法标签（包括 `other`）整笔返回 400。教师创建 INFO、编辑时显式指定 INFO、提交空数组或清洗后全空均保存并返回 `[]`。其余编辑省略标签则保留原值。省略严重级别且提交非空具体标签时，写入目标须为 WARN 或 ERROR，冲突语义见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。 |
-| `scoreHint` | 可选 number，`IsNumber`，0..100，保留零分。创建显式 null 视为省略。 |
+| `message` | 创建必填，更新可选。提供时为 `MinLength(1)` 的字符串，保留换行和首尾空白。 |
+| `suggestion` | 可选字符串，显式空字符串区别于缺省。创建时 `null` 视为省略。 |
+| `tags` | 可选字符串数组，取值限于 [FEEDBACK_TAGS_LIST](../../backend/src/modules/learning-tasks/ai-feedback/lib/feedback-normalizer.ts) 的 37 个具体问题标签。先清洗、校验、去重，含非法值（包括 `other`）整笔返回 `400`。所有来源的 INFO 均无问题标签。教师创建时省略、传 `null` 或指定 INFO 均保存并返回 `[]`。更新时显式 INFO、空数组或清洗后全空表示清空。按集合比较，缺省与空数组等价，顺序变化不单独触发写入。当前为 INFO 且省略严重级别时不可添加具体标签。 |
+| `scoreHint` | 可选 number，范围 0..100。零分区别于缺省。创建时 `null` 视为省略。 |
 
-创建和更新均拒绝 `type`，包括显式 null 及与合法字段混用。更新至少一个可写字段，`expected` 只提供前置条件。更新字段和整个 `expected` 对象都拒绝显式 null，只有 `expected.suggestion` 接受 null。更新白名单不含 `source/submissionId/createdBy/createdAt/updatedAt` 或任何任务、学生、课堂归属字段。
+创建和更新均拒绝 `type`、`version`、`__v` 及其他白名单外字段。更新时所有字段都拒绝显式 `null`。除 `expectedVersion` 外须至少提交一项可写业务字段，省略字段保留现值，显式 INFO 联动清空标签。仅传版本属于空 PATCH，返回 `400`。版本匹配且业务无净变化时返回 `200`，不改写版本、时间或空值表示。
 
-`FeedbackResponseDto` 包含 `{id,submissionId,source,severity,message,suggestion?,tags?,scoreHint?,createdAt,updatedAt}` 及作者 ID `createdBy`。`source=TEACHER` 时作者必有，`source=AI` 时可省略。`createdAt` 为原创建时间。写入和权限见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
+`FeedbackResponseDto` 以 `source` 区分来源，共有字段为 `{id,submissionId,source,severity,message,suggestion?,tags?,scoreHint?,createdAt,updatedAt}`。TEACHER 分支必有作者 ID `createdBy` 和取自该条 `Feedback.__v` 的 `version:number`。AI 分支可省略 `createdBy`，不含 `version`。`createdAt` 为原创建时间。写入和权限见 [API Learning Tasks](./handoff-backend-api-map.md#learning-tasks)。
 
 ## AI Feedback diagnostics / request family
 
