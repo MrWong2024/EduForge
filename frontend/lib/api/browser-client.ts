@@ -88,9 +88,53 @@ export type PageAccountScope = {
   capture: () => () => boolean;
   capturePage: () => () => boolean;
   canWrite: () => boolean;
+  hasPendingWrite?: () => boolean;
   onMismatch: () => void;
   onUnconfirmedSuccess: (recoverable?: boolean) => (() => boolean) | void;
 };
+
+export type AccountWriteScope = Pick<PageAccountScope,
+  "expectedUserId" | "capture" | "canWrite" | "onMismatch"
+>;
+
+export type PendingPageWrite = {
+  page: PageAccountScope["capturePage"];
+  recoverable: boolean;
+};
+
+export function createPageWriteBoundary(
+  setUnconfirmedWrite: (write: PendingPageWrite | null) => void,
+) {
+  let waiting: PendingPageWrite | null = null;
+  return (account: AccountWriteScope, capturePage: PageAccountScope["capturePage"]): PageAccountScope => {
+    const hasPendingWrite = () => waiting?.page === capturePage;
+    return {
+      ...account,
+      capturePage,
+      hasPendingWrite,
+      canWrite: () => account.canWrite() && !hasPendingWrite(),
+      onUnconfirmedSuccess(recoverable) {
+        // A second unconfirmed write requires reopening. One receipt cannot resolve both.
+        const pending = { page: capturePage, recoverable: recoverable === true && !hasPendingWrite() };
+        waiting = pending;
+        setUnconfirmedWrite(pending);
+        if (!pending.recoverable) return;
+
+        const isOriginalPage = capturePage();
+        const isOriginalAccount = account.capture();
+        return () => {
+          if (
+            waiting !== pending ||
+            !isOriginalPage() || !isOriginalAccount() || !account.canWrite()
+          ) return false;
+          waiting = null;
+          setUnconfirmedWrite(null);
+          return true;
+        };
+      },
+    };
+  };
+}
 
 export const buildProxyPath = (path: string): string => {
   const cleanPath = trimSlashes(path);
@@ -147,7 +191,7 @@ async function requestJson<T>(
   }
   if (needsPageAccount && expectedUserId) {
     if (scope && !scope.canWrite()) {
-      throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
+      throw new Error(PAGE_ACCOUNT_UNAVAILABLE_MESSAGE);
     }
     headers.set(PAGE_ACCOUNT_HEADER, expectedUserId);
   }
@@ -195,15 +239,16 @@ async function requestJson<T>(
     // A reconciliation read must remain available while writes are suspended.
     if (!needsPageAccount) {
       if (account === "unavailable") throw new Error(PAGE_ACCOUNT_UNAVAILABLE_MESSAGE);
-    } else if (account === "unavailable") {
-      const registerRecovery = expectedStatus === undefined || expectedStatus === status
-        ? prepareRecovery?.(body)
-        : undefined;
-      const resume = scope.onUnconfirmedSuccess(registerRecovery !== undefined);
-      if (resume) registerRecovery?.(resume);
-      throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
-    }
-    if (needsPageAccount && !scope.canWrite()) {
+    } else if (account === "unavailable" || !scope.canWrite()) {
+      // With only the layout paused, callers without a receipt hook keep their
+      // own outcome review. An earlier pending write still requires reopening.
+      if (account === "unavailable" || prepareRecovery || scope.hasPendingWrite?.()) {
+        const registerRecovery = expectedStatus === undefined || expectedStatus === status
+          ? prepareRecovery?.(body)
+          : undefined;
+        const resume = scope.onUnconfirmedSuccess(registerRecovery !== undefined);
+        if (resume) registerRecovery?.(resume);
+      }
       throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
     }
   }

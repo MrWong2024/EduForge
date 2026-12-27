@@ -19,7 +19,7 @@
 - Client Component 请求使用 `frontend/lib/api/browser-client.ts`，浏览器自动携带同域 Cookie。师生业务写入通过 `usePageFetch` 将服务端 role gate 已确认的页面账号写入 `x-expected-user-id`；缺少可靠页面账号时，客户端在派发前停止操作。
 - `app/api/proxy/[...path]/route.ts` 固定 `runtime = "nodejs"`，转发 `cookie`、`content-type`、`accept` 和 `user-agent`。受保护的 `POST`、`PUT`、`PATCH`、`DELETE`（包括退出）另转发 `x-expected-user-id`，缺失时传空值，保留服务端先校验会话再校验页面账号的顺序。GET、登录、忘记密码及重置密码沿用原入口。
 - Nest `SessionAuthGuard` 从同一请求的真实会话取得账号和角色。会话无效沿用 `401`。会话有效但预期账号缺失或不一致时，正式页面收到 `409` 和公开 `code=PAGE_ACCOUNT_MISMATCH`，提示「当前登录账号与此页面不一致，请重新打开页面后再操作。」并结束旧编辑会话。业务授权仍取真实会话。直连后端且省略预期账号的既有调用保持兼容。
-- 受保护的业务写入收到成功回执后，浏览器限时、禁用缓存读取 `users/me`。确认同账号后交付回执。确认已换号时结束旧编辑会话；暂不能确认时保留当前输入、暂停继续写入并提示先核对已获成功回执的操作。账号核对不会重发业务请求。
+- 受保护的业务写入收到成功回执后，浏览器限时、禁用缓存读取 `users/me`。原访问仍有效、确认同账号且允许写入时，才按预期状态交付回执。确认换号时结束旧编辑会话。账号暂不可确认，或确认同账号但布局仍暂停时，保留输入并阻止直接接纳回执。恢复后按业务合同核对结果，身份恢复本身不能证明业务成功，也不会重发写请求。
 - proxy 响应透传 `content-type/content-disposition/cache-control/location/set-cookie`；配置缺失或网络错误返回 `502` + `{ method, path, type }`。
 - JSON 请求默认 `cache: "no-store"`；下载类链接可直接使用 `buildProxyPath(...)` 生成 `/api/proxy/**` href。
 - 错误处理：收到非成功 HTTP 响应时，Server 侧抛 `FetchJsonError`，Client 侧抛 `BrowserFetchJsonError`。连接失败可能透传原始 `fetch` 错误，例如 `TypeError`。Client 侧的页面账号变化沿用专门处理。原始 `data` 和 `error-presenter.ts` 提取的 `message/code` 用于内部识别。用户只看到安全业务摘要，沿用既有公开消息匹配与可操作提示。

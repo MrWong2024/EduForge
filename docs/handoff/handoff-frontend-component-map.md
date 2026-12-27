@@ -17,7 +17,7 @@
 | StudentShell | `components/layout/StudentShell.tsx` | 学生端顶栏、主导航、登出与账户入口的组合；窄屏按组换行，短入口保持整词、账户摘要允许收缩截断；不要在业务页重复学生导航 |
 | Teacher Gate | `app/teacher/layout.tsx` | 统一调用教师 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立教师业务页面的账号边界 |
 | Student Gate | `app/student/layout.tsx` | 统一调用学生 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立学生业务页面的账号边界 |
-| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。作品详情、学生课堂任务详情、教师课程、班级和模板编辑页、班级成员页及模板创建所在列表的布局身份暂态不可读时，仅在原标签内存保留该路径的业务子树，由页面隐藏业务内容并暂停操作。恢复展示须确认同一访问者。明确拒绝、换号或离开原路径结束暂存会话。已成功写入的身份核对在发起操作的页面访问内提示并限制再次写入。同路径客户端刷新延续该访问，离开再返回建立新的访问。建班表单内层边界沿用账号保护，并按表单挂载周期管理回执门禁 |
+| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。作品详情、学生课堂任务详情、教师课程、班级和模板编辑页、班级成员页及模板创建所在列表的布局身份暂态不可读时，仅在原标签内存保留该路径的业务子树，由页面隐藏业务内容并暂停操作。恢复展示须确认同一访问者。明确拒绝、换号或离开原路径结束暂存会话。已成功写入的身份核对在发起操作的页面访问内提示并限制再次写入。同路径客户端刷新延续该访问，离开再返回建立新的访问。建班、模板创建及模板编辑表单的内层边界沿用账号保护，并按表单挂载周期管理回执门禁 |
 | LogoutButton | `components/auth/LogoutButton.tsx` | 师生 Shell 以服务端页面账号绑定顶栏退出，并单独处理退出回执。账号缺失或不匹配时提示重新打开页面，成功后回首页 |
 
 ## 3) Shared Blocks
@@ -151,7 +151,7 @@
 | Component / Module | File | Responsibility / Boundary |
 |---|---|---|
 | Server API Client | `lib/api/client.ts` | Server/RSC 请求入口；调用合同见 Frontend API Map，不在页面拼后端绝对 URL |
-| Browser API Client | `lib/api/browser-client.ts`、`lib/api/use-page-fetch.ts` | Client 请求与错误处理。表单和业务动作通过 `usePageFetch` 使用页面原账号。成功回执经有限时的当前账号探针确认后才交给原操作，同账号会话续期可继续，已经失效的页面不能执行迟到回执的导航。编辑显式核对读取也可要求确认原访问及当前账号 |
+| Browser API Client | `lib/api/browser-client.ts`、`lib/api/use-page-fetch.ts` | Client 请求与错误处理。表单和业务动作通过 `usePageFetch` 使用页面原账号。写后账号探针暂不可用或同账号布局仍暂停时，按预期状态和调用方回执校验登记局部恢复。仅布局暂停且没有回执回调时沿用业务自身核对。局部解除须匹配原账号、原访问及当前待核对操作，布局已恢复。多笔待核对或无法安全登记时提供重新打开入口。编辑显式核对读取也可要求确认原访问及当前账号 |
 | Record Version | `lib/api/record-version.ts` | 共用整条记录版本校验、写后递增判定、删除查询与回执核验、版本冲突精确识别。业务归属、状态和本次提交内容由具体调用方核对 |
 | Teacher Record Edit | `lib/teacher-record-edit.ts`、`lib/course-edit.ts`、`lib/classroom-edit.ts` | 建立编辑起点，区分非法输入、无净变化和有版本的更新请求。核对保存回执与显式读取的目标、归属、版本及对应业务字段 |
 | Teacher Resource Lifecycle | `lib/teacher-resource-lifecycle.ts` | 课程和班级创建、状态切换及删除的请求和回执核对，区分操作拒绝、版本冲突和结果未知 |

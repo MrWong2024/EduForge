@@ -5,6 +5,7 @@ import { redirect } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
+import { FormPageAccountBoundary } from "@/components/layout/PageAccountBoundary";
 import { CreateLearningTaskForm } from "@/components/teacher/CreateLearningTaskForm";
 import { LearningTaskFilters } from "@/components/teacher/LearningTaskFilters";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
@@ -134,7 +135,9 @@ export default async function TeacherLearningTasksPage({
         ) : null}
       </section>
 
-      <CreateLearningTaskForm list={list} />
+      <FormPageAccountBoundary>
+        <CreateLearningTaskForm list={list} />
+      </FormPageAccountBoundary>
     </section>
   );
   const initialPage = parsePositiveInt(getSingleSearchParam(query.page), 1, {

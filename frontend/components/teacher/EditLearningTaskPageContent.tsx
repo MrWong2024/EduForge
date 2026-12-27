@@ -3,7 +3,7 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
-import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
+import { FormPageAccountBoundary, usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import { EditLearningTaskForm } from "@/components/teacher/EditLearningTaskForm";
 import {
   describeTaskTemplateReadProblem,
@@ -61,15 +61,16 @@ export function EditLearningTaskPageContent({
         </div>
       ) : null}
       {editing ? (
-        <EditLearningTaskForm
-          key={editSessionKey(editing)}
-          taskId={taskId}
-          initialTask={editing.task}
-          observedTask={current?.task ?? null}
-          currentUserId={editing.viewerId}
-          returnTo={returnTo}
-          onAccessDenied={(problem) => setBrowserDenial({ view: displayedView.current, problem })}
-        />
+        <FormPageAccountBoundary key={editSessionKey(editing)}>
+          <EditLearningTaskForm
+            taskId={taskId}
+            initialTask={editing.task}
+            observedTask={current?.task ?? null}
+            currentUserId={editing.viewerId}
+            returnTo={returnTo}
+            onAccessDenied={(problem) => setBrowserDenial({ view: displayedView.current, problem })}
+          />
+        </FormPageAccountBoundary>
       ) : null}
     </div>
   );
