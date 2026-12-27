@@ -4,13 +4,14 @@ import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import {
   ClassroomMemberRemovalFeedback,
+  ClassroomMemberRow,
   RemoveStudentButton,
 } from "@/components/teacher/RemoveStudentButton";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import {
   toClassroomStudentsResponse,
-  toClassroomSummary,
+  toClassroomDetailResponse,
   type ClassroomStudent,
 } from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
@@ -57,6 +58,7 @@ type MembersViewModel =
   | {
       mode: "ready";
       classroomName?: string;
+      teacherId: string;
       students: ClassroomStudent[];
       total: number;
       currentPage: number;
@@ -107,7 +109,7 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
       }),
     ]);
 
-    const classroom = toClassroomSummary(classroomPayload, classroomId);
+    const classroom = toClassroomDetailResponse(classroomPayload, classroomId);
     const studentsResponse = toClassroomStudentsResponse(studentsPayload);
     const { total, limit } = studentsResponse;
     const lastValidPage = findLastPageForOutOfRangeRequest(
@@ -121,6 +123,7 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
     viewModel = {
       mode: "ready",
       classroomName: classroom.name,
+      teacherId: classroom.teacherId,
       students: studentsResponse.items,
       total,
       currentPage,
@@ -144,11 +147,21 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
   }
 
   if (viewModel.mode === "error") {
-    return <ErrorState status={viewModel.status} title="班级成员加载失败" description={viewModel.description} />;
+    return (
+      <section className="space-y-4">
+        <ClassroomMemberRemovalFeedback key={classroomId} summary="班级成员加载失败">
+          <ErrorState
+            status={viewModel.status}
+            title="班级成员加载失败"
+            description={viewModel.description}
+          />
+        </ClassroomMemberRemovalFeedback>
+      </section>
+    );
   }
 
-  return (
-    <section className="space-y-4">
+  const heading = (
+    <div key="members-heading" className="space-y-4">
       <PageHeader
         title="班级成员"
         description={toDisplayText(viewModel.classroomName, "班级")}
@@ -182,9 +195,15 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
           </Link>
         </div>
       </section>
+    </div>
+  );
 
+  return (
+    <section className="space-y-4">
       <ClassroomMemberRemovalFeedback
         key={classroomId}
+        teacherId={viewModel.teacherId}
+        heading={heading}
         summary={<>共 {viewModel.total} 名成员，当前显示 {viewModel.students.length} 名</>}
         validPageHref={viewModel.validPageHref}
       >
@@ -207,7 +226,11 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
                   const displayName = student.name ?? student.email;
 
                   return (
-                    <tr key={student.id} className="border-t border-zinc-100 align-top">
+                    <ClassroomMemberRow
+                      key={student.id.toLowerCase()}
+                      studentUserId={student.id}
+                      enrollmentVersion={student.enrollmentVersion}
+                    >
                       <td className="px-4 py-3">
                         <p className="font-medium text-zinc-900">{displayName}</p>
                         {student.name !== null ? <p className="text-xs text-zinc-500">{student.email}</p> : null}
@@ -221,12 +244,13 @@ export default async function ClassroomMembersPage({ params, searchParams }: Mem
                             classroomId={classroomId}
                             studentUserId={student.id}
                             studentName={displayName}
+                            enrollmentVersion={student.enrollmentVersion}
                           />
                         ) : (
                           <span className="text-zinc-500">已移除</span>
                         )}
                       </td>
-                    </tr>
+                    </ClassroomMemberRow>
                   );
                 })}
               </tbody>

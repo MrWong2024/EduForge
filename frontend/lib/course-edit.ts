@@ -1,14 +1,18 @@
-import type {
-  CourseDetailResponse,
-  UpdateCourseRequest,
+import {
+  type CourseDetailResponse,
+  type UpdateCourseRequest,
+  toCourseUpdateResponse,
 } from "@/lib/api/types-teacher";
+import { isSameObjectId } from "@/lib/api/object-id";
+import { isNextRecordVersion } from "@/lib/api/record-version";
+import { versionedEdit } from "./teacher-record-edit";
 import { toSingleLineInputValue } from "./form-text-values";
 import {
   normalizeTaskCourseLabel,
   TASK_COURSE_LABEL_UNCLASSIFIED,
 } from "@/lib/learning-tasks/course-labels";
 
-type CourseEditFields = {
+export type CourseEditFields = {
   code: string;
   name: string;
   term: string;
@@ -34,7 +38,7 @@ export function toCourseEditFields(
 export function buildCourseEditPatch(
   baseline: CourseEditFields,
   draft: CourseEditFields,
-): UpdateCourseRequest | null {
+): Pick<UpdateCourseRequest, keyof CourseEditFields> | null {
   const code = draft.code.trim();
   const { name, term } = draft;
   if (!code || !name.trim() || !term.trim()) {
@@ -42,7 +46,7 @@ export function buildCourseEditPatch(
   }
 
   const courseLabel = toEditCourseLabel(draft.courseLabel);
-  const patch: UpdateCourseRequest = {};
+  const patch: Pick<UpdateCourseRequest, keyof CourseEditFields> = {};
   if (
     toSingleLineInputValue(draft.code).trim() !==
     toSingleLineInputValue(baseline.code).trim()
@@ -58,4 +62,29 @@ export function buildCourseEditPatch(
   if (courseLabel !== toEditCourseLabel(baseline.courseLabel))
     patch.courseLabel = courseLabel;
   return patch;
+}
+
+export function courseEditRequest(baseline: CourseDetailResponse, draft: CourseEditFields) {
+  return versionedEdit(baseline.version, buildCourseEditPatch(toCourseEditFields(baseline), draft));
+}
+
+export function acceptCourseEdit(
+  payload: unknown,
+  baseline: CourseDetailResponse,
+  request: UpdateCourseRequest,
+) {
+  const saved = toCourseUpdateResponse(payload, baseline.id);
+  const label = request.courseLabel === undefined ? baseline.courseLabel : request.courseLabel || undefined;
+  if (
+    saved.status !== "ACTIVE" ||
+    !isSameObjectId(saved.createdBy, baseline.createdBy) ||
+    !isNextRecordVersion(baseline.version, saved.version) ||
+    saved.code !== (request.code ?? baseline.code) ||
+    saved.name !== (request.name ?? baseline.name) ||
+    saved.term !== (request.term ?? baseline.term) ||
+    saved.courseLabel !== label
+  ) {
+    throw new Error("Unconfirmed course edit");
+  }
+  return saved;
 }

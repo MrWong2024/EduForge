@@ -23,7 +23,7 @@ test("teacher lists cannot recover to a last page when the total is unavailable"
 test("member removals retain each student's result when another row starts or finishes", () => {
   const aFailure = { kind: "error", studentName: "学生甲", summary: "暂时失败" } as const;
   const bFailure = { kind: "error", studentName: "学生乙", summary: "权限不足" } as const;
-  const bSuccess = { kind: "success", message: "已将学生乙移出班级。" } as const;
+  const bSuccess = { kind: "success", message: "已将学生乙移出班级。", removedVersion: 1 } as const;
 
   const afterA = updateMemberRemovalFeedback(new Map(), "student-a", aFailure);
   const afterB = updateMemberRemovalFeedback(afterA, "student-b", bFailure);
@@ -45,6 +45,7 @@ const member = {
   email: "member-a@example.test",
   studentNo: null,
   status: "ACTIVE",
+  enrollmentVersion: 0,
   joinedAt: "2026-12-01T00:00:00.000Z",
 };
 const membersPage = { items: [member], total: 1, page: 1, limit: 100 };
@@ -61,7 +62,7 @@ test("member action identity, status and displayed fields come only from the off
     enrolledAt: "2025-01-01T00:00:00.000Z",
     createdAt: "2024-01-01T00:00:00.000Z",
   };
-  const removedMember = { ...member, status: "REMOVED" };
+  const removedMember = { ...member, status: "REMOVED", enrollmentVersion: 7 };
   const conflict = { ...membersPage, items: [{ ...oldMember, ...member }], data: { items: [oldMember] } };
   expect(toClassroomStudentsResponse(conflict)).toEqual(membersPage);
   expect(toClassroomStudentsResponse({
@@ -72,6 +73,9 @@ test("member action identity, status and displayed fields come only from the off
   for (const damaged of [
     { id: undefined }, { id: " " }, { id: "member-a" }, { id: "z00000000000000000000001" },
     { status: undefined }, { status: "active" },
+    { enrollmentVersion: undefined, version: 1 }, { enrollmentVersion: null },
+    { enrollmentVersion: "0" }, { enrollmentVersion: -1 }, { enrollmentVersion: [0] },
+    { enrollmentVersion: Number.MAX_SAFE_INTEGER + 1 }, { enrollmentVersion: 0.5 },
     { joinedAt: undefined }, { email: undefined },
   ]) {
     expect(() => toClassroomStudentsResponse({ ...membersPage, items: [{ ...oldMember, ...member, ...damaged }] }))

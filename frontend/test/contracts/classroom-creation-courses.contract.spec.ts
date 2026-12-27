@@ -136,6 +136,8 @@ test("a supplemental course without term is selected and remains unique after th
   expect(mergeClassroomCourseOptions(contextual.courses, next.status === "ready" ? next.courses : [])
     .map(({ id }) => id))
     .toEqual([...courseRows.map(({ id }) => id), supplementalCourseId]);
+  expect(mergeClassroomCourseOptions(contextual.courses, [{ id: supplementalCourseId.toUpperCase() }]))
+    .toEqual(contextual.courses);
 });
 
 test("a continuation applies options and paging only when every course belongs to the page account", () => {
@@ -258,9 +260,9 @@ test("classroom row names take precedence, then use the known-course mapping", (
   const rows = toClassroomListResponse({ total: 4, page: 1, limit: 20, items: [
     { id: firstClassroomId, status: "ACTIVE", courseId: supplementalCourseId, course: { name: "后页课程" } },
     { id: "64aa0011bb22cc33dd44ce02", status: "ACTIVE", courseId: firstCourseId, course: { name: "行内名称" } },
-    { id: "64aa0011bb22cc33dd44ce03", status: "ACTIVE", courseId: fallbackCourseId },
+    { id: "64aa0011bb22cc33dd44ce03", status: "ACTIVE", courseId: fallbackCourseId.toUpperCase() },
     { id: "64aa0011bb22cc33dd44ce04", status: "ACTIVE", courseId: secondCourseId },
-  ] }).items;
+  ].map((row, version) => ({ ...row, version, teacherId: teacherA })) }).items;
   const names = new Map([[firstCourseId, "课程一"], [fallbackCourseId, "回退课程名"]]);
 
   expect(rows.map((row) => classroomCourseName(row, names)))
@@ -274,13 +276,18 @@ test("an explicit create rejection allows correction while transport and 5xx err
 });
 
 test("classroom creation requires its returned class identity before navigation", () => {
-  expect(toClassroomCreateResponse({ id: firstClassroomId, status: "ACTIVE", name: "班级" }).id).toBe(firstClassroomId);
-  expect(() => toClassroomCreateResponse({ status: "ACTIVE" })).toThrow("Invalid classroom response");
-  expect(() => toClassroomCreateResponse({ id: "bad", status: "ACTIVE" })).toThrow("Invalid classroom response");
+  const created = {
+    id: firstClassroomId, version: 0, status: "ACTIVE", name: "班级",
+    courseId: firstCourseId, teacherId: teacherA, joinCode: "ABC123",
+  };
+  expect(toClassroomCreateResponse(created).id).toBe(firstClassroomId);
+  for (const id of [undefined, "bad"]) {
+    expect(() => toClassroomCreateResponse({ ...created, id })).toThrow("Invalid classroom response");
+  }
 });
 
 test("course management continues requiring recognized course statuses", () => {
-  const course = { id: firstCourseId, name: "课程一", createdBy: teacherA };
+  const course = { id: firstCourseId, name: "课程一", createdBy: teacherA, version: 6 };
   for (const status of [undefined, null, " active ", "CLOSED"]) {
     expect(() => toCourseListResponse({ items: [{ ...course, status }], page: 1, limit: 100, total: 1 }))
       .toThrow("Invalid course response");

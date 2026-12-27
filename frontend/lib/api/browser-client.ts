@@ -72,9 +72,14 @@ type PreparePageWriteRecovery = (
   receipt: unknown,
 ) => ((resume: () => boolean) => void) | undefined;
 
+type PageRequestInit = RequestInit & {
+  expectedStatus?: number;
+  verifyPageAccount?: boolean;
+};
+
 export type PageFetch = <T>(
   path: string,
-  options?: RequestInit,
+  options?: PageRequestInit,
   prepareRecovery?: PreparePageWriteRecovery,
 ) => Promise<T>;
 
@@ -119,19 +124,19 @@ export async function readCurrentPageAccount(
 
 async function requestJson<T>(
   path: string,
-  options: RequestInit = {},
+  options: PageRequestInit = {},
   scope?: PageAccountScope,
   pageUserId: unknown = scope?.expectedUserId,
   prepareRecovery?: PreparePageWriteRecovery,
 ): Promise<T> {
-  const { cache, headers: suppliedHeaders, ...requestInit } = options;
+  const { cache, headers: suppliedHeaders, expectedStatus, verifyPageAccount, ...requestInit } = options;
   const headers = new Headers(suppliedHeaders);
   headers.delete(PAGE_ACCOUNT_HEADER);
   const needsPageAccount = requiresPageAccount(path, requestInit.method);
-  const expectedUserId = needsPageAccount
+  const expectedUserId = needsPageAccount || verifyPageAccount
     ? readPageAccountId(pageUserId)
     : null;
-  if (needsPageAccount && !expectedUserId) {
+  if ((needsPageAccount || verifyPageAccount) && !expectedUserId) {
     throw new Error(PAGE_ACCOUNT_UNAVAILABLE_MESSAGE);
   }
 
@@ -140,7 +145,7 @@ async function requestJson<T>(
   if (!isAccountCurrent() || !isOriginalPage()) {
     throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
   }
-  if (expectedUserId) {
+  if (needsPageAccount && expectedUserId) {
     if (scope && !scope.canWrite()) {
       throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
     }
@@ -148,6 +153,7 @@ async function requestJson<T>(
   }
 
   let body: unknown;
+  let status: number;
   try {
     const response = await fetch(buildProxyPath(path), {
       ...requestInit,
@@ -155,8 +161,9 @@ async function requestJson<T>(
       cache: cache ?? "no-store",
       credentials: "include",
     });
+    status = response.status;
     body = await parseResponseBody(response);
-    if (!response.ok) {
+    if (!response.ok && (!verifyPageAccount || needsPageAccount)) {
       throw new BrowserFetchJsonError(response.status, body);
     }
   } catch (error) {
@@ -172,8 +179,8 @@ async function requestJson<T>(
   }
   if (!isAccountCurrent()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
   if (expectedUserId && scope) {
-    // The completed write was admitted with its own session. Before letting
-    // its reply drive navigation, check whether the browser still uses it.
+    // Recheck the original identity before using a write receipt or a read
+    // result, including a resource hidden from a different account.
     const account = await readCurrentPageAccount(expectedUserId);
     if (!isAccountCurrent()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
     if (account === "mismatch") {
@@ -185,21 +192,30 @@ async function requestJson<T>(
       );
     }
     if (!isOriginalPage()) throw new Error(PAGE_ACCOUNT_MISMATCH_MESSAGE);
-    if (account === "unavailable") {
-      const registerRecovery = prepareRecovery?.(body);
+    // A reconciliation read must remain available while writes are suspended.
+    if (!needsPageAccount) {
+      if (account === "unavailable") throw new Error(PAGE_ACCOUNT_UNAVAILABLE_MESSAGE);
+    } else if (account === "unavailable") {
+      const registerRecovery = expectedStatus === undefined || expectedStatus === status
+        ? prepareRecovery?.(body)
+        : undefined;
       const resume = scope.onUnconfirmedSuccess(registerRecovery !== undefined);
       if (resume) registerRecovery?.(resume);
       throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
     }
-    if (!scope.canWrite()) {
+    if (needsPageAccount && !scope.canWrite()) {
       throw new Error(PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE);
     }
+  }
+  if (status < 200 || status >= 300) throw new BrowserFetchJsonError(status, body);
+  if (expectedStatus !== undefined && status !== expectedStatus) {
+    throw new Error("Unexpected response status");
   }
   return body as T;
 }
 
 export function createPageFetch(scope?: PageAccountScope): PageFetch {
-  return <T>(path: string, options?: RequestInit, prepareRecovery?: PreparePageWriteRecovery) =>
+  return <T>(path: string, options?: PageRequestInit, prepareRecovery?: PreparePageWriteRecovery) =>
     requestJson<T>(path, options, scope, scope?.expectedUserId, prepareRecovery);
 }
 

@@ -10,7 +10,9 @@ import {
   toClassroomUpdateResponse,
 } from "../../lib/api/types-teacher";
 import {
+  acceptClassroomEdit,
   buildClassroomEditPatch,
+  classroomEditRequest,
   getClassroomUpdateErrorSummary,
   toClassroomNameInputValue,
 } from "../../lib/classroom-edit";
@@ -54,9 +56,10 @@ const otherCourseId = "64aa0011bb22cc33dd44ee02";
 
 const classroomResponse = {
   id: classroomId,
+  version: 0,
   name: " 2026 秋-1 班 ",
   courseId,
-  teacherId: "teacher-classroom-edit-contract",
+  teacherId: "64aa0011bb22cc33dd44ef01",
   joinCode: "CLASSROOM-EDIT",
   status: "ACTIVE",
   createdAt: "2026-11-20T08:00:00.000Z",
@@ -100,7 +103,7 @@ test("classroom details and write receipts confirm the official root identity an
   for (const parse of [toClassroomDetailResponse, toClassroomEditDetailResponse, toClassroomCreateResponse, toClassroomUpdateResponse]) {
     expect(parse(conflicting)).toMatchObject({ id: classroomId, status: "ACTIVE" });
     expect(() => parse({ data: classroomResponse })).toThrow("Invalid classroom response");
-    expect(() => parse({ classroomId: oldRow.id, status: "ACTIVE", name: classroomResponse.name })).toThrow("Invalid classroom response");
+    expect(() => parse({ ...classroomResponse, id: undefined, classroomId: oldRow.id })).toThrow("Invalid classroom response");
     expect(() => parse({ ...classroomResponse, id: "bad" })).toThrow("Invalid classroom response");
     expect(() => parse({ ...conflicting, status: undefined })).toThrow("Invalid classroom response");
   }
@@ -130,7 +133,7 @@ test("classroom pages accept empty and short official pages without legacy fallb
   expect(() => toClassroomListResponse({
     ...official,
     total: 22,
-    items: [...official.items, { classroomId: otherClassroomId, status: "ACTIVE" }],
+    items: [...official.items, { ...classroomResponse, id: undefined, classroomId: otherClassroomId }],
   }))
     .toThrow("Invalid classroom response");
 });
@@ -229,4 +232,45 @@ test("single-line comparison removes CR and LF without adding or collapsing spac
   expect(buildClassroomEditPatch(rawBaselineName, " 一班 A\tB ")).toStrictEqual(
     { name: " 一班 A\tB " },
   );
+});
+
+test("classroom edits include only a changed name and the opening classroom version", () => {
+  const record = toClassroomEditDetailResponse(classroomResponse);
+  expect(classroomEditRequest(record, record.name)).toBeUndefined();
+  expect(classroomEditRequest(record, " ")).toBeNull();
+  expect(classroomEditRequest(record, " 新班名 ")).toStrictEqual({ expectedVersion: 0, name: " 新班名 " });
+  const newer = toClassroomEditDetailResponse({ ...classroomResponse, version: 34, name: "班\r\n级" });
+  expect(classroomEditRequest(newer, "班级")).toBeUndefined();
+  expect(classroomEditRequest(newer, " 新班名 ")).toStrictEqual({ expectedVersion: 34, name: " 新班名 " });
+});
+
+test("classroom identity, owner, associated course, original text and next version must all match", () => {
+  const original = toClassroomEditDetailResponse({ ...classroomResponse, version: 3 });
+  const body = { expectedVersion: 3, name: " B " };
+  const response = { ...classroomResponse, version: 4, name: body.name };
+  expect(acceptClassroomEdit({ ...response, id: classroomId.toUpperCase() }, original, body).version).toBe(4);
+  for (const mismatch of [
+    { id: otherClassroomId }, { teacherId: otherCourseId }, { courseId: otherCourseId },
+    { version: 3 }, { version: 5 }, { status: "ARCHIVED" }, { name: "B" },
+  ]) {
+    expect(() => acceptClassroomEdit({ ...response, ...mismatch }, original, body)).toThrow();
+  }
+});
+
+test("full classroom targets require versions independently of summary contents", () => {
+  const list = (item: unknown) => toClassroomListResponse({ items: [item], page: 1, limit: 20, total: 1 });
+  for (const version of [undefined, null, "0", false, -1, 1.5, [0], {}, Number.MAX_SAFE_INTEGER + 1]) {
+    const invalid = { ...classroomResponse, version, __v: 0, coordinationSeq: 7, course: { id: courseId, version: 1 } };
+    for (const parse of [toClassroomDetailResponse, toClassroomEditDetailResponse, toClassroomUpdateResponse, toClassroomCreateResponse, list]) {
+      expect(() => parse(invalid)).toThrow();
+    }
+  }
+  expect(() => toClassroomCreateResponse({ ...classroomResponse, version: 1 })).toThrow();
+  expect(() => toClassroomCreateResponse({ ...classroomResponse, status: "ARCHIVED" })).toThrow();
+  expect(toClassroomCreateResponse(classroomResponse)).toMatchObject({
+    id: classroomId, courseId, teacherId: classroomResponse.teacherId, status: "ACTIVE",
+    name: classroomResponse.name, joinCode: classroomResponse.joinCode, version: 0,
+  });
+  expect(list({ ...classroomResponse, version: 42 }).items[0].version).toBe(42);
+  expect(toClassroomSummary({ id: classroomId, status: "ACTIVE" })).toMatchObject({ id: classroomId });
 });

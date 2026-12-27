@@ -1,13 +1,10 @@
 import Link from "next/link";
-import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { EditCourseForm } from "@/components/teacher/EditCourseForm";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
-import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import { toCourseDetailResponse } from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
-import { toDisplayText } from "@/lib/ui/format";
 
 type EditCoursePageProps = {
   params: Promise<{ courseId: string }>;
@@ -50,30 +47,22 @@ export default async function EditCoursePage({ params }: EditCoursePageProps) {
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {
-      const detail = extractRawDetail(error);
       viewModel = {
         mode: "error",
         status: error.status,
-        description: buildErrorDescription(getCourseLoadSummary(error.status), detail),
+        description: getCourseLoadSummary(error.status),
       };
     }
   }
 
-  if (viewModel.mode === "error") {
-    return (
-      <ErrorState status={viewModel.status} title="课程编辑页加载失败" description={viewModel.description} />
-    );
-  }
-
-  const resolvedCourseId = viewModel.course.id;
+  const record = viewModel.mode === "ready" ? viewModel.course : undefined;
+  const resolvedCourseId = record?.id ?? courseId;
 
   return (
     <section className="space-y-4">
       <PageHeader
         title="编辑课程"
-        description={`课程：${toDisplayText(viewModel.course.name, "未命名课程")} | 代码：${toDisplayText(
-          viewModel.course.code
-        )}`}
+        description="请核对课程信息后保存，修改会同步到课程列表。"
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <Link href={paths.teacher.courses} className="text-blue-700 hover:underline">
@@ -91,16 +80,12 @@ export default async function EditCoursePage({ params }: EditCoursePageProps) {
         <p className="mt-1">课程总览页仍以展示统计信息为主，不承担编辑职责。</p>
       </section>
 
-      {viewModel.course.status === "ACTIVE" ? (
-        <EditCourseForm courseId={resolvedCourseId} initialCourse={viewModel.course} />
-      ) : (
-        <ErrorState
-          title="课程不可编辑"
-          description={viewModel.course.status === "ARCHIVED"
-            ? "该课程已归档，请恢复后再编辑。"
-            : "请重新加载课程详情后再编辑。"}
-        />
-      )}
+      <EditCourseForm
+        key={courseId.toLowerCase()}
+        courseId={resolvedCourseId}
+        initialCourse={record}
+        loadError={viewModel.mode === "error" ? viewModel.description : undefined}
+      />
     </section>
   );
 }

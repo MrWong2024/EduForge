@@ -49,14 +49,16 @@
 | 领域 | 代表性入口及核对方法 |
 |---|---|
 | 路由、认证与页面账号 | `routes-paths` 直接断言 `/login`、`/teacher`、`/student/dashboard`，检查单段与双段编码、`tasksFromClassroom` 的班级查询编码与 `status=PUBLISHED`、模板列表 `returnTo` 安全回退和上下文保留。`auth-security` 查可信 origin、合法 `next`、角色、密码边界、页面账号绑定及迟到回执。 |
-| 课程、班级与成员 | `course-edit`、`classroom-edit` 对照服务端原文、控件换行和净变化 PATCH。`classroom-creation-courses` 查跨页补选、账号归属和目标缺失时不擅自替选。`join-classroom-form` 查入班码转换及空输入零请求，`teacher-list-pagination` 查末页恢复和逐成员移出结果。 |
+| 记录版本与传递 | `record-version` 查非负安全整数、零值和上限、删除查询与回执、409 根错误码，以及完整记录与只读摘要的区别。`version-transport` 查数字版本、原始查询串、账号头、状态码、重新加入确认字段和显式核对读取的账号复查。 |
+| 课程与班级 | `course-edit`、`classroom-edit` 对照原文、控件换行、净变化与起点版本、写后回执。`course-edit` 另查核对读取交错及重建编辑起点。`classroom-creation-courses` 查跨页补选、账号归属和目标缺失时不擅自替选。`teacher-resource-lifecycle` 查创建、归档、恢复、删除的请求、目标与版本，区分非空拒绝、旧版本和结果未知。 |
+| 成员关系 | `teacher-list-pagination` 查末页恢复、名册行和逐成员结果。`classroom-member-removal` 对照行内 `enrollmentVersion`、回执中的班级版本和关系版本，查旧名册与未确认结果的处理。`join-classroom-form` 查入班码转换、空输入零请求、普通加入、重新加入确认依据、请求及回执。 |
 | 模板与课堂发布 | `task-template-edit`、`task-difficulty`、`task-ai-context-refs` 查作者与状态、筛选、原文及引用顺序，区分省略、清空和回执确认。`classroom-task-settings` 查目标实例、截止时刻、迟交设置与下次编辑基准。 |
 | 作品、反馈与 AI 申请 | `text-task-adapters`、`submission-ai-review`、`teacher-feedback-edit` 对照首次提交与历史身份、同次编辑版本、组合读取、反馈归属、AI 申请资格及结果未确认时的恢复。用受控交错核对旧读取不会覆盖新操作。 |
 | 看板、轨迹与复盘 | `dashboard-response` 查师生投影、空页及学生参与资格。`text-task-adapters`、`review-pack-student-groups` 分别核对学习轨迹与复盘分组。`course-overview` 区分页码、页大小和当前页摘要。 |
 | 报表与学习分析 | `classroom-report-responses` 查周报、过程性评价及辅助班名失败。`classroom-export-snapshot-query`、`classroom-export-snapshot-summary` 核对查询参数保留与正式摘要。`ai-learning-analytics` 查组合读取、筛选分页、可降级条件及调用次数。区分合法零值、空集合、未知值和缺失必需字段。 |
 | 展示与工具 | `ui-display` 查状态、反馈标签、公开错误摘要、AI 指标及有反馈无标签的显示语义。`eslint-config` 用 ESLint 公共 API 核对实际配置的规则标识、严重级别及忽略范围，只静态检查探针 MJS 源码。 |
 
-- `auth-security.contract.spec.ts` 通过 `NextRequest` 直接调用生产 BFF 的 GET、POST，临时设置 `FRONTEND_BACKEND_ORIGIN` 并替换 `fetch`，核对页面账号头、缺值、无关头剔除及退出清 Cookie 回执，结束后恢复两者。`classroom-task-settings` 临时设置并恢复 `TZ` 来核对本地时间。
+- `auth-security` 通过 `NextRequest` 直接调用生产 BFF 的 GET、POST，核对页面账号头、缺值、无关头剔除及退出清 Cookie 回执。`version-transport` 从页面请求客户端经 `NextRequest` 调用同一 BFF 的 PATCH、POST、DELETE。两者临时设置 `FRONTEND_BACKEND_ORIGIN` 并替换 `fetch`，结束后恢复两者。`classroom-task-settings` 临时设置并恢复 `TZ` 来核对本地时间。
 - `classroom-task-settings`、`review-pack-student-groups`、`task-submission-feedback-preview` 用 `renderToStaticMarkup` 分别验证课堂实例标签、复盘分组卡和按次反馈预览。项目没有独立组件测试套件。
 - `routes-paths` 未直接断言首页和三个公开案例路径。按页面源码、构建产出、[公开页面 HTTP](#公开首页与案例)或实际导航核实。
 - `task-rubric.contract.spec.ts` 验证评阅标准 helper 对多行文字的处理、创建时空白省略、编辑时显式清空、摘要和连续保存基准。发布候选 DTO 不提供 `rubric`，无法据此判断模板是否填写。`PublishClassroomTaskForm` 提示用户到模板详情核对。该合约未直接断言此提示，按组件源码或页面验证。
@@ -131,7 +133,8 @@ Chrome 或 Edge 冒烟必须新开本轮专用窗口，确认控制工具连接�
 |---|---|
 | 公开首页与案例 | 在 `/` 点击或用左右键、Home、End 切换，核对焦点、选中态、预览和两处详情入口同步，进入的案例与选择一致。详情页直接进入、切换、刷新和后退，核对跨页链接及 `aria-current`，展开代码并用键盘局部横滚。阅读与切换期间检查无业务、模型请求或登录预取。 |
 | 认证与账号 | `/login` 查登录拒绝后保留输入、成功后立即清空密码、身份确认后按安全 `next` 或角色跳转。探针失败时查提示与显式恢复。师生账户页查改密和会话恢复。`/forgot-password` 查通用成功提示与冷却，`/reset-password` 查缺失或无效令牌。另查正常退出回首页及原会话失效。 |
-| 教师课程与班级 | `/teacher/courses` 建课，带课程进入 `/teacher/classrooms`，核对跨页选课、缺项恢复、建班目标和成员移出。课程与班级编辑检查初值、改后还原、按 Enter 不发无变化 PATCH、保存后再打开。 |
+| 教师课程与班级 | `/teacher/courses` 建课，带课程进入 `/teacher/classrooms`，核对跨页选课、缺项恢复、建班目标及创建回执。编辑检查初值、改后还原、按 Enter 不发无变化 PATCH、保存后再打开。列表检查归档、恢复、两种状态下的删除与取消，以及筛选、末页恢复和焦点。 |
+| 成员关系 | 在 `/teacher/classrooms/[classroomId]/members` 查在班行移出、归档班级成员管理、逐人结果与分页刷新。在 `/student/classrooms/join` 对照首次、重复加入和确认重新加入，检查取消或 Esc 保留输入且不追加请求，改码后原确认失效。 |
 | 模板与课堂发布 | 从 `/teacher/tasks` 创建、编辑并重开，核对难度、评阅标准和列表回跳。在 `/teacher/classrooms/[classroomId]/tasks` 切换筛选、追加候选、查看核对提示，检查过期响应、选中项、发布回执和实例设置。 |
 | 模板资料引用 | 创建页无入口且请求省略引用。在 `/teacher/tasks/[taskId]/edit` 对照无引用隐藏、已有引用修改、非法输入和保存失败。未改时省略，清空后原会话局部刷新保留栏目，完整重载按持久值显示。经正式 API 补引用后重开，核对只读分组文件列表、长文本滚动和编辑草稿。 |
 | 学生入班与作品 | 从 `/student/classrooms/join` 入班，经 `/student/dashboard` 查看历史筛选和分页，进入 `/student/classrooms/[classroomId]/tasks/[classroomTaskId]`。核对阅读、迟交与提交资格、首次提交、按次预览及详情导航。在 `/student/submissions/[submissionId]` 修订同次作品，按资格申请 AI 并查看反馈。 |
@@ -150,6 +153,9 @@ Chrome 或 Edge 冒烟必须新开本轮专用窗口，确认控制工具连接�
 - **跨标签换号。** 在原标签填写教师创建表单、学生入班码或提交草稿，另一标签切换账号。分别从旧页写入和退出，核对账号冲突提示、旧编辑会话结束、另一标签仍登录，以及浏览器和 APP 各自收到的请求数。用同账号多标签正常操作作对照。
 - **迟到成功。** 在 APP 接受原账号写入后暂缓交付真实成功回执，换号后再放行。核对写后 `users/me` 返回的身份及原页面访问是否仍有效，确认旧回执没有驱动新账号页面，独立回读资源归属。账号暂不可确认时检查输入保留及暂停写入。退出成功直接使用回执，迟到退出单独观察，不套用业务写后的账号复查。
 - **重复操作与拒绝。** 在请求等待期间重复点击或按 Enter，核对输入保护、禁用状态和实际写请求数。分别检查明确拒绝后的纠正入口、冲突后的核对及未确认写入的恢复，刷新、读取和核对不得自动重放写请求。
+- **课程与班级。** 同账号双标签修改同一记录的不同字段，检查后提交者仍带原版本，冲突后保留草稿并暂停保存。显式核对先失败再成功，对照草稿与最新详情，主动重新编辑后以整条最新记录为起点，旧草稿仅供参照。另查归档后编辑受限、旧删除确认被拒、刷新后重新确认及非空拒绝。
+- **移出与重新加入。** 打开移出确认后让同一学生被移出再加入，核对同名、同 ID 的新在班关系不受旧确认影响。刷新名册后须重新确认。学生双标签取得同一重新加入确认，一页先成功，另一页冲突后保留加入码，不循环提交。分别记录普通和确认 POST 的字段及次数。
+- **结果未知。** 对照已受理但回执丢失与回执无法核验，检查编辑、删除、移出及加入暂停重复提交，保留目标或输入并提供核对入口。复读值相同、目标消失、成员不在当前页或看板未列出班级均不足以判定原请求结果。
 - **回执与读取。** 将大小写等价的 ObjectId 与另一合法 ID 对照。对错作者的模板创建回执或错目标的保存回执，检查草稿保留与显式核对。课堂发布回执与所选目标或设置矛盾时，检查原选择和提示，对照列表刷新前后 POST 数，确认刷新只读。暂缓设置保存后的列表刷新，立即重开应采用回执，迟到列表不覆盖新草稿。学生任务或作品详情从合法响应切到畸形 200，检查错误提示和入口收起，显式重试后恢复。受控密码重置或登录探针结果不证明真实凭据变化或邮件送达。
 - **作品与 AI。** 首次提交结果不明时比较同账号、同任务的历史 ID 集合。同次编辑以双标签制造版本竞争，核对旧草稿仍绑定原作品、访问、账号及 `expectedRevision`。冲突或结果不明时显式复读，用户确认后才更新基准。对照迟到读取和新版本，AI 申请未确认时须在事后显式刷新完整详情才能重新判定资格，自动轮询不能解锁。
 - **教师反馈。** 新增草稿绑定开始批阅时的作品版本。用同一教师双标签分别编辑同一条历史反馈的相同和不同字段，核对冲突保留、不同字段保存及独立复读结果。暂缓交付保存前发起的读取，检查同毫秒旧结果不会覆盖已接纳的反馈或推进另一份草稿。

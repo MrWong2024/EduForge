@@ -13,12 +13,13 @@ import {
   type PageAccountScope,
 } from "@/lib/api/browser-client";
 import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
+import { isSameObjectId } from "@/lib/api/object-id";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import {
   type CreateClassroomRequest,
   toClassroomCreationCourseListResponse,
-  toClassroomCreateResponse,
 } from "@/lib/api/types-teacher";
+import { createTeacherResource } from "@/lib/teacher-resource-lifecycle";
 import {
   checkClassroomCreationCoursePage,
   classroomCoursePagePath,
@@ -145,7 +146,7 @@ export function CreateClassroomForm({ creationCourses }: { creationCourses: Clas
   );
   const selectedCourseOutsidePages = !coursesUnavailable && !targetUnavailable &&
     selectedCourseId !== undefined &&
-    !pagedCourses.some((course) => course.id === selectedCourseId);
+    !pagedCourses.some((course) => isSameObjectId(course.id, selectedCourseId));
   const appliedCheck = selectionCheck?.source === firstPage && selectionCheck.courseId === selectedCourseId
     ? selectionCheck
     : undefined;
@@ -278,7 +279,7 @@ export function CreateClassroomForm({ creationCourses }: { creationCourses: Clas
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!hasVerifiedCourse || submitLocked.current || isLocked || outcomeUncertain) {
+    if (!hasVerifiedCourse || submitLocked.current || isLocked || outcomeUncertain || !pageAccount?.canWrite()) {
       return;
     }
     const trimmedName = name.trim();
@@ -304,19 +305,12 @@ export function CreateClassroomForm({ creationCourses }: { creationCourses: Clas
 
     let classroomId: string;
     try {
-      const payload = await fetchJson<unknown>("classrooms", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json",
-        },
-        body: JSON.stringify(requestBody),
+      classroomId = await createTeacherResource(fetchJson, pageAccount.expectedUserId, {
+        resource: "classroom",
+        body: requestBody,
       });
-
-      const response = toClassroomCreateResponse(payload);
-      if (response.status !== "ACTIVE") throw new Error("Unexpected classroom create response");
-      classroomId = response.id;
     } catch (error) {
+      if (!isOriginalPage()) return;
       if (isDefiniteCreateRejection(error)) {
         const summary = getCreateErrorSummary(error.status);
         const detail = extractRawDetail(error);
@@ -332,10 +326,9 @@ export function CreateClassroomForm({ creationCourses }: { creationCourses: Clas
       return;
     }
 
+    if (!isOriginalPage()) return;
     startNavigation(() => {
-      if (isOriginalPage()) {
-        router.push(paths.teacher.classroomDashboard(classroomId));
-      }
+      router.push(paths.teacher.classroomDashboard(classroomId));
       setName("");
       setSuccessMessage("班级已创建。");
       setIsSubmitting(false);

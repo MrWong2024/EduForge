@@ -8,6 +8,7 @@ import {
 } from "@/lib/api/classroom-task-dates";
 import { readClassroomTaskAllowLate } from "@/lib/classroom-task-allow-late";
 import { isObjectIdString, isSameObjectId } from "./object-id";
+import { requireRecordVersion } from "./record-version";
 import {
   requireSubmissionAttemptNo,
   requireSubmissionFirstLateness,
@@ -109,7 +110,7 @@ export type ClassroomCourseSummary = {
 };
 
 export type ClassroomListResponse = {
-  items: ClassroomSummary[];
+  items: (ClassroomSummary & { version: number; teacherId: string })[];
   page: number;
   limit: number;
   total: number;
@@ -128,7 +129,7 @@ export type CourseSummary = {
 };
 
 export type CourseListResponse = {
-  items: CourseSummary[];
+  items: (CourseSummary & { version: number; createdBy: string })[];
   page: number;
   limit: number;
   total: number;
@@ -142,6 +143,7 @@ export type CreateCourseRequest = {
 };
 
 export type UpdateCourseRequest = {
+  expectedVersion: number;
   code?: string;
   name?: string;
   term?: string;
@@ -152,11 +154,16 @@ export type UpdateCourseRequest = {
 export const COURSE_STATUSES = ["ACTIVE", "ARCHIVED"] as const;
 export type CourseStatus = (typeof COURSE_STATUSES)[number];
 
-export type CourseCreateResponse = Pick<CourseSummary, "id" | "status">;
-
 type CourseSummaryWithLabel = CourseSummary & { courseLabel?: TaskCourseLabel };
-export type CourseDetailResponse = CourseSummaryWithLabel & { name: string; term: string };
-export type CourseUpdateResponse = CourseCreateResponse;
+export type CourseDetailResponse = CourseSummaryWithLabel & {
+  version: number;
+  createdBy: string;
+  code: string;
+  name: string;
+  term: string;
+};
+export type CourseCreateResponse = CourseDetailResponse;
+export type CourseUpdateResponse = CourseDetailResponse;
 
 export type CourseOverviewErrorItem = {
   code?: string;
@@ -211,15 +218,21 @@ export type CreateClassroomRequest = {
 };
 
 export type UpdateClassroomRequest = {
+  expectedVersion: number;
   name?: string;
   status?: ClassroomStatus;
 };
 
-export type ClassroomCreateResponse = Pick<ClassroomSummary, "id" | "status">;
-
-export type ClassroomDetailResponse = ClassroomSummary;
-export type ClassroomEditDetailResponse = ClassroomDetailResponse & { name: string };
-export type ClassroomUpdateResponse = ClassroomCreateResponse;
+export type ClassroomDetailResponse = ClassroomSummary & {
+  version: number;
+  teacherId: string;
+  courseId: string;
+  joinCode: string;
+  name: string;
+};
+export type ClassroomEditDetailResponse = ClassroomDetailResponse;
+export type ClassroomCreateResponse = ClassroomDetailResponse;
+export type ClassroomUpdateResponse = ClassroomDetailResponse;
 
 export type ClassroomTasksResponse = TaskPage<ClassroomTaskSummary>;
 
@@ -938,6 +951,7 @@ export type ExportSnapshotResponse = {
 
 export type ClassroomStudent = {
   id: string;
+  enrollmentVersion: number;
   name: string | null;
   email: string;
   studentNo: string | null;
@@ -975,7 +989,7 @@ const readTeacherEntityPage = (record: UnknownRecord, errorMessage: string) => {
   return { items: items as unknown[], total, page, limit };
 };
 
-const readClassroomIdentity = (record: UnknownRecord, expectedId?: string): ClassroomCreateResponse => ({
+const readClassroomIdentity = (record: UnknownRecord, expectedId?: string) => ({
   id: requireTeacherEntityId(record.id, "Invalid classroom response", expectedId),
   status: requireClassroomStatus(record.status),
 });
@@ -1021,40 +1035,73 @@ const toClassroomCourseSummary = (
   return hasReadableCourse ? course : undefined;
 };
 
-export const toClassroomCreateResponse = (
-  payload: unknown,
-): ClassroomCreateResponse => readClassroomIdentity(asRecord(payload));
-
-export const toClassroomDetailResponse = (
-  payload: unknown,
-  expectedId?: string,
-): ClassroomDetailResponse => toClassroomSummary(payload, expectedId);
+const classroomVersionFields = (record: UnknownRecord) => ({
+  version: requireRecordVersion(record.version, "Invalid classroom response"),
+  teacherId: requireTeacherEntityId(record.teacherId, "Invalid classroom response"),
+});
 
 export const toClassroomEditDetailResponse = (
   payload: unknown,
   expectedId?: string,
 ): ClassroomEditDetailResponse => {
   const source = asRecord(payload);
-  const { name } = source;
-  if (typeof name !== "string") throw new Error("Invalid classroom response");
-  return { ...readClassroomFields(source, expectedId), name };
+  const { name, joinCode } = source;
+  if (typeof name !== "string" || typeof joinCode !== "string" || !joinCode.trim()) {
+    throw new Error("Invalid classroom response");
+  }
+  return {
+    ...readClassroomFields(source, expectedId),
+    ...classroomVersionFields(source),
+    courseId: requireTeacherEntityId(source.courseId, "Invalid classroom response"),
+    name,
+    joinCode,
+  };
 };
 
-export const toClassroomUpdateResponse = (
+export const toClassroomDetailResponse = (
   payload: unknown,
   expectedId?: string,
-): ClassroomUpdateResponse => readClassroomIdentity(asRecord(payload), expectedId);
+): ClassroomDetailResponse => {
+  const detail = toClassroomEditDetailResponse(payload, expectedId);
+  return { ...detail, name: detail.name.trim() };
+};
+
+export const toClassroomCreateResponse = (payload: unknown): ClassroomCreateResponse => {
+  const classroom = toClassroomEditDetailResponse(payload);
+  if (classroom.version !== 0 || classroom.status !== "ACTIVE") throw new Error("Invalid classroom response");
+  return classroom;
+};
+
+export const toClassroomUpdateResponse = toClassroomEditDetailResponse;
+
+export const toEnrollmentResponse = (payload: unknown) => {
+  const classroom = toClassroomEditDetailResponse(payload);
+  const { userId, status, version } = asRecord(asRecord(payload).enrollment);
+  if (!isObjectIdString(userId) || (status !== "ACTIVE" && status !== "REMOVED")) {
+    throw new Error("Invalid enrollment response");
+  }
+  return {
+    ...classroom,
+    enrollment: { userId, status, version: requireRecordVersion(version, "Invalid enrollment response") } as const,
+  };
+};
 
 export const toClassroomListResponse = (
   payload: unknown,
 ): ClassroomListResponse => {
   const page = readTeacherEntityPage(asRecord(payload), "Invalid classroom list response");
-  return { ...page, items: page.items.map((item) => toClassroomSummary(item)) };
+  return {
+    ...page,
+    items: page.items.map((item) => ({
+      ...toClassroomSummary(item),
+      ...classroomVersionFields(asRecord(item)),
+    })),
+  };
 };
 
-const readCourseIdentity = (record: UnknownRecord, expectedId?: string): CourseCreateResponse => ({
-  id: requireTeacherEntityId(record.id, "Invalid course response", expectedId),
-  status: requireCourseStatus(record.status),
+const courseVersionFields = (record: UnknownRecord) => ({
+  version: requireRecordVersion(record.version, "Invalid course response"),
+  createdBy: requireTeacherEntityId(record.createdBy, "Invalid course response"),
 });
 
 const readCourseOptionFields = (record: UnknownRecord, expectedId?: string) => ({
@@ -1084,31 +1131,32 @@ export const toCourseSummary = (value: unknown, expectedId?: string): CourseSumm
   };
 };
 
-export const toCourseCreateResponse = (
-  payload: unknown,
-): CourseCreateResponse => readCourseIdentity(asRecord(payload));
-
 export const toCourseDetailResponse = (
   payload: unknown,
   expectedId?: string,
 ): CourseDetailResponse => {
   const source = asRecord(payload);
-  const { name, term } = source;
-  if (typeof name !== "string" || typeof term !== "string") {
+  const { name, term, code } = source;
+  if (typeof name !== "string" || typeof term !== "string" || typeof code !== "string") {
     throw new Error("Invalid course response");
   }
   return {
     ...readCourseFields(source, expectedId),
+    ...courseVersionFields(source),
+    code: code.trim(),
     courseLabel: readCourseLabel(source.courseLabel),
     name,
     term,
   };
 };
 
-export const toCourseUpdateResponse = (
-  payload: unknown,
-  expectedId?: string,
-): CourseUpdateResponse => readCourseIdentity(asRecord(payload), expectedId);
+export const toCourseCreateResponse = (payload: unknown): CourseCreateResponse => {
+  const course = toCourseDetailResponse(payload);
+  if (course.version !== 0 || course.status !== "ACTIVE") throw new Error("Invalid course response");
+  return course;
+};
+
+export const toCourseUpdateResponse = toCourseDetailResponse;
 
 const toCourseOverviewErrorItem = (value: unknown): CourseOverviewErrorItem => {
   const record = asRecord(value);
@@ -1152,6 +1200,7 @@ export const toCourseListResponse = (payload: unknown): CourseListResponse => {
       const record = asRecord(item);
       return {
         ...readCourseSummaryFields(record),
+        ...courseVersionFields(record),
         courseLabel: asOptionalString(record.courseLabel),
       };
     }),
@@ -2367,6 +2416,7 @@ const toClassroomStudent = (value: unknown): ClassroomStudent => {
     name: asString(name) ?? null,
     email,
     studentNo: asString(studentNo) ?? null,
+    enrollmentVersion: requireRecordVersion(record.enrollmentVersion, "Invalid classroom member response"),
     status,
     joinedAt,
   };

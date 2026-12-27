@@ -67,14 +67,6 @@ const asNullableBoolean = (value: unknown): boolean | null | undefined => {
   return undefined;
 };
 
-export type JoinClassroomResponse = {
-  id?: string;
-  name?: string;
-  joinCode?: string;
-  status?: string;
-  raw: UnknownRecord;
-};
-
 export type StudentTaskCompletionStatusValue =
   | "NOT_SUBMITTED"
   | "NO_FEEDBACK"
@@ -446,20 +438,6 @@ export const toFeedbackItem = (
   if (isObjectIdString(createdBy)) return { ...fields, source, createdBy: createdBy.toLowerCase() };
   if (source === "TEACHER" || createdBy !== undefined) throw new Error("Invalid feedback author");
   return { ...fields, source };
-};
-
-export const toJoinClassroomResponse = (
-  payload: unknown,
-): JoinClassroomResponse => {
-  const record = asRecord(payload);
-
-  return {
-    id: asString(record.id),
-    name: asString(record.name),
-    joinCode: asString(record.joinCode),
-    status: asString(record.status),
-    raw: record,
-  };
 };
 
 const requireStudentDashboardNumber = (value: unknown, min: number): number => {

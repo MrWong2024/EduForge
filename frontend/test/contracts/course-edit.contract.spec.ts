@@ -1,4 +1,6 @@
 import { expect, test } from "@playwright/test";
+import { createPageFetch, type PageAccountScope } from "../../lib/api/browser-client";
+import { beginTeacherEdit, readTeacherEdit } from "../../lib/teacher-record-edit";
 import { getTeacherResourceDeleteError } from "../../lib/api/teacher-resource-delete-error";
 import {
   toCourseCreateResponse,
@@ -10,7 +12,9 @@ import {
   toClassroomDetailResponse,
 } from "../../lib/api/types-teacher";
 import {
+  acceptCourseEdit,
   buildCourseEditPatch,
+  courseEditRequest,
   toCourseEditFields,
 } from "../../lib/course-edit";
 
@@ -19,12 +23,13 @@ const otherCourseId = "64aa0011bb22cc33dd44ee02";
 
 const courseResponse = {
   id: courseId,
+  version: 0,
   code: "CS101",
   name: " 程序设计基础 ",
   term: " 2026 秋 ",
   courseLabel: "程序设计基础",
   status: "ACTIVE",
-  createdBy: "teacher-course-edit-contract",
+  createdBy: "64aa0011bb22cc33dd44ef01",
   createdAt: "2026-11-20T08:00:00.000Z",
   updatedAt: "2026-11-21T08:00:00.000Z",
 };
@@ -76,9 +81,12 @@ test("course summary and list keep their existing trimmed display values", () =>
   expect(list.items[0]?.term).toBe("2026 秋");
 });
 
-test("course projections preserve the formal optional label and identity-only receipts", () => {
+test("course projections preserve the formal optional label and write receipts require the full record", () => {
   const page = { page: 1, limit: 10, total: 1 };
-  const classroom = { id: "64aa0011bb22cc33dd44ee02", status: "ACTIVE" };
+  const classroom = {
+    id: "64aa0011bb22cc33dd44ce02", status: "ACTIVE", version: 7, teacherId: courseResponse.createdBy,
+    courseId, name: "A", joinCode: "ABC123",
+  };
   const readListLabel = (course: unknown) => toCourseListResponse({ ...page, items: [course] }).items[0]?.courseLabel;
   const readOverviewLabel = (course: unknown) => toCourseOverviewResponse({ ...page, total: 0, items: [], course }).course.courseLabel;
   const readClassroomLabel = (course: unknown) => toClassroomDetailResponse({ ...classroom, course }).course?.courseLabel;
@@ -95,14 +103,17 @@ test("course projections preserve the formal optional label and identity-only re
       expect(() => read({ ...courseResponse, courseLabel })).toThrow("Invalid course response");
     }
   }
-  expect(toCourseCreateResponse({ id: courseId, status: "ACTIVE" })).toEqual({ id: courseId, status: "ACTIVE" });
-  expect(toCourseUpdateResponse({ id: courseId, status: "ARCHIVED" })).toEqual({ id: courseId, status: "ARCHIVED" });
+  expect(() => toCourseCreateResponse({ id: courseId, status: "ACTIVE" })).toThrow();
+  expect(() => toCourseUpdateResponse({ id: courseId, status: "ARCHIVED" })).toThrow();
+  expect(toCourseCreateResponse(courseResponse)).toMatchObject(courseResponse);
+  expect(toCourseUpdateResponse({ ...courseResponse, status: "ARCHIVED", version: 5 }))
+    .toMatchObject({ id: courseId, status: "ARCHIVED", version: 5 });
 });
 
 test("course detail and write receipts require the official root ID and status", () => {
-  const { id, status, name, term } = courseResponse;
-  const root = { id, status, name, term };
-  const onlyAlias = { courseId: otherCourseId, status, name, term };
+  const { id, status, ...other } = courseResponse;
+  const root = courseResponse;
+  const onlyAlias = { ...other, courseId: otherCourseId, status };
   for (const parse of [toCourseDetailResponse, toCourseCreateResponse, toCourseUpdateResponse]) {
     expect(parse({ ...root, ...onlyAlias, data: { id: otherCourseId, status: "ARCHIVED" } }))
       .toMatchObject({ id, status });
@@ -110,7 +121,7 @@ test("course detail and write receipts require the official root ID and status",
     expect(() => parse(onlyAlias)).toThrow("Invalid course response");
     expect(() => parse({ ...root, id: [], data: root })).toThrow("Invalid course response");
     expect(() => parse({ ...root, id: "bad" })).toThrow("Invalid course response");
-    expect(() => parse({ id, name, term, data: root })).toThrow("Invalid course response");
+    expect(() => parse({ id, ...other, data: root })).toThrow("Invalid course response");
   }
 });
 
@@ -145,7 +156,7 @@ test("course list reads only official root pagination and never replaces or drop
   expect(() => toCourseListResponse({
     ...official,
     total: 102,
-    items: [...official.items, { courseId: otherCourseId, status: "ACTIVE" }],
+    items: [...official.items, { ...courseResponse, id: undefined, courseId: otherCourseId }],
   }))
     .toThrow("Invalid course response");
 });
@@ -367,6 +378,8 @@ for (const { label, courseLabel } of unclassifiedResponses) {
   test(`${label} uses the empty form option without sending an incidental clear`, () => {
     const detail = toCourseDetailResponse({
       id: "64aa0011bb22cc33dd44ee02",
+      createdBy: courseResponse.createdBy,
+      version: 9,
       status: "ACTIVE",
       code: "CS101",
       name: " 程序设计基础 ",
@@ -398,3 +411,156 @@ for (const { label, courseLabel } of unclassifiedResponses) {
     ).toStrictEqual({ courseLabel: "数据结构" });
   });
 }
+
+test("versioned course requests keep the opening basis separate from the editable fields", () => {
+  const record = toCourseDetailResponse(courseResponse);
+  expect(courseEditRequest(record, baseline)).toBeUndefined();
+  expect(courseEditRequest(record, { ...baseline, code: " CS101 " })).toBeUndefined();
+  expect(courseEditRequest(record, { ...baseline, term: " " })).toBeNull();
+  expect(courseEditRequest(record, { ...baseline, courseLabel: "" })).toStrictEqual({
+    expectedVersion: 0, courseLabel: "",
+  });
+  const older = toCourseDetailResponse({ ...courseResponse, version: 31 });
+  expect(courseEditRequest(older, { ...baseline, code: " CS102 ", name: " A ", term: " T " }))
+    .toStrictEqual({ code: "CS102", name: " A ", term: " T ", expectedVersion: 31 });
+  expect(courseEditRequest(older, { ...baseline, courseLabel: "数据结构" }))
+    .toStrictEqual({ courseLabel: "数据结构", expectedVersion: 31 });
+});
+
+test("the full course requires a business version even when its overview omits one", () => {
+  const list = (row: unknown) => toCourseListResponse({ items: [row], page: 1, limit: 20, total: 1 });
+  for (const version of [undefined, null, "0", false, -1, 0.25, [1], {}, Number.MAX_SAFE_INTEGER + 1]) {
+    const invalid = { ...courseResponse, version, __v: 0, coordinationSeq: 5 };
+    for (const parse of [toCourseCreateResponse, toCourseDetailResponse, toCourseUpdateResponse, list]) {
+      expect(() => parse(invalid)).toThrow();
+    }
+  }
+  expect(() => toCourseCreateResponse({ ...courseResponse, version: 1 })).toThrow();
+  expect(() => toCourseCreateResponse({ ...courseResponse, status: "ARCHIVED" })).toThrow();
+  expect(list({ ...courseResponse, version: 21 }).items[0].version).toBe(21);
+  const { version, ...summary } = courseResponse;
+  expect(version).toBe(0);
+  expect(toCourseOverviewResponse({ course: summary, items: [], page: 1, limit: 20, total: 0 }).course)
+    .toMatchObject({ id: courseId, code: "CS101" });
+});
+
+test("course edit requires the actual next version, name, code, term and label removal", () => {
+  const original = toCourseDetailResponse(courseResponse);
+  const body = { expectedVersion: 0, name: " A ", term: " T ", code: "CS102", courseLabel: "" } as const;
+  const response = { ...courseResponse, version: 1, name: " A ", term: " T ", code: "CS102", courseLabel: undefined };
+  expect(acceptCourseEdit({ ...response, id: courseId.toUpperCase() }, original, body).version).toBe(1);
+  for (const mismatch of [
+    { id: otherCourseId }, { createdBy: otherCourseId }, { version: 0 }, { version: 2 },
+    { status: "ARCHIVED" }, { name: "A" }, { code: "CS101" }, { term: "T" }, { courseLabel: "未分类" },
+  ]) {
+    expect(() => acceptCourseEdit({ ...response, ...mismatch }, original, body)).toThrow();
+  }
+});
+
+test("restart uses the entire new course, keeps the draft for reference only and never infers success", () => {
+  const original = toCourseDetailResponse(courseResponse);
+  const draft = { ...baseline, term: "较早的输入" };
+  const current = toCourseDetailResponse({ ...courseResponse, version: 1, name: "另一页面的名称" });
+  const restarted = beginTeacherEdit(current, toCourseEditFields, draft);
+  expect(restarted.reference).toEqual(draft);
+  expect(restarted.draft).toMatchObject({ name: "另一页面的名称", term: courseResponse.term });
+  expect(courseEditRequest(restarted.baseline, restarted.draft)).toBeUndefined();
+  expect(courseEditRequest(original, draft)).toEqual({ expectedVersion: 0, term: draft.term });
+  expect(courseEditRequest(current, { ...restarted.draft, term: "用户重新输入" }))
+    .toEqual({ expectedVersion: 1, term: "用户重新输入" });
+  expect(beginTeacherEdit(current, toCourseEditFields).reference).toBeUndefined();
+  expect(() => beginTeacherEdit({ ...current, status: "ARCHIVED" }, toCourseEditFields)).toThrow();
+});
+
+test("a delayed read from an earlier visit cannot replace a later confirmed course save", async () => {
+  const savedFetch = globalThis.fetch;
+  const original = toCourseDetailResponse(courseResponse);
+  const path = "courses/" + courseId;
+  let visit = 1;
+  const scope: PageAccountScope = {
+    expectedUserId: original.createdBy,
+    canWrite: () => true,
+    capture: () => () => true,
+    capturePage: () => {
+      const start = visit;
+      return () => start === visit;
+    },
+    onMismatch: () => { throw new Error("unexpected account switch"); },
+    onUnconfirmedSuccess: () => { throw new Error("unexpected suspension"); },
+  };
+  const client = createPageFetch(scope);
+  const methods: string[] = [];
+  let release!: (response: Response) => void;
+  const delayed = new Promise<Response>((resolve) => { release = resolve; });
+  globalThis.fetch = async (url, options) => {
+    methods.push(options?.method ?? "GET");
+    if (String(url).endsWith("/users/me")) {
+      return Response.json({ id: original.createdBy, roles: ["teacher"] });
+    }
+    if (options?.method === "PATCH") return Response.json({ ...courseResponse, name: "新名称", version: 1 });
+    return delayed;
+  };
+  try {
+    const first = readTeacherEdit(client, path, toCourseDetailResponse, original, scope.capturePage());
+    visit++;
+    const body = { expectedVersion: 0, name: "新名称" };
+    const reply = await client(path, { method: "PATCH", body: JSON.stringify(body), expectedStatus: 200 });
+    const saved = acceptCourseEdit(reply, original, body);
+    expect(saved).toMatchObject({ name: "新名称", version: 1 });
+    release(Response.json(courseResponse));
+    await expect(first).rejects.toThrow();
+    expect(methods).toEqual(["GET", "PATCH", "GET", "GET"]);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});
+
+test("a review read cannot replace a newer basis, cross accounts or replay a write", async () => {
+  const scope: PageAccountScope = {
+    expectedUserId: courseResponse.createdBy,
+    canWrite: () => false,
+    capture: () => () => true,
+    capturePage: () => () => true,
+    onMismatch: () => { throw new Error("unexpected account switch"); },
+    onUnconfirmedSuccess: () => { throw new Error("unexpected write"); },
+  };
+  const savedFetch = globalThis.fetch;
+  const methods: string[] = [];
+  const fetchJson = createPageFetch(scope);
+  const pending: ((response: Response) => void)[] = [];
+  globalThis.fetch = async (path, options) => {
+    methods.push(options?.method ?? "GET");
+    if (String(path).endsWith("/users/me")) {
+      return Response.json({ id: courseResponse.createdBy, roles: ["teacher"] });
+    }
+    return new Promise<Response>((resolve) => pending.push(resolve));
+  };
+  const original = toCourseDetailResponse(courseResponse);
+  const read = (record = original, active = () => true) =>
+    readTeacherEdit(fetchJson, "courses/" + courseId, toCourseDetailResponse, record, active);
+  try {
+    const first = read();
+    pending[0](Response.json({}, { status: 503 }));
+    await expect(first).rejects.toThrow();
+    let stillCurrent = true;
+    const old = read(original, () => stillCurrent);
+    const latest = read();
+    pending[2](Response.json({ ...courseResponse, version: 2 }));
+    const next = await latest;
+    expect(next?.version).toBe(2);
+    stillCurrent = false;
+    pending[1](Response.json({ ...courseResponse, version: 1 }));
+    expect(await old).toBeUndefined();
+    const stale = read(next);
+    pending[3](Response.json({ ...courseResponse, version: 1 }));
+    await expect(stale).rejects.toThrow();
+    const wrongOwner = read();
+    pending[4](Response.json({ ...courseResponse, createdBy: otherCourseId }));
+    await expect(wrongOwner).rejects.toThrow();
+    // Each of the five reads checks identity, including the failed read.
+    expect(pending).toHaveLength(5);
+    expect(methods).toEqual(Array(10).fill("GET"));
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+});

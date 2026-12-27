@@ -1,4 +1,11 @@
-import type { UpdateClassroomRequest } from "@/lib/api/types-teacher";
+import {
+  type ClassroomEditDetailResponse,
+  type UpdateClassroomRequest,
+  toClassroomUpdateResponse,
+} from "@/lib/api/types-teacher";
+import { isSameObjectId } from "@/lib/api/object-id";
+import { isNextRecordVersion } from "@/lib/api/record-version";
+import { versionedEdit } from "./teacher-record-edit";
 import { safeGet } from "@/lib/ui/format";
 import { toSingleLineInputValue } from "./form-text-values";
 
@@ -33,4 +40,26 @@ export function buildClassroomEditPatch(
     return {};
   }
   return { name };
+}
+
+export function classroomEditRequest(baseline: ClassroomEditDetailResponse, name: string) {
+  return versionedEdit(baseline.version, buildClassroomEditPatch(baseline.name, name));
+}
+
+export function acceptClassroomEdit(
+  payload: unknown,
+  baseline: ClassroomEditDetailResponse,
+  request: UpdateClassroomRequest,
+) {
+  const saved = toClassroomUpdateResponse(payload, baseline.id);
+  if (
+    saved.status !== "ACTIVE" ||
+    !isSameObjectId(saved.teacherId, baseline.teacherId) ||
+    !isSameObjectId(saved.courseId, baseline.courseId) ||
+    !isNextRecordVersion(baseline.version, saved.version) ||
+    saved.name !== request.name
+  ) {
+    throw new Error("Unconfirmed classroom edit");
+  }
+  return saved;
 }

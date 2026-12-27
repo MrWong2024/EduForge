@@ -65,6 +65,10 @@
 
 ### 3.2 Teacher 课程 / 班级 / 成员
 
+- `lib/api/record-version.ts` 只接受非负安全整数（含 0），不补值或转换。完整课程、班级列表行及详情必读自身 `version` 和 `createdBy` 或 `teacherId`。课程总览、内嵌课程、建班候选和看板等只读投影按各自字段适配，不能用作写入起点。
+- 同源 BFF 透传原始请求体、查询串、状态与错误正文。受保护写入保留页面账号头和成功后的账号复查。显式核对读取也验证账号与原访问，GET 不发写入账号头。身份探针只依赖身份与角色，不以用户资料版本替代账号判断。
+- 课程与班级资料 PATCH 使用已接纳详情的 `expectedVersion` 和有净变化的字段。归档或恢复使用确认时列表行的版本与目标 `status`。200 回执核对资源、归属、状态、提交结果和实际变化对应的下一版本。DELETE 仅带单个 `?expectedVersion=数字`，200 要求 `ok:true`、同一 ID 和原版本。
+- 仅 HTTP 409 与根 `code=RECORD_VERSION_CONFLICT` 表示版本冲突。保留草稿或作废旧确认，核对详情、列表或名册后再由用户操作。归档限制、非空拒绝、权限、不可见及账号变化独立分流。派发后网络异常、5xx 或无法核验的成功回执须核对结果，复读仅确认当前事实，不自动重放。
 - 课程列表与详情：Server pages -> `client.fetchJson("courses...")` -> `/api/proxy/courses*` -> `GET /api/courses*`。
   - 课程列表读取顶层 `items/total/page/limit`。课程详情、创建与更新使用根对象，实体身份取 `id`。课程总览从正式 `course` 摘要取 `id`，班级关联仍取正式 `courseId`。
   - 课程、班级和课堂任务使用有效的 24 位十六进制 ObjectId 核对路由与回执。比较忽略大小写并保留正式 ID 原值。创建回执的非法 ID 沿用结果核对，保留输入与当前页面。
@@ -74,7 +78,7 @@
 - 课程创建/编辑：`CreateCourseForm`、`EditCourseForm` -> `/api/proxy/courses*` -> `POST/PATCH /api/courses*`。
   - 调用页面：`/teacher/courses*`。
   - 注意：`courseLabel` 值域来源仍由前端统一候选和后端 DTO 校验共同约束。
-  - 普通课程列表和班级内嵌课程摘要直接读取可选的 `courseLabel`。课程详情和课程总览仍核对正式枚举，包含“未分类”。表单继续按既有输入规则处理清空，只有身份和状态的精简回执沿用相应合同。
+  - 普通课程列表和班级内嵌课程摘要直接读取可选的 `courseLabel`。课程详情和课程总览核对正式枚举，包含“未分类”。分类未改省略，明确清空发送空串。创建不发版本，201 核对完整课程、当前教师、ACTIVE、初始版本 0 及创建内容。
   - 课程编辑详情在 API 适配边界要求 `name`、`term` 为字符串，按服务端原文交给表单。
   - 编辑仅在比较净变化时移除 code/name/term 的 CR 和 LF（不插入空格），code 再按既有 trim 语义比较，name/term 保留首尾空格；等价字段省略。转换不写回详情或请求，实际改动沿用既有序列化，name/term 按当前输入原文发送。
 - 课程生命周期：`CourseLifecycleActions` -> `/api/proxy/courses/:id` -> `PATCH/DELETE /api/courses/:id`。
@@ -85,15 +89,15 @@
   - 列表读取顶层分页，详情使用根对象。列表行和详情均读取 `id`、关联 `courseId` 和允许省略的正式 `course` 摘要。
 - 班级创建/编辑：`CreateClassroomForm`、`EditClassroomForm` -> `/api/proxy/classrooms*` -> `POST/PATCH /api/classrooms*`。
   - 调用页面：`/teacher/classrooms*`。
-  - 创建、更新回执均只消费根对象的 `id` 和 `status`。
+  - 创建仅发送 `courseId/name`，允许本人归档课程。201 核对完整班级、所选课程、当前教师、班名、ACTIVE 和初始版本 0。资料 PATCH 仅发送班名原文及起点版本。
   - 班级编辑详情在 API 适配边界要求 `name` 为字符串，按服务端原文交给表单。
-  - 编辑仅在 HTTP 400 的正文根 `message` 完整匹配后端归档文案时提示归档限制，其余错误沿用通用提示。
+  - 编辑仅在 HTTP 400 的正文根 `message` 完整匹配后端归档文案时提示归档限制。
 - 班级生命周期：`ClassroomLifecycleActions` -> `/api/proxy/classrooms/:id` -> `PATCH/DELETE /api/classrooms/:id`。
   - 调用页面：`/teacher/classrooms`。
   - 删除只在 HTTP 409 且正文根 `code` 精确为 `CLASSROOM_NOT_EMPTY` 时展示非空班级专用提示。Enrollment 历史由后端判定。
 - 班级成员：`members/page.tsx`、`RemoveStudentButton` -> `/api/proxy/classrooms/:id/students*`。
   - 对应后端：`GET /api/classrooms/:id/students`、`POST /api/classrooms/:id/students/:uid/remove`。
-  - 正式分页的成员行只使用 `id/name/email/studentNo/status/joinedAt`。可空姓名用正式 email 展示。移出只针对明确为 `ACTIVE` 且有有效 ObjectId 字符串的正式成员。损坏的正式行沿用成员列表加载失败。
+  - 成员行读取 `id/name/email/studentNo/status/joinedAt/enrollmentVersion`，缺姓名用 email，损坏行导致列表加载失败。仅 ACTIVE 行可移出，归档班级同样可管理。只提交确认行的关系版本作为 `expectedVersion`，201 核对班级、教师和独立的班级版本，以及 `enrollment` 的目标学生 `userId`、REMOVED 和递增后的关系 `version`。关系缺失不能推断移出成功。
 
 ### 3.3 Teacher 任务 / 提交 / 反馈
 
@@ -154,7 +158,8 @@
   - 看板使用顶层分页和各项内的 `classroom/tasks`。任务完成徽章取 `completionStatus` 的状态及来源，最新作品使用 `myLatestSubmission` 的作品 ID 和 AI 状态。无作品时 `myLatestSubmission` 为 null。
   - 历史及时间可见性分别取正式 `isHistorical` 与 `studentVisibilityStatus`。看板与任务详情共享完成徽章的状态及来源校验。无可采纳结论显示“暂无结论”，正式 `NO_FEEDBACK` 可同时有反馈记录。
 - 加入班级：`JoinClassroomForm` -> `/api/proxy/classrooms/join` -> `POST /api/classrooms/join`。
-  - 注意：只提交 joinCode，入班权限与重复入班由后端判定。
+  - 普通加入只提交规范化的 `joinCode`。仅 HTTP 409、根 `code=ENROLLMENT_REJOIN_REQUIRED`、有效 `classroomId` 和 `enrollmentVersion` 允许确认。原学生明确同意后提交原加入码、该班级 ID 和该关系版本作为 `expectedVersion`。旧确认冲突后须重新主动发起。
+  - 201 核对 ACTIVE 班级、加入码、班级版本及当前学生的 ACTIVE 关系。首次关系版本为 0，已有关系可为非零；确认重新加入还须核对目标班级与关系版本递增。归档、不可见和账号变化分别处理，看板缺项不能推断先前结果。
 - 学生任务详情：`student/classrooms/:cid/tasks/:ctid/page.tsx` -> `/api/proxy/classrooms/:cid/tasks/:ctid/my-task-detail`。
   - 对应后端：`GET /api/classrooms/:classroomId/tasks/:classroomTaskId/my-task-detail`。
   - 详情使用正式 `latest`、`completionStatus`、`participationStatus`。提交操作受 `readOnly` 和 `canSubmit` 约束，并展示服务端消息。此页的 `canRequestAiFeedback` 仅用于选择 AI 尚未申请时的提示文字。实际申请在作品详情按 `aiReview.canRequest`、显示版本确认和当前操作状态开放，见 [AI Feedback 请求](#35-ai-feedback--报表--导出)。课程精简摘要和按请求选项省略的反馈预览沿用各自合同。
@@ -195,7 +200,7 @@
   - 对应后端：`GET /api/classrooms/:classroomId/process-assessment`。
   - 学生行和分页从顶层 `items/page/limit/total` 读取。核对响应的 `classroomId/window`，班级比较使用 ObjectId 身份。页码接受有限正整数，limit 为 1～100，total 为非负安全整数。保留零分、短页及合法大页码空页。越界空页提供返回有效页的入口。
   - 评价直接使用正式 `generatedAt` 和 `rubric`。计数为非负安全整数，覆盖率与评价权重沿用后端的小数单位，得分沿用后端量表，反馈均值保留小数。
-  - 页头名称辅助读取一次 `GET classrooms/:classroomId`，与现有加载并行，经 `toClassroomDetailResponse` 核对请求班级后取名。辅助读取失败或响应错班时显示班名占位，已确认的成绩、分页和 CSV 继续可用。评价主体错班进入整页加载失败。
+  - 页头名称辅助读取一次 `GET classrooms/:classroomId`，与现有加载并行，经 `toClassroomSummary` 核对请求班级后取名。辅助读取失败或响应错班时显示班名占位，已确认的成绩、分页和 CSV 继续可用。评价主体错班进入整页加载失败。
   - window 适配：前端接受 `term | 7d | 30d | all`，其中 `term` 仅用于旧链接兼容并可传给后端；`24h` 与其他未知或非法值统一通过现有 query parser 规范化为默认 `all`。JSON 与 CSV 共用同一解析后的 window。
   - `excludedTaskIds` 支持逗号分隔和重复参数，有效 ObjectId 转小写并按首次出现去重。候选选中状态、暂未加载的已选项、评价 JSON、分页和 CSV 使用同一身份。非法非空值沿用后端拒绝。前端直接消费后端任务维度指标（`iteratedTasksCount/aiRequestedTasksCount/aiSucceededTasksCount/avgWarnItems`）。
 - 过程性评价 CSV：`process-assessment/page.tsx` -> `buildProxyPath("classrooms/:id/process-assessment.csv")`。

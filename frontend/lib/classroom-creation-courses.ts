@@ -42,10 +42,10 @@ export function mergeClassroomCourseOptions(
   current: ClassroomCourseOption[],
   incoming: CourseOptionSource[],
 ): ClassroomCourseOption[] {
-  const byId = new Map(current.map((course) => [course.id, course]));
+  const byId = new Map(current.map((course) => [course.id.toLowerCase(), course]));
   for (const { id, code, name } of incoming) {
-    if (id && !byId.has(id)) {
-      byId.set(id, { id, code, name });
+    if (!byId.has(id.toLowerCase())) {
+      byId.set(id.toLowerCase(), { id, code, name });
     }
   }
   return Array.from(byId.values());
@@ -189,6 +189,6 @@ export function classroomCourseName(
   classroom: ClassroomSummary,
   courseNames: ReadonlyMap<string, string | undefined>,
 ): string {
-  const fallback = classroom.courseId ? courseNames.get(classroom.courseId) : undefined;
+  const fallback = classroom.courseId ? courseNames.get(classroom.courseId.toLowerCase()) : undefined;
   return classroom.course?.name?.trim() || fallback?.trim() || "未知课程";
 }

@@ -3,10 +3,11 @@ import Link from "next/link";
 import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
+import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { Tabs } from "@/components/blocks/Tabs";
 import { CreateCourseForm } from "@/components/teacher/CreateCourseForm";
 import { CourseLifecycleActions } from "@/components/teacher/CourseLifecycleActions";
-import { TeacherLifecycleList, TeacherLifecycleListSummary } from "@/components/teacher/TeacherLifecycleList";
+import { TeacherLifecycleList, TeacherLifecycleListSummary, TeacherLifecycleRow } from "@/components/teacher/TeacherLifecycleList";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import {
@@ -88,7 +89,6 @@ type CoursesViewModel =
   | {
       mode: "ready";
       response: ReturnType<typeof toCourseListResponse>;
-      statusView: CourseStatusView;
     }
   | { mode: "error"; status: number; description: string };
 
@@ -124,7 +124,6 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
     viewModel = {
       mode: "ready",
       response,
-      statusView,
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {
@@ -141,22 +140,21 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
     }
   }
 
-  if (viewModel.mode === "error") {
+  if (viewModel.mode === "error" && (viewModel.status === 401 || viewModel.status === 403)) {
     return (
       <ErrorState status={viewModel.status} title="课程列表加载失败" description={viewModel.description} />
     );
   }
 
-  const { page: currentPageSource, limit: currentLimit, total: totalCoursesCount } = viewModel.response;
-  const lastValidPage = findLastPageForOutOfRangeRequest(
-    page,
-    currentLimit,
-    totalCoursesCount
-  );
+  const response = viewModel.mode === "ready" ? viewModel.response : undefined;
+  const currentPageSource = response?.page ?? page;
+  const currentLimit = response?.limit ?? limit;
+  const totalCoursesCount = response?.total ?? 0;
+  const lastValidPage = findLastPageForOutOfRangeRequest(page, currentLimit, response?.total);
   const validPageHref = lastValidPage === undefined
     ? undefined
-    : buildCourseListHref(lastValidPage, limit, viewModel.statusView);
-  const displayedCoursesCount = viewModel.response.items.length;
+    : buildCourseListHref(lastValidPage, limit, statusView);
+  const displayedCoursesCount = response?.items.length ?? 0;
   const totalPages = Math.max(1, Math.ceil(totalCoursesCount / currentLimit));
   const currentPage = Math.min(currentPageSource, totalPages);
   const showPagination = totalCoursesCount > currentLimit;
@@ -178,15 +176,15 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
     },
   ];
 
-  const activeTabHref = buildCourseListHref(1, currentLimit, viewModel.statusView);
+  const activeTabHref = buildCourseListHref(1, currentLimit, statusView);
   const emptyStateTitle =
-    viewModel.statusView === "archived"
+    statusView === "archived"
       ? "暂无已归档课程"
-      : viewModel.statusView === "active"
+      : statusView === "active"
         ? "还没有进行中课程"
         : "还没有课程";
   const emptyStateDescription =
-    viewModel.statusView === "archived"
+    statusView === "archived"
       ? "归档后的课程会显示在这里。"
       : "可使用上方“创建课程”表单创建首门课程，再基于课程创建班级。";
   const archivedEmptyActionHref = buildCourseListHref(1, currentLimit, "active");
@@ -195,7 +193,7 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
     <TeacherLifecycleList validPageHref={validPageHref}>
       <PageHeader
         title="课程"
-        description={`当前视图：${COURSE_STATUS_VIEW_LABEL[viewModel.statusView]}${validPageHref ? "" : ` · 第 ${currentPage} 页，每页 ${currentLimit} 条`}`}
+        description={`当前视图：${COURSE_STATUS_VIEW_LABEL[statusView]}${!response || validPageHref ? "" : ` · 第 ${currentPage} 页，每页 ${currentLimit} 条`}`}
         actions={
           <Link href={paths.teacher.classrooms} className="text-sm text-blue-700 hover:underline">
             去班级列表
@@ -205,20 +203,25 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
 
       <Tabs items={tabItems} activeHref={activeTabHref} />
 
-      <CreateCourseForm />
+      <CreateCourseForm listAvailable={Boolean(response)} />
 
       <TeacherLifecycleListSummary>
-        {!validPageHref ? <>共 {totalCoursesCount} 门课程，当前显示 {displayedCoursesCount} 门</> : null}
+        {response && !validPageHref ? <>共 {totalCoursesCount} 门课程，当前显示 {displayedCoursesCount} 门</> : null}
       </TeacherLifecycleListSummary>
 
-      {validPageHref ? (
+      {viewModel.mode === "error" ? (
+        <div className="space-y-3">
+          <ErrorState status={viewModel.status} title="课程列表加载失败" description={viewModel.description} />
+          <RefreshButton label="重试加载课程列表" />
+        </div>
+      ) : validPageHref ? (
         <p role="status" className="text-sm text-zinc-600">正在加载课程列表…</p>
       ) : viewModel.response.items.length === 0 ? (
         <EmptyState
           title={emptyStateTitle}
           description={emptyStateDescription}
           actions={
-            viewModel.statusView === "archived" ? (
+            statusView === "archived" ? (
               <div className="flex flex-wrap items-center gap-3">
                 <Link
                   href={archivedEmptyActionHref}
@@ -244,13 +247,13 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
               </tr>
             </thead>
             <tbody>
-              {viewModel.response.items.map((course, index) => {
+              {viewModel.response.items.map((course) => {
                 const courseId = course.id;
                 const displayName = toDisplayText(course.name);
                 const statusMeta = COURSE_STATUS_META[course.status];
 
                 return (
-                  <tr key={courseId ?? `course-${index}`} className="border-t border-zinc-100">
+                  <TeacherLifecycleRow key={courseId.toLowerCase()} id={courseId} version={course.version}>
                     <td className="px-4 py-3">{toDisplayText(course.code)}</td>
                     <td className="px-4 py-3">{displayName}</td>
                     <td className="px-4 py-3">{toDisplayText(course.term)}</td>
@@ -302,9 +305,8 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
                           </div>
 
                           <CourseLifecycleActions
-                            courseId={courseId}
+                            course={course}
                             displayName={displayName}
-                            status={course.status}
                             hasStatusFilter={statusFilter !== undefined}
                           />
                         </div>
@@ -312,7 +314,7 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
                         <span className="text-zinc-500">缺少课程标识</span>
                       )}
                     </td>
-                  </tr>
+                  </TeacherLifecycleRow>
                 );
               })}
             </tbody>
@@ -327,7 +329,7 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
           </span>
           {hasPrev ? (
             <Link
-              href={buildCourseListHref(currentPage - 1, currentLimit, viewModel.statusView)}
+              href={buildCourseListHref(currentPage - 1, currentLimit, statusView)}
               className="text-blue-700 hover:underline"
             >
               上一页
@@ -337,7 +339,7 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
           )}
           {hasNext ? (
             <Link
-              href={buildCourseListHref(currentPage + 1, currentLimit, viewModel.statusView)}
+              href={buildCourseListHref(currentPage + 1, currentLimit, statusView)}
               className="text-blue-700 hover:underline"
             >
               下一页

@@ -8,7 +8,7 @@ import { Tabs } from "@/components/blocks/Tabs";
 import { FormPageAccountBoundary } from "@/components/layout/PageAccountBoundary";
 import { CreateClassroomForm } from "@/components/teacher/CreateClassroomForm";
 import { ClassroomLifecycleActions } from "@/components/teacher/ClassroomLifecycleActions";
-import { TeacherLifecycleList, TeacherLifecycleListSummary } from "@/components/teacher/TeacherLifecycleList";
+import { TeacherLifecycleList, TeacherLifecycleListSummary, TeacherLifecycleRow } from "@/components/teacher/TeacherLifecycleList";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import { type ClassroomStatus } from "@/lib/api/types-teacher";
@@ -168,7 +168,7 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
   const hasNext = currentPage < totalPages;
 
   const courseNameMap = new Map(
-    creationCourses?.courses.map((course) => [course.id, course.name]),
+    creationCourses?.courses.map((course) => [course.id.toLowerCase(), course.name]),
   );
 
   const tabItems = [
@@ -214,11 +214,9 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
         <CreateClassroomForm creationCourses={creationCourses} />
       </FormPageAccountBoundary>
 
-      {response ? (
-        <TeacherLifecycleListSummary>
-          {!validPageHref ? <>共 {totalClassroomsCount} 个班级，当前显示 {displayedClassroomsCount} 个</> : null}
-        </TeacherLifecycleListSummary>
-      ) : null}
+      <TeacherLifecycleListSummary>
+        {response && !validPageHref ? <>共 {totalClassroomsCount} 个班级，当前显示 {displayedClassroomsCount} 个</> : null}
+      </TeacherLifecycleListSummary>
 
       {viewModel.mode === "error" ? (
         <div className="space-y-3">
@@ -257,14 +255,14 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
               </tr>
             </thead>
             <tbody>
-              {viewModel.response.items.map((item, index) => {
+              {viewModel.response.items.map((item) => {
                 const classroomId = item.id;
                 const displayName = toDisplayText(item.name, "未命名班级");
                 const courseName = classroomCourseName(item, courseNameMap);
                 const statusMeta = CLASSROOM_STATUS_META[item.status];
 
                 return (
-                  <tr key={classroomId ?? `classroom-${index}`} className="border-t border-zinc-100">
+                  <TeacherLifecycleRow key={classroomId.toLowerCase()} id={classroomId} version={item.version}>
                     <td className="px-4 py-3">{displayName}</td>
                     <td className="px-4 py-3">
                       <div className="space-y-1">
@@ -299,9 +297,8 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
                           </div>
 
                           <ClassroomLifecycleActions
-                            classroomId={classroomId}
+                            classroom={item}
                             displayName={displayName}
-                            status={item.status}
                             hasStatusFilter={statusFilter !== undefined}
                           />
                         </div>
@@ -309,7 +306,7 @@ export default async function TeacherClassroomsPage({ searchParams }: TeacherCla
                         <span className="text-zinc-500">缺少班级标识</span>
                       )}
                     </td>
-                  </tr>
+                  </TeacherLifecycleRow>
                 );
               })}
             </tbody>

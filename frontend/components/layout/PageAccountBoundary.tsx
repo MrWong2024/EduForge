@@ -199,6 +199,8 @@ export function PageAccountBoundary({
       /^\/(student|teacher)\/submissions\/[\da-f]{24}$/i.test(pathname) ||
       /^\/student\/classrooms\/[\da-f]{24}\/tasks\/[\da-f]{24}$/i.test(pathname) ||
       /^\/teacher\/tasks\/[\da-f]{24}\/edit$/i.test(pathname) ||
+      /^\/teacher\/(courses|classrooms)\/[\da-f]{24}\/edit$/i.test(pathname) ||
+      /^\/teacher\/classrooms\/[\da-f]{24}\/members$/i.test(pathname) ||
       pathname === "/teacher/tasks"
     )
       ? pathname

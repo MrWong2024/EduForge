@@ -1,16 +1,14 @@
 "use client";
 
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useContext, useEffect, useRef, useState, useTransition } from "react";
 import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { CreateOutcomeReview } from "@/components/teacher/CreateOutcomeReview";
 import { isDefiniteCreateRejection } from "@/lib/api/browser-client";
-import { usePageFetch } from "@/lib/api/use-page-fetch";
+import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
 import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
-import {
-  type CreateCourseRequest,
-  toCourseCreateResponse,
-} from "@/lib/api/types-teacher";
+import type { CreateCourseRequest } from "@/lib/api/types-teacher";
+import { createTeacherResource } from "@/lib/teacher-resource-lifecycle";
 import {
   normalizeTaskCourseLabel,
   TASK_COURSE_LABEL_FORM_OPTIONS,
@@ -54,8 +52,9 @@ const getCreateErrorSummary = (status: number): string => {
   return "操作失败，请稍后重试。";
 };
 
-export function CreateCourseForm() {
+export function CreateCourseForm({ listAvailable }: { listAvailable: boolean }) {
   const fetchJson = usePageFetch();
+  const pageAccount = useContext(PageAccountContext);
   const router = useRouter();
   const captureCurrentPage = useCurrentPage();
   const [code, setCode] = useState("");
@@ -79,7 +78,7 @@ export function CreateCourseForm() {
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (submitLocked.current || isLocked || outcomeUncertain) {
+    if (submitLocked.current || isLocked || outcomeUncertain || !pageAccount?.canWrite()) {
       return;
     }
 
@@ -112,19 +111,12 @@ export function CreateCourseForm() {
 
     let courseId: string;
     try {
-      const payload = await fetchJson<unknown>("courses", {
-        method: "POST",
-        headers: {
-          "content-type": "application/json",
-          accept: "application/json",
-        },
-        body: JSON.stringify(requestBody),
+      courseId = await createTeacherResource(fetchJson, pageAccount.expectedUserId, {
+        resource: "course",
+        body: requestBody,
       });
-
-      const response = toCourseCreateResponse(payload);
-      if (response.status !== "ACTIVE") throw new Error("Unexpected course create response");
-      courseId = response.id;
     } catch (error) {
+      if (!isOriginalPage()) return;
       if (isDefiniteCreateRejection(error)) {
         const summary = getCreateErrorSummary(error.status);
         const detail = extractRawDetail(error);
@@ -140,10 +132,9 @@ export function CreateCourseForm() {
       return;
     }
 
+    if (!isOriginalPage()) return;
     startNavigation(() => {
-      if (isOriginalPage()) {
-        router.push(paths.teacher.courseOverview(courseId));
-      }
+      router.push(paths.teacher.courseOverview(courseId));
       setCode("");
       setName("");
       setTerm("");
@@ -152,6 +143,9 @@ export function CreateCourseForm() {
       setIsSubmitting(false);
     });
   };
+
+  // Keep the draft and the creation review gate across a failed list refresh.
+  if (!listAvailable) return null;
 
   return (
     <section id="create-course-form" className="rounded-lg border border-zinc-200 bg-white p-4">

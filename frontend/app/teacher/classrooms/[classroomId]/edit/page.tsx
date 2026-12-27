@@ -1,13 +1,10 @@
 import Link from "next/link";
-import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { EditClassroomForm } from "@/components/teacher/EditClassroomForm";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
-import { buildErrorDescription, extractRawDetail } from "@/lib/api/error-presenter";
 import { toClassroomEditDetailResponse } from "@/lib/api/types-teacher";
 import { paths } from "@/lib/routes/paths";
 import { getCommonErrorSummary } from "@/lib/ui/status";
-import { toDisplayText } from "@/lib/ui/format";
 
 type EditClassroomPageProps = {
   params: Promise<{ classroomId: string }>;
@@ -50,28 +47,22 @@ export default async function EditClassroomPage({ params }: EditClassroomPagePro
     };
   } catch (error) {
     if (error instanceof FetchJsonError) {
-      const detail = extractRawDetail(error);
       viewModel = {
         mode: "error",
         status: error.status,
-        description: buildErrorDescription(getClassroomLoadSummary(error.status), detail),
+        description: getClassroomLoadSummary(error.status),
       };
     }
   }
 
-  if (viewModel.mode === "error") {
-    return (
-      <ErrorState status={viewModel.status} title="班级编辑页加载失败" description={viewModel.description} />
-    );
-  }
-
-  const resolvedClassroomId = viewModel.classroom.id;
+  const record = viewModel.mode === "ready" ? viewModel.classroom : undefined;
+  const resolvedClassroomId = record?.id ?? classroomId;
 
   return (
     <section className="space-y-4">
       <PageHeader
         title="编辑班级"
-        description={`班级：${toDisplayText(viewModel.classroom.name, "未命名班级")}`}
+        description="请核对班级信息后保存，修改会同步到班级列表。"
         actions={
           <div className="flex flex-wrap items-center gap-3 text-sm">
             <Link href={paths.teacher.classrooms} className="text-blue-700 hover:underline">
@@ -94,16 +85,12 @@ export default async function EditClassroomPage({ params }: EditClassroomPagePro
         </p>
       </section>
 
-      {viewModel.classroom.status === "ACTIVE" ? (
-        <EditClassroomForm classroomId={resolvedClassroomId} initialClassroom={viewModel.classroom} />
-      ) : (
-        <ErrorState
-          title="班级不可编辑"
-          description={viewModel.classroom.status === "ARCHIVED"
-            ? "该班级已归档，请恢复后再编辑。"
-            : "请重新加载班级详情后再编辑。"}
-        />
-      )}
+      <EditClassroomForm
+        key={classroomId.toLowerCase()}
+        classroomId={resolvedClassroomId}
+        initialClassroom={record}
+        loadError={viewModel.mode === "error" ? viewModel.description : undefined}
+      />
     </section>
   );
 }
