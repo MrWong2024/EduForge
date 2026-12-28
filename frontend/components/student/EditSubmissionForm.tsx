@@ -248,7 +248,6 @@ function SubmissionEditor({
   const startEdit = () => {
     if (!startBaseline || aiPending || busy || refreshing || inFlight.current)
       return;
-    ++readSequence.current;
     setReference(null);
     setDraft({ baseline: startBaseline, ...startBaseline.content });
     setBlocked(false);
@@ -323,7 +322,6 @@ function SubmissionEditor({
   const confirmCurrent = (restart: boolean) => {
     if (!canConfirmCurrent || !draft || !current || aiPending || busy || refreshing || inFlight.current)
       return;
-    ++readSequence.current;
     setReference(restart ? draft : null);
     setDraft(restart ? { baseline: current, ...current.content } : null);
     setBlocked(false);
