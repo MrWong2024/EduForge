@@ -334,7 +334,7 @@ function SubmissionEditor({
   };
   const cancelEdit = () => {
     if (busy || refreshing || inFlight.current) return;
-    ++readSequence.current;
+    // Discarding local input does not invalidate an in-flight AI detail read.
     if (recovering) setBlocked(true);
     setReference(null);
     setDraft(null);
@@ -647,7 +647,7 @@ function SubmissionEditor({
         status={current?.aiFeedbackStatus}
         review={current?.aiReview}
         editorBusy={busy || refreshing}
-        requestBlocked={recovering}
+        requestBlocked={blocked && !checked}
         onReviewChange={onReviewChange}
         hasUnsavedChanges={Boolean(request)}
         autoRefresh
@@ -659,9 +659,13 @@ function SubmissionEditor({
         onReadAccepted={acceptSnapshot}
         onReadUnavailable={suspendRead}
       />
-      {current && snapshot ? (
-        <SubmissionFeedbackHistory items={snapshot.feedback.items} />
-      ) : null}
+      {current && snapshot && (
+        saved && saved !== snapshot.detail ? (
+          <p role="status">反馈列表待刷新，请刷新详情核对。</p>
+        ) : (
+          <SubmissionFeedbackHistory items={snapshot.feedback.items} />
+        )
+      )}
     </>
   );
 }

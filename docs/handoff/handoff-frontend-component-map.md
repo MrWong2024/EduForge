@@ -101,7 +101,7 @@
 | TeacherFeedbackHistory | `components/teacher/TeacherFeedbackHistory.tsx` | 按来源分组、按创建时间倒序展示教师和 AI 反馈的严重级别、正文、建议和标签。仅允许编辑本作品中当前教师本人所写的反馈。维护单条编辑会话和共享操作锁，保存期间禁止改稿、取消、收起、切换目标或重复保存。取消不改历史记录。独立核对读取同一作品的反馈并复核原教师，暂态失败保留会话。可信保存结果只结束对应编辑，回执条件见 [API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) |
 | TeacherFeedbackEditForm | `components/teacher/TeacherFeedbackEditForm.tsx` | 以完整反馈及其 `version` 为编辑起点，按严重级别、正文、建议和标签的净变化保存。编辑撞键提示修改本条。单条反馈权限拒绝在编辑器处理。版本冲突、刷新发现目标版本推进或结果未确认时，保留起点和草稿并暂停保存。核对时区分上一份参考原稿、本轮草稿和最新正式反馈的版本与内容，两份原稿均可原样复制。读取失败须重试。核对后可明确放弃全部原稿或从最新完整反馈重新编辑。首次重新编辑保留本轮草稿及起点版本作参考。连续冲突时，本轮无净变化则沿用已有参考原稿，有净变化须经 `ConfirmDialog` 明确确认才用本轮实际输入和起点版本替换。确认仅对原编辑会话和已核对版本有效，接纳本条更高版本后保留两份原稿并要求重新核对。只有重新修改并主动保存才发起下一次 PATCH |
 | TeacherSubmissionDetailPage | `app/teacher/submissions/[submissionId]/page.tsx` | 按学生作品详情页相同规则读取作品与反馈，完整读取后核对作品 ID 及教师会话。暂态失败时仅显示错误与原页重试，明确拒绝结束旧批阅状态。负责返回导航与作品展示；可选评阅标准复用 TaskRubric，正式实例读源与失败边界见 API Map |
-| TeacherSubmissionReview | `components/teacher/TeacherSubmissionReview.tsx` | 以教师和作品身份维持批阅会话，新增、历史编辑与 AI 申请分别保护写入。作品、AI 状态、资格及 AI 反馈取自同次组合读取。教师反馈历史另接纳独立反馈读取和正式保存回执，分别核对整次读取是否仍有效以及同一条教师反馈的版本，迟到的低版本读取或成功回执不能使历史倒退。保存后协调页面刷新。必需读取或身份暂不可确认时暂停操作并保留两处草稿。写后恢复限原访问，须复核原教师、作品、反馈及作者，已有可信回执时还须确认同版业务结果或更高版本。换号、角色失效或作品访问被拒绝时结束原会话 |
+| TeacherSubmissionReview | `components/teacher/TeacherSubmissionReview.tsx` | 以教师和作品身份维持批阅会话。新增反馈、历史编辑和 AI 申请各有独立写入边界。AI 申请后由教师主动刷新，不轮询。作品、AI 状态、资格及 AI 反馈取自同次组合读取。教师反馈历史另接纳独立反馈读取和正式保存回执，分别核对整次读取是否仍有效以及同一条教师反馈的版本，迟到的低版本读取或成功回执不能使历史倒退。保存后协调页面刷新。必需读取或身份暂不可确认时暂停操作，刷新及恢复保留新增草稿、历史编辑起点、草稿和参考原稿。人工反馈写后恢复限原访问，须复核原教师、作品、反馈及作者，已有可信回执时还须确认同版业务结果或更高版本。换号、角色失效或作品访问被拒绝时结束原会话 |
 
 ## 6) Teacher Analytics / Reports
 
@@ -123,10 +123,10 @@
 |---|---|---|
 | JoinClassroomForm | `components/student/JoinClassroomForm.tsx` | 加入码中的 ASCII 小写转大写，提交时去除首尾空白。普通加入遇正式重新加入要求后，固定原学生、加入码、目标班级和成员关系版本。打开确认前复核原访问和当前账号，显式确认才发起第二次请求。取消、修改加入码或版本冲突后不复用旧确认。提交期间锁定输入，归档单独提示，确认成功仅在原访问内进入看板并刷新。结果未知时保留输入、暂停提交，提供看板核对及显式结束入口，不自动重试 |
 | SubmissionForm | `components/student/SubmissionForm.tsx` | 维护语言、源码、独立说明及多文件粘贴示例。形成草稿时绑定原访问、学生、班级、课堂实例、任务及实例版本。普通刷新和预览切换不替换起点。实例版本变化或资格受限时保留可复制原稿，读到最新规则且仍有资格时，学生可明确确认后沿用原输入。提交中锁住输入，确认成功后只打开该次保存的详情。结果未知需核对历史，不能用历史确认代替规则确认。写后身份待确认时隐藏受保护内容，复核原账号和本页历史，有可信回执时还须找到对应作品。确认后不自动重发。详情或身份暂不可确认时原标签保留草稿，可重试。账号变化、角色失效或明确拒绝读取则结束会话 |
-| EditSubmissionForm | `components/student/EditSubmissionForm.tsx` | 进入编辑时固定已接纳的完整作品详情。保留原始语言、源码、说明和起点版本，按净变化保存。正式回执同步更新作品展示、当前资格和 AI 区块，反馈列表由组合读取更新。冲突、已知版本变化或结果不明时暂停保存，显式复读原学生的作品。可编辑时选择放弃原稿或从最新正式内容开始重新编辑，后者单独保留原稿供复制，不套用旧值。取消不写入，未解决的核对限制仍有效。资格丧失或进入评阅时只读保留原稿，已确认的评阅锁不回退。身份暂不可确认时隐藏内容，原访问恢复后可继续核对。换号或明确无权读取时清除旧会话 |
+| EditSubmissionForm | `components/student/EditSubmissionForm.tsx` | 进入编辑时固定已接纳的完整作品详情。保留原始语言、源码、说明和起点版本，按净变化保存。保存回执和独立作品核对只更新正式详情，反馈列表待同次组合读取后展示。取消本地草稿不打断 AI 回读。保存或核对作品时限制 AI 申请，申请中或结果待核对时暂停作品保存。作品冲突、已知版本变化或保存结果不明时保留输入，显式复读原学生的作品。可编辑时选择放弃原稿或从最新正式内容开始重新编辑，后者单独保留原稿供复制，不套用旧值。取消不写入，未解决的核对限制仍有效。资格丧失或进入评阅时只读保留原稿，已确认的评阅锁不回退。身份暂不可确认时隐藏内容，原访问恢复后可继续核对。换号或明确无权读取时清除旧会话 |
 | RequestAiFeedbackButton | `components/student/RequestAiFeedbackButton.tsx` | 师生复用的申请按钮展示；disabled/pending 与动作回调由 SubmissionAiReview 提供，不独立持有资格或请求时序 |
 | AiProcessingHint | `components/student/AiProcessingHint.tsx` | 统一 AI 处理中提示；通用状态文案复用 UI Status |
-| SubmissionAutoRefresh | `components/student/SubmissionAutoRefresh.tsx` | 仅学生提交详情：以共享区块已接纳状态在 PENDING/RUNNING 或 FAILED 且计划重试时调用局部读取；操作中和待显式确认时暂停；终态及信息不足停止；沿用退避、失焦暂停和定时器清理，不用于草稿页 |
+| SubmissionAutoRefresh | `components/student/SubmissionAutoRefresh.tsx` | 仅学生提交详情轮询。按已接纳状态在 PENDING、RUNNING 或已安排重试的 FAILED 时调用局部读取。操作中、待显式核对、页面隐藏或失焦时暂停，终态及信息不足时停止。沿用退避和定时器清理，不用于草稿页 |
 | StudentTaskDetailPage | `app/student/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 核对学生、班级、实例和任务关联，展示冻结教学内容、难度、评阅标准、完成情况及提交历史。按参与状态、班级和实例状态、截止与迟交规则决定提交资格，向表单提供实例版本及当前规则。仅显式刷新，提示师生在提交详情主动申请 AI |
 | StudentSubmissionDetailPage | `app/student/submissions/[submissionId]/page.tsx` | 加载正式组合响应并核对当前学生与作品归属，提供返回导航。必需读取暂态失败时在原页提供重试并维持编辑器位置。明确拒绝结束原编辑状态 |
 | SubmissionFeedbackHistory | `components/student/SubmissionFeedbackHistory.tsx` | 展示已接纳反馈的来源、严重程度、正文、建议、标签及创建时间，保留正式反馈列表顺序 |
@@ -138,7 +138,7 @@
 |---|---|---|
 | TaskRubric | `components/learning-tasks/TaskRubric.tsx` | 师生只读“评阅标准”，仅展示字符串 rubric.notes，保留换行、断行与未填写提示；读取复用纯 helper，不推断成绩 |
 | SubmissionContent | `components/submissions/SubmissionContent.tsx` | 师生作品原文展示；源码局部滚动、说明/声明纯文本换行；白色作品面板保持明确前景色 |
-| SubmissionAiReview | `components/submissions/SubmissionAiReview.tsx` | 协调 AI 申请、组合读取及学生编辑操作。教师页内刷新和学生主动或自动读取一起交付同一快照的详情与反馈。保存和显式核对使用完整详情更新共享区块，较早读取不能恢复过期资格。申请绑定已展示并确认的内容版本，有未保存修改时先确认评阅已保存作品。申请结果未知须事后显式刷新核对，自动轮询和页面恢复不解除限制 |
+| SubmissionAiReview | `components/submissions/SubmissionAiReview.tsx` | 师生共用 AI 申请、状态展示和组合刷新。确认已查看新版与主动申请分开。学生存在未保存净变化时用 `ConfirmDialog` 确认评阅已保存作品。精简回执确认已有 Job，完整摘要及反馈待刷新，学生端申请确认后自动回读。师生均登记本次申请的写后身份恢复，独立于学生编辑状态通知。结果未知须事后显式核对，原访问内复核账号、角色和作品，成功解除本次写入保护后才可恢复操作。页面恢复、轮询及单独的账号探针不解锁，同一边界多笔未确认写入沿用整页重开保护 |
 
 ## 8) Context / State
 
@@ -172,7 +172,7 @@
 | Text submission helpers | `lib/learning-tasks/text-submission.ts` | 码点校验、净变化和原文请求构造、创建防重复及同一详情导航、公开错误适配。比较已确认的作品、内容和课堂实例版本，按同一作品及操作顺序接纳完整结果 |
 | 任务历史与规则核对 | `lib/learning-tasks/read-task-submission-history.ts` | 主动复读任务并核对原学生和访问。历史确认比较正式 ID 集合与实际展示，课堂规则确认另核对实例版本。满足条件时保留学生自行确认已在其他标签核对历史的入口 |
 | 作品与反馈读取 | `lib/learning-tasks/read-submission-with-feedback.ts` | 组合读取核对作品和反馈关联，独立详情用于学生显式核对。页内读取复查账号、角色及学生本人归属。编辑回执按起点详情与实际请求核验 |
-| Submission AI operations | `lib/learning-tasks/submission-ai-operations.ts` | 单个挂载作品内协调操作顺序、完整详情接纳、已展示内容版本、申请资格和摘要。拒绝身份不符、版本回退或丢失已确认评阅事实的结果。同版本仍可更新资格与 AI 状态，不定义后端 Job 状态转换 |
+| SubmissionAiOperations | `lib/learning-tasks/submission-ai-operations.ts` | `requestSubmissionAiFeedback` 通过页面请求客户端提交已确认的作品内容版本。`SubmissionAiOperations` 在同一作品内协调申请、局部读取、编辑回执及页面恢复，区分已确认的内容版本、Job 回执和完整详情。拒绝目标不符、过期操作、版本回退或丢失已确认评阅事实的结果。同版本仍可更新资格与 AI 状态，不为 Job 状态排序 |
 | AI Review | `lib/learning-tasks/ai-review.ts` | 严格摘要适配及学生轮询资格的纯逻辑，不推断后端授权 |
 | UI Status | `lib/ui/status.ts` | 按领域显示模板、课程、班级、课堂任务、成员关系和账号状态，统一 AI 状态、失败原因及通用错误摘要；仅转换显示标签，不参与状态或资格判断 |
 | Feedback Options | `lib/ui/feedback-options.ts` | 维护严重级别选项、顺序及表单归一化。已知严重级别按“英文 value - 中文”双语显示，来源用中文显示 |

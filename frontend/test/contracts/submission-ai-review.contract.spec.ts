@@ -1,6 +1,15 @@
-import { SubmissionAiOperations } from "../../lib/learning-tasks/submission-ai-operations";
+import {
+  getAiRequestError,
+  requestSubmissionAiFeedback,
+  SubmissionAiOperations,
+} from "../../lib/learning-tasks/submission-ai-operations";
 import { test, expect } from "@playwright/test";
-import { createPageFetch } from "../../lib/api/browser-client";
+import {
+  BrowserFetchJsonError,
+  createPageFetch,
+  createPageWriteBoundary,
+  isPageAccountMismatch,
+} from "../../lib/api/browser-client";
 import {
   toSubmissionDetailResponse,
   toRequestAiFeedbackResponse,
@@ -342,10 +351,94 @@ const postResult = (status: string) =>
     aiFeedbackStatus: status,
   });
 
+const pageAccount = {
+  expectedUserId: firstSubmissionFacts.studentId,
+  capture: () => () => true,
+  capturePage: () => () => true,
+  canWrite: () => true,
+  onMismatch: () => { throw new Error("Unexpected account change"); },
+  onUnconfirmedSuccess: () => { throw new Error("Unexpected account suspension"); },
+};
+const noRecovery = () => { throw new Error("Unexpected recovery"); };
+
+test("the product AI request sends only the confirmed revision and accepts the exact HTTP 200 Job receipt", async () => {
+  const originalFetch = globalThis.fetch;
+  const client = createPageFetch(pageAccount);
+  const send = (revision: number) =>
+    requestSubmissionAiFeedback(client, submissionId, revision, AbortSignal.timeout(5000), noRecovery);
+  const calls: unknown[] = [];
+  let response: Response;
+  globalThis.fetch = async (path, init) => {
+    if (path === "/api/proxy/users/me") {
+      return Response.json({ id: firstSubmissionFacts.studentId, roles: ["student"] });
+    }
+    calls.push({
+      path, method: init?.method, body: init?.body,
+      userId: new Headers(init?.headers).get("x-expected-user-id"),
+    });
+    return response;
+  };
+  try {
+    for (const invalid of [-1, 0.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(send(invalid)).rejects.toThrow();
+    }
+    expect(calls).toHaveLength(0);
+    const saved = toSubmissionDetailResponse({ ...makeDetail().raw, ...revisedFacts });
+    const operations = makeOperations();
+    expect(saved).toMatchObject({ version: 6, classroomTaskVersion: 7, contentRevision: 1 });
+    expect(operations.acceptEditorDetail(saved)).toBe(true);
+    expect(operations.planRequest(saved.contentRevision, false)).toBeNull();
+    expect(operations.confirmDisplayedRevision(saved.contentRevision)).toBe(true);
+    const plan = operations.planRequest(saved.contentRevision, false)!;
+    expect(plan.expectedRevision).toBe(1);
+    for (const [revision, status] of [
+      [0, "PENDING"], [plan.expectedRevision, "RUNNING"], [3, "SUCCEEDED"], [4, "FAILED"], [Number.MAX_SAFE_INTEGER, "DEAD"],
+    ] as const) {
+      const receipt = { submissionId, jobId: validRequestReceipt.jobId, status };
+      response = Response.json(receipt);
+      await expect(send(revision)).resolves.toStrictEqual(receipt);
+      expect(calls.splice(0)).toStrictEqual([{
+        path: `/api/proxy/learning-tasks/submissions/${submissionId}/ai-feedback/request`,
+        method: "POST", body: JSON.stringify({ expectedRevision: revision }), userId: firstSubmissionFacts.studentId,
+      }]);
+    }
+    response = Response.json(validRequestReceipt, { status: 201 });
+    await expect(send(0)).rejects.toThrow("Unexpected response status");
+    response = Response.json({ ...validRequestReceipt, submissionId: otherSubmissionId });
+    await expect(send(0)).resolves.toBeUndefined();
+    response = Response.json({ ...validRequestReceipt, status: undefined });
+    await expect(send(0)).resolves.toBeUndefined();
+    expect(calls).toHaveLength(3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test("only the exact root AI revision conflict code at HTTP 409 reports changed work", () => {
+  const code = "SUBMISSION_REVISION_CONFLICT";
+  const message = "作品内容已变化，请查看最新提交并核对草稿后明确继续。";
+  expect(getAiRequestError(new BrowserFetchJsonError(409, { code }))).toContain("作品内容已变化");
+  const mismatch = new BrowserFetchJsonError(409, { code: "PAGE_ACCOUNT_MISMATCH" });
+  expect(isPageAccountMismatch(mismatch)).toBe(true);
+  for (const data of [
+    { message }, { data: { code } }, { code: code + " " }, { code: "RECORD_VERSION_CONFLICT", message }, null,
+  ]) {
+    const error = new BrowserFetchJsonError(409, data);
+    expect(isPageAccountMismatch(error)).toBe(false);
+    expect(getAiRequestError(error)).not.toContain("作品内容已变化");
+  }
+  expect(getAiRequestError(new BrowserFetchJsonError(403, { code }))).toContain("权限");
+  expect(getAiRequestError(new BrowserFetchJsonError(404, { code }))).toContain("不存在");
+  for (const error of [new BrowserFetchJsonError(503, { code }), new TypeError("network failure")]) {
+    expect(getAiRequestError(error)).toContain("尚未确认");
+  }
+});
+
 for (const [shape, changes] of Object.entries({
   "missing status": { status: undefined },
   "surrounded status": { status: " PENDING " },
   "lowercase status": { status: "pending" },
+  "unknown Job status": { status: "FUTURE" },
   "no Job status": { status: "NOT_REQUESTED" },
   "missing Job ID": { jobId: undefined },
   "malformed Job ID": { jobId: "job-id" },
@@ -398,6 +491,98 @@ test("an uncertain AI request still requires an explicit confirmation", () => {
     canRequest: true,
     busy: null,
   });
+});
+
+for (const mode of ["probe unavailable", "layout paused"] as const) {
+  test(`AI recovery requires a dispatched write, an explicit read and renewed permission (${mode})`, async () => {
+    const viewer = mode === "layout paused"
+      ? { id: "100000000000000000000006", role: "TEACHER" } as const
+      : { id: firstSubmissionFacts.studentId, role: "STUDENT" } as const;
+    const originalFetch = globalThis.fetch;
+    let layoutReady = false;
+    let probeAvailable = mode === "layout paused";
+    const scope = createPageWriteBoundary(() => undefined)({
+      ...pageAccount, expectedUserId: viewer.id, canWrite: () => layoutReady,
+    }, pageAccount.capturePage);
+    const client = createPageFetch(scope);
+    const callbacks: (() => boolean)[] = [];
+    const send = () => requestSubmissionAiFeedback(
+      client, submissionId, 0, AbortSignal.timeout(5000), (resume) => callbacks.push(resume),
+    );
+    const calls: string[] = [];
+    const pending = Promise.withResolvers<Response>();
+    const path = `/api/proxy/learning-tasks/submissions/${submissionId}`;
+    globalThis.fetch = async (url, init) => {
+      calls.push(`${init?.method ?? "GET"} ${url}`);
+      if (url === "/api/proxy/users/me") {
+        return probeAvailable
+          ? Response.json({ id: viewer.id, roles: [viewer.role.toLowerCase()] })
+          : new Response(null, { status: 503 });
+      }
+      if (url === `${path}/with-feedback`) return Response.json({ detail: makeDetail("PENDING").raw, feedback: [] });
+      if (url === `${path}/ai-feedback/request`) return pending.promise;
+      throw new Error(`Unexpected request to ${url}`);
+    };
+    try {
+      await expect(send()).rejects.toThrow("无法确认此页面的账号");
+      expect(calls).toEqual([]);
+      expect(callbacks).toHaveLength(0);
+      layoutReady = true;
+      const operations = makeOperations();
+      const request = operations.beginRequest()!;
+      const result = send();
+      layoutReady = mode !== "layout paused";
+      pending.resolve(Response.json(validRequestReceipt));
+      await expect(result).rejects.toThrow("暂时无法确认当前账号");
+      expect(calls).toEqual([`POST ${path}/ai-feedback/request`, "GET /api/proxy/users/me"]);
+      expect(callbacks).toHaveLength(1);
+      const [resume] = callbacks;
+      expect(operations.finishRequest(request)).toBe(false);
+      expect(scope.canWrite()).toBe(false);
+      expect(operations.beginRead(false)).toBeNull();
+      expect(operations.finishRead(operations.beginRead(true)!, undefined, resume)).toBe(false);
+      expect(scope.hasPendingWrite?.()).toBe(true);
+
+      probeAvailable = true;
+      const check = async () => {
+        const read = operations.beginRead(true)!;
+        const work = await readSubmissionForViewer(submissionId, viewer, client);
+        return operations.finishRead(read, work.detail, resume);
+      };
+      if (!layoutReady) {
+        await expect(check()).resolves.toBe(true);
+        expect(operations.view).toMatchObject({ status: "PENDING", needsConfirmation: true, canRequest: false });
+        expect(scope.canWrite()).toBe(false);
+        layoutReady = true;
+      }
+      operations.beginPageRecovery();
+      expect(operations.finishPageRecovery(makeDetail("PENDING"))).toBe(true);
+      expect(operations.view.needsConfirmation).toBe(true);
+      expect(scope.canWrite()).toBe(false);
+      await expect(check()).resolves.toBe(true);
+      expect(operations.view).toMatchObject({ status: "PENDING", needsConfirmation: false, canRequest: false });
+      expect(scope.canWrite()).toBe(true);
+      expect(resume()).toBe(false);
+      expect(calls.filter((call) => call.startsWith("POST"))).toHaveLength(1);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+test("an eligible read cannot unlock an unresolved AI write or invoke a stale recovery", () => {
+  const operations = makeOperations();
+  operations.finishRequest(operations.beginRequest()!);
+  const canceled = operations.beginRead(true)!;
+  operations.cancelPending();
+  const current = operations.beginRead(true)!;
+  expect(operations.finishRead(canceled, makeDetail(), noRecovery)).toBeNull();
+  expect(operations.finishRead(current, makeDetail(), () => false)).toBe(true);
+  expect(operations.view).toMatchObject({ needsConfirmation: true, canRequest: false });
+  expect(operations.beginRequest()).toBeNull();
+  expect(operations.beginRead(false)).toBeNull();
+  expect(operations.finishRead(operations.beginRead(true)!, makeDetail(), () => true)).toBe(true);
+  expect(operations.view).toMatchObject({ needsConfirmation: false, canRequest: true, busy: null });
 });
 
 test("a current poll publishes the completed AI summary", () => {
@@ -495,19 +680,25 @@ test("orders local reads and POST, and exposes only the real confirmed POST stat
   expect(operations.finishRead(read!, makeDetail())).toBe(true);
   expect(operations.view.canRequest).toBe(true);
 });
-test("old read results before or after POST completion cannot regress confirmed status", () => {
+test("old read results before or after POST completion cannot regress confirmed status", async () => {
   for (const returnWhilePostPending of [true, false]) {
     const operations = makeOperations(),
       oldRead = operations.beginRead(true)!;
+    const held = Promise.withResolvers<ReturnType<typeof makeDetail>>();
+    const delivery = held.promise.then((detail) => operations.finishRead(oldRead, detail));
     operations.cancelPending();
     const request = operations.beginRequest()!;
-    if (returnWhilePostPending)
-      expect(operations.finishRead(oldRead, makeDetail())).toBeNull();
+    if (returnWhilePostPending) {
+      held.resolve(makeDetail());
+      expect(await delivery).toBeNull();
+    }
     expect(operations.finishRequest(request, postResult("SUCCEEDED"))).toBe(
       true,
     );
-    if (!returnWhilePostPending)
-      expect(operations.finishRead(oldRead, makeDetail())).toBeNull();
+    if (!returnWhilePostPending) {
+      held.resolve(makeDetail());
+      expect(await delivery).toBeNull();
+    }
     expect(operations.view.status).toBe("SUCCEEDED");
     expect(operations.view.canRequest).toBe(false);
     // Even a later contradictory response cannot undo a confirmed Job.
@@ -581,21 +772,13 @@ test("one uncertain POST stays locked through malformed detail reads until a for
     }
     throw new Error(`Unexpected request ${method} ${target}`);
   };
-  const readJson = createPageFetch({
-    expectedUserId: viewer.id,
-    capture: () => () => true,
-    capturePage: () => () => true,
-    canWrite: () => true,
-    onMismatch: () => { throw new Error("Unexpected account change"); },
-    onUnconfirmedSuccess: () => { throw new Error("Unexpected successful POST"); },
-  });
+  const readJson = createPageFetch(pageAccount);
   const operations = new SubmissionAiOperations(submissionId, "NOT_REQUESTED", toAiReview(requestable), 0);
   try {
     const request = operations.beginRequest()!;
-    await expect(readJson(`${path}/ai-feedback/request`, {
-      method: "POST",
-      body: JSON.stringify({ expectedRevision: request.expectedRevision }),
-    })).rejects.toMatchObject({ status: 503 });
+    await expect(requestSubmissionAiFeedback(
+      readJson, submissionId, request.expectedRevision!, AbortSignal.timeout(5000), noRecovery,
+    )).rejects.toMatchObject({ status: 503 });
     expect(operations.finishRequest(request)).toBe(false);
 
     for (const malformed of badSummaries) {
@@ -768,13 +951,16 @@ test("each failed page refresh settles before retry accepts the next complete re
   expect(operations.view.status).toBe("SUCCEEDED");
 });
 
-test("a page refresh issued before a later accepted local read cannot replace it", () => {
+test("a page refresh issued before a later accepted local read cannot replace it", async () => {
   const operations = makeOperations();
   operations.beginPageRecovery(() => true);
+  const held = Promise.withResolvers<ReturnType<typeof makeDetail>>();
+  const delivery = held.promise.then((detail) => operations.finishPageRecovery(detail));
   const newerRead = operations.beginRead(true)!;
   expect(operations.finishRead(newerRead, makeDetail("SUCCEEDED"))).toBe(true);
 
-  expect(operations.finishPageRecovery(makeDetail("PENDING"))).toBeNull();
+  held.resolve(makeDetail("PENDING"));
+  expect(await delivery).toBeNull();
   expect(operations.view).toMatchObject({
     status: "SUCCEEDED",
     review: { canRequest: false },
@@ -898,6 +1084,47 @@ test("incomplete successful POST response stays locked pending explicit confirma
   expect(operations.beginRequest()).toBeNull();
 });
 
+test("an A to B to A edit invalidates the viewed revision even after B was confirmed", () => {
+  const operations = makeOperations();
+  const first = makeDetail();
+  const second = toSubmissionDetailResponse({ ...first.raw, ...revisedFacts });
+  const restored = toSubmissionDetailResponse({
+    ...second.raw, version: 7, contentRevision: 2, content: firstSubmissionFacts.content,
+  });
+  expect(operations.acceptEditorDetail(second)).toBe(true);
+  expect(operations.view.canConfirmRevision).toBe(true);
+  expect(operations.confirmDisplayedRevision(1)).toBe(true);
+  expect(operations.finishRead(operations.beginRead(true)!, restored)).toBe(true);
+  expect(operations.view).toMatchObject({
+    displayedRevision: 1, contentRevision: 2, canConfirmRevision: true, canRequest: false,
+  });
+  expect(operations.planRequest(0, false)).toBeNull();
+  expect(operations.planRequest(1, false)).toBeNull();
+  expect(operations.confirmDisplayedRevision(2)).toBe(true);
+  expect(operations.view).toMatchObject({ busy: null, canConfirmRevision: false, canRequest: true });
+  expect(operations.beginRequest()?.expectedRevision).toBe(2);
+});
+
+test("a new revision offers no confirmation while blocked, already processing or awaiting explicit review", () => {
+  const saved = { ...makeDetail().raw, ...revisedFacts };
+  for (const blocked of [
+    { ...saved, aiReview: { ...requestable, canRequest: false, requestBlockReason: "课堂任务已关闭" } },
+    { ...saved, ...reviewedFacts, version: 7, aiFeedbackStatus: "PENDING", aiReview: queuedReview },
+  ]) {
+    const operations = makeOperations();
+    expect(operations.finishRead(operations.beginRead(true)!, toSubmissionDetailResponse(blocked))).toBe(true);
+    expect(operations.view).toMatchObject({ contentRevision: 1, canConfirmRevision: false, canRequest: false });
+    expect(operations.confirmDisplayedRevision(1)).toBe(false);
+  }
+  const operations = makeOperations();
+  operations.finishRequest(operations.beginRequest()!);
+  const updated = toSubmissionDetailResponse(saved);
+  expect(operations.acceptEditorDetail(updated)).toBe(true);
+  expect(operations.view.canConfirmRevision).toBe(false);
+  expect(operations.finishRead(operations.beginRead(true)!, updated)).toBe(true);
+  expect(operations.view.canConfirmRevision).toBe(true);
+});
+
 test("AI requests require the displayed work revision after a detail refresh", () => {
   const suspended = new SubmissionAiOperations(
     submissionId,
@@ -946,13 +1173,16 @@ test("uncertain AI writes require an explicit read and still require viewing a c
   expect(operations.beginRequest()?.expectedRevision).toBe(2);
 });
 
-test("editor acceptance supersedes old page reads and requires viewing the saved content before requesting AI", () => {
+test("editor acceptance supersedes old page reads and requires viewing the saved content before requesting AI", async () => {
   const operations = makeOperations();
   const original = makeDetail();
   const saved = toSubmissionDetailResponse({ ...original.raw, ...revisedFacts });
   const previous = operations.capturePageRecovery();
+  const held = Promise.withResolvers<typeof original>();
+  const delivery = held.promise.then((detail) => operations.acceptPageRecovery(previous, detail));
   expect(operations.acceptEditorDetail(saved)).toBe(true);
-  expect(operations.acceptPageRecovery(previous, original)).toBeNull();
+  held.resolve(original);
+  expect(await delivery).toBeNull();
   expect(operations.acceptEditorDetail(original)).toBe(false);
   expect(operations.view).toMatchObject({ displayedRevision: 0, contentRevision: 1, canRequest: false });
   expect(operations.planRequest(0, false)).toBeNull();
@@ -983,6 +1213,8 @@ test("the AI block rejects stale classroom or work facts even at equal content r
   expect(operations.planRequest(0, false)?.expectedRevision).toBe(0);
   const pinned = toSubmissionDetailResponse({ ...reopened.raw, ...reviewedFacts });
   expect(operations.acceptEditorDetail(pinned)).toBe(true);
+  expect(operations.view).toMatchObject({ canConfirmRevision: false, canRequest: true, displayedRevision: 0 });
+  expect(operations.planRequest(0, true)).toStrictEqual({ expectedRevision: 0, needsDraftConfirmation: true });
   expect(operations.acceptEditorDetail(reopened)).toBe(false);
   const queued = toSubmissionDetailResponse({ ...makeDetail("PENDING").raw, classroomTaskVersion: 9 });
   expect(operations.finishRead(operations.beginRead(true)!, queued)).toBe(true);

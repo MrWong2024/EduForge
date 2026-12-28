@@ -188,12 +188,13 @@
 
 ### 3.5 AI Feedback / 报表 / 导出
 
-- AI Feedback 产品请求：`SubmissionAiReview`（组合 RequestAiFeedbackButton） -> `/api/proxy/learning-tasks/submissions/:id/ai-feedback/request`。
-  - 对应后端：`POST /api/learning-tasks/submissions/:submissionId/ai-feedback/request`。
-  - 请求用实际展示并确认的 `contentRevision` 作为 `expectedRevision`。AI 申请和新增教师反馈保留内容版本冲突 `409 SUBMISSION_REVISION_CONFLICT`。轮询发现新版后，用户须确认已经查看该版。申请还须满足 `NOT_REQUESTED`、`aiReview.canRequest=true` 和当前操作限制。POST 回执确认真实 Job 并关闭申请入口。其处理状态可驱动后续学生读取，页面以已接纳组合结果展示状态、摘要与历史。结果未知时，事后显式发起且完整成功的 AI 详情刷新才能重新判断申请资格。操作协调见 [Component Map](./handoff-frontend-component-map.md#7-student-交互组件)。
+- 师生在 `SubmissionAiReview` 主动申请 AI 反馈，`requestSubmissionAiFeedback` 经页面请求客户端调用 `/api/proxy/learning-tasks/submissions/:id/ai-feedback/request`。
+  - `POST /api/learning-tasks/submissions/:submissionId/ai-feedback/request` 只发 `expectedRevision`，取实际展示并确认的已保存作品 `contentRevision`（可为 0）。请求不带未保存输入、作品业务版本、实例或反馈版本。须有完整可信详情、`aiFeedbackStatus=NOT_REQUESTED`、`aiReview.canRequest=true` 及当前写入许可。内容版本改变且仍有申请资格时，须先确认已查看新版，再主动申请。仅业务版本改变无需重新确认。
+  - 仅 HTTP `200` 且精简回执匹配目标 `submissionId`、有效 `jobId` 和正式 `status`（`PENDING`、`RUNNING`、`SUCCEEDED`、`FAILED`、`DEAD`）才能确认已有 Job 并关闭申请入口。`aiFeedbackStatus` 不代替 `status`。已有 Job 幂等返回，不能推断新建、重新排队或已生成反馈。完整状态、摘要与 AI 反馈待[组合读取](#33-teacher-任务--提交--反馈)更新，不沿用申请前的资格或用量。
   - 师生共用 `lib/learning-tasks/ai-review.ts` 的 `toAiReview` 适配及 `SubmissionAiReview` 展示后端用量摘要。完整详情要求 12 项均存在，每项为非负安全整数或显式 `null`。合法零显示“0”，未知显示“未知”。公开字段、计算值含义和包含关系由 [Submission DTO](./handoff-backend-dto-cheatsheet.md#submission-request--response-family) 维护。
-  - 精简 POST 回执须匹配 `submissionId`，含有效 `jobId`，并使用正式 `status`，其值为  `PENDING/RUNNING/FAILED/SUCCEEDED/DEAD`。不明确时保持待核对，显式刷新取得同作品的正式完整详情后才更新。普通详情与核对共用原始摘要校验，`failure`、`requestBlockReason`、`nextRetryAt` 及用量字段须在转换前符合各自的可空合同。核对流程不自动重发申请。
-  - 显式刷新、轮询和页面刷新恢复按当前访问、账号、作品和操作顺序接纳完整结果。作品、内容和实例版本分别不得倒退，首次评阅已固定后不能回到可编辑状态。同版本允许更新资格和 AI 状态，刷新不替换学生草稿的编辑起点。
+  - AI 申请的内容版本冲突按 HTTP `409` 和根 `code=SUBMISSION_REVISION_CONFLICT` 识别。账号变化、整条记录冲突及其他拒绝分别处理。申请被拒绝不等同于作品读取权限失效。首次固定评阅推进作品业务版本，内容版本不变。已固定但无 Job 时学生仍不能编辑，核对后按正式资格决定能否主动申请。
+  - 显式刷新、轮询和页面恢复按当前访问、账号、作品及操作顺序接纳完整结果。作品、内容和实例版本分别不得倒退，首次评阅已固定后不能回到可编辑状态。同版本允许更新资格、AI 状态及反馈。普通详情与核对均在转换前校验 `failure`、`requestBlockReason`、`nextRetryAt` 及用量字段的可空合同。
+  - 网络异常、超时、5xx、回执不符或写后身份暂不可确认时保留待核对状态。只有事后主动发起的完整组合读取通过目标及身份核验，并解除相应写入保护，才能据当前事实重新判断资格。单独恢复账号、普通刷新和自动轮询均不能解锁，核对不补判原请求成功、不自动重发。操作协调见 [Component Map](./handoff-frontend-component-map.md#7-student-交互组件)。
 - 教师班级看板：`dashboard/page.tsx` 使用 `GET /api/classrooms/:classroomId/dashboard` 的 `classroom/summary/archiveSuggestion/tasks`。每行 AI 数据读取该行的 `aiFeedback`。合法空任务列表与零值按正式响应展示。`archiveSuggestion` 必须为对象并包含布尔 `suggested`，其余子字段可为 `null`。
 - 班级周报：`weekly-report/page.tsx` -> `/api/proxy/classrooms/:id/weekly-report`。
   - 对应后端：`GET /api/classrooms/:classroomId/weekly-report`。

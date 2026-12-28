@@ -1,7 +1,11 @@
-import type {
-  RequestAiFeedbackResponse,
-  SubmissionDetailResponse,
+import { BrowserFetchJsonError, type PageFetch } from "../api/browser-client";
+import { requireRecordVersion } from "../api/record-version";
+import {
+  toRequestAiFeedbackResponse,
+  type RequestAiFeedbackResponse,
+  type SubmissionDetailResponse,
 } from "../api/types-student";
+import { getCommonErrorSummary } from "../ui/status";
 import {
   normalizeAiStatus,
   type AiReview,
@@ -21,6 +25,42 @@ type Snapshot = {
   contentRevision: number | undefined;
 };
 export type SubmissionAiReadResult = boolean | null;
+
+export async function requestSubmissionAiFeedback(
+  fetchJson: PageFetch,
+  submissionId: string,
+  expectedRevision: number,
+  signal: AbortSignal,
+  registerRecovery: (resume: () => boolean) => void,
+): Promise<RequestAiFeedbackResponse | undefined> {
+  const payload = await fetchJson<unknown>(
+    `learning-tasks/submissions/${encodeURIComponent(submissionId)}/ai-feedback/request`,
+    {
+      method: "POST",
+      expectedStatus: 200,
+      signal,
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ expectedRevision: requireRecordVersion(expectedRevision) }),
+    },
+    () => registerRecovery,
+  );
+  const receipt = toRequestAiFeedbackResponse(payload);
+  return receipt?.submissionId === submissionId ? receipt : undefined;
+}
+
+export function getAiRequestError(error: unknown): string {
+  if (!(error instanceof BrowserFetchJsonError) || error.status >= 500) {
+    return "申请结果尚未确认，请显式刷新详情核对，避免重复申请。";
+  }
+  if (error.status === 409) {
+    const data = error.data;
+    if (data && typeof data === "object" && "code" in data && data.code === "SUBMISSION_REVISION_CONFLICT") {
+      return "作品内容已变化，请刷新详情核对最新作品，确认已查看后再申请。";
+    }
+    return "当前状态不允许申请 AI 辅助反馈，请刷新详情核对申请资格。";
+  }
+  return getCommonErrorSummary(error.status, "申请 AI 辅助反馈") + "请刷新详情核对当前资格。";
+}
 
 // This guard belongs to one mounted submission. It orders local operations
 // and page refreshes against one another, not backend Job transitions.
@@ -48,20 +88,17 @@ export class SubmissionAiOperations {
     };
   }
   get view() {
+    const eligible = this.active === null && !this.confirmedJob && !this.needsConfirmation &&
+      isValidContentRevision(this.accepted.contentRevision) &&
+      this.accepted.status === "NOT_REQUESTED" && this.accepted.review?.canRequest === true;
     return {
       ...this.accepted,
       busy: this.active?.kind ?? null,
       confirmedJob: this.confirmedJob,
       needsConfirmation: this.needsConfirmation,
       displayedRevision: this.displayedRevision,
-      canRequest:
-        this.active === null &&
-        !this.confirmedJob &&
-        !this.needsConfirmation &&
-        isValidContentRevision(this.displayedRevision) &&
-        this.accepted.contentRevision === this.displayedRevision &&
-        this.accepted.status === "NOT_REQUESTED" &&
-        this.accepted.review?.canRequest === true,
+      canRequest: eligible && this.accepted.contentRevision === this.displayedRevision,
+      canConfirmRevision: eligible && this.accepted.contentRevision !== this.displayedRevision,
     };
   }
   planRequest(contentRevision: number | undefined, hasUnsavedChanges: boolean) {
@@ -159,6 +196,7 @@ export class SubmissionAiOperations {
   finishRead(
     operation: Operation,
     detail?: SubmissionDetailResponse,
+    resume?: () => boolean,
   ): SubmissionAiReadResult {
     if (!this.matches(operation, "read")) return null;
     this.active = null;
@@ -167,7 +205,8 @@ export class SubmissionAiOperations {
       return false;
     }
     if (operation.explicit) {
-      this.needsConfirmation = false;
+      // A valid snapshot alone cannot release a suspended page write.
+      this.needsConfirmation = resume !== undefined && !resume();
     }
     return true;
   }
@@ -201,7 +240,7 @@ export class SubmissionAiOperations {
   }
   confirmDisplayedRevision(contentRevision: unknown): boolean {
     if (
-      this.active ||
+      !this.view.canConfirmRevision ||
       !isValidContentRevision(contentRevision) ||
       this.accepted.contentRevision !== contentRevision
     )
