@@ -1,15 +1,13 @@
 import {
-  hasSameTeacherFeedbackTime,
   isTeacherFeedbackByViewer,
-  matchesTeacherFeedbackWrite,
-  resolveTeacherFeedbackItem,
+  matchesTeacherFeedbackTags,
   toTeacherFeedbackListResponse,
   type AuthoredTeacherFeedbackItem,
   type CreateTeacherFeedbackRequest,
   type TeacherFeedbackItem,
-  type TeacherFeedbackWriteRequest,
   type UpdateTeacherFeedbackRequest,
 } from "@/lib/api/types-teacher";
+import { requireRecordVersion } from "@/lib/api/record-version";
 import { toMultilineInputValue } from "@/lib/form-text-values";
 import { safeGet } from "@/lib/ui/format";
 import { getCommonErrorSummary } from "@/lib/ui/status";
@@ -18,7 +16,7 @@ import {
   type ReadSubmissionJson,
   type SubmissionWithFeedback,
 } from "./read-submission-with-feedback";
-import { getSubmissionRevisionError } from "./text-submission";
+import { getSubmissionRevisionError, sameSubmission } from "./text-submission";
 import type { FeedbackSeverityValue } from "@/lib/ui/feedback-options";
 import { isSameObjectId } from "@/lib/api/object-id";
 import {
@@ -59,6 +57,9 @@ export function getUpdateTeacherFeedbackErrorSummary(
     return "已有相同严重级别和正文的教师反馈。请核对已有反馈，修改当前反馈后再保存。";
   }
   if (status === 400) {
+    if (safeGet<unknown>(body, "message", undefined) === "当前反馈为 INFO，不能添加问题标签。") {
+      return "当前反馈为 INFO，不能添加问题标签。";
+    }
     return "反馈内容不完整或格式不正确，请检查后再保存。";
   }
   if (status === 403) {
@@ -99,41 +100,6 @@ export function buildTeacherFeedbackCreateRequest(
   };
 }
 
-export function isTeacherFeedbackTagConflict(status: number, body: unknown): boolean {
-  return status === 409 &&
-    safeGet<unknown>(body, "message", undefined) ===
-      "反馈状态与本次标签修改冲突，请核对严重级别后再保存。";
-}
-
-export type TeacherFeedbackEditSession = {
-  feedbackId: string;
-  original: TeacherFeedbackItem;
-  draft: TeacherFeedbackEditValues;
-  validationError: string | null;
-  errorState: { status?: number; summary: string; detail?: string } | null;
-  conflict:
-    | { state: "required" | "failed" | "outdated" }
-    | { state: "read"; latest: TeacherFeedbackItem; changed: boolean }
-    | null;
-};
-
-export type TeacherFeedbackConfirmation = {
-  item: TeacherFeedbackItem | null;
-  checkedList: TeacherFeedbackItem[] | null;
-};
-
-export type TeacherFeedbackHistoryState = {
-  items: TeacherFeedbackItem[] | null;
-  confirmed: Map<string, TeacherFeedbackConfirmation>;
-  editing: TeacherFeedbackEditSession | null;
-  readChanges: TeacherFeedbackReadChanges;
-};
-
-export type TeacherFeedbackReadChanges = ReadonlyMap<
-  string,
-  TeacherFeedbackItem | null
->;
-
 export async function readTeacherFeedbackForViewer(
   submissionId: string,
   viewerId: string,
@@ -148,225 +114,108 @@ export async function readTeacherFeedbackForViewer(
   return toTeacherFeedbackListResponse(payload, submissionId).items;
 }
 
-export const sameTeacherFeedbackValues = (
-  left: TeacherFeedbackItem,
-  right: TeacherFeedbackItem,
-): boolean =>
-  left.message === right.message &&
-  left.suggestion === right.suggestion &&
-  left.severity === right.severity &&
-  left.tags.length === right.tags.length &&
-  left.tags.every((tag, index) => tag === right.tags[index]);
-
 export type PendingTeacherFeedbackSave = {
+  kind: "create" | "edit";
   receipt: AuthoredTeacherFeedbackItem | null;
-  request: TeacherFeedbackWriteRequest;
   resume: () => boolean;
 };
 
+export function findTeacherFeedbackForReview(
+  items: readonly TeacherFeedbackItem[],
+  submissionId: string,
+  feedbackId: string,
+  viewerId: string,
+): AuthoredTeacherFeedbackItem | undefined {
+  return items.find(
+    (item): item is AuthoredTeacherFeedbackItem =>
+      isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
+      isSameObjectId(item.id, feedbackId),
+  );
+}
+
+export function sameTeacherFeedbackItem(
+  left: TeacherFeedbackItem,
+  right: TeacherFeedbackItem,
+): boolean {
+  return left.id === right.id &&
+    left.submissionId === right.submissionId &&
+    left.createdBy === right.createdBy &&
+    left.source === right.source &&
+    (left.source === "AI" || (right.source === "TEACHER" && left.version === right.version)) &&
+    left.message === right.message &&
+    left.suggestion === right.suggestion &&
+    left.severity === right.severity &&
+    left.scoreHint === right.scoreHint &&
+    matchesTeacherFeedbackTags(left.tags, right.tags);
+}
+
+export function sameTeacherFeedbackList(
+  left: readonly TeacherFeedbackItem[],
+  right: readonly TeacherFeedbackItem[],
+): boolean {
+  if (left.length !== right.length) return false;
+  const byId = new Map(right.map((item) => [item.id, item]));
+  return left.every((item) => {
+    const current = byId.get(item.id);
+    return current !== undefined && sameTeacherFeedbackItem(item, current);
+  });
+}
+
+// History can receive a partial write receipt or an older full snapshot.
+// Neither can remove other rows or take an already accepted version backwards.
+export function mergeTeacherFeedbackItems(
+  current: TeacherFeedbackItem[],
+  incoming: TeacherFeedbackItem[],
+): TeacherFeedbackItem[] {
+  const byId = new Map(current.map((item) => [item.id, item]));
+  let changed = false;
+  for (const item of incoming) {
+    const known = byId.get(item.id);
+    if (!known || (
+      item.source === "TEACHER" && known.source === "TEACHER" &&
+      item.submissionId === known.submissionId && item.createdBy === known.createdBy &&
+      item.version > known.version
+    )) {
+      byId.set(item.id, item);
+      changed = true;
+    }
+  }
+  return changed ? [...byId.values()] : current;
+}
+
 export function findPersistedTeacherFeedback(
   work: SubmissionWithFeedback,
-  receipt: TeacherFeedbackItem,
+  receipt: AuthoredTeacherFeedbackItem | null,
   viewerId: string,
-  request: TeacherFeedbackWriteRequest,
-): TeacherFeedbackItem | undefined {
+): AuthoredTeacherFeedbackItem | undefined {
   const submissionId = work.detail.id;
-  if (!submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId) ||
-    !matchesTeacherFeedbackWrite(receipt, request)) return;
-  const saved = work.feedback.items.find((item) => isSameObjectId(item.id, receipt.id));
-  return saved &&
-    isTeacherFeedbackByViewer(saved, submissionId, viewerId) &&
-    matchesTeacherFeedbackWrite(saved, request, "later-read")
-    ? saved
-    : undefined;
-}
-
-export function applyTeacherFeedbackSavedRow(
-  page: SubmissionWithFeedback | null,
-  receipt: TeacherFeedbackItem,
-  viewerId: string,
-): SubmissionWithFeedback | null {
-  const submissionId = page?.detail.id;
-  if (!page || !submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId)) {
-    return page;
-  }
-
-  const existing = page.feedback.items.find(
-    (item) => item.id === receipt.id && isTeacherFeedbackByViewer(item, submissionId, viewerId),
-  );
-  if (!existing || resolveTeacherFeedbackItem(existing, receipt) === existing) {
-    return page;
-  }
-
-  const items = page.feedback.items.map((item) =>
-    item === existing ? receipt : item,
-  );
-  return { ...page, feedback: { items, raw: items.map((item) => item.raw) } };
-}
-
-export type TeacherFeedbackDraftCheck = {
-  result: SubmissionWithFeedback;
-  page: SubmissionWithFeedback | null;
-  historyReads?: TeacherFeedbackReadChanges;
-};
-
-export function captureTeacherFeedbackHistoryRead(
-  latestRead: () => TeacherFeedbackReadChanges | undefined,
-): () => boolean {
-  const startingRead = latestRead();
-  return () => latestRead() === startingRead;
+  if (!receipt || !submissionId || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId)) return;
+  const saved = findTeacherFeedbackForReview(work.feedback.items, submissionId, receipt.id, viewerId);
+  if (!saved || saved.createdAt !== receipt.createdAt || saved.version < receipt.version) return;
+  // The original receipt proves the write. Later edits need not retain its values.
+  return saved.version > receipt.version || sameTeacherFeedbackItem(saved, receipt) ? saved : undefined;
 }
 
 export function getCheckedFeedbackRevision(
-  check: TeacherFeedbackDraftCheck | null,
+  check: SubmissionWithFeedback | null,
   page: SubmissionWithFeedback | null,
+  history: readonly TeacherFeedbackItem[],
 ): number | null {
   if (!check || !page) return null;
-  const { detail, feedback } = check.result;
+  const { detail, feedback } = check;
   const current = page.detail;
   if (
-    detail.id !== current.id ||
+    !sameSubmission(detail, current) ||
     detail.contentRevision !== current.contentRevision ||
     detail.content.language !== current.content.language ||
     detail.content.codeText !== current.content.codeText ||
     detail.content.submissionNote !== current.content.submissionNote ||
     detail.meta?.aiUsageDeclaration !== current.meta?.aiUsageDeclaration ||
-    feedback.items.length !== page.feedback.items.length
+    !sameTeacherFeedbackList(feedback.items, history)
   ) {
     return null;
   }
-
-  const byId = new Map(page.feedback.items.map((item) => [item.id, item]));
-  const sameFeedback = feedback.items.every((item) => {
-    const currentItem = byId.get(item.id);
-    return (
-      currentItem &&
-      currentItem.source === item.source &&
-      sameTeacherFeedbackValues(item, currentItem)
-    );
-  });
-  return sameFeedback ? detail.contentRevision : null;
-}
-
-export function applyTeacherFeedbackDraftPage(
-  check: TeacherFeedbackDraftCheck | null,
-  page: SubmissionWithFeedback | null,
-  historyReads?: TeacherFeedbackReadChanges,
-): TeacherFeedbackDraftCheck | null {
-  if (!check) return check;
-  if (historyReads !== check.historyReads) {
-    for (const [id, latest] of historyReads ?? []) {
-      if (check.historyReads?.get(id) === latest) continue;
-      const compared = check.result.feedback.items.find((item) => item.id === id);
-      if (latest === null ? !!compared :
-        !compared || compared.source !== latest.source ||
-        !sameTeacherFeedbackValues(compared, latest)) {
-        return null;
-      }
-    }
-  }
-  const compared = historyReads === check.historyReads ? check : { ...check, historyReads };
-  if (!page || check.page === page) return compared;
-  return getCheckedFeedbackRevision(compared, page) === null
-    ? null
-    : { ...compared, page };
-}
-
-export function resolveTeacherFeedbackHistoryItem(
-  item: TeacherFeedbackItem,
-  confirmed: TeacherFeedbackConfirmation | undefined,
-): TeacherFeedbackItem | null {
-  return confirmed?.item === null
-    ? null
-    : resolveTeacherFeedbackItem(item, confirmed?.item);
-}
-
-export function applyAutomaticTeacherFeedbackRead(
-  history: TeacherFeedbackHistoryState,
-  listAtStart: TeacherFeedbackItem[],
-  candidates: ReadonlyMap<string, TeacherFeedbackConfirmation>,
-  latest: TeacherFeedbackItem[],
-  submissionId: string,
-  viewerId: string,
-): TeacherFeedbackHistoryState {
-  if (history.items !== listAtStart) return history;
-  let confirmed = history.confirmed;
-  let { editing, readChanges } = history;
-  for (const [id, startedAfter] of candidates) {
-    const known = history.confirmed.get(id);
-    if (known !== startedAfter || !known.item) continue;
-    const item = latest.find(
-      (entry) => entry.id === id && isTeacherFeedbackByViewer(entry, submissionId, viewerId),
-    );
-    const resolved = item
-      ? resolveTeacherFeedbackItem(item, known.item, known.item)
-      : null;
-    if (confirmed === history.confirmed) confirmed = new Map(confirmed);
-    confirmed.set(id, { item: resolved, checkedList: listAtStart });
-    if (resolved && sameTeacherFeedbackValues(resolved, known.item)) continue;
-    readChanges = new Map(readChanges).set(id, resolved);
-    if (editing?.feedbackId === id && editing.conflict?.state === "read") {
-      editing = { ...editing, conflict: { state: "outdated" } };
-    }
-  }
-  return confirmed === history.confirmed ? history : { ...history, confirmed, editing, readChanges };
-}
-
-export function applyTeacherFeedbackConflictRead(
-  history: TeacherFeedbackHistoryState,
-  itemAtStart: TeacherFeedbackItem,
-  listAtStart: TeacherFeedbackItem[],
-  items: readonly TeacherFeedbackItem[],
-  viewerId: string,
-): TeacherFeedbackHistoryState {
-  const { editing } = history;
-  const { id, submissionId } = itemAtStart;
-  if (!id || !submissionId || editing?.feedbackId !== id || !editing.conflict) {
-    return history;
-  }
-  const row = history.items?.find(
-    (item) => item.id === id && isTeacherFeedbackByViewer(item, submissionId, viewerId),
-  );
-  if (!row) return history;
-  const current = resolveTeacherFeedbackHistoryItem(
-    row,
-    history.confirmed.get(id),
-  );
-  if (!current) return history;
-
-  const latest = findTeacherFeedbackForReview(items, submissionId, id, viewerId);
-  if (!latest) {
-    return { ...history, editing: { ...editing, conflict: { state: "failed" } } };
-  }
-
-  // The response may tie the item it began after. It cannot use a later
-  // applied item as its order proof just because that item is now displayed.
-  const agreesWithCurrent =
-    hasSameTeacherFeedbackTime(latest, current) &&
-    sameTeacherFeedbackValues(latest, current);
-  const readAfter =
-    current === itemAtStart || agreesWithCurrent ? current : undefined;
-  if (resolveTeacherFeedbackItem(latest, current, readAfter) !== latest) {
-    return { ...history, editing: { ...editing, conflict: { state: "outdated" } } };
-  }
-
-  const changed = !sameTeacherFeedbackValues(latest, current);
-  return {
-    ...history,
-    readChanges: changed ? new Map(history.readChanges).set(id, latest) : history.readChanges,
-    confirmed: new Map(history.confirmed).set(id, {
-      item: latest,
-      checkedList: listAtStart,
-    }),
-    editing: {
-      ...editing,
-      conflict: {
-        state: "read",
-        latest,
-        changed,
-      },
-    },
-  };
+  return detail.contentRevision;
 }
 
 export function toTeacherFeedbackEditValues(
@@ -382,10 +231,10 @@ export function toTeacherFeedbackEditValues(
   };
 }
 
-function getTeacherFeedbackEdits(
-  original: TeacherFeedbackItem,
+export function buildTeacherFeedbackEditPatch(
+  original: AuthoredTeacherFeedbackItem,
   draft: TeacherFeedbackEditValues,
-): Partial<TeacherFeedbackEditValues> {
+): UpdateTeacherFeedbackRequest | null {
   const baseline = toTeacherFeedbackEditValues(original);
   const patch: Partial<TeacherFeedbackEditValues> = {};
   if (draft.severity !== baseline.severity) {
@@ -399,63 +248,10 @@ function getTeacherFeedbackEdits(
   }
 
   // An explicit INFO transition clears tags atomically on the server.
-  if (draft.severity === "INFO") return patch;
-  const originalTags = new Set(original.tags);
-  const editedTags = new Set(draft.tags);
-  if (
-    editedTags.size !== originalTags.size ||
-    [...editedTags].some((tag) => !originalTags.has(tag))
-  ) {
+  if (draft.severity !== "INFO" && !matchesTeacherFeedbackTags(original.tags, draft.tags)) {
     patch.tags = [...draft.tags];
   }
-  return patch;
-}
-
-export function buildTeacherFeedbackEditPatch(
-  original: TeacherFeedbackItem,
-  draft: TeacherFeedbackEditValues,
-): UpdateTeacherFeedbackRequest {
-  const patch = getTeacherFeedbackEdits(original, draft);
-  const expected: NonNullable<UpdateTeacherFeedbackRequest["expected"]> = {};
-  if (patch.message !== undefined) expected.message = original.message;
-  if (patch.suggestion !== undefined) {
-    expected.suggestion = original.suggestion ?? null;
-  }
-
-  return Object.keys(expected).length > 0 ? { ...patch, expected } : patch;
-}
-
-export function findTeacherFeedbackForReview(
-  items: readonly TeacherFeedbackItem[],
-  submissionId: string,
-  feedbackId: string,
-  viewerId: string,
-): TeacherFeedbackItem | undefined {
-  return items.find(
-    (item) =>
-      isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
-      isSameObjectId(item.id, feedbackId),
-  );
-}
-
-export type TeacherFeedbackTagChoice = "accept-info" | "keep-draft";
-
-export function rebaseTeacherFeedbackDraft(
-  original: TeacherFeedbackItem,
-  draft: TeacherFeedbackEditValues,
-  latest: TeacherFeedbackItem,
-  choice?: TeacherFeedbackTagChoice,
-): TeacherFeedbackEditValues | null {
-  const edits = getTeacherFeedbackEdits(original, draft);
-  const merged = {
-    ...toTeacherFeedbackEditValues(latest),
-    ...edits,
-  };
-  if (merged.severity !== "INFO") return merged;
-  if (edits.tags?.length) {
-    // Accepting a concurrent INFO would discard intentional local tag edits.
-    if (!choice) return null;
-    if (choice === "keep-draft") return { ...merged, severity: draft.severity };
-  }
-  return { ...merged, tags: [] };
+  return Object.keys(patch).length
+    ? { expectedVersion: requireRecordVersion(original.version), ...patch }
+    : null;
 }

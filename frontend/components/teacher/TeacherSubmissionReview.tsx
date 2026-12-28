@@ -11,7 +11,7 @@ import {
 } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
-import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
+import { FormPageAccountBoundary, usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import {
   SubmissionAiReview,
@@ -20,16 +20,14 @@ import {
 import { TeacherFeedbackForm } from "@/components/teacher/TeacherFeedbackForm";
 import { TeacherFeedbackHistory } from "@/components/teacher/TeacherFeedbackHistory";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
-import { isTeacherFeedbackByViewer, type TeacherFeedbackItem } from "@/lib/api/types-teacher";
+import { isTeacherFeedbackByViewer, type AuthoredTeacherFeedbackItem, type TeacherFeedbackItem } from "@/lib/api/types-teacher";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import { readSubmissionForViewer, type SubmissionWithFeedback } from "@/lib/learning-tasks/read-submission-with-feedback";
 import { getSubmissionLanguageLabel } from "@/lib/learning-tasks/submission-language";
 import {
-  applyTeacherFeedbackSavedRow,
-  captureTeacherFeedbackHistoryRead,
+  mergeTeacherFeedbackItems,
   findPersistedTeacherFeedback,
   type PendingTeacherFeedbackSave,
-  type TeacherFeedbackReadChanges,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import { paths } from "@/lib/routes/paths";
 import { useCurrentPage } from "@/lib/routes/use-current-page";
@@ -49,7 +47,7 @@ type TeacherSubmissionReviewProps = {
 };
 
 type FeedbackSaveRecovery = PendingTeacherFeedbackSave & {
-  acceptSaved: (feedback: TeacherFeedbackItem) => void;
+  acceptSaved: (feedback: AuthoredTeacherFeedbackItem) => void;
 };
 
 export function TeacherSubmissionReview({
@@ -114,13 +112,14 @@ function TeacherSubmissionReviewContent({
   const [snapshot, setSnapshot] = useState<SubmissionWithFeedback | null>(context);
   const [unavailable, setUnavailable] = useState<number | "viewer" | null>(null);
   const [retrying, startRetry] = useTransition();
-  const [accessDenied, setAccessDenied] = useState<401 | 403 | null>(null);
-  const [feedbackSaveRecovery, setFeedbackSaveRecovery] = useState<FeedbackSaveRecovery | null>(null);
+  const [accessDenied, setAccessDenied] = useState<401 | 403 | 404 | null>(null);
+  const [recoveries, setRecoveries] = useState<FeedbackSaveRecovery[]>([]);
+  const feedbackSaveRecovery = recoveries[0];
   const [recoveringFeedbackSave, setRecoveringFeedbackSave] = useState(false);
   const [feedbackRecoveryFailed, setFeedbackRecoveryFailed] = useState(false);
   const recoveryInFlight = useRef(false);
-  const [historyReads, setHistoryReads] = useState<TeacherFeedbackReadChanges>();
-  const historyReadsRef = useRef(historyReads);
+  const [history, setHistory] = useState(() => context?.feedback.items ?? []);
+  const historyRef = useRef(history);
   const active = useRef(false);
   const reviewReadScope = useRef<object | null>(null);
   const readOrder = useRef(0);
@@ -133,7 +132,7 @@ function TeacherSubmissionReviewContent({
     };
   }, []);
 
-  const suspended = context === null || unavailable !== null || feedbackSaveRecovery !== null;
+  const suspended = context === null || unavailable !== null || !!feedbackSaveRecovery;
   useLayoutEffect(() => {
     reviewReadScope.current = suspended || accessDenied !== null ? null : {};
     return () => {
@@ -147,20 +146,35 @@ function TeacherSubmissionReviewContent({
     return () => scope !== null && reviewReadScope.current === scope && isOriginalPage();
   }, [captureCurrentPage]);
 
-  const endReview = useCallback((status: 401 | 403) => {
+  const endReview = useCallback((status: 401 | 403 | 404) => {
     if (!active.current) return;
     reviewReadScope.current = null;
     ++readOrder.current;
-    setFeedbackSaveRecovery(null);
+    setRecoveries([]);
     setAccessDenied(status);
     if (status === 401) router.replace(paths.home);
   }, [router]);
+  // A row receipt or an independent list advances feedback history only.
+  // The work and AI state always come from a verified paired read.
+  const acceptHistory = useCallback((rows: TeacherFeedbackItem[]) => {
+    const next = mergeTeacherFeedbackItems(historyRef.current, rows);
+    if (next !== historyRef.current) {
+      historyRef.current = next;
+      setHistory(next);
+    }
+  }, []);
   const acceptSnapshot = useCallback((result: SubmissionWithFeedback) => {
     setSnapshot(result);
+    acceptHistory(result.feedback.items);
     setUnavailable(null);
-  }, []);
+  }, [acceptHistory]);
+  const acceptCheckedWork = (result: SubmissionWithFeedback) => {
+    if (!aiReview.current?.acceptEditorDetail(result.detail)) return false;
+    acceptSnapshot(result);
+    return true;
+  };
   const suspendRead = useCallback((status?: number) => {
-    if (status === 401 || status === 403) endReview(status);
+    if (status === 401 || status === 403 || status === 404) endReview(status);
     else setUnavailable(status ?? 500);
   }, [endReview]);
   const suspendViewer = useCallback(() => {
@@ -194,7 +208,7 @@ function TeacherSubmissionReviewContent({
     if (!active.current || !isTeacherFeedbackByViewer(receipt, submissionId, viewerId)) return;
     // A response issued before the write receipt cannot replace its confirmed row.
     ++readOrder.current;
-    setSnapshot((current) => applyTeacherFeedbackSavedRow(current, receipt, viewerId));
+    acceptHistory([receipt]);
     if (pageRefreshActive.current) refreshQueuedAfterSave.current = true;
     else refreshPage();
   };
@@ -204,7 +218,7 @@ function TeacherSubmissionReviewContent({
   ) => {
     if (!active.current) return;
     suspendViewer();
-    setFeedbackSaveRecovery({ ...pending, acceptSaved });
+    setRecoveries((current) => [...current, { ...pending, acceptSaved }]);
     setFeedbackRecoveryFailed(false);
   };
   const confirmFeedbackSave = async () => {
@@ -220,19 +234,18 @@ function TeacherSubmissionReviewContent({
       const work = await readSubmissionForViewer(submissionId, { id: viewerId, role: "TEACHER" }, fetchJson);
       if (!mayAccept()) return;
       const saved = pending.receipt === null ? null :
-        findPersistedTeacherFeedback(work, pending.receipt, viewerId, pending.request);
-      if (saved === undefined || !pending.resume()) {
+        findPersistedTeacherFeedback(work, pending.receipt, viewerId);
+      if (saved === undefined || !acceptCheckedWork(work) || !pending.resume()) {
         setFeedbackRecoveryFailed(true);
         return;
       }
       // An invalid receipt cannot clear a draft even after account verification.
       if (saved) pending.acceptSaved(saved);
-      acceptSnapshot(work);
-      setFeedbackSaveRecovery(null);
+      setRecoveries((current) => current.filter((entry) => entry !== pending));
       refreshPage();
     } catch (error) {
       if (!mayAccept()) return;
-      if (error instanceof BrowserFetchJsonError && (error.status === 401 || error.status === 403)) {
+      if (error instanceof BrowserFetchJsonError && (error.status === 401 || error.status === 403 || error.status === 404)) {
         endReview(error.status);
       } else {
         setFeedbackRecoveryFailed(true);
@@ -242,15 +255,6 @@ function TeacherSubmissionReviewContent({
       setRecoveringFeedbackSave(false);
     }
   };
-  const acceptFeedbackReadChange = useCallback(
-    (changes: TeacherFeedbackReadChanges) => {
-      // These independent reads constrain comparison without replacing paired page data.
-      historyReadsRef.current = changes;
-      setHistoryReads(changes);
-    },
-    [],
-  );
-
   if (accessDenied !== null) {
     return (
       <ErrorState
@@ -261,6 +265,11 @@ function TeacherSubmissionReviewContent({
   }
 
   const detail = snapshot?.detail;
+  // Independent reads invalidate stale comparisons, but only paired reads publish AI rows.
+  const visibleHistory = [
+    ...history.filter((item) => item.source === "TEACHER"),
+    ...(snapshot?.feedback.items.filter((item) => item.source === "AI") ?? []),
+  ];
 
   return (
     <>
@@ -268,7 +277,7 @@ function TeacherSubmissionReviewContent({
         <>
           <ErrorState
             status={503}
-            title={"expectedRevision" in feedbackSaveRecovery.request
+            title={feedbackSaveRecovery.kind === "create"
               ? "反馈提交结果待核对"
               : "历史评语保存结果待核对"}
             description={feedbackRecoveryFailed
@@ -282,7 +291,7 @@ function TeacherSubmissionReviewContent({
             className="text-sm text-blue-700 underline disabled:text-zinc-500"
           >
             {context === null ? "重试加载提交详情" :
-              "expectedRevision" in feedbackSaveRecovery.request ? "核对已保存反馈" : "核对已保存的历史评语"}
+              feedbackSaveRecovery.kind === "create" ? "核对已保存反馈" : "核对已保存的历史评语"}
           </button>
         </>
       ) : suspended ? (
@@ -311,21 +320,23 @@ function TeacherSubmissionReviewContent({
           {rubricOverview}
         </>
       )}
-      <SubmissionAiReview
-        ref={aiReview}
-        submissionId={submissionId}
-        contentRevision={detail?.contentRevision}
-        status={detail?.aiFeedbackStatus}
-        review={detail?.aiReview}
-        autoRefresh={false}
-        suspended={suspended}
-        viewer={{ id: viewerId, role: "TEACHER" }}
-        pageResult={context}
-        pageRecoveryPending={retrying}
-        beginDetailRead={captureReadOrder}
-        onReadAccepted={acceptSnapshot}
-        onReadUnavailable={suspendRead}
-      />
+      <FormPageAccountBoundary>
+        <SubmissionAiReview
+          ref={aiReview}
+          submissionId={submissionId}
+          contentRevision={detail?.contentRevision}
+          status={detail?.aiFeedbackStatus}
+          review={detail?.aiReview}
+          autoRefresh={false}
+          suspended={suspended}
+          viewer={{ id: viewerId, role: "TEACHER" }}
+          pageResult={context}
+          pageRecoveryPending={retrying}
+          beginDetailRead={captureReadOrder}
+          onReadAccepted={acceptSnapshot}
+          onReadUnavailable={suspendRead}
+        />
+      </FormPageAccountBoundary>
       {suspended ? null : (
         <section className="rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
           <p>
@@ -333,42 +344,42 @@ function TeacherSubmissionReviewContent({
           </p>
         </section>
       )}
-      <TeacherFeedbackForm
-        submissionId={submissionId}
-        current={snapshot}
-        suspended={suspended}
-        refreshing={retrying}
-        viewerId={viewerId}
-        historyReads={historyReads}
-        captureRead={() => {
-          const isReviewCurrent = captureReviewRead();
-          const isPageReadCurrent = captureReadOrder();
-          const isAiReadCurrent = aiReview.current?.capturePageRead();
-          const isHistoryReadCurrent = captureTeacherFeedbackHistoryRead(
-            () => historyReadsRef.current,
-          );
-          return () =>
-            isReviewCurrent() &&
-            isPageReadCurrent() &&
-            isAiReadCurrent?.() === true &&
-            isHistoryReadCurrent();
-        }}
-        onRefresh={refreshPage}
-        onSavePending={pauseForFeedbackSave}
-        onAccessDenied={endReview}
-        onViewerUnavailable={suspendViewer}
-      />
-      <TeacherFeedbackHistory
-        items={suspended ? null : snapshot?.feedback.items ?? null}
-        submissionId={submissionId}
-        viewerId={viewerId}
-        captureRead={captureReviewRead}
-        onAccessDenied={endReview}
-        onViewerUnavailable={suspendViewer}
-        onFeedbackSaved={acceptFeedbackSave}
-        onFeedbackSavePending={pauseForFeedbackSave}
-        onFeedbackReadChanged={acceptFeedbackReadChange}
-      />
+      <FormPageAccountBoundary>
+        <TeacherFeedbackForm
+          submissionId={submissionId}
+          current={snapshot}
+          suspended={suspended}
+          refreshing={retrying}
+          viewerId={viewerId}
+          history={history}
+          captureRead={() => {
+            const isReviewCurrent = captureReviewRead();
+            const isPageReadCurrent = captureReadOrder();
+            const isAiReadCurrent = aiReview.current?.capturePageRead();
+            const start = historyRef.current;
+            return () => isReviewCurrent() && isPageReadCurrent() &&
+              isAiReadCurrent?.() === true && start === historyRef.current;
+          }}
+          onChecked={acceptCheckedWork}
+          onSaved={acceptFeedbackSave}
+          onSavePending={pauseForFeedbackSave}
+          onAccessDenied={endReview}
+          onViewerUnavailable={suspendViewer}
+        />
+      </FormPageAccountBoundary>
+      <FormPageAccountBoundary>
+        <TeacherFeedbackHistory
+          items={suspended ? null : visibleHistory}
+          submissionId={submissionId}
+          viewerId={viewerId}
+          captureRead={captureReviewRead}
+          onAccessDenied={endReview}
+          onViewerUnavailable={suspendViewer}
+          onFeedbackSaved={acceptFeedbackSave}
+          onFeedbackSavePending={pauseForFeedbackSave}
+          onFeedbackRead={acceptHistory}
+        />
+      </FormPageAccountBoundary>
     </>
   );
 }

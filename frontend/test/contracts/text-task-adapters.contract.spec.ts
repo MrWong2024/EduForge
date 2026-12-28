@@ -774,7 +774,10 @@ test("teacher feedback groups keep teacher and AI records in descending creation
   const items = toTeacherFeedbackListResponse([
     teacherFeedback,
     aiFeedback,
-    { ...teacherFeedback, id: newerTeacherId, message: "教师补充反馈", createdAt: "2026-11-01T00:00:00-03:00" },
+    {
+      ...teacherFeedback, id: newerTeacherId, version: 0, message: "教师补充反馈",
+      createdAt: "2026-11-01T00:00:00-03:00", updatedAt: "2026-11-01T03:00:00.000Z",
+    },
     { ...aiFeedback, id: newerAiId, message: "AI 的另一条反馈", createdAt: "2026-11-01T04:00:00.000Z" },
     { ...teacherFeedback, id: sameTimeTeacherId, message: "同一时刻的另一条教师反馈", createdAt: "2026-11-01T09:00:00+08:00" },
   ], submissionId).items;
@@ -809,6 +812,30 @@ test("feedback retains distinct rows across equal severities, messages and sourc
   }
 });
 
+test("standalone and shared work reads keep each teacher feedback version without assigning one to AI", async () => {
+  const feedback = [
+    { ...teacherFeedback, id: "f00000000000000000000003", version: 0, message: "初次反馈" },
+    teacherFeedback,
+    { ...teacherFeedback, id: "f00000000000000000000004", version: Number.MAX_SAFE_INTEGER, message: "版本上限" },
+    aiFeedback,
+    { ...aiFeedback, id: "f00000000000000000000005", createdBy: teacherAuthor, message: "带作者的 AI 反馈" },
+  ];
+  const standalone = toTeacherFeedbackListResponse(feedback, submissionId);
+  expect(standalone.items).toMatchObject(feedback);
+  for (const item of standalone.items.slice(3)) expect(item).not.toHaveProperty("version");
+  for (const viewer of [
+    { id: teacherAuthor, role: "TEACHER" },
+    { id: submissionTarget.studentId, role: "STUDENT" },
+  ] as const) {
+    const result = await readSubmissionForViewer(submissionId, viewer, async (path) =>
+      path === "users/me"
+        ? { id: viewer.id, roles: [viewer.role.toLowerCase()] }
+        : { detail: reviewedSubmission, feedback },
+    );
+    expect(result.feedback.items).toStrictEqual(standalone.items);
+  }
+});
+
 test("full feedback requires the official bare array; an invalid row invalidates the full read", async () => {
   const oldShapes = [
     { items: [teacherFeedback] },
@@ -816,6 +843,15 @@ test("full feedback requires the official bare array; an invalid row invalidates
     { data: [teacherFeedback] },
   ];
   for (const feedback of oldShapes) {
+    expect(() => toTeacherFeedbackListResponse(feedback, submissionId)).toThrow();
+    await expect(submissionReadFixture({ detail: reviewedSubmission, feedback }).read).rejects.toThrow();
+  }
+  for (const teacher of [
+    teacherFeedbackFields,
+    ...[null, "0", false, -1, 0.5, {}, [], Number.MAX_SAFE_INTEGER + 1]
+      .map((version) => ({ ...teacherFeedbackFields, version })),
+  ]) {
+    const feedback = [aiFeedback, teacher];
     expect(() => toTeacherFeedbackListResponse(feedback, submissionId)).toThrow();
     await expect(submissionReadFixture({ detail: reviewedSubmission, feedback }).read).rejects.toThrow();
   }
@@ -835,6 +871,8 @@ test("full feedback requires the official bare array; an invalid row invalidates
     { suggestion: 1 },
     { tags: ["correctness", 2] },
     { tags: null },
+    { scoreHint: "0" },
+    { scoreHint: null },
     { createdAt: undefined },
     { updatedAt: undefined },
     { updatedAt: "1000" },
@@ -1482,7 +1520,7 @@ test("an uncertain edit keeps one PATCH and preserves the draft when explicit ve
   }
 });
 
-const teacherFeedback = {
+const teacherFeedbackFields = {
   id: "f00000000000000000000001",
   submissionId,
   source: "TEACHER",
@@ -1492,6 +1530,7 @@ const teacherFeedback = {
   createdAt: "2026-11-01T01:00:00.000Z",
   updatedAt: "2026-11-01T01:00:00.000Z",
 };
+const teacherFeedback = { ...teacherFeedbackFields, version: 4 };
 const aiFeedback = {
   id: "f00000000000000000000002",
   submissionId,

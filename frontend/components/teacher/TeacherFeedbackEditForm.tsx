@@ -1,26 +1,23 @@
 "use client";
 
-import { useState } from "react";
+import { useContext, useState } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
-import { BrowserFetchJsonError } from "@/lib/api/browser-client";
-import { usePageFetch } from "@/lib/api/use-page-fetch";
-import {
-  buildErrorDescription,
-  extractRawDetail,
-} from "@/lib/api/error-presenter";
+import { BrowserFetchJsonError, isPageAccountMismatch } from "@/lib/api/browser-client";
+import { isRecordVersionConflict } from "@/lib/api/record-version";
+import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
 import {
   toTeacherFeedbackWriteReceipt,
+  type AuthoredTeacherFeedbackItem,
   type TeacherFeedbackItem,
 } from "@/lib/api/types-teacher";
 import {
   buildTeacherFeedbackEditPatch,
   changeTeacherFeedbackSeverity,
+  findTeacherFeedbackForReview,
   getUpdateTeacherFeedbackErrorSummary,
-  isTeacherFeedbackTagConflict,
-  type TeacherFeedbackTagChoice,
-  rebaseTeacherFeedbackDraft,
+  sameTeacherFeedbackItem,
+  toTeacherFeedbackEditValues,
   type PendingTeacherFeedbackSave,
-  type TeacherFeedbackEditSession,
   type TeacherFeedbackEditValues,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import {
@@ -30,192 +27,183 @@ import {
 } from "@/lib/ui/feedback-options";
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import { TeacherFeedbackTagPicker } from "./TeacherFeedbackTagPicker";
-import { safeGet } from "@/lib/ui/format";
+
+type DraftReference = { version: number; draft: TeacherFeedbackEditValues };
+
+export type TeacherFeedbackEditSession = {
+  original: AuthoredTeacherFeedbackItem;
+  draft: TeacherFeedbackEditValues;
+  reference?: DraftReference;
+  error?: { status?: number; summary: string };
+  review?: "required" | "failed" | AuthoredTeacherFeedbackItem;
+};
 
 type TeacherFeedbackEditFormProps = {
   session: TeacherFeedbackEditSession;
+  latest: AuthoredTeacherFeedbackItem;
   submissionId: string;
   viewerId: string;
   isBusy: boolean;
+  captureVisit: () => () => boolean;
   onChange: (
     update: (current: TeacherFeedbackEditSession) => TeacherFeedbackEditSession,
   ) => void;
   onCancel: () => void;
   onOperationStart: () => boolean;
   onOperationFinish: () => void;
-  readFeedback: (signal: AbortSignal) => Promise<TeacherFeedbackItem[] | null>;
-  onLatestRead: (items: TeacherFeedbackItem[]) => void;
-  onSaved: (feedback: TeacherFeedbackItem) => void;
+  readFeedback: () => Promise<TeacherFeedbackItem[] | null>;
+  onSaved: (feedback: AuthoredTeacherFeedbackItem) => void;
   onSavePending: (pending: PendingTeacherFeedbackSave) => void;
-  onAccessDenied: (status: 401 | 403) => void;
+  onAccessDenied: (status: 401 | 403 | 404) => void;
 };
 
 export function TeacherFeedbackEditForm({
   session,
+  latest,
   submissionId,
   viewerId,
   isBusy,
+  captureVisit,
   onChange,
   onCancel,
   onOperationStart,
   onOperationFinish,
   readFeedback,
-  onLatestRead,
   onSaved,
   onSavePending,
   onAccessDenied,
 }: TeacherFeedbackEditFormProps) {
   const fetchJson = usePageFetch();
-  const { feedbackId, original, draft, validationError, errorState, conflict } =
-    session;
+  const account = useContext(PageAccountContext);
+  const { original, draft, review, reference, error } = session;
   const { severity, message, suggestion, tags } = draft;
   const payload = buildTeacherFeedbackEditPatch(original, draft);
-  const hasChanges = Object.keys(payload).length > 0;
-  const feedbackPath = `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`;
-
+  const blocked = !!review || original.version !== latest.version;
+  const checked = typeof review === "object" && sameTeacherFeedbackItem(latest, review);
   const changeDraft = (changes: Partial<TeacherFeedbackEditValues>) => {
     onChange((current) => ({
-      ...current,
-      draft: { ...current.draft, ...changes },
-    }));
-  };
-
-  const setErrors = (
-    validationError: string | null,
-    errorState: TeacherFeedbackEditSession["errorState"] = null,
-  ) => {
-    onChange((current) => ({ ...current, validationError, errorState }));
-  };
-
-  const markReceiptUnconfirmed = () => {
-    onChange((current) => ({
-      ...current,
-      conflict: { state: "required" },
-      errorState: { summary: "无法确认保存结果，请核对已保存反馈。" },
+      ...current, error: undefined, draft: { ...current.draft, ...changes },
     }));
   };
 
   const readLatest = async () => {
-    if (!conflict || isBusy || !onOperationStart()) return;
-    onChange((current) => ({ ...current, conflict: { state: "required" } }));
+    if (!blocked || isBusy || !onOperationStart()) return;
+    onChange((current) => ({ ...current, review: "required" }));
     try {
-      const response = await readFeedback(AbortSignal.timeout(30_000));
-      if (response) onLatestRead(response);
-    } catch {
-      onChange((current) => ({ ...current, conflict: { state: "failed" } }));
+      const rows = await readFeedback();
+      const item = rows && findTeacherFeedbackForReview(rows, submissionId, original.id, viewerId);
+      onChange((current) => ({ ...current, review: item || "failed" }));
     } finally {
       onOperationFinish();
     }
-  };
-
-  const needsTagChoice = conflict?.state === "read" &&
-    rebaseTeacherFeedbackDraft(original, draft, conflict.latest) === null;
-
-  const confirmLatest = (choice?: TeacherFeedbackTagChoice) => {
-    if (isBusy) return;
-    onChange((current) => {
-      if (current.conflict?.state !== "read") return current;
-      const { latest } = current.conflict;
-      const rebased = rebaseTeacherFeedbackDraft(current.original, current.draft, latest, choice);
-      if (!rebased) return current;
-      return {
-        ...current,
-        original: latest,
-        draft: rebased,
-        errorState: null,
-        conflict: null,
-      };
-    });
   };
 
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (isBusy || conflict) {
-      return;
-    }
+    if (isBusy || blocked || !payload || !account?.canWrite()) return;
     if (payload.message !== undefined && !payload.message.trim()) {
-      setErrors("反馈内容不能为空。");
+      onChange((current) => ({ ...current, error: { summary: "反馈内容不能为空。" } }));
       return;
     }
-    if (!hasChanges) {
-      setErrors("内容未变化。");
-      return;
-    }
-
-    if (!onOperationStart()) {
-      return;
-    }
-    setErrors(null);
-    const readReceipt = (response: unknown) =>
-      toTeacherFeedbackWriteReceipt(response, submissionId, viewerId, payload, feedbackId);
-    let waitingForReceiptReview = false;
+    if (!onOperationStart()) return;
+    const isCurrent = captureVisit();
+    const readReceipt = (value: unknown) =>
+      toTeacherFeedbackWriteReceipt(value, submissionId, viewerId, payload, original);
+    const uncertain = () => onChange((current) => ({
+      ...current, review: "required", error: { summary: "无法确认保存结果，请核对已保存反馈。" },
+    }));
+    onChange((current) => ({ ...current, error: undefined }));
     try {
       const response = await fetchJson<unknown>(
-        `${feedbackPath}/${encodeURIComponent(feedbackId)}`,
+        `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback/${encodeURIComponent(original.id)}`,
         {
           method: "PATCH",
+          expectedStatus: 200,
           signal: AbortSignal.timeout(30_000),
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json",
-          },
+          headers: { "content-type": "application/json", accept: "application/json" },
           body: JSON.stringify(payload),
         },
-        (response) => {
-          waitingForReceiptReview = true;
-          const receipt = readReceipt(response);
-          markReceiptUnconfirmed();
-          return (resume) => onSavePending({ receipt, request: payload, resume });
+        (value) => (resume) => {
+          if (isCurrent()) onSavePending({ kind: "edit", receipt: readReceipt(value), resume });
         },
       );
-      const savedFeedback = readReceipt(response);
-      if (!savedFeedback) {
-        markReceiptUnconfirmed();
-        return;
-      }
-      onSaved(savedFeedback);
+      if (!isCurrent()) return;
+      const receipt = readReceipt(response);
+      if (receipt) onSaved(receipt);
+      else uncertain();
     } catch (error) {
-      if (waitingForReceiptReview) return;
+      if (!isCurrent() || isPageAccountMismatch(error)) return;
       if (error instanceof BrowserFetchJsonError && error.status === 401) {
         onAccessDenied(401);
-      } else if (
-        error instanceof BrowserFetchJsonError &&
-        error.status === 409 &&
-        safeGet<unknown>(error.data, "code", undefined) ===
-          "TEACHER_FEEDBACK_TEXT_CONFLICT"
-      ) {
-        onChange((current) => ({ ...current, conflict: { state: "required" } }));
-      } else if (
-        error instanceof BrowserFetchJsonError &&
-        isTeacherFeedbackTagConflict(error.status, error.data)
-      ) {
+      } else if (isRecordVersionConflict(error)) {
+        onChange((current) => ({ ...current, review: "required" }));
+      } else if (error instanceof BrowserFetchJsonError && error.status < 500) {
+        const { status, data } = error;
         onChange((current) => ({
           ...current,
-          conflict: { state: "required" },
-          errorState: {
-            status: 409,
-            summary: "问题标签与当前严重级别冲突，请核对最新已保存反馈。",
-          },
+          review: status === 403 || status === 404 ? "required" : undefined,
+          error: { status, summary: getUpdateTeacherFeedbackErrorSummary(status, data) },
         }));
-      } else if (error instanceof BrowserFetchJsonError && error.status < 500) {
-        setErrors(null, {
-          status: error.status,
-          summary: getUpdateTeacherFeedbackErrorSummary(error.status, error.data),
-          detail: extractRawDetail(error.data),
-        });
       } else {
-        markReceiptUnconfirmed();
+        uncertain();
       }
     } finally {
       onOperationFinish();
     }
   };
+
+  if (review || (blocked && !isBusy)) {
+    return (
+      <section
+        className="mt-4 min-w-0 space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-zinc-900"
+        aria-label="先核对已保存反馈"
+      >
+        <h4 className="font-medium">先核对已保存反馈</h4>
+        <p role="alert">{error?.summary ?? "该条反馈已发生变化，请核对最新内容。"} 原稿已保留。</p>
+        {review === "failed" ? <p>读取最新反馈失败。请重试，暂不能保存。</p> : null}
+        {typeof review === "object" && !checked ? (
+          <p>反馈已再次更新，请重新读取后再确认。</p>
+        ) : null}
+        <FeedbackComparison original={{ version: original.version, draft }} latest={checked ? latest : undefined} />
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            disabled={isBusy}
+            onClick={() => void readLatest()}
+            className="text-blue-700 underline disabled:text-zinc-500"
+          >
+            {isBusy ? "正在读取已保存反馈…" : "查看最新已保存反馈"}
+          </button>
+          {checked ? (
+            <>
+              <button type="button" disabled={isBusy} onClick={onCancel} className="underline">
+                放弃原稿，采用最新反馈
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                className="font-medium text-blue-700 underline"
+                onClick={() => onChange(() => ({
+                  original: latest,
+                  draft: toTeacherFeedbackEditValues(latest),
+                  reference: { version: original.version, draft },
+                }))}
+              >
+                基于最新反馈重新编辑
+              </button>
+            </>
+          ) : null}
+        </div>
+      </section>
+    );
+  }
 
   return (
     <form
       onSubmit={handleSubmit}
       className="mt-4 rounded-md border border-zinc-200 bg-white p-3"
     >
+      {reference ? <FeedbackComparison original={reference} /> : null}
       <label className="block text-sm">
         <span className="mb-1 block text-zinc-700">严重级别</span>
         <select
@@ -275,10 +263,10 @@ export function TeacherFeedbackEditForm({
       <div className="mt-4 flex flex-wrap items-center gap-3">
         <button
           type="submit"
-          disabled={isBusy || !!conflict || !hasChanges}
+          disabled={isBusy || !payload}
           className="rounded-md bg-zinc-900 px-4 py-2 text-sm font-medium text-white disabled:cursor-not-allowed disabled:bg-zinc-400"
         >
-          {isBusy && !conflict ? "保存中..." : "保存修改"}
+          {isBusy ? "保存中..." : "保存修改"}
         </button>
         <button
           type="button"
@@ -288,89 +276,14 @@ export function TeacherFeedbackEditForm({
         >
           取消
         </button>
-        {!hasChanges ? (
+        {!payload ? (
           <span className="text-xs text-zinc-500">内容未变化</span>
         ) : null}
       </div>
 
-      {validationError ? (
-        <p className="mt-3 text-sm text-red-700">{validationError}</p>
-      ) : null}
-
-      {conflict ? (
-        <section
-          className="mt-4 space-y-3 rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-zinc-900"
-          aria-label="先核对已保存反馈"
-        >
-          <h4 className="font-medium">先核对已保存反馈</h4>
-          {errorState ? <p role="alert">{errorState.summary}</p> : null}
-          <p>你的草稿仍保留，请核对最新保存的内容后再继续。</p>
-          {conflict.state === "failed" ? (
-            <p role="alert">读取最新反馈失败。请重试，暂不能保存。</p>
-          ) : null}
-          {conflict.state === "outdated" ? (
-            <p role="alert">读取期间反馈已更新。请重新读取后再确认。</p>
-          ) : null}
-          {conflict.state === "read" ? (
-            <FeedbackComparison latest={conflict.latest} draft={draft} />
-          ) : null}
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => void readLatest()}
-              className="text-blue-700 underline disabled:text-zinc-500"
-            >
-              {isBusy
-                ? "正在读取已保存反馈…"
-                : conflict.state === "failed" || conflict.state === "outdated"
-                  ? "重试读取已保存反馈"
-                  : "查看最新已保存反馈"}
-            </button>
-            {needsTagChoice ? (
-              <>
-                <p className="w-full">最新反馈为 INFO，不能保留问题标签。请选择如何继续修改，确认后仍需手动保存。</p>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => confirmLatest("accept-info")}
-                  className="text-blue-700 underline disabled:text-zinc-500"
-                >
-                  采用最新 INFO，清空草稿问题标签
-                </button>
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={() => confirmLatest("keep-draft")}
-                  className="text-blue-700 underline disabled:text-zinc-500"
-                >
-                  保留草稿的 {getFeedbackSeverityLabel(severity)} 和问题标签
-                </button>
-              </>
-            ) : conflict.state === "read" ? (
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={() => confirmLatest()}
-                className="text-blue-700 underline disabled:text-zinc-500"
-              >
-                已核对，继续修改
-              </button>
-            ) : null}
-          </div>
-        </section>
-      ) : null}
-
-      {errorState && !conflict ? (
+      {error ? (
         <div className="mt-4">
-          <ErrorState
-            status={errorState.status}
-            title="保存反馈修改失败"
-            description={buildErrorDescription(
-              errorState.summary,
-              errorState.detail,
-            )}
-          />
+          <ErrorState status={error.status} title="保存反馈修改失败" description={error.summary} />
         </div>
       ) : null}
     </form>
@@ -378,16 +291,16 @@ export function TeacherFeedbackEditForm({
 }
 
 function FeedbackComparison({
+  original,
   latest,
-  draft,
 }: {
-  latest: TeacherFeedbackItem;
-  draft: TeacherFeedbackEditValues;
+  original: DraftReference;
+  latest?: AuthoredTeacherFeedbackItem;
 }) {
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const versions = [
-    { title: "最新已保存反馈", value: latest },
-    { title: "我的草稿", value: draft },
+    { key: "draft", title: `我的原稿（起点版本 ${original.version}）`, value: original.draft },
+    ...(latest ? [{ key: "latest", title: `最新已保存反馈（版本 ${latest.version}）`, value: latest }] : []),
   ];
 
   const copy = async (text: string, label: string) => {
@@ -401,10 +314,10 @@ function FeedbackComparison({
 
   return (
     <>
-      <div className="grid gap-3 md:grid-cols-2">
-        {versions.map(({ title, value: { severity, tags, message, suggestion } }) => (
+      <div className={latest ? "grid gap-3 md:grid-cols-2" : "mb-4"}>
+        {versions.map(({ key, title, value: { severity, tags, message, suggestion } }) => (
           <section
-            key={title}
+            key={key}
             aria-label={title}
             className="min-w-0 rounded border border-zinc-200 bg-white p-3"
           >
@@ -431,7 +344,7 @@ function FeedbackComparison({
                   ) : null}
                 </div>
                 {text ? (
-                  <pre className="whitespace-pre-wrap break-words font-sans">{text}</pre>
+                  <pre className="whitespace-pre-wrap wrap-anywhere font-sans">{text}</pre>
                 ) : (
                   <p className="text-zinc-500">
                     {text == null ? "无建议" : "空文本"}

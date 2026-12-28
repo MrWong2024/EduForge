@@ -8,7 +8,7 @@ import {
 } from "@/lib/api/classroom-task-dates";
 import { readClassroomTaskAllowLate } from "@/lib/classroom-task-allow-late";
 import { isObjectIdString, isSameObjectId } from "./object-id";
-import { requireRecordVersion } from "./record-version";
+import { isNextRecordVersion, requireRecordVersion } from "./record-version";
 import {
   requireSubmissionAttemptNo,
   requireSubmissionFirstLateness,
@@ -451,12 +451,12 @@ export type CreateTeacherFeedbackRequest = {
 };
 
 export type UpdateTeacherFeedbackRequest = {
+  expectedVersion: number;
   severity?: string;
   message?: string;
   suggestion?: string;
   tags?: string[];
   scoreHint?: number;
-  expected?: { message?: string; suggestion?: string | null };
 };
 
 export type TeacherFeedbackWriteRequest = CreateTeacherFeedbackRequest | UpdateTeacherFeedbackRequest;
@@ -2486,26 +2486,9 @@ export const isTeacherFeedbackByViewer = (
   isSameObjectId(item.submissionId, submissionId) &&
   isSameObjectId(item.createdBy, viewerId);
 
-const matchesTeacherFeedbackTags = (actual: string[], requested: string[]): boolean => {
+export const matchesTeacherFeedbackTags = (actual: string[], requested: string[]): boolean => {
   const expected = new Set(requested);
   return actual.length === expected.size && [...expected].every((tag) => actual.includes(tag));
-};
-
-export const matchesTeacherFeedbackWrite = (
-  item: AuthoredTeacherFeedbackItem,
-  request: TeacherFeedbackWriteRequest,
-  evidence: "receipt" | "later-read" = "receipt",
-): boolean => {
-  // Only the original POST receipt proves the default for omitted tags.
-  const tags = request.severity === "INFO" ? [] :
-    request.tags ?? (evidence === "receipt" && "expectedRevision" in request ? [] : undefined);
-  return (
-    (request.severity === undefined || item.severity === request.severity) &&
-    (request.message === undefined || item.message === request.message) &&
-    (request.suggestion === undefined || item.suggestion === request.suggestion) &&
-    (request.scoreHint === undefined || item.scoreHint === request.scoreHint) &&
-    (tags === undefined || matchesTeacherFeedbackTags(item.tags, tags))
-  );
 };
 
 export const toTeacherFeedbackWriteReceipt = (
@@ -2513,13 +2496,28 @@ export const toTeacherFeedbackWriteReceipt = (
   submissionId: string,
   viewerId: string,
   request: TeacherFeedbackWriteRequest,
-  feedbackId?: string,
+  original?: AuthoredTeacherFeedbackItem,
 ): AuthoredTeacherFeedbackItem | null => {
   try {
     const item = toFeedbackItem(payload, submissionId);
-    return isTeacherFeedbackByViewer(item, submissionId, viewerId) &&
-      (feedbackId === undefined || isSameObjectId(item.id, feedbackId)) &&
-      matchesTeacherFeedbackWrite(item, request)
+    if (!isTeacherFeedbackByViewer(item, submissionId, viewerId)) return null;
+    if ("expectedVersion" in request) {
+      if (!original || !isTeacherFeedbackByViewer(original, submissionId, viewerId) ||
+        item.id !== original.id || item.createdAt !== original.createdAt ||
+        request.expectedVersion !== original.version ||
+        !isNextRecordVersion(original.version, item.version)) return null;
+    } else if (original) {
+      return null;
+    }
+    // An equivalent POST may return an existing record. Only PATCH inherits
+    // omitted fields, and an explicit INFO transition always clears tags.
+    const severity = request.severity ?? original?.severity;
+    const tags = severity === "INFO" ? [] : request.tags ?? original?.tags ?? [];
+    return item.severity === severity &&
+      item.message === (request.message ?? original?.message) &&
+      item.suggestion === (request.suggestion ?? original?.suggestion) &&
+      item.scoreHint === (request.scoreHint ?? original?.scoreHint) &&
+      matchesTeacherFeedbackTags(item.tags, tags)
       ? item
       : null;
   } catch {
@@ -2530,34 +2528,6 @@ export const toTeacherFeedbackWriteReceipt = (
 export const toSubmissionDetailResponse = (
   payload: unknown,
 ): SubmissionDetailResponse => toStudentSubmissionDetailResponse(payload);
-
-export const resolveTeacherFeedbackItem = (
-  item: TeacherFeedbackItem,
-  confirmed: TeacherFeedbackItem | undefined,
-  readAfter?: TeacherFeedbackItem,
-): TeacherFeedbackItem => {
-  if (
-    !confirmed ||
-    confirmed.source !== "TEACHER" ||
-    confirmed.id !== item.id ||
-    confirmed.submissionId !== item.submissionId ||
-    confirmed.createdBy !== item.createdBy
-  ) {
-    return item;
-  }
-  const listTime = Date.parse(item.updatedAt);
-  const confirmationTime = Date.parse(confirmed.updatedAt);
-  return listTime > confirmationTime ||
-    (listTime === confirmationTime && readAfter === confirmed)
-    ? item
-    : confirmed;
-};
-
-export const hasSameTeacherFeedbackTime = (
-  item: TeacherFeedbackItem,
-  confirmed: TeacherFeedbackItem,
-): boolean =>
-  Date.parse(item.updatedAt) === Date.parse(confirmed.updatedAt);
 
 const sortFeedbackByCreatedAtDesc = (
   items: TeacherFeedbackItem[],

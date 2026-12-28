@@ -1,14 +1,15 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useContext, useRef, useState } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
-import { BrowserFetchJsonError } from "@/lib/api/browser-client";
-import { usePageFetch } from "@/lib/api/use-page-fetch";
+import { BrowserFetchJsonError, isPageAccountMismatch } from "@/lib/api/browser-client";
+import { useCurrentPage } from "@/lib/routes/use-current-page";
+import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
 import {
   buildErrorDescription,
   extractRawDetail,
 } from "@/lib/api/error-presenter";
-import { toTeacherFeedbackWriteReceipt } from "@/lib/api/types-teacher";
+import { toTeacherFeedbackWriteReceipt, type AuthoredTeacherFeedbackItem, type TeacherFeedbackItem } from "@/lib/api/types-teacher";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import {
   readSubmissionForViewer,
@@ -16,7 +17,6 @@ import {
   type SubmissionWithFeedback,
 } from "@/lib/learning-tasks/read-submission-with-feedback";
 import {
-  applyTeacherFeedbackDraftPage,
   buildTeacherFeedbackCreateRequest,
   changeTeacherFeedbackSeverity,
   type TeacherFeedbackEditValues,
@@ -24,8 +24,6 @@ import {
   getCheckedFeedbackRevision,
   getCreateTeacherFeedbackErrorSummary,
   type PendingTeacherFeedbackSave,
-  type TeacherFeedbackDraftCheck,
-  type TeacherFeedbackReadChanges,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import {
   isDraftRevisionCurrent,
@@ -52,11 +50,12 @@ type TeacherFeedbackFormProps = {
   suspended: boolean;
   refreshing: boolean;
   viewerId: string;
-  historyReads?: TeacherFeedbackReadChanges;
+  history: TeacherFeedbackItem[];
+  onChecked: (result: SubmissionWithFeedback) => boolean;
   captureRead: () => () => boolean;
-  onRefresh: () => void;
+  onSaved: (receipt: AuthoredTeacherFeedbackItem) => void;
   onSavePending: (pending: PendingTeacherFeedbackSave, acceptSaved: () => void) => void;
-  onAccessDenied: (status: 401 | 403) => void;
+  onAccessDenied: (status: 401 | 403 | 404) => void;
   onViewerUnavailable: () => void;
 };
 
@@ -72,22 +71,24 @@ export function TeacherFeedbackForm({
   suspended,
   refreshing,
   viewerId,
-  historyReads,
+  history,
+  onChecked,
   captureRead,
-  onRefresh,
+  onSaved,
   onSavePending,
   onAccessDenied,
   onViewerUnavailable,
 }: TeacherFeedbackFormProps) {
   const fetchJson = usePageFetch();
+  const account = useContext(PageAccountContext);
+  const captureVisit = useCurrentPage();
   const contentRevision = current?.detail.contentRevision;
   // New props never rebind an existing feedback draft to unseen work.
   const [baseRevision, setBaseRevision] = useState(contentRevision);
   const [needsReview, setNeedsReview] = useState(false);
-  const [checked, setChecked] = useState<TeacherFeedbackDraftCheck | null>(null);
+  const [checked, setChecked] = useState<SubmissionWithFeedback | null>(null);
   const [checkOutdated, setCheckOutdated] = useState(false);
   const [checking, setChecking] = useState(false);
-  const [refreshingAfterCheck, startTransition] = useTransition();
   const inFlight = useRef(false);
   const [draft, setDraft] = useState(emptyDraft);
   const { severity, message, suggestion, tags } = draft;
@@ -96,17 +97,14 @@ export function TeacherFeedbackForm({
   const [validationError, setValidationError] = useState<string | null>(null);
   const [errorState, setErrorState] = useState<FeedbackErrorState | null>(null);
 
-  const currentCheck = applyTeacherFeedbackDraftPage(
-    checked,
-    current,
-    historyReads,
-  );
-  if (currentCheck !== checked) {
-    setChecked(currentCheck);
-    if (!currentCheck) setCheckOutdated(true);
+  const checkedRevision = getCheckedFeedbackRevision(checked, current, history);
+  if (checked && checkedRevision === null) {
+    setChecked(null);
+    setCheckOutdated(true);
   }
-  const checkedRevision = getCheckedFeedbackRevision(currentCheck, current);
-  const isRefreshing = refreshing || refreshingAfterCheck;
+  if (draft === emptyDraft && !needsReview && baseRevision !== contentRevision) {
+    setBaseRevision(contentRevision);
+  }
 
   const markReceiptUnconfirmed = () => {
     setNeedsReview(true);
@@ -126,8 +124,8 @@ export function TeacherFeedbackForm({
   const handleSubmit = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (
-      suspended ||
-      isRefreshing ||
+      suspended || !account?.canWrite() ||
+      refreshing ||
       inFlight.current ||
       needsReview ||
       !isDraftRevisionCurrent(baseRevision, contentRevision) ||
@@ -147,7 +145,7 @@ export function TeacherFeedbackForm({
     setIsSubmitting(true);
     inFlight.current = true;
 
-    let waitingForReceiptReview = false;
+    const isCurrent = captureVisit();
     try {
       const readReceipt = (response: unknown) =>
         toTeacherFeedbackWriteReceipt(response, submissionId, viewerId, payload);
@@ -155,6 +153,7 @@ export function TeacherFeedbackForm({
         `learning-tasks/submissions/${encodeURIComponent(submissionId)}/feedback`,
         {
           method: "POST",
+          expectedStatus: 201,
           signal: AbortSignal.timeout(30_000),
           headers: {
             "content-type": "application/json",
@@ -162,25 +161,19 @@ export function TeacherFeedbackForm({
           },
           body: JSON.stringify(payload),
         },
-        (response) => {
-          waitingForReceiptReview = true;
-          const receipt = readReceipt(response);
-          markReceiptUnconfirmed();
-          return (resume) => onSavePending({ receipt, request: payload, resume }, acceptSaved);
+        (response) => (resume) => {
+          if (isCurrent()) onSavePending({ kind: "create", receipt: readReceipt(response), resume }, acceptSaved);
         },
       );
-
-      if (!readReceipt(response)) {
-        markReceiptUnconfirmed();
-        return;
-      }
-
+      if (!isCurrent()) return;
+      const receipt = readReceipt(response);
+      if (!receipt) return markReceiptUnconfirmed();
       acceptSaved();
-      onRefresh();
+      onSaved(receipt);
     } catch (error) {
-      if (waitingForReceiptReview) return;
+      if (!isCurrent() || isPageAccountMismatch(error)) return;
       if (error instanceof BrowserFetchJsonError) {
-        if (error.status === 401 || error.status === 403) {
+        if (error.status === 401 || error.status === 403 || error.status === 404) {
           onAccessDenied(error.status);
           return;
         }
@@ -195,12 +188,7 @@ export function TeacherFeedbackForm({
           setChecked(null);
         }
       } else {
-        setNeedsReview(true);
-        setChecked(null);
-        setErrorState({
-          summary:
-            "网络中断或超时，反馈结果待核对。评语草稿已保留，请先核对作品与反馈历史。",
-        });
+        markReceiptUnconfirmed();
       }
     } finally {
       setIsSubmitting(false);
@@ -209,7 +197,8 @@ export function TeacherFeedbackForm({
   };
 
   const checkCurrent = async () => {
-    if (suspended || isRefreshing || inFlight.current) return;
+    if (suspended || refreshing || inFlight.current) return;
+    const isOriginalVisit = captureVisit();
     const isCurrent = captureRead();
     inFlight.current = true;
     setChecking(true);
@@ -222,15 +211,18 @@ export function TeacherFeedbackForm({
         { id: viewerId, role: "TEACHER" },
         fetchJson,
       );
-      if (!isCurrent()) return;
-      setChecked({ result, page: current, historyReads });
+      if (!isCurrent() || !onChecked(result)) {
+        setCheckOutdated(true);
+        return;
+      }
+      setChecked(result);
       setErrorState(null);
-      startTransition(onRefresh);
     } catch (error) {
-      if (!isCurrent()) return;
+      // A newer feedback list can supersede a comparison, but not an access denial.
+      if (!isOriginalVisit()) return;
       if (
         error instanceof BrowserFetchJsonError &&
-        (error.status === 401 || error.status === 403)
+        (error.status === 401 || error.status === 403 || error.status === 404)
       ) {
         onAccessDenied(error.status);
         return;
@@ -239,6 +231,7 @@ export function TeacherFeedbackForm({
         onViewerUnavailable();
         return;
       }
+      if (!isCurrent()) return;
       setErrorState({
         summary:
           "权威作品或反馈历史读取未完成，评语草稿已保留，请再次显式核对。",
@@ -250,8 +243,8 @@ export function TeacherFeedbackForm({
   };
 
   const confirmCheck = () => {
-    if (suspended || isRefreshing || inFlight.current) return;
-    const revision = getCheckedFeedbackRevision(currentCheck, current);
+    if (suspended || refreshing || inFlight.current) return;
+    const revision = getCheckedFeedbackRevision(checked, current, history);
     if (revision === null) return;
     setBaseRevision(revision);
     setNeedsReview(false);
@@ -274,26 +267,26 @@ export function TeacherFeedbackForm({
           </p>
           <button
             type="button"
-            disabled={isSubmitting || checking || isRefreshing}
+            disabled={isSubmitting || checking || refreshing}
             onClick={() => void checkCurrent()}
             className="text-blue-700 underline"
           >
             {checking ? "核对中…" : "刷新查看当前作品与反馈"}
           </button>
           {checkOutdated ? <p>当前作品或反馈已变化，请重新核对。</p> : null}
-          {currentCheck ? (
+          {checked ? (
             <>
-              <SubmissionContent detail={currentCheck.result.detail} />
-              <p className="whitespace-pre-wrap break-words">
-                {currentCheck.result.feedback.items.length === 0
+              <SubmissionContent detail={checked.detail} />
+              <p className="whitespace-pre-wrap wrap-anywhere">
+                {checked.feedback.items.length === 0
                   ? "当前尚无反馈。"
-                  : "当前反馈：\n" + currentCheck.result.feedback.items
+                  : "当前反馈：\n" + checked.feedback.items
                     .map((item) => `${getFeedbackSourceLabel(item.source)}：${item.message}`)
                     .join("\n")}
               </p>
               <button
                 type="button"
-                disabled={checking || isRefreshing || checkedRevision === null}
+                disabled={checking || refreshing || checkedRevision === null}
                 onClick={confirmCheck}
                 className="text-blue-700 underline"
               >
@@ -363,7 +356,7 @@ export function TeacherFeedbackForm({
           disabled={
             isSubmitting ||
             checking ||
-            isRefreshing ||
+            refreshing ||
             needsReview ||
             !isDraftRevisionCurrent(baseRevision, contentRevision)
           }

@@ -1,35 +1,28 @@
 import { expect, test } from "@playwright/test";
 import {
-  hasSameTeacherFeedbackTime,
   isTeacherFeedbackByViewer,
-  resolveTeacherFeedbackItem,
   toTeacherFeedbackListResponse,
   toTeacherFeedbackWriteReceipt,
   type CreateTeacherFeedbackRequest,
+  type TeacherFeedbackWriteRequest,
 } from "../../lib/api/types-teacher";
 import { toSubmissionDetailResponse } from "../../lib/api/types-student";
 import { BrowserFetchJsonError, createPageFetch } from "../../lib/api/browser-client";
+import { isRecordVersionConflict } from "../../lib/api/record-version";
 import {
-  applyAutomaticTeacherFeedbackRead,
-  applyTeacherFeedbackDraftPage,
-  applyTeacherFeedbackConflictRead,
-  applyTeacherFeedbackSavedRow,
   buildTeacherFeedbackCreateRequest,
   buildTeacherFeedbackEditPatch,
-  captureTeacherFeedbackHistoryRead,
   changeTeacherFeedbackSeverity,
   findPersistedTeacherFeedback,
   findTeacherFeedbackForReview,
   getCheckedFeedbackRevision,
   getCreateTeacherFeedbackErrorSummary,
   getUpdateTeacherFeedbackErrorSummary,
-  isTeacherFeedbackTagConflict,
+  mergeTeacherFeedbackItems,
   readTeacherFeedbackForViewer,
-  rebaseTeacherFeedbackDraft,
-  resolveTeacherFeedbackHistoryItem,
+  sameTeacherFeedbackItem,
+  sameTeacherFeedbackList,
   toTeacherFeedbackEditValues,
-  type TeacherFeedbackHistoryState,
-  type TeacherFeedbackDraftCheck,
   type TeacherFeedbackEditValues,
 } from "../../lib/learning-tasks/teacher-feedback-edit";
 import { SubmissionViewerUnavailableError } from "../../lib/learning-tasks/read-submission-with-feedback";
@@ -76,7 +69,6 @@ test("duplicate POST and PATCH require their own exact root message and status 4
     ]) {
       expect(summary(409, body)).not.toBe(expected);
     }
-    expect(isTeacherFeedbackTagConflict(409, { message })).toBe(false);
   }
 });
 
@@ -93,21 +85,22 @@ test("teacher creation still distinguishes a stale submission and its review sta
   })).toContain("提交状态暂不可用");
 });
 
-test("tag conflicts require 409 and the complete public message at the root", () => {
-  const message = "反馈状态与本次标签修改冲突，请核对严重级别后再保存。";
-  expect(isTeacherFeedbackTagConflict(409, { statusCode: 409, message })).toBe(true);
-  expect(isTeacherFeedbackTagConflict(400, { message })).toBe(false);
+test("only a root record conflict at 409 signals a stale feedback version", () => {
+  const code = "RECORD_VERSION_CONFLICT";
+  const message = "当前反馈为 INFO，不能添加问题标签。";
+  expect(getUpdateTeacherFeedbackErrorSummary(400, { message })).toBe(message);
+  expect(getUpdateTeacherFeedbackErrorSummary(409, { message })).not.toBe(message);
+  expect(getUpdateTeacherFeedbackErrorSummary(400, { data: { message } })).not.toBe(message);
+  expect(isRecordVersionConflict(new BrowserFetchJsonError(409, { code }))).toBe(true);
+  expect(isRecordVersionConflict(new BrowserFetchJsonError(400, { code }))).toBe(false);
   for (const body of [
-    { code: "TEACHER_FEEDBACK_TEXT_CONFLICT", message: "这条教师反馈的正文或建议已被修改，请核对最新内容后再保存。" },
+    { code: "TEACHER_FEEDBACK_TEXT_CONFLICT" },
+    { message: "反馈状态与本次标签修改冲突，请核对严重级别后再保存。" },
     { code: "PAGE_ACCOUNT_MISMATCH" },
-    { message: "反馈状态与本次标签修改冲突" },
-    { message: message + " " },
-    { data: { message } },
-    { message: [message] },
-    message,
-    null,
+    { code: "SUBMISSION_REVISION_CONFLICT" },
+    { data: { code } }, { message: code }, { code: code + " " }, { message }, null,
   ]) {
-    expect(isTeacherFeedbackTagConflict(409, body)).toBe(false);
+    expect(isRecordVersionConflict(new BrowserFetchJsonError(409, body))).toBe(false);
   }
 });
 
@@ -122,6 +115,7 @@ const feedback = {
   submissionId,
   source: "TEACHER",
   createdBy: viewerId,
+  version: 4,
   severity: "WARN",
   message: "\r\n  正文 A\r\n\t检查变量名\r末行  \r\n",
   suggestion: "  建议 A\r\n\r\n另起一段  ",
@@ -130,7 +124,7 @@ const feedback = {
   updatedAt: "2026-11-25T08:01:00.000Z",
 };
 const createRequest: CreateTeacherFeedbackRequest = {
-  expectedRevision: 4,
+  expectedRevision: 3,
   source: "TEACHER",
   severity: feedback.severity,
   message: feedback.message,
@@ -138,7 +132,13 @@ const createRequest: CreateTeacherFeedbackRequest = {
   tags: feedback.tags,
 };
 
-const [openingItem] = toTeacherFeedbackListResponse([feedback]).items;
+function teacherItem(row: unknown) {
+  const [item] = toTeacherFeedbackListResponse([row], submissionId).items;
+  if (item.source !== "TEACHER") throw new Error("Expected teacher feedback");
+  return item;
+}
+
+const openingItem = teacherItem(feedback);
 const openingValues = toTeacherFeedbackEditValues(openingItem);
 
 test("creation binds the revision and sends only selected problem tags on WARN and ERROR", () => {
@@ -166,7 +166,9 @@ test("creation binds the revision and sends only selected problem tags on WARN a
 test("only the page teacher's own feedback can open an editor or confirm a write", () => {
   expect(isTeacherFeedbackByViewer(openingItem, submissionId, viewerId)).toBe(true);
   expect(isTeacherFeedbackByViewer(openingItem, submissionId, otherTeacherId)).toBe(false);
-  expect(toTeacherFeedbackWriteReceipt(feedback, submissionId, viewerId, { message: feedback.message }, feedbackId))
+  const request = { expectedVersion: 4, message: "新正文" };
+  const saved = { ...feedback, version: 5, message: request.message };
+  expect(toTeacherFeedbackWriteReceipt(saved, submissionId, viewerId, request, openingItem))
     .toMatchObject({ id: feedbackId, submissionId, createdBy: viewerId });
   expect(toTeacherFeedbackWriteReceipt(feedback, submissionId, viewerId, createRequest))
     .toMatchObject({ id: feedbackId, createdBy: viewerId });
@@ -177,25 +179,28 @@ test("only the page teacher's own feedback can open an editor or confirm a write
   ]) {
     const [item] = toTeacherFeedbackListResponse([value]).items;
     expect(isTeacherFeedbackByViewer(item, submissionId, viewerId)).toBe(false);
-    expect(toTeacherFeedbackWriteReceipt(value, submissionId, viewerId, { message: feedback.message }, feedbackId)).toBeNull();
+    expect(toTeacherFeedbackWriteReceipt(
+      { ...value, version: 5, message: request.message }, submissionId, viewerId, request, openingItem,
+    )).toBeNull();
     expect(toTeacherFeedbackWriteReceipt(value, submissionId, viewerId, createRequest)).toBeNull();
   }
 
   for (const createdBy of [undefined, null, "another-teacher", ` ${viewerId} `, [viewerId]]) {
     const value = { ...feedback, createdBy };
     expect(() => toTeacherFeedbackListResponse([value])).toThrow("Invalid feedback author");
-    expect(toTeacherFeedbackWriteReceipt(value, submissionId, viewerId, { message: feedback.message }, feedbackId)).toBeNull();
+    expect(toTeacherFeedbackWriteReceipt({ ...saved, createdBy }, submissionId, viewerId, request, openingItem))
+      .toBeNull();
   }
 });
 
-const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) => ({
+const reviewedPage = (feedbackRows: unknown[], contentRevision = 3) => ({
   detail: toSubmissionDetailResponse({
     id: submissionId,
     taskId: "65aa0011bb22cc33dd44ee76",
     studentId: "65aa0011bb22cc33dd44ee77",
     classroomTaskId: "65aa0011bb22cc33dd44ee75",
     version: 9,
-    classroomTaskVersion: 3,
+    classroomTaskVersion: 7,
     taskTitle: "已发布任务",
     contentRevision,
     lastEditedAt: "2026-10-28T00:05:00.000Z",
@@ -238,64 +243,46 @@ const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) =>
   feedback: toTeacherFeedbackListResponse(feedbackRows, submissionId),
 });
 
-test("a draft's same-version review is invalidated when the accepted page's feedback set changes", () => {
+test("POST uses the reviewed content revision, PATCH uses only the original feedback version", () => {
+  const page = reviewedPage([feedback]);
+  expect(page.detail).toMatchObject({ version: 9, contentRevision: 3, classroomTaskVersion: 7 });
+  expect(buildTeacherFeedbackCreateRequest(page.detail.contentRevision, {
+    severity: "WARN", message: "新反馈", tags: ["style"], suggestion: "",
+  })).toStrictEqual({ source: "TEACHER", message: "新反馈", severity: "WARN", tags: ["style"], expectedRevision: 3 });
+  for (const version of [0, 4]) {
+    const original = teacherItem({ ...feedback, version });
+    expect(buildTeacherFeedbackEditPatch(original, { ...openingValues, suggestion: "新建议" }))
+      .toStrictEqual({ expectedVersion: version, suggestion: "新建议" });
+  }
+  const pinned = { ...page, detail: { ...page.detail, version: 10 } };
+  expect(getCheckedFeedbackRevision(page, pinned, pinned.feedback.items)).toBe(3);
+  expect(mergeTeacherFeedbackItems(page.feedback.items, pinned.feedback.items)).toBe(page.feedback.items);
+});
+
+test("new-draft review compares the actual work content and accepted feedback set independently", () => {
   const initial = reviewedPage([feedback]);
   const additional = { ...feedback, id: otherFeedbackId, message: "同版本新增反馈" };
-  const newer = reviewedPage([feedback, additional]);
-  const checked: TeacherFeedbackDraftCheck = { result: initial, page: initial };
-  expect(getCheckedFeedbackRevision(checked, initial)).toBe(4);
-
-  expect(applyTeacherFeedbackDraftPage(checked, newer)).toBeNull();
-  expect(getCheckedFeedbackRevision(checked, newer)).toBeNull();
-  const rechecked: TeacherFeedbackDraftCheck = { result: newer, page: newer };
-  const equalRefresh = reviewedPage([{ ...feedback }, { ...additional }]);
-  const current = applyTeacherFeedbackDraftPage(rechecked, equalRefresh);
-  expect(getCheckedFeedbackRevision(current, equalRefresh)).toBe(4);
-
-  const readBeforeAddition = reviewedPage([feedback]);
-  expect(applyTeacherFeedbackDraftPage(current, readBeforeAddition)).toBeNull();
-  expect(getCheckedFeedbackRevision(current, readBeforeAddition)).toBeNull();
-  expect(applyTeacherFeedbackDraftPage(null, equalRefresh)).toBeNull();
-});
-
-test("a same-count body edit invalidates confirmation even when feedback time and work revision match", () => {
-  const initial = reviewedPage([]);
-  const direct = reviewedPage([feedback], 5);
-  const waitingForRefresh: TeacherFeedbackDraftCheck = { result: direct, page: initial };
-  expect(applyTeacherFeedbackDraftPage(waitingForRefresh, initial)).toBe(waitingForRefresh);
-  expect(getCheckedFeedbackRevision(waitingForRefresh, initial)).toBeNull();
-
-  const equalPage = reviewedPage([{ ...feedback, updatedAt: "2026-11-25T08:02:00.000Z" }], 5);
-  const checked = applyTeacherFeedbackDraftPage(waitingForRefresh, equalPage);
-  expect(getCheckedFeedbackRevision(checked, equalPage)).toBe(5);
-
-  const changedPage = reviewedPage([{
-    ...feedback,
-    updatedAt: "2026-11-25T08:02:00.000Z",
-    message: "\r\n  正文 B\r\n\t检查变量名\r末行  \r\n",
-  }], 5);
-  expect(applyTeacherFeedbackDraftPage(checked, changedPage)).toBeNull();
-  expect(getCheckedFeedbackRevision(checked, changedPage)).toBeNull();
-});
-
-test("recovering a history save verifies the edited fields and keeps a previous new-draft comparison blocked", () => {
-  const initial = reviewedPage([feedback]);
-  const checked = { result: initial, page: initial };
-  const saved = { ...feedback, message: "正文 B\n\t仍保留换行" };
-  const request = { message: saved.message };
-  const receipt = toTeacherFeedbackWriteReceipt(saved, submissionId, viewerId, request, feedbackId);
-  if (!receipt) throw new Error("Expected a confirmed PATCH receipt");
-  const persisted = reviewedPage([{ ...saved }]);
-  expect(findPersistedTeacherFeedback(persisted, receipt, viewerId, request)).toBe(persisted.feedback.items[0]);
-  expect(applyTeacherFeedbackDraftPage(checked, persisted)).toBeNull();
-  expect(findPersistedTeacherFeedback(initial, receipt, viewerId, request)).toBeUndefined();
-  const concurrentFeedback = {
-    ...saved, suggestion: "另一个持久化建议", tags: ["style"], scoreHint: 25.5,
-  };
-  const concurrent = reviewedPage([concurrentFeedback]);
-  expect(findPersistedTeacherFeedback(concurrent, receipt, viewerId, request)).toBe(concurrent.feedback.items[0]);
-  const other = reviewedPage([{ ...saved, id: otherFeedbackId }]);
-  expect(findPersistedTeacherFeedback(other, receipt, viewerId, request)).toBeUndefined();
+  const added = reviewedPage([feedback, additional]);
+  expect(getCheckedFeedbackRevision(null, initial, initial.feedback.items)).toBeNull();
+  expect(getCheckedFeedbackRevision(initial, null, initial.feedback.items)).toBeNull();
+  expect(getCheckedFeedbackRevision(initial, reviewedPage([feedback], 4), initial.feedback.items)).toBeNull();
+  const changedContent = reviewedPage([feedback]);
+  changedContent.detail.content.codeText = "const answer = 2;";
+  expect(getCheckedFeedbackRevision(initial, changedContent, initial.feedback.items)).toBeNull();
+  expect(getCheckedFeedbackRevision(initial, initial, added.feedback.items)).toBeNull();
+  expect(getCheckedFeedbackRevision(added, added, initial.feedback.items)).toBeNull();
+  const equal = reviewedPage([additional, { ...feedback, tags: ["style", "naming"] }]);
+  expect(sameTeacherFeedbackList(added.feedback.items, equal.feedback.items)).toBe(true);
+  expect(getCheckedFeedbackRevision(added, equal, equal.feedback.items)).toBe(3);
+  for (const change of [
+    { id: otherFeedbackId }, { createdBy: otherTeacherId }, { source: "AI" },
+    { message: "正文 B" }, { suggestion: "" }, { severity: "ERROR" },
+    { tags: ["correctness"] }, { scoreHint: 0 }, { version: 6 },
+  ]) {
+    const current = reviewedPage([{ ...feedback, ...change }]);
+    expect(sameTeacherFeedbackList(initial.feedback.items, current.feedback.items)).toBe(false);
+    expect(getCheckedFeedbackRevision(initial, initial, current.feedback.items)).toBeNull();
+  }
 });
 
 test("the teacher feedback list preserves raw multiline text, empty and omitted suggestions", () => {
@@ -327,10 +314,7 @@ test("restoring either text to its opening textarea value leaves no PATCH fields
   ).toStrictEqual({
     message: "临时正文",
     suggestion: "临时建议",
-    expected: {
-      message: "\r\n  正文 A\r\n\t检查变量名\r末行  \r\n",
-      suggestion: "  建议 A\r\n\r\n另起一段  ",
-    },
+    expectedVersion: 4,
   });
   expect(
     buildTeacherFeedbackEditPatch(openingItem, {
@@ -338,24 +322,18 @@ test("restoring either text to its opening textarea value leaves no PATCH fields
       message: openingValues.message,
       suggestion: openingValues.suggestion,
     }),
-  ).toStrictEqual({});
+  ).toBeNull();
 });
 
 test("a suggestion-only draft omits the opening body, severity and tags after a list update", () => {
   const draft = { ...openingValues, suggestion: "  修改建议\n\n" };
-  const [updatedItem] = toTeacherFeedbackListResponse([
-    {
-      ...feedback,
-      message: "正文 B",
-      severity: "ERROR",
-      tags: ["correctness"],
-      updatedAt: "2026-11-25T08:02:00.000Z",
-    },
-  ]).items;
+  const updatedItem = teacherItem({
+    ...feedback, version: 5, message: "正文 B", severity: "ERROR", tags: ["correctness"],
+  });
 
   expect(buildTeacherFeedbackEditPatch(openingItem, draft)).toStrictEqual({
     suggestion: "  修改建议\n\n",
-    expected: { suggestion: "  建议 A\r\n\r\n另起一段  " },
+    expectedVersion: 4,
   });
   const reopened = toTeacherFeedbackEditValues(updatedItem);
   expect(reopened).toMatchObject({
@@ -370,7 +348,7 @@ test("a suggestion-only draft omits the opening body, severity and tags after a 
     }),
   ).toStrictEqual({
     suggestion: "新建议",
-    expected: { suggestion: "  建议 A\r\n\r\n另起一段  " },
+    expectedVersion: 5,
   });
 });
 
@@ -382,7 +360,7 @@ test("a real body edit preserves extra indentation, boundary spaces and empty li
     }),
   ).toStrictEqual({
     message: "\n    正文 A\n\t检查变量名\n末行   \n\n",
-    expected: { message: "\r\n  正文 A\r\n\t检查变量名\r末行  \r\n" },
+    expectedVersion: 4,
   });
 });
 
@@ -394,18 +372,18 @@ test("clearing an existing suggestion sends an explicit empty string", () => {
     }),
   ).toStrictEqual({
     suggestion: "",
-    expected: { suggestion: "  建议 A\r\n\r\n另起一段  " },
+    expectedVersion: 4,
   });
 });
 
-test("an omitted suggestion uses a null PATCH expectation and an empty string stays exact", () => {
-  for (const [original, expected] of [[undefined, null], ["", ""]] as const) {
-    const [item] = toTeacherFeedbackListResponse([{ ...feedback, suggestion: original }]).items;
+test("empty and omitted suggestions both compare against an empty textarea", () => {
+  for (const suggestion of [undefined, ""]) {
+    const item = teacherItem({ ...feedback, suggestion });
     const draft = toTeacherFeedbackEditValues(item);
-    expect(buildTeacherFeedbackEditPatch(item, draft)).toStrictEqual({});
+    expect(buildTeacherFeedbackEditPatch(item, draft)).toBeNull();
     expect(
       buildTeacherFeedbackEditPatch(item, { ...draft, suggestion: "新建议" }),
-    ).toStrictEqual({ suggestion: "新建议", expected: { suggestion: expected } });
+    ).toStrictEqual({ expectedVersion: 4, suggestion: "新建议" });
   }
 });
 
@@ -415,7 +393,7 @@ test("severity edits send only the new severity", () => {
       ...openingValues,
       severity: "ERROR",
     }),
-  ).toStrictEqual({ severity: "ERROR" });
+  ).toStrictEqual({ expectedVersion: 4, severity: "ERROR" });
 });
 
 test("tag ordering omits the PATCH while selection changes include the selected tags", () => {
@@ -424,65 +402,69 @@ test("tag ordering omits the PATCH while selection changes include the selected 
       ...openingValues,
       tags: ["style", "naming"],
     }),
-  ).toStrictEqual({});
+  ).toBeNull();
   expect(
     buildTeacherFeedbackEditPatch(
       { ...openingItem, tags: ["style", "naming"] },
       openingValues,
     ),
-  ).toStrictEqual({});
+  ).toBeNull();
   expect(
     buildTeacherFeedbackEditPatch(openingItem, {
       ...openingValues,
       tags: ["style", "correctness"],
     }),
-  ).toStrictEqual({ tags: ["style", "correctness"] });
+  ).toStrictEqual({ expectedVersion: 4, tags: ["style", "correctness"] });
   // A nonempty retired value must not act as a sentinel for an empty set.
   expect(buildTeacherFeedbackEditPatch(
     { ...openingItem, tags: ["other"] }, { ...openingValues, tags: [] },
-  )).toStrictEqual({ tags: [] });
+  )).toStrictEqual({ expectedVersion: 4, tags: [] });
 });
 
 test("severity changes clear only INFO tags and PATCH compares the final set with the original", () => {
   for (const severity of ["WARN", "ERROR"] as const) {
-    const [original] = toTeacherFeedbackListResponse([{ ...feedback, severity, tags: ["naming"] }]).items;
+    const original = teacherItem({ ...feedback, severity, tags: ["naming"] });
     const initial = toTeacherFeedbackEditValues(original);
     const otherSeverity = severity === "WARN" ? "ERROR" : "WARN";
     const switched = changeTeacherFeedbackSeverity(initial, otherSeverity);
     expect(switched).toStrictEqual({ ...openingValues, severity: otherSeverity, tags: ["naming"] });
-    expect(buildTeacherFeedbackEditPatch(original, switched)).toStrictEqual({ severity: otherSeverity });
+    expect(buildTeacherFeedbackEditPatch(original, switched)).toStrictEqual({ expectedVersion: 4, severity: otherSeverity });
 
     const info = changeTeacherFeedbackSeverity(initial, "INFO");
     expect(info).toStrictEqual({ ...openingValues, severity: "INFO", tags: [] });
-    expect(buildTeacherFeedbackEditPatch(original, info)).toStrictEqual({ severity: "INFO" });
+    expect(buildTeacherFeedbackEditPatch(original, info)).toStrictEqual({ expectedVersion: 4, severity: "INFO" });
     expect(toTeacherFeedbackEditValues(original)).toStrictEqual({ ...openingValues, severity, tags: ["naming"] });
     const back = changeTeacherFeedbackSeverity(info, severity);
-    expect(buildTeacherFeedbackEditPatch(original, back)).toStrictEqual({ tags: [] });
-    expect(buildTeacherFeedbackEditPatch(original, { ...initial, tags: [] })).toStrictEqual({ tags: [] });
-    expect(buildTeacherFeedbackEditPatch(original, { ...back, tags: ["naming"] })).toStrictEqual({});
+    expect(buildTeacherFeedbackEditPatch(original, back)).toStrictEqual({ expectedVersion: 4, tags: [] });
+    expect(buildTeacherFeedbackEditPatch(original, { ...initial, tags: [] })).toStrictEqual({ expectedVersion: 4, tags: [] });
+    expect(buildTeacherFeedbackEditPatch(original, { ...back, tags: ["naming"] })).toBeNull();
 
-    const [untagged] = toTeacherFeedbackListResponse([{ ...feedback, severity: "INFO", tags: [] }]).items;
-    expect(buildTeacherFeedbackEditPatch(untagged, info)).toStrictEqual({});
-    expect(buildTeacherFeedbackEditPatch(untagged, back)).toStrictEqual({ severity });
+    const untagged = teacherItem({ ...feedback, severity: "INFO", tags: [] });
+    expect(buildTeacherFeedbackEditPatch(untagged, info)).toBeNull();
+    expect(buildTeacherFeedbackEditPatch(untagged, back)).toStrictEqual({ expectedVersion: 4, severity });
     expect(buildTeacherFeedbackEditPatch(untagged, { ...back, tags: ["style"] }))
-      .toStrictEqual({ severity, tags: ["style"] });
+      .toStrictEqual({ expectedVersion: 4, severity, tags: ["style"] });
   }
 });
 
 const savedFeedback = {
   ...feedback,
+  version: 5,
   message: "  正文 B\n\n",
   suggestion: "",
   tags: [],
   updatedAt: "2026-11-25T08:02:00.000Z",
 };
-const savedChanges = { message: savedFeedback.message, suggestion: "", tags: [] };
+const savedChanges = { expectedVersion: 4, message: savedFeedback.message, suggestion: "", tags: [] };
 
 test("POST confirms only a complete matching teacher receipt, including an existing same-content row", () => {
   const receipt = { ...feedback, tags: ["style", "naming"] };
   expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, createRequest))
-    .toMatchObject({ id: feedbackId, tags: ["style", "naming"] });
+    .toMatchObject({
+      id: feedbackId, version: 4, createdAt: feedback.createdAt, updatedAt: feedback.updatedAt, tags: ["style", "naming"],
+    });
   for (const changed of [
+    { id: "bad-id" }, { submissionId: otherSubmissionId }, { version: undefined }, { version: "4" },
     { severity: undefined },
     { createdAt: undefined },
     { updatedAt: undefined },
@@ -520,11 +502,11 @@ test("POST defaults and explicit clears require an empty tag set, with only an o
   )).toMatchObject({ severity: "INFO", tags: [] });
 });
 
-test("PATCH verifies only its tag effects, including the implicit clear on INFO", () => {
+test("PATCH verifies explicit tags and INFO's implicit clear while preserving omitted tags", () => {
   const confirm = (responseTags: unknown, patch: { severity?: string; tags?: string[] }) =>
     toTeacherFeedbackWriteReceipt(
-      { ...feedback, severity: patch.severity ?? "WARN", tags: responseTags },
-      submissionId, viewerId, patch, feedbackId,
+      { ...feedback, version: 5, severity: patch.severity ?? "WARN", tags: responseTags },
+      submissionId, viewerId, { ...patch, expectedVersion: 4 }, openingItem,
     );
   for (const request of [{ tags: [] }, { severity: "INFO" }]) {
     expect(confirm([], request)).toMatchObject({ tags: [] });
@@ -533,11 +515,14 @@ test("PATCH verifies only its tag effects, including the implicit clear on INFO"
       expect(confirm(invalid, request)).toBeNull();
     }
   }
-  expect(confirm(["naming", "style"], { tags: ["style", "naming"] })).toMatchObject({ tags: ["naming", "style"] });
-  expect(confirm(["naming"], { tags: ["style", "naming"] })).toBeNull();
-  expect(confirm(["correctness"], { severity: "ERROR" })).toMatchObject({ tags: ["correctness"] });
+  expect(confirm(["naming", "correctness"], { tags: ["correctness", "naming"] }))
+    .toMatchObject({ tags: ["naming", "correctness"] });
+  expect(confirm(["naming"], { tags: ["correctness", "naming"] })).toBeNull();
+  expect(confirm(["correctness"], { severity: "ERROR" })).toBeNull();
+  expect(confirm(["style", "naming"], { severity: "ERROR" })).toMatchObject({ severity: "ERROR" });
   expect(toTeacherFeedbackWriteReceipt(
-    { ...feedback, tags: [] }, submissionId, viewerId, { severity: "INFO" }, feedbackId,
+    { ...feedback, version: 5, tags: [] }, submissionId, viewerId,
+    { expectedVersion: 4, severity: "INFO" }, openingItem,
   )).toBeNull();
 });
 
@@ -545,6 +530,9 @@ test("POST confirms sent suggestion and score, including an empty string and zer
   const receipt = { ...feedback, suggestion: undefined };
   const request = { ...createRequest, suggestion: undefined };
   expect(toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, request)).not.toBeNull();
+  for (const extra of [{ suggestion: "" }, { scoreHint: 0 }]) {
+    expect(toTeacherFeedbackWriteReceipt({ ...receipt, ...extra }, submissionId, viewerId, request)).toBeNull();
+  }
   expect(toTeacherFeedbackWriteReceipt(
     { ...receipt, suggestion: null }, submissionId, viewerId, request,
   )).toBeNull();
@@ -561,109 +549,210 @@ test("POST confirms sent suggestion and score, including an empty string and zer
   }
 });
 
-test("POST recovery accepts an independent later read with edits to omitted fields", () => {
-  const request = { ...createRequest, suggestion: undefined, tags: undefined };
-  const receipt = toTeacherFeedbackWriteReceipt(
-    { ...feedback, suggestion: undefined, tags: [] }, submissionId, viewerId, request,
-  );
-  if (!receipt) throw new Error("Expected a confirmed create receipt");
-
-  const changed = { ...feedback, suggestion: "Concurrent suggestion", scoreHint: 0, tags: ["style"] };
-  const currentPage = reviewedPage([changed]);
-  const [current] = currentPage.feedback.items;
-  expect(findPersistedTeacherFeedback(currentPage, receipt, viewerId, request)).toBe(current);
-  // A later row with those tags could not itself have confirmed the original write.
-  expect(toTeacherFeedbackWriteReceipt(changed, submissionId, viewerId, request)).toBeNull();
-  expect(findPersistedTeacherFeedback(currentPage, current, viewerId, request)).toBeUndefined();
-  for (const change of [
-    { id: otherFeedbackId }, { createdBy: otherTeacherId }, { message: "其他正文" }, { severity: "ERROR" },
+test("a body-only PATCH requires the next version and all unchanged business values", () => {
+  const original = teacherItem({ ...feedback, scoreHint: 0 });
+  const request = { message: savedFeedback.message, expectedVersion: 4 };
+  const response = { ...feedback, version: 5, message: request.message, scoreHint: 0 };
+  const confirm = (body: unknown) =>
+    toTeacherFeedbackWriteReceipt(body, submissionId, viewerId, request, original);
+  expect(confirm(response)).toMatchObject({ message: request.message, version: 5, scoreHint: 0 });
+  for (const version of [undefined, null, "5", -1, 4.5, 3, 4, 6, Number.MAX_SAFE_INTEGER + 1]) {
+    expect(confirm({ ...response, version })).toBeNull();
+  }
+  for (const different of [
+    { suggestion: "" }, { suggestion: null }, { suggestion: undefined }, { scoreHint: undefined },
+    { scoreHint: 1 }, { severity: "ERROR" }, { tags: ["style"] }, { message: request.message.trim() },
+    { createdAt: undefined }, { createdAt: response.updatedAt }, { updatedAt: "invalid" },
   ]) {
-    expect(findPersistedTeacherFeedback(reviewedPage([{ ...changed, ...change }]), receipt, viewerId, request))
-      .toBeUndefined();
+    expect(confirm({ ...response, ...different })).toBeNull();
   }
-});
-
-test("delayed write recovery checks the original receipt before any subsequent read", async () => {
-  const originalFetch = globalThis.fetch;
-  const base = `learning-tasks/submissions/${submissionId}/feedback`;
-  const post = { ...createRequest, tags: undefined };
-  const untagged = { ...feedback, tags: [] };
-  try {
-    for (const { request, response, expectedTags } of [
-      { request: post, response: untagged, expectedTags: [] },
-      { request: post, response: feedback, expectedTags: null },
-      { request: { tags: [] }, response: untagged, expectedTags: [] },
-      { request: { severity: "INFO" }, response: { ...untagged, severity: "INFO" }, expectedTags: [] },
-      { request: { severity: "INFO" }, response: { ...feedback, severity: "INFO" }, expectedTags: null },
-      { request: { tags: ["style", "naming"] }, response: feedback, expectedTags: ["naming", "style"] },
-      { request: { tags: [] }, response: { ...untagged, createdBy: otherTeacherId }, expectedTags: null },
-      { request: { tags: [] }, response: { ...untagged, id: otherFeedbackId }, expectedTags: null },
-      { request: { tags: [] }, response: { ...untagged, submissionId: otherSubmissionId }, expectedTags: null },
-    ]) {
-      const create = "expectedRevision" in request;
-      const path = create ? base : `${base}/${feedbackId}`;
-      const method = create ? "POST" : "PATCH";
-      const pending = Promise.withResolvers<Response>();
-      const calls: string[] = [];
-      globalThis.fetch = async (url, options) => {
-        calls.push(`${options?.method ?? "GET"} ${url}`);
-        if (url === "/api/proxy/users/me") return new Response(null, { status: 503 });
-        return pending.promise;
-      };
-      const client = createPageFetch({
-        expectedUserId: viewerId,
-        capture: () => () => true,
-        capturePage: () => () => true,
-        canWrite: () => true,
-        onMismatch: () => { throw new Error("Unexpected mismatch"); },
-        onUnconfirmedSuccess: () => () => true,
-      });
-      const registered: (string[] | null)[] = [];
-      const write = client(path, { method, body: JSON.stringify(request) }, (body) => {
-        const receipt = toTeacherFeedbackWriteReceipt(body, submissionId, viewerId, request, create ? undefined : feedbackId);
-        return () => { registered.push(receipt?.tags ?? null); };
-      });
-      expect(registered).toStrictEqual([]);
-      pending.resolve(Response.json(response, { status: create ? 201 : 200 }));
-      await expect(write).rejects.toThrow("暂时无法确认当前账号");
-      expect(registered).toStrictEqual([expectedTags]);
-      expect(calls).toStrictEqual([`${method} /api/proxy/${path}`, "GET /api/proxy/users/me"]);
-    }
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-});
-
-test("a body-only PATCH confirms the sent body even when unsent fields change", () => {
-  const request = { message: savedFeedback.message, expected: { message: feedback.message } };
-  const concurrent = { ...savedFeedback, suggestion: "Concurrent suggestion", tags: ["style"], scoreHint: 0 };
-  expect(toTeacherFeedbackWriteReceipt(concurrent, submissionId, viewerId, request, feedbackId))
-    .toMatchObject({ message: request.message, scoreHint: 0, suggestion: concurrent.suggestion });
+  expect(toTeacherFeedbackWriteReceipt(response, submissionId, viewerId, request)).toBeNull();
   expect(toTeacherFeedbackWriteReceipt(
-    { ...concurrent, suggestion: null }, submissionId, viewerId, request, feedbackId,
+    response, submissionId, viewerId, { ...request, expectedVersion: 3 }, original,
   )).toBeNull();
   expect(toTeacherFeedbackWriteReceipt(
-    { ...concurrent, message: request.message.trim() }, submissionId, viewerId, request, feedbackId,
+    response, submissionId, viewerId, request, { ...original, createdBy: otherTeacherId },
   )).toBeNull();
   expect(toTeacherFeedbackWriteReceipt(
-    concurrent, submissionId, viewerId, { ...request, suggestion: "" }, feedbackId,
-  )).toBeNull();
+    response, submissionId, viewerId, { expectedVersion: 4, scoreHint: 0 },
+    teacherItem({ ...response, scoreHint: 1, version: 4 }),
+  )).toMatchObject({ scoreHint: 0 });
 });
 
 test("a suggestion-only PATCH leaves a valid all-whitespace body untouched", () => {
   const stored = { ...feedback, message: " \t\r\n ", suggestion: undefined };
-  const [original] = toTeacherFeedbackListResponse([stored], submissionId).items;
+  const original = teacherItem(stored);
   const draft = { ...toTeacherFeedbackEditValues(original), suggestion: "  preserve suggestion  " };
   const request = buildTeacherFeedbackEditPatch(original, draft);
-  expect(request).toStrictEqual({ suggestion: draft.suggestion, expected: { suggestion: null } });
+  expect(request).toStrictEqual({ suggestion: draft.suggestion, expectedVersion: 4 });
+  if (!request) throw new Error("Missing suggestion change");
   expect(toTeacherFeedbackWriteReceipt(
-    { ...stored, suggestion: draft.suggestion }, submissionId, viewerId, request, feedbackId,
+    { ...stored, version: 5, suggestion: draft.suggestion }, submissionId, viewerId, request, original,
   )).toMatchObject({ message: stored.message, suggestion: draft.suggestion });
 });
 
+test("a rejected PATCH receipt cannot confirm a write or invalidate the existing draft check", () => {
+  const current = reviewedPage([feedback]);
+  for (const payload of [
+    undefined,
+    { ...savedFeedback, id: otherFeedbackId },
+    { ...savedFeedback, submissionId: otherSubmissionId },
+    { ...savedFeedback, source: "AI" },
+    { ...savedFeedback, createdBy: undefined },
+    { ...savedFeedback, createdBy: otherTeacherId },
+    { ...savedFeedback, suggestion: undefined },
+  ]) {
+    const receipt = toTeacherFeedbackWriteReceipt(payload, submissionId, viewerId, savedChanges, openingItem);
+    expect(receipt).toBeNull();
+    expect(findPersistedTeacherFeedback(reviewedPage([savedFeedback]), receipt, viewerId)).toBeUndefined();
+    const history = mergeTeacherFeedbackItems(current.feedback.items, receipt ? [receipt] : []);
+    expect(history).toBe(current.feedback.items);
+    expect(getCheckedFeedbackRevision(current, current, history)).toBe(3);
+  }
+});
+
+test("the complete accepted PATCH row starts the next diff without reusing edited inputs", () => {
+  const confirmed = toTeacherFeedbackWriteReceipt(savedFeedback, submissionId, viewerId, savedChanges, openingItem);
+  if (!confirmed) throw new Error("Missing PATCH receipt");
+  expect(confirmed).toMatchObject({
+    submissionId, id: feedbackId, version: 5, message: "  正文 B\n\n", suggestion: "", tags: [],
+  });
+  const items = mergeTeacherFeedbackItems([openingItem], [confirmed]);
+  const latestItem = findTeacherFeedbackForReview(items, submissionId, feedbackId, viewerId);
+  if (!latestItem) throw new Error("Missing saved row");
+  const reopened = toTeacherFeedbackEditValues(latestItem);
+  expect(reopened).toMatchObject({ message: "  正文 B\n\n", suggestion: "", tags: [] });
+  expect(buildTeacherFeedbackEditPatch(latestItem, reopened)).toBeNull();
+  expect(buildTeacherFeedbackEditPatch(latestItem, { ...reopened, severity: "INFO" }))
+    .toStrictEqual({ expectedVersion: 5, severity: "INFO" });
+});
+
+const basePath = `learning-tasks/submissions/${submissionId}/feedback`;
+const teacher = { id: viewerId, roles: ["teacher"] };
+const activeTeacher = {
+  expectedUserId: viewerId,
+  capture: () => () => true,
+  capturePage: () => () => true,
+  canWrite: () => true,
+  onMismatch: () => { throw new Error("Unexpected mismatch"); },
+  onUnconfirmedSuccess: () => () => true,
+};
+
+for (const account of ["confirmed", "unavailable", "layout paused"] as const) {
+  test(`strict POST/PATCH status and business checks with the teacher account ${account}`, async () => {
+    const originalFetch = globalThis.fetch;
+    const post = { ...createRequest, tags: undefined };
+    const untagged = { ...feedback, version: 5, tags: [] };
+    const clear = { tags: [], expectedVersion: 4 };
+    const toInfo = { severity: "INFO", expectedVersion: 4 };
+    const cases: {
+      request: TeacherFeedbackWriteRequest;
+      response: unknown;
+      version: number | null;
+      wrongStatus?: number;
+    }[] = [
+      { request: post, response: { ...untagged, version: 0 }, version: 0 },
+      { request: createRequest, response: feedback, version: 4 },
+      { request: post, response: feedback, version: null },
+      { request: post, response: { ...untagged, version: undefined }, version: null },
+      { request: createRequest, response: feedback, version: null, wrongStatus: 200 },
+      { request: clear, response: untagged, version: 5 },
+      { request: clear, response: untagged, version: null, wrongStatus: 201 },
+      { request: clear, response: { ...untagged, version: 4 }, version: null },
+      { request: clear, response: { ...untagged, suggestion: "" }, version: null },
+      { request: toInfo, response: { ...untagged, severity: "INFO" }, version: 5 },
+      { request: toInfo, response: { ...feedback, version: 5, severity: "INFO" }, version: null },
+      { request: clear, response: { ...untagged, createdBy: otherTeacherId }, version: null },
+      { request: clear, response: { ...untagged, id: otherFeedbackId }, version: null },
+      { request: clear, response: { ...untagged, submissionId: otherSubmissionId }, version: null },
+    ];
+    try {
+      for (const { request, response, version, wrongStatus } of cases) {
+        const create = "expectedRevision" in request;
+        const path = create ? basePath : `${basePath}/${feedbackId}`;
+        const method = create ? "POST" : "PATCH";
+        const expectedStatus = create ? 201 : 200;
+        const pending = Promise.withResolvers<Response>();
+        const calls: string[] = [];
+        let allowed = true;
+        globalThis.fetch = async (url, options) => {
+          calls.push(`${options?.method ?? "GET"} ${url}`);
+          if (url === "/api/proxy/users/me") {
+            return account === "unavailable" ? new Response(null, { status: 503 }) : Response.json(teacher);
+          }
+          return pending.promise;
+        };
+        const client = createPageFetch({ ...activeTeacher, canWrite: () => allowed });
+        const readReceipt = (body: unknown) => toTeacherFeedbackWriteReceipt(
+          body, submissionId, viewerId, request, create ? undefined : openingItem,
+        );
+        const registered: (number | null)[] = [];
+        const write = client(path, { method, body: JSON.stringify(request), expectedStatus }, (body) => {
+          const receipt = readReceipt(body);
+          return () => { registered.push(receipt?.version ?? null); };
+        });
+        expect(registered).toStrictEqual([]);
+        allowed = account !== "layout paused";
+        pending.resolve(Response.json(response, { status: wrongStatus ?? expectedStatus }));
+        if (account === "confirmed") {
+          if (wrongStatus) await expect(write).rejects.toThrow("Unexpected response status");
+          else expect(readReceipt(await write)?.version ?? null).toBe(version);
+          expect(registered).toStrictEqual([]);
+        } else {
+          await expect(write).rejects.toThrow("暂时无法确认当前账号");
+          expect(registered).toStrictEqual(wrongStatus ? [] : [version]);
+        }
+        expect(calls).toStrictEqual([`${method} /api/proxy/${path}`, "GET /api/proxy/users/me"]);
+      }
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
+
+for (const method of ["POST", "PATCH"] as const) {
+  test(`${method} recovery needs the original receipt and an independent, no-older row of the same identity`, () => {
+    const create = method === "POST";
+    const saved = create ? feedback : savedFeedback;
+    const request = create ? createRequest : savedChanges;
+    const receipt = toTeacherFeedbackWriteReceipt(
+      saved, submissionId, viewerId, request, create ? undefined : openingItem,
+    );
+    if (!receipt) throw new Error("Expected a matching write receipt");
+    const same = reviewedPage([{ ...saved }]);
+    expect(findPersistedTeacherFeedback(same, null, viewerId)).toBeUndefined();
+    expect(findPersistedTeacherFeedback(same, receipt, otherTeacherId)).toBeUndefined();
+    expect(findPersistedTeacherFeedback(same, receipt, viewerId)).toBe(same.feedback.items[0]);
+    expect(findPersistedTeacherFeedback(reviewedPage([]), receipt, viewerId)).toBeUndefined();
+    for (const change of [
+      { message: "不同正文" }, { suggestion: "不同建议" }, { tags: ["style"] },
+      { severity: "ERROR" }, { scoreHint: 0 }, { version: saved.version - 1 },
+    ]) {
+      const unmatched = reviewedPage([{ ...saved, ...change }]);
+      expect(findPersistedTeacherFeedback(unmatched, receipt, viewerId)).toBeUndefined();
+    }
+
+    const next = {
+      ...saved, version: saved.version + 1, message: "不同正文", severity: "ERROR",
+      suggestion: "不同建议", scoreHint: 0, tags: ["correctness"],
+    };
+    const latest = reviewedPage([next]);
+    expect(findPersistedTeacherFeedback(latest, receipt, viewerId)).toBe(latest.feedback.items[0]);
+    expect(mergeTeacherFeedbackItems(latest.feedback.items, [receipt])).toBe(latest.feedback.items);
+    expect(toTeacherFeedbackWriteReceipt(next, submissionId, viewerId, request, create ? undefined : openingItem))
+      .toBeNull();
+    for (const change of [
+      { id: otherFeedbackId }, { createdBy: otherTeacherId }, { source: "AI" }, { createdAt: next.updatedAt },
+    ]) {
+      expect(findPersistedTeacherFeedback(reviewedPage([{ ...next, ...change }]), receipt, viewerId))
+        .toBeUndefined();
+    }
+  });
+}
+
 for (const firstDelivery of ["old read", "PATCH receipt"] as const) {
-  test(`a historical PATCH dispatched before the old read invalidates F0 when ${firstDelivery} arrives first`, async () => {
-    const f1 = { ...feedback, message: "\r\n  新历史正文 F1\r\n\t保留原文  " };
+  test(`a pre-save combined read cannot revert history when ${firstDelivery} arrives first`, async () => {
+    const f1 = { ...feedback, version: 5, message: "  新历史正文 F1\r\n\t保留原文  " };
     const initial = reviewedPage([feedback]);
     const stalePage = reviewedPage([{ ...feedback }]);
     const freshPage = reviewedPage([f1]);
@@ -674,22 +763,21 @@ for (const firstDelivery of ["old read", "PATCH receipt"] as const) {
       initial.detail.contentRevision,
     );
     let page = initial;
-    let check: TeacherFeedbackDraftCheck | null = { result: initial, page: initial };
+    let history = page.feedback.items;
     let readOrder = 0;
     const acceptPage = (latest: typeof initial) => {
       page = latest;
-      check = applyTeacherFeedbackDraftPage(check, latest);
+      history = mergeTeacherFeedbackItems(history, latest.feedback.items);
     };
 
     const historicalPatch = Promise.withResolvers<unknown>();
     const applyingReceipt = historicalPatch.promise.then((payload) => {
       const receipt = toTeacherFeedbackWriteReceipt(
-        payload, submissionId, viewerId, { message: f1.message }, feedbackId,
+        payload, submissionId, viewerId, { expectedVersion: 4, message: f1.message }, openingItem,
       );
-      if (!receipt) return;
+      if (!receipt) throw new Error("Missing matching receipt");
       ++readOrder;
-      const next = applyTeacherFeedbackSavedRow(page, receipt, viewerId);
-      if (next) acceptPage(next);
+      history = mergeTeacherFeedbackItems(history, [receipt]);
     });
 
     // The old page read is dispatched after PATCH, while its receipt is pending.
@@ -701,412 +789,215 @@ for (const firstDelivery of ["old read", "PATCH receipt"] as const) {
       if (accepted) acceptPage(result);
       return accepted;
     });
-    expect(getCheckedFeedbackRevision(check, page)).toBe(4);
+    expect(getCheckedFeedbackRevision(initial, page, history)).toBe(3);
 
     if (firstDelivery === "old read") {
       heldPage.resolve(stalePage);
       expect(await applyingOldRead).toBe(true);
-      expect(getCheckedFeedbackRevision(check, page)).toBe(4);
+      expect(getCheckedFeedbackRevision(initial, page, history)).toBe(3);
     }
     historicalPatch.resolve(f1);
     await applyingReceipt;
-    expect(page.feedback.items).toMatchObject([{ id: feedbackId, message: f1.message }]);
-    expect(page.detail.contentRevision).toBe(4);
-    expect(check).toBeNull();
-    expect(getCheckedFeedbackRevision({ result: initial, page: initial }, page)).toBeNull();
+    expect(history).toMatchObject([{ id: feedbackId, version: 5, message: f1.message }]);
+    expect(page.feedback.items).toMatchObject([{ id: feedbackId, version: 4, message: feedback.message }]);
+    expect(page.detail.contentRevision).toBe(3);
+    expect(getCheckedFeedbackRevision(initial, page, history)).toBeNull();
 
     if (firstDelivery === "PATCH receipt") {
+      const reopened = findTeacherFeedbackForReview(history, submissionId, feedbackId, viewerId);
+      if (!reopened) throw new Error("Expected saved row");
+      const draft = { ...toTeacherFeedbackEditValues(reopened), suggestion: "再次打开后的建议" };
       heldPage.resolve(stalePage);
       expect(await applyingOldRead).toBeNull();
-      expect(page.feedback.items).toMatchObject([{ id: feedbackId, message: f1.message }]);
-      expect(getCheckedFeedbackRevision(check, page)).toBeNull();
+      expect(history[0]).toBe(reopened);
+      expect(buildTeacherFeedbackEditPatch(reopened, draft))
+        .toStrictEqual({ suggestion: "再次打开后的建议", expectedVersion: 5 });
+      expect(getCheckedFeedbackRevision(initial, page, history)).toBeNull();
     }
 
     const currentOrder = ++readOrder;
     operations.beginPageRecovery(() => currentOrder === readOrder);
     expect(operations.finishPageRecovery(freshPage.detail)).toBe(true);
     acceptPage(freshPage);
-    check = { result: freshPage, page };
-    expect(getCheckedFeedbackRevision(check, page)).toBe(4);
+    expect(getCheckedFeedbackRevision(freshPage, page, history)).toBe(3);
     acceptPage(reviewedPage([{ ...f1 }]));
-    expect(getCheckedFeedbackRevision(check, page)).toBe(4);
+    expect(getCheckedFeedbackRevision(freshPage, page, history)).toBe(3);
 
-    const laterPage = reviewedPage([{ ...f1, message: "后续正式读取的正文 F2" }]);
+    const laterPage = reviewedPage([{ ...f1, version: 6, message: "后续正式读取的正文 F2" }]);
     const laterOrder = ++readOrder;
     operations.beginPageRecovery(() => laterOrder === readOrder);
     expect(operations.finishPageRecovery(laterPage.detail)).toBe(true);
     acceptPage(laterPage);
     expect(page.feedback.items).toMatchObject([{ id: feedbackId, message: "后续正式读取的正文 F2" }]);
-    expect(getCheckedFeedbackRevision(check, page)).toBeNull();
+    expect(getCheckedFeedbackRevision(freshPage, page, history)).toBeNull();
   });
 }
 
-test("historical PATCH without an accepted receipt leaves the matching comparison valid", () => {
-  const current = reviewedPage([feedback]);
-  const check: TeacherFeedbackDraftCheck = { result: current, page: current };
-  for (const payload of [
-    undefined,
-    { ...savedFeedback, id: otherFeedbackId },
-    { ...savedFeedback, submissionId: otherSubmissionId },
-    { ...savedFeedback, source: "AI" },
-    { ...savedFeedback, createdBy: undefined },
-    { ...savedFeedback, createdBy: otherTeacherId },
-  ]) {
-    const receipt = toTeacherFeedbackWriteReceipt(payload, submissionId, viewerId, savedChanges, feedbackId);
-    expect(receipt).toBeNull();
-    const next = receipt ? applyTeacherFeedbackSavedRow(current, receipt, viewerId) : current;
-    const nextCheck = applyTeacherFeedbackDraftPage(check, next);
-    expect(nextCheck).toBe(check);
-    expect(getCheckedFeedbackRevision(nextCheck, next)).toBe(4);
-  }
-});
-
-test("a matching PATCH receipt preserves the confirmed fields and starts the next diff", () => {
-  const confirmed = toTeacherFeedbackWriteReceipt(
-    savedFeedback,
-    submissionId,
-    viewerId,
-    savedChanges,
-    feedbackId,
-  );
-  expect(confirmed).toMatchObject({
-    submissionId,
-    id: feedbackId,
-    message: "  正文 B\n\n",
-    suggestion: "",
-    tags: [],
-  });
-
-  const latestItem = resolveTeacherFeedbackItem(openingItem, confirmed ?? undefined);
-  const reopened = toTeacherFeedbackEditValues(latestItem);
-  expect(reopened).toMatchObject({
-    message: "  正文 B\n\n",
-    suggestion: "",
-    tags: [],
-  });
-  expect(
-    buildTeacherFeedbackEditPatch(latestItem, { ...reopened, severity: "INFO" }),
-  ).toStrictEqual({ severity: "INFO" });
-});
-
-test("a PATCH receipt must belong to the requested teacher feedback and submission", () => {
-  for (const receipt of [
-    { ...savedFeedback, id: otherFeedbackId },
-    { ...savedFeedback, submissionId: otherSubmissionId },
-    { ...savedFeedback, source: "AI" },
-  ]) {
-    expect(
-      toTeacherFeedbackWriteReceipt(receipt, submissionId, viewerId, savedChanges, feedbackId),
-    ).toBeNull();
-  }
-});
-
-test("a list begun before the PATCH receipt cannot roll back its equal-time body", () => {
-  const confirmed = toTeacherFeedbackWriteReceipt(
-    savedFeedback,
-    submissionId,
-    viewerId,
-    savedChanges,
-    feedbackId,
-  );
-  if (!confirmed) throw new Error("Missing matching receipt");
-  const [sameTimestamp] = toTeacherFeedbackListResponse([
-    { ...feedback, updatedAt: "2026-11-25T16:02:00+08:00" },
-  ]).items;
-  const [newer] = toTeacherFeedbackListResponse([
-    { ...feedback, message: "正文 C", updatedAt: "2026-11-25T02:03:00-06:00" },
-  ]).items;
-
-  expect(
-    resolveTeacherFeedbackItem(sameTimestamp, confirmed, openingItem).message,
-  ).toBe("  正文 B\n\n");
-  expect(
-    resolveTeacherFeedbackItem(sameTimestamp, confirmed).message,
-  ).toBe("  正文 B\n\n");
-  expect(
-    resolveTeacherFeedbackItem(newer, confirmed).message,
-  ).toBe("正文 C");
-});
-
-test("a list read issued after the PATCH receipt can incorporate an equal-time edit", () => {
-  const confirmed = toTeacherFeedbackWriteReceipt(
-    savedFeedback,
-    submissionId,
-    viewerId,
-    savedChanges,
-    feedbackId,
-  );
-  if (!confirmed) throw new Error("Missing matching receipt");
-  const opened = toTeacherFeedbackEditValues(confirmed);
-  const draft = { ...opened, suggestion: "  我正在修改\n\n" };
-  const [combined] = toTeacherFeedbackListResponse([
-    { ...savedFeedback, updatedAt: "2026-11-25T16:02:00+08:00", suggestion: "另一个标签已保存建议" },
-  ]).items;
-
-  expect(hasSameTeacherFeedbackTime(combined, confirmed)).toBe(true);
-  const resolved = resolveTeacherFeedbackItem(combined, confirmed, confirmed);
-  expect(toTeacherFeedbackEditValues(resolved)).toMatchObject({
-    message: "  正文 B\n\n",
-    suggestion: "另一个标签已保存建议",
-  });
-  expect(buildTeacherFeedbackEditPatch(confirmed, draft)).toStrictEqual({
-    suggestion: "  我正在修改\n\n",
-    expected: { suggestion: "" },
-  });
-});
-
-test("explicit conflict review takes the matching formal read independently of an equal-time receipt", () => {
-  const latestMessage = "  已保存的正文 C\r\n\r\n\t保留原文  ";
-  const latestSuggestion = "已保存新建议";
-  const latestFeedback = {
-    ...savedFeedback,
-    message: latestMessage,
-    suggestion: latestSuggestion,
-    severity: "ERROR",
-    tags: ["correctness"],
-  };
-  const readItems = toTeacherFeedbackListResponse([
-    { ...latestFeedback, id: otherFeedbackId, message: "另一条反馈" },
-    latestFeedback,
-  ], submissionId).items;
-  const aiRows = toTeacherFeedbackListResponse([{ ...latestFeedback, source: "AI" }], submissionId).items;
-  expect(findTeacherFeedbackForReview(aiRows, submissionId, feedbackId, viewerId)).toBeUndefined();
-  const latest = findTeacherFeedbackForReview(
-    readItems,
-    submissionId,
-    feedbackId,
-    viewerId,
-  );
-  expect(latest?.message).toBe(latestMessage);
-  if (!latest) throw new Error("Missing matching feedback");
-  const [oldListItem] = toTeacherFeedbackListResponse([savedFeedback]).items;
-  const [laterListItem] = toTeacherFeedbackListResponse([
-    { ...latestFeedback, suggestion: "另一标签的更晚建议" },
-  ]).items;
-  expect(resolveTeacherFeedbackItem(oldListItem, latest, openingItem)).toBe(latest);
-  expect(resolveTeacherFeedbackItem(laterListItem, latest, latest)).toBe(laterListItem);
-
-  const draft = { ...openingValues, message: "  我的正文\n\n\t保留草稿  " };
-  const receipt = toTeacherFeedbackWriteReceipt(
-    savedFeedback,
-    submissionId,
-    viewerId,
-    savedChanges,
-    feedbackId,
-  );
-  if (!receipt) throw new Error("Missing matching receipt");
-  const listAtStart = [openingItem];
-  const accepted = applyTeacherFeedbackConflictRead(
-    {
-      items: listAtStart,
-      confirmed: new Map([[feedbackId, { item: receipt, checkedList: listAtStart }]]),
-      readChanges: new Map(),
-      editing: {
-        feedbackId,
-        original: openingItem,
-        draft,
-        validationError: null,
-        errorState: null,
-        conflict: { state: "required" },
-      },
-    },
-    receipt,
-    listAtStart,
-    readItems,
-    viewerId,
-  );
-  expect(accepted.editing?.conflict).toMatchObject({
-    state: "read",
-    changed: true,
-    latest: { message: latestMessage },
-  });
-  expect(accepted.confirmed.get(feedbackId)?.item?.message).toBe(latestMessage);
-  expect(accepted.editing?.original).toBe(openingItem);
-  expect(accepted.editing?.draft).toBe(draft);
-
-  const confirmedDraft = rebaseTeacherFeedbackDraft(openingItem, draft, latest);
-  if (!confirmedDraft) throw new Error("A body-only edit needs no tag choice");
-  expect(confirmedDraft).toMatchObject({
-    message: draft.message,
-    suggestion: latestSuggestion,
-    severity: "ERROR",
-    tags: ["correctness"],
-  });
-  expect(buildTeacherFeedbackEditPatch(latest, confirmedDraft)).toStrictEqual({
-    message: draft.message,
-    expected: { message: latestMessage },
-  });
-});
-
-test("a reviewed INFO needs a choice only for pending tags, and keeps local text against the latest originals", async () => {
-  const calls: string[] = [];
-  const latest = {
-    ...feedback, severity: "INFO", tags: [],
-    message: "服务器正文\r\n第二行", suggestion: "", updatedAt: "2026-11-25T08:02:00.000Z",
-  };
-  const rows = await readTeacherFeedbackForViewer(submissionId, viewerId, async (path, options) => {
-    calls.push(`${"method" in options ? options.method : "GET"} ${path}`);
-    if (path === "users/me") return { id: viewerId, roles: ["teacher"] };
-    return [latest];
-  });
-  for (const severity of ["WARN", "ERROR"] as const) {
-    const [original] = toTeacherFeedbackListResponse([{ ...feedback, severity }]).items;
-    const draft: TeacherFeedbackEditValues = {
-      ...openingValues, severity, tags: ["correctness"], message: "  我的正文\n", suggestion: "  我的建议  ",
-    };
-    const items = [original];
-    const reviewed = applyTeacherFeedbackConflictRead({
-      items, confirmed: new Map(), readChanges: new Map(),
-      editing: {
-        feedbackId, original, draft, validationError: null, errorState: null, conflict: { state: "required" },
-      },
-    }, original, items, rows, viewerId);
-    expect(reviewed.editing?.original).toBe(original);
-    expect(reviewed.editing?.draft).toBe(draft);
-    const checked = reviewed.editing?.conflict;
-    if (checked?.state !== "read") throw new Error("Expected the new INFO for review");
-    expect(checked.latest).toMatchObject({ severity: "INFO", tags: [] });
-    expect(rebaseTeacherFeedbackDraft(original, draft, checked.latest)).toBeNull();
-    const accept = rebaseTeacherFeedbackDraft(original, draft, checked.latest, "accept-info");
-    const keep = rebaseTeacherFeedbackDraft(original, draft, checked.latest, "keep-draft");
-    if (!accept || !keep) throw new Error("Both choices must produce a draft");
-    expect(accept).toStrictEqual({ ...draft, severity: "INFO", tags: [] });
-    expect(keep).toStrictEqual(draft);
-    const text = {
-      message: draft.message, suggestion: draft.suggestion,
-      expected: { message: "服务器正文\r\n第二行", suggestion: "" },
-    };
-    expect(buildTeacherFeedbackEditPatch(checked.latest, accept)).toStrictEqual(text);
-    expect(buildTeacherFeedbackEditPatch(checked.latest, keep))
-      .toStrictEqual({ ...text, severity, tags: ["correctness"] });
-    expect(checked.latest.tags).toStrictEqual([]);
-    expect(draft.tags).toStrictEqual(["correctness"]);
-  }
-  expect(calls).toStrictEqual([`GET learning-tasks/submissions/${submissionId}/feedback`, "GET users/me"]);
-});
-
-test("conflict recovery accepts untouched fields and never carries problem tags into an explicit INFO", () => {
-  const [info] = toTeacherFeedbackListResponse([
-    { ...feedback, severity: "INFO", tags: [], suggestion: "新的建议" },
-  ]).items;
-  const [tagged] = toTeacherFeedbackListResponse([
-    { ...feedback, severity: "ERROR", tags: ["correctness"], suggestion: "新的建议" },
-  ]).items;
-  const local = { ...openingValues, message: "本地正文" };
-  for (const tags of [openingValues.tags, []]) {
-    expect(rebaseTeacherFeedbackDraft(openingItem, { ...local, tags }, info)).toStrictEqual({
-      ...local, severity: "INFO", tags: [], suggestion: "新的建议",
-    });
-  }
-  const explicitError: TeacherFeedbackEditValues = { ...local, severity: "ERROR", tags: ["style"] };
-  expect(rebaseTeacherFeedbackDraft(openingItem, explicitError, info))
-    .toStrictEqual({ ...explicitError, suggestion: "新的建议" });
-  const toInfo = changeTeacherFeedbackSeverity(local, "INFO");
-  const rebased = rebaseTeacherFeedbackDraft(openingItem, toInfo, tagged);
-  if (!rebased) throw new Error("An explicit INFO needs no tag choice");
-  expect(rebased).toStrictEqual({ ...local, severity: "INFO", tags: [], suggestion: "新的建议" });
-  expect(buildTeacherFeedbackEditPatch(tagged, rebased)).toStrictEqual({
-    severity: "INFO", message: "本地正文", expected: { message: feedback.message },
-  });
-});
-
-test("a delayed explicit conflict read cannot replace a newer equal-time history row or enable confirmation", async () => {
-  const listAtStart = [openingItem];
-  const draft = { ...openingValues, message: "  未保存的正文\n\n" };
-  let history: TeacherFeedbackHistoryState = {
-    items: listAtStart,
-    confirmed: new Map(),
-    readChanges: new Map(),
-    editing: {
-      feedbackId,
-      original: openingItem,
-      draft,
-      validationError: null,
-      errorState: null,
-      conflict: { state: "required" },
-    },
-  };
-  const { promise, resolve } = Promise.withResolvers<typeof listAtStart>();
-  const applyingRead = promise.then((latest) => {
-    history = applyTeacherFeedbackConflictRead(
-      history,
-      openingItem,
-      listAtStart,
-      latest,
-      viewerId,
+test("equal-time history and late receipts compare versions per id, preserving additions", async () => {
+  const base = { ...feedback, version: 0 };
+  const first = { ...base, version: 1, message: "第一笔保存" };
+  const second = { ...first, version: 2, message: "第二笔保存" };
+  const other = { ...feedback, id: otherFeedbackId, version: 55, message: "独立记录" };
+  const original = teacherItem(base);
+  const stale = reviewedPage([base, other]);
+  let history = stale.feedback.items;
+  const pending = Promise.withResolvers<unknown>();
+  const delivery = pending.promise.then((payload) => {
+    const receipt = toTeacherFeedbackWriteReceipt(
+      payload, submissionId, viewerId, { expectedVersion: 0, message: first.message }, original,
     );
+    if (!receipt) throw new Error("Missing v1 receipt");
+    history = mergeTeacherFeedbackItems(history, [receipt]);
+    return receipt;
   });
+  const movedOther = teacherItem({ ...other, version: 56, suggestion: "独立建议" });
+  history = mergeTeacherFeedbackItems(history, [movedOther]);
+  expect(history[0]).toBe(stale.feedback.items[0]);
+  expect(sameTeacherFeedbackItem(original, history[0])).toBe(true);
 
-  const newerFeedback = {
-    ...savedFeedback,
-    message: "正式列表的正文 C",
-    suggestion: "正式列表的建议",
-  };
-  const newerList = toTeacherFeedbackListResponse([newerFeedback], submissionId).items;
-  const [newer] = newerList;
-  history = { ...history, items: newerList };
-  expect(newer.updatedAt).toBe(savedFeedback.updatedAt);
-  resolve(toTeacherFeedbackListResponse([savedFeedback], submissionId).items);
-  await applyingRead;
+  const v2 = teacherItem(second);
+  history = mergeTeacherFeedbackItems(history, [v2]);
+  const beforeReceipt = history;
+  pending.resolve(first);
+  expect(await delivery).toMatchObject({ version: 1, message: first.message, updatedAt: second.updatedAt });
+  expect(history).toBe(beforeReceipt);
+  expect(history).toEqual([v2, movedOther]);
+  expect(mergeTeacherFeedbackItems(history, stale.feedback.items)).toBe(history);
+  expect(mergeTeacherFeedbackItems(history, reviewedPage([second]).feedback.items)).toBe(history);
 
-  expect(history.editing?.conflict).toStrictEqual({ state: "outdated" });
-  expect(history.editing?.draft).toBe(draft);
-  expect(history.editing?.original).toBe(openingItem);
-  expect(history.confirmed.has(feedbackId)).toBe(false);
-  const displayed = resolveTeacherFeedbackHistoryItem(
-    newer,
-    history.confirmed.get(feedbackId),
+  const create = { ...createRequest, message: "新建反馈" };
+  const added = toTeacherFeedbackWriteReceipt(
+    { ...base, id: "65aa0011bb22cc33dd44ee79", message: create.message }, submissionId, viewerId, create,
   );
-  expect(displayed).toBe(newer);
-  if (!displayed) throw new Error("Missing current history row");
-  expect(toTeacherFeedbackEditValues(displayed).message).toBe("正式列表的正文 C");
-
-  const retried = applyTeacherFeedbackConflictRead(
-    history,
-    displayed,
-    newerList,
-    newerList,
-    viewerId,
-  );
-  expect(retried.editing?.conflict).toMatchObject({
-    state: "read",
-    changed: false,
-    latest: { message: "正式列表的正文 C" },
-  });
-  expect(retried.editing?.original).toBe(openingItem);
-  expect(retried.editing?.draft).toBe(draft);
+  if (!added) throw new Error("Missing POST receipt");
+  history = mergeTeacherFeedbackItems(history, [added]);
+  expect(mergeTeacherFeedbackItems(history, stale.feedback.items)).toBe(history);
+  expect(mergeTeacherFeedbackItems(history, [added])).toBe(history);
+  expect(history).toEqual([v2, movedOther, added]);
 });
 
-test("a changed history read retires the old upper comparison and late read without changing the combined page", async () => {
-  const initial = reviewedPage([feedback]);
-  const checked: TeacherFeedbackDraftCheck = { result: initial, page: initial };
-  const newFeedback = { ...feedback, message: "  另一标签保存的 F1\n\n" };
-  const refreshed = reviewedPage([newFeedback]);
-  let historyReads: TeacherFeedbackHistoryState["readChanges"] = new Map();
-  const oldReadIsCurrent = captureTeacherFeedbackHistoryRead(() => historyReads);
-  const oldRead = Promise.withResolvers<typeof initial>();
-  const deliverOldRead = oldRead.promise.then((page) =>
-    oldReadIsCurrent() ? { result: page, page: initial } : null,
+test("a pending review cannot authorize an older row or restore an outdated create comparison", async () => {
+  const page = reviewedPage([feedback]);
+  const aiBefore = page.detail.aiReview;
+  const draft = { ...openingValues, suggestion: "  原稿\n\n" };
+  const waiting = Promise.withResolvers<unknown[]>();
+  const pending = readTeacherFeedbackForViewer(submissionId, viewerId, async (path) =>
+    path === "users/me" ? teacher : waiting.promise,
   );
+  const check = Promise.withResolvers<typeof page>();
+  const newer = { ...savedFeedback, version: 6, message: "正式列表的正文 C", suggestion: "正式列表的建议" };
+  const next = reviewedPage([newer]);
+  const history = mergeTeacherFeedbackItems(page.feedback.items, next.feedback.items);
+  expect(getCheckedFeedbackRevision(page, page, history)).toBeNull();
+  waiting.resolve([savedFeedback]);
+  const lateRows = await pending;
+  const late = findTeacherFeedbackForReview(lateRows, submissionId, feedbackId, viewerId);
+  if (!late) throw new Error("Missing explicit read");
+  expect(mergeTeacherFeedbackItems(history, lateRows)).toBe(history);
+  expect(sameTeacherFeedbackItem(late, history[0])).toBe(false);
+  check.resolve(reviewedPage([savedFeedback]));
+  expect(getCheckedFeedbackRevision(await check.promise, page, history)).toBeNull();
+  expect(page.detail.aiReview).toBe(aiBefore);
+  expect(page.detail.contentRevision).toBe(3);
+  expect(page.feedback.items).toEqual([openingItem]);
+  expect(buildTeacherFeedbackEditPatch(openingItem, draft))
+    .toStrictEqual({ expectedVersion: 4, suggestion: "  原稿\n\n" });
 
-  historyReads = new Map([[feedbackId, refreshed.feedback.items[0]]]);
-  expect(applyTeacherFeedbackDraftPage(checked, initial, historyReads)).toBeNull();
-  expect(initial.feedback.items[0].message).toBe(feedback.message);
-  expect(initial.detail.contentRevision).toBe(4);
-
-  oldRead.resolve(initial);
-  expect(await deliverOldRead).toBeNull();
-  const newReadIsCurrent = captureTeacherFeedbackHistoryRead(() => historyReads);
-  expect(newReadIsCurrent()).toBe(true);
-
-  const refreshedCheck: TeacherFeedbackDraftCheck = { result: refreshed, page: refreshed };
-  const alreadyMatching = applyTeacherFeedbackDraftPage(
-    refreshedCheck,
-    refreshed,
-    historyReads,
+  const retry = await readTeacherFeedbackForViewer(submissionId, viewerId, async (path) =>
+    path === "users/me" ? teacher : [newer],
   );
-  expect(getCheckedFeedbackRevision(alreadyMatching, refreshed)).toBe(4);
+  expect(sameTeacherFeedbackItem(retry[0], history[0])).toBe(true);
+  expect(mergeTeacherFeedbackItems(history, retry)).toBe(history);
+  expect(getCheckedFeedbackRevision(next, page, history)).toBe(3);
+  expect(toTeacherFeedbackEditValues(retry[0])).toMatchObject({
+    message: "正式列表的正文 C", suggestion: "正式列表的建议",
+  });
 });
+
+test("the independent review must match the original work, feedback, source and author", () => {
+  const rows = reviewedPage([
+    { ...feedback, id: otherFeedbackId, message: "其他教师反馈", createdBy: otherTeacherId },
+    { ...savedFeedback, severity: "ERROR", tags: ["correctness"] },
+  ]).feedback.items;
+  expect(findTeacherFeedbackForReview(rows, submissionId, feedbackId, viewerId)).toBe(rows[1]);
+  expect(findTeacherFeedbackForReview(rows, submissionId, otherFeedbackId, viewerId)).toBeUndefined();
+  expect(findTeacherFeedbackForReview(rows, otherSubmissionId, feedbackId, viewerId)).toBeUndefined();
+  expect(findTeacherFeedbackForReview(rows, submissionId, feedbackId, otherTeacherId)).toBeUndefined();
+  const ai = reviewedPage([{ ...savedFeedback, source: "AI" }]).feedback.items;
+  expect(findTeacherFeedbackForReview(ai, submissionId, feedbackId, viewerId)).toBeUndefined();
+});
+
+const races: {
+  name: string;
+  commits: Partial<TeacherFeedbackEditValues>[];
+  draft: Partial<TeacherFeedbackEditValues>;
+}[] = [
+  { name: "different fields", commits: [{ message: "新正文" }], draft: { suggestion: "  我修改的建议\n" } },
+  { name: "same target", commits: [{ message: "新正文" }], draft: { message: "新正文" } },
+  { name: "A to B to A", commits: [{ message: "B" }, { message: "A" }], draft: { message: "C" } },
+  { name: "competing tags", commits: [{ tags: ["style"] }], draft: { tags: ["correctness"] } },
+  { name: "text before tags", commits: [{ message: "新正文" }], draft: { tags: [] } },
+  { name: "competing severities", commits: [{ severity: "ERROR" }], draft: { severity: "INFO" } },
+  { name: "tags before INFO", commits: [{ tags: ["style"] }], draft: { severity: "INFO" } },
+  { name: "INFO before tags", commits: [{ severity: "INFO" }], draft: { tags: ["correctness"] } },
+];
+
+for (const { name, commits, draft } of races) {
+  test(`old-version conflict and fresh review after ${name}`, async () => {
+    const original = teacherItem({ ...feedback, version: 0, message: "A" });
+    const values = toTeacherFeedbackEditValues(original);
+    const local = { ...values, ...draft, tags: draft.severity === "INFO" ? [] : draft.tags ?? values.tags };
+    const request = buildTeacherFeedbackEditPatch(original, local);
+    expect(request).toStrictEqual({ expectedVersion: 0, ...draft });
+
+    const initial = reviewedPage([original.raw]);
+    let history = initial.feedback.items;
+    for (const [index, change] of commits.entries()) {
+      const accepted = teacherItem({
+        ...feedback, ...change, version: index + 1, message: change.message ?? "A",
+        tags: change.severity === "INFO" ? [] : change.tags ?? feedback.tags,
+      });
+      history = mergeTeacherFeedbackItems(history, [accepted]);
+      expect(getCheckedFeedbackRevision(initial, initial, history)).toBeNull();
+    }
+    const latest = history[0];
+    expect(latest).toMatchObject({ version: commits.length });
+    expect(sameTeacherFeedbackItem(original, latest)).toBe(false);
+
+    // Supply the public 409, then deliver an independent list and identity probe.
+    const originalFetch = globalThis.fetch;
+    const requests: string[] = [];
+    try {
+      globalThis.fetch = async (url, options) => {
+        requests.push(`${options?.method ?? "GET"} ${url}`);
+        if (url === "/api/proxy/users/me") return Response.json(teacher);
+        if (url === `/api/proxy/${basePath}`) return Response.json([latest.raw]);
+        expect(options?.body).toBe(JSON.stringify({ expectedVersion: 0, ...draft }));
+        return Response.json({ code: "RECORD_VERSION_CONFLICT" }, { status: 409 });
+      };
+      const client = createPageFetch(activeTeacher);
+      const error = await client(`${basePath}/${feedbackId}`, {
+        method: "PATCH", expectedStatus: 200, body: JSON.stringify(request),
+      }).catch((reason: unknown) => reason);
+      expect(isRecordVersionConflict(error)).toBe(true);
+
+      const rows = await readTeacherFeedbackForViewer(submissionId, viewerId, client);
+      const checked = findTeacherFeedbackForReview(rows, submissionId, feedbackId, viewerId);
+      if (!checked) throw new Error("Expected matching reviewed feedback");
+      expect(sameTeacherFeedbackItem(checked, latest)).toBe(true);
+      const fresh = toTeacherFeedbackEditValues(checked);
+      expect(buildTeacherFeedbackEditPatch(checked, fresh)).toBeNull();
+      expect(buildTeacherFeedbackEditPatch(checked, { ...fresh, message: "重新撰写" }))
+        .toStrictEqual({ expectedVersion: commits.length, message: "重新撰写" });
+      expect(buildTeacherFeedbackEditPatch(original, local)).toStrictEqual(request);
+      expect(requests).toStrictEqual([
+        `PATCH /api/proxy/${basePath}/${feedbackId}`, `GET /api/proxy/${basePath}`, "GET /api/proxy/users/me",
+      ]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+}
 
 test("the history read waits for confirmation of the original teacher after the submitted work's feedback arrives", async () => {
   const viewer = Promise.withResolvers<unknown>();
@@ -1154,7 +1045,6 @@ test("history verification discards an old teacher's result and distinguishes a 
   await expect(readTeacherFeedbackForViewer(submissionId, viewerId, async () => {
     throw workDenied;
   })).rejects.toBe(workDenied);
-  const teacher = { id: viewerId, roles: ["teacher"] };
   const additional = { ...feedback, id: otherFeedbackId, message: "另一条反馈" };
   await expect(probe(teacher)).resolves.toEqual([openingItem]);
   await expect(probe(teacher, [])).resolves.toEqual([]);
@@ -1165,47 +1055,4 @@ test("history verification discards an old teacher's result and distinguishes a 
     await expect(probe(teacher, [feedback, { ...additional, ...change }]))
       .rejects.toThrow("Invalid feedback response");
   }
-});
-
-test("an accepted equal-time automatic read reaches both comparisons while preserving the open history draft", () => {
-  const firstPage = reviewedPage([feedback]);
-  const changedPage = reviewedPage([{ ...feedback, message: "  自动补读的新正文\n\n" }]);
-  const [changed] = changedPage.feedback.items;
-  const draft = { ...openingValues, message: "  本地历史草稿\n\n" };
-  const list = changedPage.feedback.items;
-  const candidate = { item: openingItem, checkedList: firstPage.feedback.items };
-  const history: TeacherFeedbackHistoryState = {
-    items: list,
-    confirmed: new Map([[feedbackId, candidate]]),
-    readChanges: new Map(),
-    editing: {
-      feedbackId,
-      original: openingItem,
-      draft,
-      validationError: null,
-      errorState: null,
-      conflict: { state: "read", latest: openingItem, changed: false },
-    },
-  };
-  const candidates = history.confirmed;
-  const oldCheck = { result: firstPage, page: firstPage, historyReads: history.readChanges };
-  let latestReads = history.readChanges;
-  const lateUpperRead = captureTeacherFeedbackHistoryRead(() => latestReads);
-
-  const equal = applyAutomaticTeacherFeedbackRead(history, list, candidates, [openingItem], submissionId, viewerId);
-  expect(equal.readChanges).toBe(history.readChanges);
-  expect(applyTeacherFeedbackDraftPage(oldCheck, firstPage, equal.readChanges)).toBe(oldCheck);
-  const accepted = applyAutomaticTeacherFeedbackRead(history, list, candidates, list, submissionId, viewerId);
-  latestReads = accepted.readChanges;
-  expect(resolveTeacherFeedbackHistoryItem(changed, accepted.confirmed.get(feedbackId))?.message).toBe(changed.message);
-  expect(accepted.editing?.draft).toBe(draft);
-  expect(accepted.editing?.conflict).toStrictEqual({ state: "outdated" });
-  expect(applyTeacherFeedbackDraftPage(oldCheck, firstPage, latestReads)).toBeNull();
-  expect(lateUpperRead()).toBe(false);
-  expect(applyAutomaticTeacherFeedbackRead(accepted, list, candidates, [openingItem], submissionId, viewerId)).toBe(accepted);
-
-  const freshCheck = { result: changedPage, page: changedPage, historyReads: latestReads };
-  const equalPage = reviewedPage([{ ...feedback, message: changed.message! }]);
-  const sameContent = applyTeacherFeedbackDraftPage(freshCheck, equalPage, latestReads);
-  expect(getCheckedFeedbackRevision(sameContent, equalPage)).toBe(4);
 });

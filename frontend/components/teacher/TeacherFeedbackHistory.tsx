@@ -1,36 +1,23 @@
 "use client";
 
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { useRef, useState } from "react";
 import { EmptyState } from "@/components/blocks/EmptyState";
-import { TeacherFeedbackEditForm } from "@/components/teacher/TeacherFeedbackEditForm";
+import { TeacherFeedbackEditForm, type TeacherFeedbackEditSession } from "./TeacherFeedbackEditForm";
 import {
   groupTeacherFeedbackItems,
-  hasSameTeacherFeedbackTime,
   isTeacherFeedbackByViewer,
-  resolveTeacherFeedbackItem,
+  type AuthoredTeacherFeedbackItem,
   type TeacherFeedbackItem,
 } from "@/lib/api/types-teacher";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
 import {
-  applyAutomaticTeacherFeedbackRead,
-  applyTeacherFeedbackConflictRead,
   readTeacherFeedbackForViewer,
-  resolveTeacherFeedbackHistoryItem,
-  sameTeacherFeedbackValues,
   toTeacherFeedbackEditValues,
   type PendingTeacherFeedbackSave,
-  type TeacherFeedbackConfirmation,
-  type TeacherFeedbackReadChanges,
-  type TeacherFeedbackHistoryState,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import { SubmissionViewerUnavailableError } from "@/lib/learning-tasks/read-submission-with-feedback";
+import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate } from "@/lib/ui/format";
 import {
   getFeedbackSourceLabel,
@@ -43,22 +30,22 @@ type TeacherFeedbackHistoryProps = {
   submissionId: string;
   viewerId: string;
   captureRead: () => () => boolean;
-  onAccessDenied: (status: 401 | 403) => void;
+  onAccessDenied: (status: 401 | 403 | 404) => void;
   onViewerUnavailable: () => void;
-  onFeedbackSaved: (feedback: TeacherFeedbackItem) => void;
+  onFeedbackSaved: (feedback: AuthoredTeacherFeedbackItem) => void;
   onFeedbackSavePending: (
     pending: PendingTeacherFeedbackSave,
-    acceptSaved: (feedback: TeacherFeedbackItem) => void,
+    acceptSaved: (feedback: AuthoredTeacherFeedbackItem) => void,
   ) => void;
-  onFeedbackReadChanged: (changes: TeacherFeedbackReadChanges) => void;
+  onFeedbackRead: (items: TeacherFeedbackItem[]) => void;
 };
 
 const FeedbackReadonlyBody = ({ item }: { item: TeacherFeedbackItem }) => (
   <>
-    <p className="mt-3 whitespace-pre-wrap break-words text-sm text-zinc-900">
+    <p className="mt-3 whitespace-pre-wrap wrap-anywhere text-sm text-zinc-900">
       {item.message}
     </p>
-    <p className="mt-2 whitespace-pre-wrap break-words text-sm text-zinc-700">
+    <p className="mt-2 whitespace-pre-wrap wrap-anywhere text-sm text-zinc-700">
       建议：
       {item.suggestion || "—"}
     </p>
@@ -86,141 +73,47 @@ export function TeacherFeedbackHistory({
   onViewerUnavailable,
   onFeedbackSaved,
   onFeedbackSavePending,
-  onFeedbackReadChanged,
+  onFeedbackRead,
 }: TeacherFeedbackHistoryProps) {
   const fetchJson = usePageFetch();
+  const captureVisit = useCurrentPage();
   const operationInFlight = useRef(false);
   const [isBusy, setIsBusy] = useState(false);
-  const [history, setHistory] = useState<TeacherFeedbackHistoryState>(() => ({
-    items,
-    confirmed: new Map(),
-    editing: null,
-    readChanges: new Map(),
-  }));
-  const { editing, readChanges } = history;
-  useLayoutEffect(() => {
-    if (readChanges.size) onFeedbackReadChanged(readChanges);
-  }, [readChanges, onFeedbackReadChanged]);
+  const [editing, setEditing] = useState<TeacherFeedbackEditSession | null>(null);
+  const [savedId, setSavedId] = useState<string | null>(null);
 
-  // A pause hides the history without invalidating a receipt for a previously
-  // visible row. The next ready list rechecks membership before it is displayed.
-  if (items && history.items !== items) {
-    const confirmed = new Map<string, TeacherFeedbackConfirmation>();
-    for (const item of items) {
-      if (!isTeacherFeedbackByViewer(item, submissionId, viewerId)) continue;
-      const known = history.confirmed.get(item.id);
-      if (!known) continue;
-      const resolved =
-        known.item && resolveTeacherFeedbackItem(item, known.item);
-      confirmed.set(
-        item.id,
-        resolved === item ? { item, checkedList: items } : known,
-      );
-    }
-    setHistory({ ...history, items, confirmed });
-  }
-
-  const readFeedback = useCallback(async (signal: AbortSignal, cancelled?: AbortSignal) => {
-    const isCurrent = captureRead();
-    try {
-      const latest = await readTeacherFeedbackForViewer(submissionId, viewerId, fetchJson, signal);
-      return isCurrent() && !signal.aborted ? latest : null;
-    } catch (error) {
-      if (!isCurrent() || cancelled?.aborted) return null;
-      if (
-        error instanceof BrowserFetchJsonError &&
-        (error.status === 401 || error.status === 403)
-      ) {
-        onAccessDenied(error.status);
-        return null;
-      }
-      if (error instanceof SubmissionViewerUnavailableError) {
-        onViewerUnavailable();
-        return null;
-      }
-      throw error;
-    }
-  }, [captureRead, fetchJson, onAccessDenied, onViewerUnavailable, submissionId, viewerId]);
-
-  useEffect(() => {
-    if (!items) return;
-    const candidates = new Map<string, TeacherFeedbackConfirmation>();
-    for (const item of items) {
-      if (!isTeacherFeedbackByViewer(item, submissionId, viewerId)) continue;
-      const known = history.confirmed.get(item.id);
-      if (
-        known?.item &&
-        known.checkedList !== items &&
-        hasSameTeacherFeedbackTime(item, known.item) &&
-        !sameTeacherFeedbackValues(item, known.item)
-      ) {
-        candidates.set(item.id, known);
-      }
-    }
-    if (candidates.size === 0) return;
-
-    // A rendered list does not tell us when its read began. Read the same list
-    // after capturing the confirmations that this particular request can supersede.
-    const controller = new AbortController();
-    const read = async () => {
-      try {
-        const latest = await readFeedback(
-          AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]),
-          controller.signal,
-        );
-        if (controller.signal.aborted || !latest) return;
-        setHistory((current) =>
-          applyAutomaticTeacherFeedbackRead(current, items, candidates, latest, submissionId, viewerId),
-        );
-      } catch {
-        // The last accepted history remains visible after an ordinary list failure.
-      }
-    };
-    void read();
-    return () => controller.abort();
-  }, [history.confirmed, items, readFeedback, submissionId, viewerId]);
-
+  // Keep the session here while the page hides the entire editor during an identity check.
   if (items === null) return null;
 
-  const visibleFeedback = items.flatMap((item) => {
-    const known =
-      isTeacherFeedbackByViewer(item, submissionId, viewerId)
-        ? history.confirmed.get(item.id)
-        : undefined;
-    const visible = resolveTeacherFeedbackHistoryItem(item, known);
-    return visible ? [visible] : [];
-  });
+  const readFeedback = async () => {
+    const isOriginalVisit = captureVisit();
+    const isCurrent = captureRead();
+    try {
+      const rows = await readTeacherFeedbackForViewer(submissionId, viewerId, fetchJson);
+      if (!isCurrent()) return null;
+      onFeedbackRead(rows);
+      return rows;
+    } catch (error) {
+      if (!isOriginalVisit()) return null;
+      if (error instanceof BrowserFetchJsonError &&
+        (error.status === 401 || error.status === 403 || error.status === 404)) {
+        onAccessDenied(error.status);
+      } else if (error instanceof SubmissionViewerUnavailableError) {
+        onViewerUnavailable();
+      }
+      return null;
+    }
+  };
 
-  if (
-    editing &&
-    !visibleFeedback.some(
-      (item) =>
-        item.id === editing.feedbackId &&
-        isTeacherFeedbackByViewer(item, submissionId, viewerId),
-    )
-  ) {
-    setHistory((current) => ({ ...current, editing: null }));
-  }
+  const groupedFeedback = groupTeacherFeedbackItems(items);
 
-  const groupedFeedback = groupTeacherFeedbackItems(visibleFeedback);
-
-  const openEditor = (item: TeacherFeedbackItem) => {
-    if (!isTeacherFeedbackByViewer(item, submissionId, viewerId)) return;
-    setHistory((current) => ({
-      ...current,
-      editing: {
-        feedbackId: item.id,
-        original: item,
-        draft: toTeacherFeedbackEditValues(item),
-        validationError: null,
-        errorState: null,
-        conflict: null,
-      },
-    }));
+  const openEditor = (item: AuthoredTeacherFeedbackItem) => {
+    setSavedId(null);
+    setEditing({ original: item, draft: toTeacherFeedbackEditValues(item) });
   };
 
   const cancelEditor = () => {
-    setHistory((current) => ({ ...current, editing: null }));
+    if (!operationInFlight.current) setEditing(null);
   };
 
   const startOperation = () => {
@@ -237,33 +130,14 @@ export function TeacherFeedbackHistory({
     setIsBusy(false);
   };
 
-  const acceptSaved = (feedback: TeacherFeedbackItem) => {
-    if (!isTeacherFeedbackByViewer(feedback, submissionId, viewerId)) return;
-    const id = feedback.id;
-    setHistory((current) => {
-      if (
-        !current.items?.some(
-          (item) => item.id === id && isTeacherFeedbackByViewer(item, submissionId, viewerId),
-        )
-      ) {
-        return current;
-      }
-      if (current.confirmed.get(id)?.item === null) return current;
-      return {
-        ...current,
-        editing: current.editing?.feedbackId === id ? null : current.editing,
-        confirmed: new Map(current.confirmed).set(id, {
-          item: feedback,
-          checkedList: current.items,
-        }),
-      };
-    });
+  const acceptSaved = (feedback: AuthoredTeacherFeedbackItem) => {
+    setEditing((current) => current?.original.id === feedback.id ? null : current);
+    setSavedId(feedback.id);
   };
 
-  const handleSaved = (feedback: TeacherFeedbackItem) => {
-    acceptSaved(feedback);
-    onFeedbackSaved(feedback);
-  };
+  const blocked = editing && (editing.review || items.some((item) =>
+    item.id === editing.original.id && item.source === "TEACHER" &&
+    item.version !== editing.original.version));
 
   const groupedSections = [
     { key: "teacher", title: "教师反馈", items: groupedFeedback.teacher },
@@ -273,7 +147,7 @@ export function TeacherFeedbackHistory({
   return (
     <section className="space-y-3">
       <h2 className="text-base font-semibold text-zinc-900">反馈历史</h2>
-      {visibleFeedback.length === 0 ? (
+      {items.length === 0 ? (
         <EmptyState
           title="暂无反馈记录"
           description="可先在上方填写教师反馈。"
@@ -294,12 +168,12 @@ export function TeacherFeedbackHistory({
                 {section.items.map((item) => {
                   const canEdit = isTeacherFeedbackByViewer(item, submissionId, viewerId);
                   const session =
-                    canEdit && editing?.feedbackId === item.id ? editing : null;
+                    canEdit && editing?.original.id === item.id ? editing : null;
 
                   return (
                     <li
                       key={item.id}
-                      className="rounded-md border border-zinc-200 bg-zinc-50 p-3"
+                      className="min-w-0 rounded-md border border-zinc-200 bg-zinc-50 p-3"
                     >
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div className="flex flex-wrap gap-2 text-xs">
@@ -313,10 +187,10 @@ export function TeacherFeedbackHistory({
                         {canEdit ? (
                           <button
                             type="button"
-                            disabled={isBusy}
+                            disabled={isBusy || !!blocked}
                             onClick={() => {
-                              if (operationInFlight.current) return;
-                              if (session) cancelEditor();
+                              if (operationInFlight.current || blocked) return;
+                              if (session) setEditing(null);
                               else openEditor(item);
                             }}
                             className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-700 enabled:hover:bg-white disabled:cursor-not-allowed disabled:text-zinc-400"
@@ -328,41 +202,27 @@ export function TeacherFeedbackHistory({
 
                       <FeedbackReadonlyBody item={item} />
 
-                      {session ? (
+                      {savedId === item.id ? <p role="status" className="mt-2 text-sm text-emerald-700">反馈修改已保存。</p> : null}
+                      {session && canEdit ? (
                         <TeacherFeedbackEditForm
                           session={session}
                           submissionId={submissionId}
                           viewerId={viewerId}
                           isBusy={isBusy}
+                          latest={item}
+                          captureVisit={captureVisit}
                           onChange={(update) =>
-                            setHistory((current) =>
-                              current.editing?.feedbackId === session.feedbackId
-                                ? {
-                                    ...current,
-                                    editing: update(current.editing),
-                                  }
-                                : current,
-                            )
+                            setEditing((current) => current?.original === session.original ? update(current) : current)
                           }
-                          onCancel={() => {
-                            if (!operationInFlight.current) cancelEditor();
-                          }}
+                          onCancel={cancelEditor}
                           onOperationStart={startOperation}
                           onOperationFinish={finishOperation}
                           onAccessDenied={onAccessDenied}
                           readFeedback={readFeedback}
-                          onLatestRead={(latest) =>
-                            setHistory((current) =>
-                              applyTeacherFeedbackConflictRead(
-                                current,
-                                item,
-                                items,
-                                latest,
-                                viewerId,
-                              ),
-                            )
-                          }
-                          onSaved={handleSaved}
+                          onSaved={(feedback) => {
+                            acceptSaved(feedback);
+                            onFeedbackSaved(feedback);
+                          }}
                           onSavePending={(pending) => onFeedbackSavePending(pending, acceptSaved)}
                         />
                       ) : null}

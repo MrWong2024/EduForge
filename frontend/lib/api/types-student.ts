@@ -216,7 +216,7 @@ type FeedbackItemFields = {
 };
 
 export type FeedbackItem = FeedbackItemFields & (
-  | { source: "TEACHER"; createdBy: string }
+  | { source: "TEACHER"; createdBy: string; version: number }
   | { source: "AI"; createdBy?: string }
 );
 
@@ -443,9 +443,12 @@ export const toFeedbackItem = (
     updatedAt: readFeedbackTimestamp(record.updatedAt),
     raw: record,
   };
-  if (isObjectIdString(createdBy)) return { ...fields, source, createdBy: createdBy.toLowerCase() };
-  if (source === "TEACHER" || createdBy !== undefined) throw new Error("Invalid feedback author");
-  return { ...fields, source };
+  if (source === "AI" && createdBy === undefined) return { ...fields, source };
+  if (!isObjectIdString(createdBy)) throw new Error("Invalid feedback author");
+  const authored = { ...fields, createdBy: createdBy.toLowerCase() };
+  return source === "TEACHER"
+    ? { ...authored, source, version: requireRecordVersion(record.version) }
+    : { ...authored, source };
 };
 
 const requireStudentDashboardNumber = (value: unknown, min: number): number => {

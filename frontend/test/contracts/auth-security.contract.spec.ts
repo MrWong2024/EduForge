@@ -178,7 +178,7 @@ test("only a confirmed account mismatch closes the page scope", async () => {
     {
       method: "PATCH",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ message: "编辑后的反馈", expected: { message: "编辑时的反馈" } }),
+      body: JSON.stringify({ message: "编辑后的反馈", expectedVersion: 4 }),
     },
   );
   try {
@@ -189,10 +189,10 @@ test("only a confirmed account mismatch closes the page scope", async () => {
       Response.json({ code: "UNAUTHORIZED" }, { status: 401 });
     await expect(write()).rejects.toMatchObject({ status: 401 });
     globalThis.fetch = async () =>
-      Response.json({ code: "TEACHER_FEEDBACK_TEXT_CONFLICT" }, { status: 409 });
+      Response.json({ code: "RECORD_VERSION_CONFLICT" }, { status: 409 });
     await expect(write()).rejects.toMatchObject({
       status: 409,
-      data: { code: "TEACHER_FEEDBACK_TEXT_CONFLICT" },
+      data: { code: "RECORD_VERSION_CONFLICT" },
     });
     globalThis.fetch = async () =>
       Response.json({ code: "PAGE_ACCOUNT_MISMATCH" }, { status: 403 });
