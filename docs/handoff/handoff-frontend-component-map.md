@@ -30,7 +30,7 @@
 | RefreshButton | `components/blocks/RefreshButton.tsx` | 复用 router.refresh 的显式刷新入口，不持久化草稿、不轮询 |
 | Tabs | `components/blocks/Tabs.tsx` | 任务工作区 tab 导航展示；不在三件套页面重复实现 |
 | FloatingMoreMenu | `components/blocks/FloatingMoreMenu.tsx` | 生命周期“更多”菜单的共享浮层基础：Portal 定位、视口边界与外部点击/Esc/滚动关闭；业务组件拥有菜单开关与具体动作，不在业务层复制浮层机制 |
-| ConfirmDialog | `components/blocks/ConfirmDialog.tsx` | 使用原生 `<dialog>` 和 `showModal()` 关联标题、说明及确认/取消按钮，默认聚焦取消。取消和 Esc 关闭，点击遮罩不触发确认。调用方提供对象名称、业务请求与结果状态。用于教师端课程和班级的归档、恢复、删除，任务模板的发布和归档，成员移出、学生重新加入班级，以及课堂任务的关闭、恢复提交、撤回和删除 |
+| ConfirmDialog | `components/blocks/ConfirmDialog.tsx` | 使用原生 `<dialog>` 和 `showModal()` 关联标题、说明及确认/取消按钮，默认聚焦取消。取消和 Esc 关闭，点击遮罩不触发确认。调用方提供确认内容并处理结果。用于教师端课程和班级的归档、恢复、删除，任务模板的发布和归档，成员移出、学生重新加入班级，课堂任务的关闭、恢复提交、撤回和删除，以及教师反馈参考原稿的替换 |
 
 ## 4) Auth / Account
 
@@ -99,7 +99,7 @@
 | RemoveStudentButton | `components/teacher/RemoveStudentButton.tsx` | 只对在班学生提供移出确认，打开时固定班级、学生和名册中的成员关系版本。归档班级仍可管理成员。ClassroomMemberRemovalFeedback 按学生保留在途与具名结果，其他行操作不清除未解决问题。布局身份暂不可确认时隐藏名册及结果，原教师恢复后继续核对。版本冲突须核对新名册并重新确认，结果未知须显式核对，不根据行缺失认定移出成功。承接离开行的焦点，按页面提供的有效页链接同路由替换 |
 | TeacherFeedbackForm | `components/teacher/TeacherFeedbackForm.tsx` | 新增草稿绑定开始撰写时确认的作品 `contentRevision`，普通刷新不推进起点。提交期间锁定输入，成功后恢复默认 INFO 和空标签。作品冲突、重复创建冲突或结果未知时保留草稿，显式核对作品与反馈并确认原教师，教师确认后方可继续。反馈集合成员变化、内容变化或教师反馈版本推进会使旧比较和在途核对失效，同版本同内容复读不影响确认。与编辑表单共用 `TeacherFeedbackTagPicker`，切至 INFO 时清空并隐藏标签，切回不恢复。WARN、ERROR 可多选或不选，互切保留选择。两表单均不提供评分入口 |
 | TeacherFeedbackHistory | `components/teacher/TeacherFeedbackHistory.tsx` | 按来源分组、按创建时间倒序展示教师和 AI 反馈的严重级别、正文、建议和标签。仅允许编辑本作品中当前教师本人所写的反馈。维护单条编辑会话和共享操作锁，保存期间禁止改稿、取消、收起、切换目标或重复保存。取消不改历史记录。独立核对读取同一作品的反馈并复核原教师，暂态失败保留会话。可信保存结果只结束对应编辑，回执条件见 [API Map](./handoff-frontend-api-map.md#33-teacher-任务--提交--反馈) |
-| TeacherFeedbackEditForm | `components/teacher/TeacherFeedbackEditForm.tsx` | 以打开时的完整反馈及其 `version` 为起点，按严重级别、正文、建议和标签的净变化保存。编辑撞键提示修改本条。单条反馈权限拒绝在编辑器处理。版本冲突、刷新发现目标版本推进或结果未确认时，保留原起点及草稿，暂停保存。显式读取后对照原稿与最新反馈的版本、严重级别、标签、正文及建议，原稿文本可原样复制。读取失败或核对结果已过时须重新读取。可放弃原稿，或以最新完整反馈重新初始化起点和输入，原稿单独留作参考。只有重新修改并主动保存才发起下一次 PATCH |
+| TeacherFeedbackEditForm | `components/teacher/TeacherFeedbackEditForm.tsx` | 以完整反馈及其 `version` 为编辑起点，按严重级别、正文、建议和标签的净变化保存。编辑撞键提示修改本条。单条反馈权限拒绝在编辑器处理。版本冲突、刷新发现目标版本推进或结果未确认时，保留起点和草稿并暂停保存。核对时区分上一份参考原稿、本轮草稿和最新正式反馈的版本与内容，两份原稿均可原样复制。读取失败须重试。核对后可明确放弃全部原稿或从最新完整反馈重新编辑。首次重新编辑保留本轮草稿及起点版本作参考。连续冲突时，本轮无净变化则沿用已有参考原稿，有净变化须经 `ConfirmDialog` 明确确认才用本轮实际输入和起点版本替换。确认仅对原编辑会话和已核对版本有效，接纳本条更高版本后保留两份原稿并要求重新核对。只有重新修改并主动保存才发起下一次 PATCH |
 | TeacherSubmissionDetailPage | `app/teacher/submissions/[submissionId]/page.tsx` | 按学生作品详情页相同规则读取作品与反馈，完整读取后核对作品 ID 及教师会话。暂态失败时仅显示错误与原页重试，明确拒绝结束旧批阅状态。负责返回导航与作品展示；可选评阅标准复用 TaskRubric，正式实例读源与失败边界见 API Map |
 | TeacherSubmissionReview | `components/teacher/TeacherSubmissionReview.tsx` | 以教师和作品身份维持批阅会话，新增、历史编辑与 AI 申请分别保护写入。作品、AI 状态、资格及 AI 反馈取自同次组合读取。教师反馈历史另接纳独立反馈读取和正式保存回执，分别核对整次读取是否仍有效以及同一条教师反馈的版本，迟到的低版本读取或成功回执不能使历史倒退。保存后协调页面刷新。必需读取或身份暂不可确认时暂停操作并保留两处草稿。写后恢复限原访问，须复核原教师、作品、反馈及作者，已有可信回执时还须确认同版业务结果或更高版本。换号、角色失效或作品访问被拒绝时结束原会话 |
 

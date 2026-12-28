@@ -1,6 +1,7 @@
 "use client";
 
 import { useContext, useState } from "react";
+import { ConfirmDialog } from "@/components/blocks/ConfirmDialog";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { BrowserFetchJsonError, isPageAccountMismatch } from "@/lib/api/browser-client";
 import { isRecordVersionConflict } from "@/lib/api/record-version";
@@ -15,9 +16,10 @@ import {
   changeTeacherFeedbackSeverity,
   findTeacherFeedbackForReview,
   getUpdateTeacherFeedbackErrorSummary,
-  sameTeacherFeedbackItem,
-  toTeacherFeedbackEditValues,
+  planTeacherFeedbackRestart,
+  type DraftReference,
   type PendingTeacherFeedbackSave,
+  type TeacherFeedbackEditState,
   type TeacherFeedbackEditValues,
 } from "@/lib/learning-tasks/teacher-feedback-edit";
 import {
@@ -28,14 +30,8 @@ import {
 import { getFeedbackTagLabel } from "@/lib/ui/feedback-tags";
 import { TeacherFeedbackTagPicker } from "./TeacherFeedbackTagPicker";
 
-type DraftReference = { version: number; draft: TeacherFeedbackEditValues };
-
-export type TeacherFeedbackEditSession = {
-  original: AuthoredTeacherFeedbackItem;
-  draft: TeacherFeedbackEditValues;
-  reference?: DraftReference;
+export type TeacherFeedbackEditSession = TeacherFeedbackEditState & {
   error?: { status?: number; summary: string };
-  review?: "required" | "failed" | AuthoredTeacherFeedbackItem;
 };
 
 type TeacherFeedbackEditFormProps = {
@@ -75,11 +71,20 @@ export function TeacherFeedbackEditForm({
 }: TeacherFeedbackEditFormProps) {
   const fetchJson = usePageFetch();
   const account = useContext(PageAccountContext);
+  const [replacement, setReplacement] = useState<{
+    session: TeacherFeedbackEditSession;
+    isCurrent: () => boolean;
+  } | null>(null);
   const { original, draft, review, reference, error } = session;
   const { severity, message, suggestion, tags } = draft;
   const payload = buildTeacherFeedbackEditPatch(original, draft);
   const blocked = !!review || original.version !== latest.version;
-  const checked = typeof review === "object" && sameTeacherFeedbackItem(latest, review);
+  const checked = planTeacherFeedbackRestart(session, latest, payload);
+  // The immutable session includes both drafts and the specific row reviewed on this visit.
+  if (replacement && (!checked || replacement.session !== session)) setReplacement(null);
+  const referenceCard = reference ? (
+    <FeedbackComparison label="上一份参考原稿" original={reference} />
+  ) : null;
   const changeDraft = (changes: Partial<TeacherFeedbackEditValues>) => {
     onChange((current) => ({
       ...current, error: undefined, draft: { ...current.draft, ...changes },
@@ -164,7 +169,12 @@ export function TeacherFeedbackEditForm({
         {typeof review === "object" && !checked ? (
           <p>反馈已再次更新，请重新读取后再确认。</p>
         ) : null}
-        <FeedbackComparison original={{ version: original.version, draft }} latest={checked ? latest : undefined} />
+        {referenceCard}
+        <FeedbackComparison
+          label="本轮草稿"
+          original={{ version: original.version, draft }}
+          latest={checked ? latest : undefined}
+        />
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
@@ -177,23 +187,42 @@ export function TeacherFeedbackEditForm({
           {checked ? (
             <>
               <button type="button" disabled={isBusy} onClick={onCancel} className="underline">
-                放弃原稿，采用最新反馈
+                {reference && payload
+                  ? "放弃本轮草稿和上一份参考原稿，采用最新反馈"
+                  : "放弃原稿，采用最新反馈"}
               </button>
               <button
                 type="button"
                 disabled={isBusy}
                 className="font-medium text-blue-700 underline"
-                onClick={() => onChange(() => ({
-                  original: latest,
-                  draft: toTeacherFeedbackEditValues(latest),
-                  reference: { version: original.version, draft },
-                }))}
+                onClick={() => {
+                  if (checked.requiresConfirmation) {
+                    setReplacement({ session, isCurrent: captureVisit() });
+                  } else {
+                    onChange(() => checked.next);
+                  }
+                }}
               >
                 基于最新反馈重新编辑
               </button>
             </>
           ) : null}
         </div>
+        {checked && replacement ? (
+          <ConfirmDialog
+            title="替换上一份参考原稿？"
+            description="重新编辑后，将保留本轮草稿作为参考，并替换上一份参考原稿。若仍需上一份原稿，请先取消并复制其中的内容。"
+            confirmLabel="替换并重新编辑"
+            destructive
+            onCancel={() => setReplacement(null)}
+            onConfirm={() => {
+              setReplacement(null);
+              if (replacement.isCurrent()) {
+                onChange((current) => current === replacement.session ? checked.next : current);
+              }
+            }}
+          />
+        ) : null}
       </section>
     );
   }
@@ -203,7 +232,7 @@ export function TeacherFeedbackEditForm({
       onSubmit={handleSubmit}
       className="mt-4 rounded-md border border-zinc-200 bg-white p-3"
     >
-      {reference ? <FeedbackComparison original={reference} /> : null}
+      {referenceCard}
       <label className="block text-sm">
         <span className="mb-1 block text-zinc-700">严重级别</span>
         <select
@@ -291,15 +320,17 @@ export function TeacherFeedbackEditForm({
 }
 
 function FeedbackComparison({
+  label,
   original,
   latest,
 }: {
+  label: string;
   original: DraftReference;
   latest?: AuthoredTeacherFeedbackItem;
 }) {
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
   const versions = [
-    { key: "draft", title: `我的原稿（起点版本 ${original.version}）`, value: original.draft },
+    { key: "draft", title: `${label}（起点版本 ${original.version}）`, value: original.draft },
     ...(latest ? [{ key: "latest", title: `最新已保存反馈（版本 ${latest.version}）`, value: latest }] : []),
   ];
 

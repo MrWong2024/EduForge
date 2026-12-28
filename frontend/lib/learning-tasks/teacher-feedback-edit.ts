@@ -255,3 +255,30 @@ export function buildTeacherFeedbackEditPatch(
     ? { expectedVersion: requireRecordVersion(original.version), ...patch }
     : null;
 }
+
+export type DraftReference = { version: number; draft: TeacherFeedbackEditValues };
+
+export type TeacherFeedbackEditState = {
+  original: AuthoredTeacherFeedbackItem;
+  draft: TeacherFeedbackEditValues;
+  reference?: DraftReference;
+  review?: "required" | "failed" | AuthoredTeacherFeedbackItem;
+};
+
+export function planTeacherFeedbackRestart(
+  { original, draft, reference, review }: TeacherFeedbackEditState,
+  latest: AuthoredTeacherFeedbackItem,
+  payload: UpdateTeacherFeedbackRequest | null,
+) {
+  if (typeof review !== "object" || !sameTeacherFeedbackItem(latest, review)) return null;
+
+  // The patch tells us whether anything changed. Keep the actual input, including incomplete text.
+  return {
+    requiresConfirmation: !!reference && !!payload,
+    next: {
+      original: latest,
+      draft: toTeacherFeedbackEditValues(latest),
+      reference: reference && !payload ? reference : { version: original.version, draft },
+    },
+  };
+}

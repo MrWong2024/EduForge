@@ -19,6 +19,7 @@ import {
   getCreateTeacherFeedbackErrorSummary,
   getUpdateTeacherFeedbackErrorSummary,
   mergeTeacherFeedbackItems,
+  planTeacherFeedbackRestart,
   readTeacherFeedbackForViewer,
   sameTeacherFeedbackItem,
   sameTeacherFeedbackList,
@@ -445,6 +446,90 @@ test("severity changes clear only INFO tags and PATCH compares the final set wit
     expect(buildTeacherFeedbackEditPatch(untagged, { ...back, tags: ["style"] }))
       .toStrictEqual({ expectedVersion: 4, severity, tags: ["style"] });
   }
+});
+
+test.describe("restarting a historical feedback edit", () => {
+  const v0 = teacherItem({ ...feedback, version: 0, message: "起点" });
+  const first: TeacherFeedbackEditValues = {
+    severity: "WARN", message: "起点", suggestion: "  第一稿\n\t保留缩进  \n", tags: ["naming", "style"],
+  };
+  const reference = { version: 0, draft: first };
+  const v1 = teacherItem({ ...feedback, version: 1 });
+  const v2 = teacherItem({
+    ...feedback, version: 2, message: "正式正文\r\n第二行", suggestion: undefined,
+    severity: "ERROR", tags: ["correctness"], scoreHint: 0,
+  });
+  const latestInput = { message: "正式正文\n第二行", suggestion: "", severity: "ERROR", tags: ["correctness"] };
+
+  test("the first restart keeps the exact original draft without a replacement prompt", () => {
+    const plan = planTeacherFeedbackRestart(
+      { original: v0, draft: first, review: v1 }, v1, buildTeacherFeedbackEditPatch(v0, first),
+    );
+    expect(plan).toStrictEqual({
+      requiresConfirmation: false,
+      next: {
+        original: v1, reference,
+        draft: {
+          severity: "WARN", message: "\n  正文 A\n\t检查变量名\n末行  \n",
+          suggestion: "  建议 A\n\n另起一段  ", tags: ["naming", "style"],
+        },
+      },
+    });
+  });
+
+  test("unchanged, restored and reordered inputs keep the earlier reference", () => {
+    const edited = { ...openingValues, suggestion: "临时建议", message: "临时正文" };
+    const restored = { ...edited, message: openingValues.message, suggestion: openingValues.suggestion };
+    const reordered: TeacherFeedbackEditValues = { ...openingValues, tags: ["style", "naming"] };
+    for (const draft of [openingValues, restored, reordered]) {
+      const plan = planTeacherFeedbackRestart(
+        { original: v1, draft, reference, review: v2 }, v2, buildTeacherFeedbackEditPatch(v1, draft),
+      );
+      expect(plan).toStrictEqual({
+        requiresConfirmation: false,
+        next: { original: v2, draft: latestInput, reference },
+      });
+    }
+  });
+
+  test("all net changes, including invalid unfinished text, require consent to replace the reference", () => {
+    const changes: Partial<TeacherFeedbackEditValues>[] = [
+      { message: "  第二稿正文\n\n" }, { suggestion: "\n\t第二稿建议  \n" }, { suggestion: "" },
+      { tags: [] }, { tags: ["correctness"] }, { severity: "ERROR" }, { severity: "INFO", tags: [] },
+      { message: "" }, { message: " \n\t " },
+    ];
+    for (const change of changes) {
+      const draft = { ...openingValues, ...change };
+      const session = { original: v1, draft, reference, review: v2 };
+      const before = structuredClone(session);
+      const plan = planTeacherFeedbackRestart(session, v2, buildTeacherFeedbackEditPatch(v1, draft));
+      expect(plan).toStrictEqual({
+        requiresConfirmation: true,
+        next: { original: v2, draft: latestInput, reference: { version: 1, draft: before.draft } },
+      });
+      expect(session).toStrictEqual(before);
+      if (!plan) throw new Error("Expected a reviewed restart");
+      expect(buildTeacherFeedbackEditPatch(plan.next.original, plan.next.draft)).toBeNull();
+    }
+  });
+
+  test("only a current review authorizes replacement, independent of other rows and repeated reads", () => {
+    const draft = { ...openingValues, suggestion: "第二稿" };
+    const session = { original: v1, draft, reference, review: v2 };
+    const payload = buildTeacherFeedbackEditPatch(v1, draft);
+    for (const review of [undefined, "required", "failed"] as const) {
+      expect(planTeacherFeedbackRestart({ ...session, review }, v2, payload)).toBeNull();
+    }
+    const repeated = teacherItem(v2.raw);
+    const other = teacherItem({ ...feedback, id: otherFeedbackId, version: 25 });
+    const rows = mergeTeacherFeedbackItems([repeated], [other]);
+    const current = findTeacherFeedbackForReview(rows, submissionId, feedbackId, viewerId);
+    if (!current) throw new Error("Expected the reviewed row");
+    expect(planTeacherFeedbackRestart(session, current, payload)?.requiresConfirmation).toBe(true);
+    const v3 = teacherItem({ ...v2.raw, version: 3, message: "再次更新" });
+    expect(planTeacherFeedbackRestart(session, v3, payload)).toBeNull();
+    expect(planTeacherFeedbackRestart({ ...session, review: v3 }, v3, payload)?.requiresConfirmation).toBe(true);
+  });
 });
 
 const savedFeedback = {
