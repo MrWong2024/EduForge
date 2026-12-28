@@ -1,16 +1,18 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import {
+  FormPageAccountBoundary,
   LayoutIdentityUnavailable,
   usePageLayoutAccount,
 } from "@/components/layout/PageAccountBoundary";
 import { CreateOutcomeReview } from "@/components/teacher/CreateOutcomeReview";
 import { isDefiniteCreateRejection } from "@/lib/api/browser-client";
-import { usePageFetch } from "@/lib/api/use-page-fetch";
+import { isSameObjectId } from "@/lib/api/object-id";
+import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
 import { PAGE_ACCOUNT_UNCONFIRMED_SUCCESS_MESSAGE } from "@/lib/api/page-account";
 import {
   isConfirmedLearningTaskCreateResponse,
@@ -49,20 +51,52 @@ const getCreateErrorSummary = (status: number): string => {
   if (status === 400) {
     return "提交参数不合法，请检查后重试。";
   }
-  if (status === 401) {
-    return "登录状态已失效，请重新登录。";
-  }
-  if (status === 403) {
-    return "无权限执行该操作。";
-  }
   if (status === 404) {
     return "功能未启用、不可用或资源不存在。";
   }
   return "创建任务模板失败，请稍后重试。";
 };
 
-export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
+export function CreateLearningTaskForm({ viewerId, list }: { viewerId?: string; list: ReactNode }) {
+  const account = useContext(PageAccountContext);
   const layout = usePageLayoutAccount();
+  const capturePage = useCurrentPage();
+  const [denied, setDenied] = useState<number>();
+  // A suspended layout still owns the original account, even without a visible id.
+  const mismatch = !!account && !!viewerId && !isSameObjectId(account.expectedUserId, viewerId);
+  const confirmed = !!viewerId && !!account && !!layout && !layout.suspended && !mismatch;
+  // A same-path navigation can suspend just the page while a POST is in flight.
+  const canWrite = useRef(false);
+  useLayoutEffect(() => {
+    canWrite.current = confirmed;
+    if (mismatch) account.onMismatch();
+  }, [account, confirmed, mismatch]);
+  const scope = useMemo(() => account && ({
+    ...account,
+    canWrite: () => canWrite.current && account.canWrite(),
+    capture() {
+      const active = account.capture();
+      const current = capturePage();
+      return () => current() && active();
+    },
+  }), [account, capturePage]);
+
+  if (mismatch) return null;
+  if (denied) return <ErrorState status={denied} />;
+  return (
+    <PageAccountContext.Provider value={scope}>
+      <FormPageAccountBoundary>
+        <TemplateCreationSession viewerId={confirmed ? viewerId : undefined} list={list} onDenied={setDenied} />
+      </FormPageAccountBoundary>
+    </PageAccountContext.Provider>
+  );
+}
+
+function TemplateCreationSession({ viewerId, list, onDenied }: {
+  viewerId?: string;
+  list: ReactNode;
+  onDenied: (status: number) => void;
+}) {
   const fetchJson = usePageFetch();
   const capturePage = useCurrentPage();
   const router = useRouter();
@@ -100,10 +134,8 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
   };
 
   const submitCreate = async (action: CreateAction) => {
-    const viewerId = layout?.accountId;
     if (
       !viewerId ||
-      layout?.suspended ||
       submitLocked.current ||
       isSubmitting ||
       outcomeUncertain
@@ -185,6 +217,10 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
     } catch (error) {
       if (!current()) return;
       if (isDefiniteCreateRejection(error)) {
+        if (error.status === 401 || error.status === 403) {
+          onDenied(error.status);
+          return;
+        }
         const summary = getCreateErrorSummary(error.status);
         setErrorState({
           status: error.status,
@@ -207,7 +243,7 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
     void submitCreate("draft");
   };
 
-  if (layout?.suspended) return <LayoutIdentityUnavailable />;
+  if (!viewerId) return <LayoutIdentityUnavailable />;
 
   if (recovery) {
     const { resume, phase } = recovery;
@@ -228,7 +264,11 @@ export function CreateLearningTaskForm({ list }: { list: ReactNode }) {
           setRecovery(null);
           return;
         }
-      } catch {
+      } catch (error) {
+        if (current() && isDefiniteCreateRejection(error) && (error.status === 401 || error.status === 403)) {
+          onDenied(error.status);
+          return;
+        }
         // Keep the original input hidden until both checks succeed.
       }
       if (current()) setRecovery({ resume, phase: "failed" });

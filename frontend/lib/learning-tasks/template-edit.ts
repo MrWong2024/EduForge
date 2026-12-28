@@ -70,14 +70,10 @@ function taskTemplateReadProblem(reason: unknown, identity = false): TaskTemplat
   return { mode: denied ? "denied" : "unavailable", status, identity };
 }
 
-export function resolveTaskTemplateEditRead(
-  taskId: string,
-  detail: PromiseSettledResult<unknown>,
+export function resolveTaskTemplateViewer(
   identity: PromiseSettledResult<unknown>,
   expectedViewerId?: string,
-): TaskTemplateEditView {
-  const detailProblem = detail.status === "rejected" ? taskTemplateReadProblem(detail.reason) : null;
-  if (detailProblem?.mode === "denied") return detailProblem;
+): { mode: "ready"; viewerId: string } | TaskTemplateEditReadProblem {
   if (identity.status === "rejected") return taskTemplateReadProblem(identity.reason, true);
   const me = identity.value;
   const viewerId = isRecord(me) ? readPageAccountId(me.id) : null;
@@ -87,6 +83,20 @@ export function resolveTaskTemplateEditRead(
   if (!hasRole(me, "TEACHER")) {
     return { mode: "denied", status: 403 };
   }
+  return { mode: "ready", viewerId };
+}
+
+export function resolveTaskTemplateEditRead(
+  taskId: string,
+  detail: PromiseSettledResult<unknown>,
+  identity: PromiseSettledResult<unknown>,
+  expectedViewerId?: string,
+): TaskTemplateEditView {
+  const detailProblem = detail.status === "rejected" ? taskTemplateReadProblem(detail.reason) : null;
+  if (detailProblem?.mode === "denied") return detailProblem;
+  const viewer = resolveTaskTemplateViewer(identity, expectedViewerId);
+  if (viewer.mode !== "ready") return viewer;
+  const { viewerId } = viewer;
   if (detail.status === "rejected") return { ...taskTemplateReadProblem(detail.reason), viewerId };
   try {
     const task = toLearningTaskDetailResponse(detail.value);

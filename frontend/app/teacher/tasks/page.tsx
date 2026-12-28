@@ -5,7 +5,6 @@ import { redirect } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
-import { FormPageAccountBoundary } from "@/components/layout/PageAccountBoundary";
 import { CreateLearningTaskForm } from "@/components/teacher/CreateLearningTaskForm";
 import { LearningTaskFilters } from "@/components/teacher/LearningTaskFilters";
 import { fetchJson, FetchJsonError } from "@/lib/api/client";
@@ -21,6 +20,7 @@ import {
 } from "@/lib/api/types-teacher";
 import { normalizeTaskCourseLabel } from "@/lib/learning-tasks/course-labels";
 import { parseDifficultyFilter } from "@/lib/learning-tasks/difficulty";
+import { resolveTaskTemplateViewer } from "@/lib/learning-tasks/template-edit";
 import {
   DEFAULT_TASK_TEMPLATE_SCOPE,
   normalizeTaskTemplateScope,
@@ -37,14 +37,6 @@ import { getCommonErrorSummary } from "@/lib/ui/status";
 export const metadata: Metadata = {
   title: "任务模板",
 };
-
-type LearningTasksViewModel =
-  | {
-      mode: "ready";
-      taskList: ReturnType<typeof toLearningTaskListResponse>;
-      currentUserId?: string;
-    }
-  | { mode: "error"; status: number; description: string };
 
 type TeacherLearningTasksPageProps = {
   searchParams: Promise<{
@@ -135,9 +127,7 @@ export default async function TeacherLearningTasksPage({
         ) : null}
       </section>
 
-      <FormPageAccountBoundary>
-        <CreateLearningTaskForm list={list} />
-      </FormPageAccountBoundary>
+      <CreateLearningTaskForm viewerId={viewerId} list={list} />
     </section>
   );
   const initialPage = parsePositiveInt(getSingleSearchParam(query.page), 1, {
@@ -157,58 +147,41 @@ export default async function TeacherLearningTasksPage({
     normalizeTaskTemplateScope(getSingleSearchParam(query.scope)) ??
     DEFAULT_TASK_TEMPLATE_SCOPE;
 
-  let viewModel: LearningTasksViewModel = {
-    mode: "error",
-    status: 500,
-    description: "加载任务模板失败，请稍后重试。",
-  };
-
-  try {
-    const listQuery = buildQueryString({
-      page: initialPage,
-      limit: TASK_TEMPLATE_PAGE_LIMIT,
-      scope: initialScope,
-      courseLabel: initialCourseLabelFilter,
-      difficulty: initialDifficultyFilter,
-      status: initialStatusFilter,
-      knowledgeModule: initialKnowledgeModuleFilter,
-    });
-    const [payload, me] = await Promise.all([
-      fetchJson<unknown>(`learning-tasks/tasks?${listQuery}`, {
-        cache: "no-store",
-      }),
-      getMe().catch(() => null),
-    ]);
-
-    viewModel = {
-      mode: "ready",
-      taskList: toLearningTaskListResponse(payload),
-      currentUserId:
-        typeof me?.id === "string" && me.id.trim() ? me.id.trim() : undefined,
-    };
-  } catch (error) {
-    if (error instanceof FetchJsonError) {
-      const detail = extractRawDetail(error);
-      viewModel = {
-        mode: "error",
-        status: error.status,
-        description: buildErrorDescription(
-          getCommonErrorSummary(error.status, "加载任务模板"),
-          detail,
-        ),
-      };
-    }
+  const listQuery = buildQueryString({
+    page: initialPage,
+    limit: TASK_TEMPLATE_PAGE_LIMIT,
+    scope: initialScope,
+    courseLabel: initialCourseLabelFilter,
+    difficulty: initialDifficultyFilter,
+    status: initialStatusFilter,
+    knowledgeModule: initialKnowledgeModuleFilter,
+  });
+  // A failed list read must not discard a confirmed change of viewer.
+  const [list, identity] = await Promise.allSettled([
+    fetchJson<unknown>(`learning-tasks/tasks?${listQuery}`, {
+      cache: "no-store",
+    }).then(toLearningTaskListResponse),
+    getMe(),
+  ]);
+  const viewer = resolveTaskTemplateViewer(identity);
+  if (viewer.mode === "denied") {
+    return <ErrorState status={viewer.status} title="当前账号无法访问任务模板" />;
   }
+  const viewerId = viewer.mode === "ready" ? viewer.viewerId : undefined;
 
-  if (viewModel.mode === "error") {
+  if (list.status === "rejected") {
+    const failure = list.reason;
+    const status = failure instanceof FetchJsonError ? failure.status : 500;
     const error = (
       <ErrorState
-        status={viewModel.status}
+        status={status}
         title="任务模板加载失败"
-        description={viewModel.description}
+        description={failure instanceof FetchJsonError
+          ? buildErrorDescription(getCommonErrorSummary(status, "加载任务模板"), extractRawDetail(failure))
+          : "加载任务模板失败，请稍后重试。"}
       />
     );
-    if (viewModel.status < 500) return error;
+    if (status < 500) return error;
 
     return renderPage(
       <>
@@ -228,7 +201,7 @@ export default async function TeacherLearningTasksPage({
       difficulty: initialDifficultyFilter,
       scope: initialScope,
     })}`;
-  const { limit: taskTemplateLimit, total: totalTaskTemplates, page: responseTaskTemplatePage } = viewModel.taskList;
+  const { items, limit: taskTemplateLimit, total: totalTaskTemplates, page: responseTaskTemplatePage } = list.value;
   const lastValidPage = findLastPageForOutOfRangeRequest(
     initialPage,
     taskTemplateLimit,
@@ -253,20 +226,20 @@ export default async function TeacherLearningTasksPage({
     <>
       <p className="text-sm text-zinc-600">
         共 {totalTaskTemplates} 个任务模板，当前显示{" "}
-        {viewModel.taskList.items.length} 个
+        {items.length} 个
       </p>
 
       <LearningTaskFilters
-        tasks={viewModel.taskList.items}
-        currentUserId={viewModel.currentUserId}
+        tasks={items}
+        currentUserId={viewerId}
         initialScope={initialScope}
         initialStatus={initialStatusFilter}
         initialKnowledgeModule={initialKnowledgeModuleFilter}
         initialCourseLabel={initialCourseLabelFilter}
         initialDifficultyFilter={initialDifficultyFilter}
-        initialPage={viewModel.taskList.page ?? initialPage}
-        initialLimit={viewModel.taskList.limit ?? TASK_TEMPLATE_PAGE_LIMIT}
-        total={viewModel.taskList.total}
+        initialPage={responseTaskTemplatePage}
+        initialLimit={taskTemplateLimit}
+        total={totalTaskTemplates}
       />
 
       {showTaskTemplatePagination ? (

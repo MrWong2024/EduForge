@@ -8,6 +8,7 @@ import {
   isCurrentTaskTemplate,
   observeTaskTemplate,
   resolveTaskTemplateReviewRead,
+  resolveTaskTemplateViewer,
   startTaskTemplateEditSession,
   taskTemplateWriteProblem,
   writeTaskTemplate,
@@ -50,6 +51,20 @@ const scope: PageAccountScope = {
 const detailPath = "/api/proxy/learning-tasks/tasks/" + id;
 const probePath = "/api/proxy/users/me";
 const me = { id: owner, roles: ["teacher"] };
+
+test("template viewer keeps a confirmed teacher distinct from a temporary identity failure or denial", () => {
+  const read = (value: unknown) => resolveTaskTemplateViewer({ status: "fulfilled", value });
+  expect(read({ ...me, id: owner.toUpperCase() })).toEqual({ mode: "ready", viewerId: owner });
+  expect(read({ ...me, id: other })).toEqual({ mode: "ready", viewerId: other });
+  expect(read({ ...me, roles: ["student"] })).toMatchObject({ mode: "denied", status: 403 });
+  expect(read({ ...me, id: "invalid" }).mode).toBe("unavailable");
+  expect(read({ id: owner }).mode).toBe("unavailable");
+  for (const status of [401, 403, 503]) {
+    expect(resolveTaskTemplateViewer({ status: "rejected", reason: { status } })).toMatchObject({
+      mode: status === 503 ? "unavailable" : "denied", status,
+    });
+  }
+});
 
 test("template writes send one page-bound operation and confirm exact status before accepting the receipt", async () => {
   const original = globalThis.fetch;
