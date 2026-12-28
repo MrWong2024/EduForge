@@ -13,7 +13,17 @@ import {
 } from "../../lib/learning-tasks/ai-review";
 import { readSubmissionForViewer } from "../../lib/learning-tasks/read-submission-with-feedback";
 import { getAiStatusHint, getAiStatusLabel } from "../../lib/ui/status";
+const submissionId = "100000000000000000000001";
 const firstSubmissionFacts = {
+  id: submissionId,
+  studentId: "100000000000000000000002",
+  taskId: "100000000000000000000005",
+  version: 5,
+  classroomTaskVersion: 7,
+  lastEditedAt: null,
+  lastEditIsLate: null,
+  reviewStartedAt: null,
+  editing: { canEdit: true, reason: null, message: null },
   attemptNo: 1,
   classroomTaskId: "100000000000000000000004",
   language: "javascript",
@@ -21,6 +31,18 @@ const firstSubmissionFacts = {
   submittedAt: "2026-10-28T00:00:00.000Z",
   isLate: false,
   lateBySeconds: 0,
+};
+const reviewedFacts = {
+  version: 6,
+  reviewStartedAt: "2026-10-28T01:00:00.000Z",
+  editing: { canEdit: false, reason: "REVIEW_STARTED", message: "本次提交已进入评阅，不能修改作品。" },
+};
+const revisedFacts = {
+  version: 6,
+  contentRevision: 1,
+  lastEditedAt: "2026-10-28T00:30:00.000Z",
+  lastEditIsLate: false,
+  content: { ...firstSubmissionFacts.content, codeText: "const probe = 2;" },
 };
 
 const known = {
@@ -106,6 +128,7 @@ test("adapts all public AI fields and retains reported usage", () => {
   expect(
     toSubmissionDetailResponse({
       ...firstSubmissionFacts,
+      ...reviewedFacts,
       taskTitle: "已发布任务",
       contentRevision: 0,
       aiFeedbackStatus: "SUCCEEDED",
@@ -265,7 +288,6 @@ test("polls only active processing or a scheduled FAILED retry", () => {
   ).toBeNull();
   expect(getAutoRefreshPhase("PENDING", undefined)).toBeNull();
 });
-const submissionId = "100000000000000000000001";
 const otherSubmissionId = "100000000000000000000003";
 const validRequestReceipt = {
   submissionId,
@@ -301,15 +323,18 @@ const makeDetail = (
   id = submissionId,
 ) =>
   toSubmissionDetailResponse({
-    id,
     ...firstSubmissionFacts,
+    ...(status === "NOT_REQUESTED" ? {} : reviewedFacts),
+    id,
     taskTitle: "已发布任务",
     contentRevision: 0,
     aiFeedbackStatus: status,
     aiReview,
   });
-const makeOperations = () =>
-  new SubmissionAiOperations(submissionId, "NOT_REQUESTED", makeDetail().aiReview, 0);
+const makeOperations = () => {
+  const original = makeDetail();
+  return new SubmissionAiOperations(submissionId, "NOT_REQUESTED", original.aiReview, 0, original);
+};
 const postResult = (status: string) =>
   toRequestAiFeedbackResponse({
     ...validRequestReceipt,
@@ -437,7 +462,7 @@ test("draft confirmation follows the existing AI eligibility and displayed revis
   expect(operations.planRequest(0, true)).toBeNull();
   const revised = toSubmissionDetailResponse({
     ...makeDetail().raw,
-    contentRevision: 1,
+    ...revisedFacts,
   });
   expect(operations.finishRead(refresh, revised)).toBe(true);
   expect(operations.planRequest(0, true)).toBeNull();
@@ -524,12 +549,11 @@ test("one uncertain POST stays locked through malformed detail reads until a for
   const viewer = { id: "100000000000000000000002", role: "STUDENT" } as const;
   const path = `learning-tasks/submissions/${submissionId}`;
   const detail = {
-    id: submissionId,
     ...firstSubmissionFacts,
+    ...reviewedFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
     content: { codeText: "let score = 1;", language: "javascript", submissionNote: "" },
-    editing: { canEdit: false, reason: "REVIEW_STARTED", message: "本次提交已有评阅记录，不能修改作品。" },
     aiFeedbackStatus: "SUCCEEDED",
   };
   const badSummaries = [
@@ -629,8 +653,8 @@ test("accepted status, eligibility and polling use the same confirmed detail", (
   const operations = makeOperations();
   operations.finishRequest(operations.beginRequest()!, postResult("PENDING"));
   const detail = toSubmissionDetailResponse({
-    id: submissionId,
     ...firstSubmissionFacts,
+    ...reviewedFacts,
     taskTitle: "已发布任务",
     contentRevision: 0,
     aiFeedbackStatus: "FAILED",
@@ -763,7 +787,7 @@ test("page recovery does not confirm a newly displayed work revision for AI requ
   const checkpoint = operations.capturePageRecovery();
   const newer = toSubmissionDetailResponse({
     ...makeDetail().raw,
-    contentRevision: 1,
+    ...revisedFacts,
   });
   expect(operations.acceptPageRecovery(checkpoint, newer)).toBe(true);
   expect(operations.view).toMatchObject({
@@ -801,7 +825,8 @@ test("an older content revision cannot replace a later accepted paired summary",
   const operations = makeOperations();
   const newer = toSubmissionDetailResponse({
     ...makeDetail("SUCCEEDED").raw,
-    contentRevision: 1,
+    ...revisedFacts,
+    version: 7,
   });
   expect(operations.finishRead(operations.beginRead(true)!, newer)).toBe(true);
   expect(operations.acceptPageRecovery(operations.capturePageRecovery(), makeDetail())).toBe(false);
@@ -882,10 +907,9 @@ test("AI requests require the displayed work revision after a detail refresh", (
   expect(suspended.beginRequest()).toBeNull();
   const operations = makeOperations();
   const newer = toSubmissionDetailResponse({
-    id: submissionId,
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
-    contentRevision: 1,
+    ...revisedFacts,
     aiFeedbackStatus: "NOT_REQUESTED",
     aiReview: requestable,
   });
@@ -907,9 +931,10 @@ test("uncertain AI writes require an explicit read and still require viewing a c
   operations.finishRequest(request);
   expect(operations.beginRequest()).toBeNull();
   const newer = toSubmissionDetailResponse({
-    id: submissionId,
     ...firstSubmissionFacts,
     taskTitle: "已发布任务",
+    ...revisedFacts,
+    version: 7,
     contentRevision: 2,
     aiFeedbackStatus: "NOT_REQUESTED",
     aiReview: requestable,
@@ -919,4 +944,47 @@ test("uncertain AI writes require an explicit read and still require viewing a c
   expect(operations.view.busy).toBeNull();
   expect(operations.confirmDisplayedRevision(2)).toBe(true);
   expect(operations.beginRequest()?.expectedRevision).toBe(2);
+});
+
+test("editor acceptance supersedes old page reads and requires viewing the saved content before requesting AI", () => {
+  const operations = makeOperations();
+  const original = makeDetail();
+  const saved = toSubmissionDetailResponse({ ...original.raw, ...revisedFacts });
+  const previous = operations.capturePageRecovery();
+  expect(operations.acceptEditorDetail(saved)).toBe(true);
+  expect(operations.acceptPageRecovery(previous, original)).toBeNull();
+  expect(operations.acceptEditorDetail(original)).toBe(false);
+  expect(operations.view).toMatchObject({ displayedRevision: 0, contentRevision: 1, canRequest: false });
+  expect(operations.planRequest(0, false)).toBeNull();
+  expect(operations.planRequest(1, false)).toBeNull();
+  expect(operations.confirmDisplayedRevision(1)).toBe(true);
+  expect(operations.planRequest(1, true)).toStrictEqual({ expectedRevision: 1, needsDraftConfirmation: true });
+  const request = operations.beginRequest()!;
+  expect(operations.acceptEditorDetail(saved)).toBe(false);
+  expect(operations.finishRequest(request)).toBe(false);
+  expect(operations.acceptEditorDetail(saved)).toBe(true);
+  expect(operations.view).toMatchObject({ needsConfirmation: true, canRequest: false });
+});
+
+test("the AI block rejects stale classroom or work facts even at equal content revision", () => {
+  const operations = makeOperations();
+  const original = makeDetail();
+  const closed = toSubmissionDetailResponse({
+    ...original.raw, classroomTaskVersion: 8,
+    editing: { canEdit: false, reason: "CLASSROOM_TASK_CLOSED", message: "课堂任务已关闭，不能修改本次提交。" },
+    aiReview: { ...requestable, canRequest: false, requestBlockReason: "课堂任务已关闭，不能请求 AI 反馈。" },
+  });
+  expect(operations.acceptEditorDetail(closed)).toBe(true);
+  expect(operations.acceptEditorDetail(original)).toBe(false);
+  expect(operations.finishRead(operations.beginRead(true)!, original)).toBe(false);
+  expect(operations.view.canRequest).toBe(false);
+  const reopened = toSubmissionDetailResponse({ ...original.raw, classroomTaskVersion: 9 });
+  expect(operations.finishRead(operations.beginRead(true)!, reopened)).toBe(true);
+  expect(operations.planRequest(0, false)?.expectedRevision).toBe(0);
+  const pinned = toSubmissionDetailResponse({ ...reopened.raw, ...reviewedFacts });
+  expect(operations.acceptEditorDetail(pinned)).toBe(true);
+  expect(operations.acceptEditorDetail(reopened)).toBe(false);
+  const queued = toSubmissionDetailResponse({ ...makeDetail("PENDING").raw, classroomTaskVersion: 9 });
+  expect(operations.finishRead(operations.beginRead(true)!, queued)).toBe(true);
+  expect(operations.view).toMatchObject({ status: "PENDING", contentRevision: 0, canRequest: false });
 });

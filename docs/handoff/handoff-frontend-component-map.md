@@ -17,7 +17,7 @@
 | StudentShell | `components/layout/StudentShell.tsx` | 学生端顶栏、主导航、登出与账户入口的组合；窄屏按组换行，短入口保持整词、账户摘要允许收缩截断；不要在业务页重复学生导航 |
 | Teacher Gate | `app/teacher/layout.tsx` | 统一调用教师 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立教师业务页面的账号边界 |
 | Student Gate | `app/student/layout.tsx` | 统一调用学生 role gate 并承载角色不匹配 UI；成功时用 `gate.me.id` 建立学生业务页面的账号边界 |
-| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。作品详情、学生课堂任务详情、教师课程、班级和模板编辑页、班级成员页、教师课堂任务列表及模板创建所在列表的布局身份暂态不可读时，仅在原标签内存保留该路径的业务子树，由页面隐藏业务内容并暂停操作。恢复展示须确认同一访问者。明确拒绝、换号或离开原路径结束暂存会话。已成功写入的身份核对在发起操作的页面访问内提示并限制再次写入。同路径客户端刷新延续该访问，离开再返回建立新的访问。建班、模板创建及模板编辑表单、课堂发布表单和每个课堂任务实例的内层边界均受页面账号与访问保护，按各自挂载周期管理写后核对 |
+| PageAccountBoundary | `components/layout/PageAccountBoundary.tsx` | 固定当前业务子树的已确认账号。作品详情、学生课堂任务详情、教师课程、班级和模板编辑页、班级成员页、教师课堂任务列表及模板创建所在列表的布局身份暂态不可读时，仅在原标签内存保留该路径的业务子树，由页面隐藏业务内容并暂停操作。恢复展示须确认同一访问者。明确拒绝、换号或离开原路径结束暂存会话。已成功写入的身份核对在发起操作的页面访问内提示并限制再次写入。同路径客户端刷新延续该访问，离开再返回建立新的访问。建班、模板创建及模板编辑表单、课堂发布表单、每个课堂任务实例、学生新建作品及同次编辑的内层边界均受页面账号与访问保护，按各自挂载周期管理写后核对 |
 | LogoutButton | `components/auth/LogoutButton.tsx` | 师生 Shell 以服务端页面账号绑定顶栏退出，并单独处理退出回执。账号缺失或不匹配时提示重新打开页面，成功后回首页 |
 
 ## 3) Shared Blocks
@@ -122,13 +122,13 @@
 | Component / Module | File | Responsibility / Boundary |
 |---|---|---|
 | JoinClassroomForm | `components/student/JoinClassroomForm.tsx` | 加入码中的 ASCII 小写转大写，提交时去除首尾空白。普通加入遇正式重新加入要求后，固定原学生、加入码、目标班级和成员关系版本。打开确认前复核原访问和当前账号，显式确认才发起第二次请求。取消、修改加入码或版本冲突后不复用旧确认。提交期间锁定输入，归档单独提示，确认成功仅在原访问内进入看板并刷新。结果未知时保留输入、暂停提交，提供看板核对及显式结束入口，不自动重试 |
-| SubmissionForm | `components/student/SubmissionForm.tsx` | 原文源码与独立可选说明输入、码点校验、请求防重复及公开业务错误安全适配。结果待核对时，页首刷新与表单内的历史刷新共用任务详情和身份核对。详情、身份或历史暂不可确认时立即隐藏任务、历史和表单，保留原标签内存中的语言、源码、说明及待核对状态。原标签重试确认同一学生和任务后，使用新加载的页面数据及提交资格恢复草稿。当前读取明确返回 401/403、确认账号变化或不再具有学生角色时，立即结束旧编辑会话。失去提交资格时显示原因并保留可复制的只读源码和说明，资格恢复后可继续编辑。成功保存后锁住当前表单，自动导航只作用于仍有效的原操作页面，导航恢复只打开同一提交详情。结果未知时可显式确认已在其他标签核对。本页确认要求待核对状态建立后主动读取同一学生、班级和任务实例，并由当前页展示相符的提交记录，真实空历史也可确认。重新读取或确认保留原稿，不重发提交。多文件粘贴格式提示与示例由此维护，单文件无需 FILE 标记 |
-| EditSubmissionForm | `components/student/EditSubmissionForm.tsx` | 同次提交的受控代码/语言/说明与 baseRevision，语言复用共享选项。正常保存采用权威详情，取消保留已保存内容，刷新保留未保存输入及草稿起始版本。按接纳顺序合并组合结果的编辑资格，任务重开后原标签普通刷新可恢复同版本编辑资格。较新保存或拒绝优先于迟到旧读，已进入评阅持续只读，版本无效时关闭编辑。冲突或未知结果仍保留当前输入并锁住保存，通过本页显式读取作品、核对确认后继续，取消草稿时保留待核对门禁。显式核对在接纳详情前核对原学生身份。详情或身份 GET 返回 401/403 或确认换号时卸载编辑会话，清掉作品、反馈、草稿和操作入口。作品读取暂态失败保留草稿、起始版本和核对门禁。身份暂态不可确认时暂停展示，原标签恢复后仍须显式核对。评阅时或因任务关闭收到保存 PATCH 的 403 时，未保存原文仍可复制。作品展示与共享 AI 区块使用同一当前详情。复用作品编辑净变化判断，有未保存修改时先确认评阅已保存版本。作品、反馈组合读取或当前身份暂态不可读时暂停展示与操作，保留原稿、基线、保存结果和 AI 核对状态，确认同一访问者和作品后恢复 |
+| SubmissionForm | `components/student/SubmissionForm.tsx` | 维护语言、源码、独立说明及多文件粘贴示例。形成草稿时绑定原访问、学生、班级、课堂实例、任务及实例版本。普通刷新和预览切换不替换起点。实例版本变化或资格受限时保留可复制原稿，读到最新规则且仍有资格时，学生可明确确认后沿用原输入。提交中锁住输入，确认成功后只打开该次保存的详情。结果未知需核对历史，不能用历史确认代替规则确认。写后身份待确认时隐藏受保护内容，复核原账号和本页历史，有可信回执时还须找到对应作品。确认后不自动重发。详情或身份暂不可确认时原标签保留草稿，可重试。账号变化、角色失效或明确拒绝读取则结束会话 |
+| EditSubmissionForm | `components/student/EditSubmissionForm.tsx` | 进入编辑时固定已接纳的完整作品详情。保留原始语言、源码、说明和起点版本，按净变化保存。正式回执同步更新作品展示、当前资格和 AI 区块，反馈列表由组合读取更新。冲突、已知版本变化或结果不明时暂停保存，显式复读原学生的作品。可编辑时选择放弃原稿或从最新正式内容开始重新编辑，后者单独保留原稿供复制，不套用旧值。取消不写入，未解决的核对限制仍有效。资格丧失或进入评阅时只读保留原稿，已确认的评阅锁不回退。身份暂不可确认时隐藏内容，原访问恢复后可继续核对。换号或明确无权读取时清除旧会话 |
 | RequestAiFeedbackButton | `components/student/RequestAiFeedbackButton.tsx` | 师生复用的申请按钮展示；disabled/pending 与动作回调由 SubmissionAiReview 提供，不独立持有资格或请求时序 |
 | AiProcessingHint | `components/student/AiProcessingHint.tsx` | 统一 AI 处理中提示；通用状态文案复用 UI Status |
 | SubmissionAutoRefresh | `components/student/SubmissionAutoRefresh.tsx` | 仅学生提交详情：以共享区块已接纳状态在 PENDING/RUNNING 或 FAILED 且计划重试时调用局部读取；操作中和待显式确认时暂停；终态及信息不足停止；沿用退避、失焦暂停和定时器清理，不用于草稿页 |
-| StudentTaskDetailPage | `app/student/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 实例教学内容与历史提交加载，基础信息复用共享难度显示，字段读源见 API Map；教学内容校验成功后按后端参与资格决定提交入口，消费 completionStatus；组合共享 rubric 和提交表单，仅显式刷新，提示师生在提交详情主动申请 AI |
-| StudentSubmissionDetailPage | `app/student/submissions/[submissionId]/page.tsx` | 加载正式组合响应并核对学生身份，提供返回导航。必需读取暂态失败时在原页提供重试并维持编辑器位置。明确拒绝结束原编辑状态 |
+| StudentTaskDetailPage | `app/student/classrooms/[classroomId]/tasks/[classroomTaskId]/page.tsx` | 核对学生、班级、实例和任务关联，展示冻结教学内容、难度、评阅标准、完成情况及提交历史。按参与状态、班级和实例状态、截止与迟交规则决定提交资格，向表单提供实例版本及当前规则。仅显式刷新，提示师生在提交详情主动申请 AI |
+| StudentSubmissionDetailPage | `app/student/submissions/[submissionId]/page.tsx` | 加载正式组合响应并核对当前学生与作品归属，提供返回导航。必需读取暂态失败时在原页提供重试并维持编辑器位置。明确拒绝结束原编辑状态 |
 | SubmissionFeedbackHistory | `components/student/SubmissionFeedbackHistory.tsx` | 展示已接纳反馈的来源、严重程度、正文、建议、标签及创建时间，保留正式反馈列表顺序 |
 | TaskSubmissionHistoryEntry | `components/student/TaskSubmissionHistoryEntry.tsx` | 按次提供提交详情导航。开启预览时仅按后端顺序展示本次 AI 反馈的严重程度、正文、建议和问题标签，空数组显示本次无预览 |
 
@@ -138,7 +138,7 @@
 |---|---|---|
 | TaskRubric | `components/learning-tasks/TaskRubric.tsx` | 师生只读“评阅标准”，仅展示字符串 rubric.notes，保留换行、断行与未填写提示；读取复用纯 helper，不推断成绩 |
 | SubmissionContent | `components/submissions/SubmissionContent.tsx` | 师生作品原文展示；源码局部滚动、说明/声明纯文本换行；白色作品面板保持明确前景色 |
-| SubmissionAiReview | `components/submissions/SubmissionAiReview.tsx` | 串行协调当前作品的 AI 申请和组合读取。教师页内刷新与学生主动、自动读取均在接纳详情时一起交付反馈。服务端页面刷新结束即结算当次读取，失败后可重新发起，较新的本地读取、保存或申请优先。有效的页面重读可以更新展示，结果未知的申请仍须由事后显式 AI 详情刷新解除核对门禁。申请绑定页面实际展示并已确认的作品版本 |
+| SubmissionAiReview | `components/submissions/SubmissionAiReview.tsx` | 协调 AI 申请、组合读取及学生编辑操作。教师页内刷新和学生主动或自动读取一起交付同一快照的详情与反馈。保存和显式核对使用完整详情更新共享区块，较早读取不能恢复过期资格。申请绑定已展示并确认的内容版本，有未保存修改时先确认评阅已保存作品。申请结果未知须事后显式刷新核对，自动轮询和页面恢复不解除限制 |
 
 ## 8) Context / State
 
@@ -162,15 +162,17 @@
 | Error Presenter | `lib/api/error-presenter.ts` | 原始错误提取保留给内部原因识别；最终说明仅展示调用方已生成的业务 summary，不附原始 detail/code，不改变后端语义 |
 | Teacher Types Adapter | `lib/api/types-teacher.ts` | 教师 payload 解析与容错映射的修改落点；字段适配合同归 Frontend API Map，不在 JSX 深层散写访问 |
 | Classroom Task Options | `lib/api/classroom-task-options.ts` | 报表排除选项的共享只读加载模块；分页、去重和 payload 兼容细节见 Frontend API Map，不在各页复制或加入写操作 |
-| Student Types Adapter | `lib/api/types-student.ts` | 学生 payload 解析与容错映射的修改落点；不在 JSX 深层散写字段访问 |
+| Student Types Adapter | `lib/api/types-student.ts` | 解析学生任务详情与历史，核验新建回执。师生共用完整作品详情及反馈适配，字段合同见 Frontend API Map |
 | Session/Auth | `lib/auth/session.ts` + `lib/auth/role-home.ts` | 登录态、角色判断与 role-home 的共同入口；不在业务页创建另一套角色跳转规则 |
 | Auth Safe Next | `lib/auth/safe-next.ts` | 登录表单实际复用的纯站内回跳验证与 URL 规范化；拒绝站外、反斜杠、控制字符及规范化后的双斜杠，不改变角色授权 |
 | Auth Password Policy | `lib/auth/password-policy.ts` | 认证表单共用的密码规范化、Unicode 码点/UTF-8 字节校验、新密码确认与相同密码提示；权威策略引用 [Backend DTO](./handoff-backend-dto-cheatsheet.md#密码与公开错误合同)，不截断输入 |
 | Auth Errors | `lib/auth/auth-errors.ts` | 认证表单按 Browser 错误状态和根对象稳定 code 生成安全摘要与恢复入口；不猜原始 message，不把网络或服务异常认定为未写入；请求失败保留草稿，由各表单拥有 pending/完成态 |
 | Frontend Origin | `lib/http/frontend-origin.ts` | Server Client 复用的纯配置验证与 origin 规范化；配置来源、默认值和 Cookie/BFF 边界由 [Frontend API Map](./handoff-frontend-api-map.md) 维护，不读取请求头推导目标 |
 | Paths | `lib/routes/paths.ts` | 路径构造及模板/班级/任务上下文导航的单一来源；不在业务页硬编码重复路径 |
-| Text submission helpers | `lib/learning-tasks/text-submission.ts` | 原文请求构造、码点校验、保存后 POST 门禁与同一详情恢复路径、已知公开提交错误安全适配；产品实际调用 |
-| Submission AI operations | `lib/learning-tasks/submission-ai-operations.ts` | 单个挂载提交内的操作标识、串行读写、确认资格与已接纳摘要；无网络、无全局锁，不定义后端 Job 状态转换 |
+| Text submission helpers | `lib/learning-tasks/text-submission.ts` | 码点校验、净变化和原文请求构造、创建防重复及同一详情导航、公开错误适配。比较已确认的作品、内容和课堂实例版本，按同一作品及操作顺序接纳完整结果 |
+| 任务历史与规则核对 | `lib/learning-tasks/read-task-submission-history.ts` | 主动复读任务并核对原学生和访问。历史确认比较正式 ID 集合与实际展示，课堂规则确认另核对实例版本。满足条件时保留学生自行确认已在其他标签核对历史的入口 |
+| 作品与反馈读取 | `lib/learning-tasks/read-submission-with-feedback.ts` | 组合读取核对作品和反馈关联，独立详情用于学生显式核对。页内读取复查账号、角色及学生本人归属。编辑回执按起点详情与实际请求核验 |
+| Submission AI operations | `lib/learning-tasks/submission-ai-operations.ts` | 单个挂载作品内协调操作顺序、完整详情接纳、已展示内容版本、申请资格和摘要。拒绝身份不符、版本回退或丢失已确认评阅事实的结果。同版本仍可更新资格与 AI 状态，不定义后端 Job 状态转换 |
 | AI Review | `lib/learning-tasks/ai-review.ts` | 严格摘要适配及学生轮询资格的纯逻辑，不推断后端授权 |
 | UI Status | `lib/ui/status.ts` | 按领域显示模板、课程、班级、课堂任务、成员关系和账号状态，统一 AI 状态、失败原因及通用错误摘要；仅转换显示标签，不参与状态或资格判断 |
 | Feedback Options | `lib/ui/feedback-options.ts` | 维护严重级别选项、顺序及表单归一化。已知严重级别按“英文 value - 中文”双语显示，来源用中文显示 |

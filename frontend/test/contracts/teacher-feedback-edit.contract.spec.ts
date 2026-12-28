@@ -191,9 +191,19 @@ test("only the page teacher's own feedback can open an editor or confirm a write
 const reviewedPage = (feedbackRows: (typeof feedback)[], contentRevision = 4) => ({
   detail: toSubmissionDetailResponse({
     id: submissionId,
+    taskId: "65aa0011bb22cc33dd44ee76",
+    studentId: "65aa0011bb22cc33dd44ee77",
     classroomTaskId: "65aa0011bb22cc33dd44ee75",
+    version: 9,
+    classroomTaskVersion: 3,
     taskTitle: "已发布任务",
     contentRevision,
+    lastEditedAt: "2026-10-28T00:05:00.000Z",
+    lastEditIsLate: false,
+    reviewStartedAt: feedbackRows.length ? "2026-10-29T00:00:00.000Z" : null,
+    editing: feedbackRows.length
+      ? { canEdit: false, reason: "REVIEW_STARTED", message: "本次提交已进入评阅，不能修改作品。" }
+      : { canEdit: false, reason: "NOT_OWNER", message: "仅提交的学生本人可以修改作品。" },
     submittedAt: "2026-10-28T00:00:00.000Z",
     isLate: false,
     lateBySeconds: 0,

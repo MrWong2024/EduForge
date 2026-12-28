@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState, useTransition } from "react";
+import { useCallback, useContext, useRef, useState, useTransition } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import { ErrorState } from "@/components/blocks/ErrorState";
@@ -9,8 +9,8 @@ import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
 import { SubmissionContent } from "@/components/submissions/SubmissionContent";
 import { SubmissionAiReview, type SubmissionAiReviewHandle } from "@/components/submissions/SubmissionAiReview";
 import { SubmissionFeedbackHistory } from "@/components/student/SubmissionFeedbackHistory";
-import { BrowserFetchJsonError } from "@/lib/api/browser-client";
-import { usePageFetch } from "@/lib/api/use-page-fetch";
+import { BrowserFetchJsonError, isPageAccountMismatch } from "@/lib/api/browser-client";
+import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
 import type {
   SubmissionDetailResponse,
   UpdateSubmissionRequest,
@@ -27,9 +27,10 @@ import {
   canEditSubmission,
   captureSubmissionEditBaseline,
   countCodePoints,
-  getSubmissionRevisionError,
+  getSubmissionEditError,
+  canAcceptSubmissionDetail,
   getSubmissionTextError,
-  isDraftRevisionCurrent,
+  isSubmissionEditCurrent,
   isSubmissionReviewStarted,
   isSubmissionReviewStartedError,
   planSubmissionEdit,
@@ -45,7 +46,7 @@ import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
 
 type Draft = UpdateSubmissionRequest["content"] & {
-  baseline: UpdateSubmissionRequest;
+  baseline: SubmissionDetailResponse;
 };
 
 export type EditSubmissionContext = SubmissionWithFeedback & {
@@ -106,7 +107,7 @@ export function EditSubmissionForm({
 }
 
 function SubmissionEditorSession(props: SubmissionEditorProps) {
-  const [accessDenied, setAccessDenied] = useState<401 | 403 | null>(null);
+  const [accessDenied, setAccessDenied] = useState<401 | 403 | 404 | null>(null);
   if (accessDenied !== null) {
     return (
       <>
@@ -134,17 +135,26 @@ function SubmissionEditor({
   loadError,
   onAccessDenied,
 }: SubmissionEditorProps & {
-  onAccessDenied: (status: 401 | 403) => void;
+  onAccessDenied: (status: 401 | 403 | 404) => void;
 }) {
   const router = useRouter();
   const captureCurrentPage = useCurrentPage();
   const fetchJson = usePageFetch();
+  const account = useContext(PageAccountContext);
   const aiReview = useRef<SubmissionAiReviewHandle>(null);
   const [viewerId] = useState(() => context?.viewerId ?? "");
   const [{ snapshot, saved }, setEditingRead] =
     useState<SubmissionEditingReadState>(() => ({ snapshot: context, saved: null }));
   const [unavailable, setUnavailable] = useState<number | "viewer" | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [reference, setReference] = useState<Draft | null>(null);
+  const [protectedWrite, setProtectedWrite] = useState(false);
+  const [requiresReopen, setRequiresReopen] = useState(false);
+  const pendingWrite = useRef<{
+    resume: () => boolean;
+    receipt: SubmissionDetailResponse | null;
+  } | null>(null);
+  const [aiPending, setAiPending] = useState(false);
   const [blocked, setBlocked] = useState(false);
   const [checked, setChecked] = useState<SubmissionDetailResponse | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -153,6 +163,10 @@ function SubmissionEditor({
   const [refreshing, startTransition] = useTransition();
   const inFlight = useRef(false);
   const readSequence = useRef(0);
+  const onReviewChange = useCallback((state: "pending" | "locked" | "checked") => {
+    setAiPending(state === "pending");
+    if (state === "locked") setReviewLocked(true);
+  }, []);
   const acceptRead = useCallback(
     (result: SubmissionDetailResponse, sequence: number) => {
       if (result.id !== submissionId) return;
@@ -160,7 +174,7 @@ function SubmissionEditor({
       setEditingRead((previous) => ({
         ...previous,
         saved: acceptSubmissionEditingRead(
-          previous.saved,
+          previous.saved ?? previous.snapshot?.detail ?? null,
           result,
           sequence,
           latestSequence,
@@ -182,11 +196,12 @@ function SubmissionEditor({
     setUnavailable(null);
   }, []);
   const suspendRead = useCallback((status?: number) => {
-    setUnavailable(status ?? 500);
+    if (status === 401 || status === 403 || status === 404) onAccessDenied(status);
+    else setUnavailable(status ?? 500);
     if (status === 401) router.replace(paths.home);
-  }, [router]);
+  }, [router, onAccessDenied]);
   const refreshPage = () => {
-    if (refreshing) return;
+    if (refreshing || inFlight.current) return;
     const sequence = readSequence.current;
     const isOriginalPage = captureCurrentPage();
     aiReview.current?.beginPageRecovery(
@@ -195,7 +210,7 @@ function SubmissionEditor({
     startTransition(() => router.refresh());
   };
   const detail = context && unavailable === null ? snapshot?.detail ?? null : null;
-  const current = detail && selectSubmissionDisplayDetail(detail, saved);
+  const current = detail && !protectedWrite ? selectSubmissionDisplayDetail(detail, saved) : null;
   const observedReview =
     (detail !== null && isSubmissionReviewStarted(detail)) ||
     (saved !== null && isSubmissionReviewStarted(saved));
@@ -210,11 +225,8 @@ function SubmissionEditor({
   const revisionChanged =
     current !== null &&
     draft !== null &&
-    !isDraftRevisionCurrent(
-      draft.baseline.expectedRevision,
-      current.contentRevision,
-    );
-  const recovering = blocked || revisionChanged;
+    !isSubmissionEditCurrent(draft.baseline, current);
+  const recovering = blocked || revisionChanged || (draft !== null && !!current && !canEdit);
   const request = draft && planSubmissionEdit(draft.baseline, draft);
   const checkedBaseline = checked && captureSubmissionEditBaseline(checked);
   const canConfirmCurrent =
@@ -222,7 +234,7 @@ function SubmissionEditor({
     draft !== null &&
     checkedBaseline !== null &&
     canEdit &&
-    checkedBaseline.expectedRevision === current?.contentRevision;
+    isSubmissionEditCurrent(checkedBaseline, current);
   const customLanguages = draft
     ? [...new Set([draft.baseline.content.language, draft.language])].filter(
         (language) =>
@@ -234,16 +246,18 @@ function SubmissionEditor({
   const path = `learning-tasks/submissions/${encodeURIComponent(submissionId)}`;
 
   const startEdit = () => {
-    if (!startBaseline || busy || refreshing || inFlight.current)
+    if (!startBaseline || aiPending || busy || refreshing || inFlight.current)
       return;
     ++readSequence.current;
+    setReference(null);
     setDraft({ baseline: startBaseline, ...startBaseline.content });
     setBlocked(false);
     setChecked(null);
     setMessage(null);
   };
   const checkCurrent = async () => {
-    if (!current || !recovering || busy || refreshing || inFlight.current) {
+    if (!detail || !recovering || aiPending || busy || refreshing || inFlight.current ||
+        !aiReview.current?.beginEditorOperation()) {
       return;
     }
     inFlight.current = true;
@@ -260,20 +274,31 @@ function SubmissionEditor({
         fetchJson,
       );
       if (!isCurrent()) return;
+      const pending = pendingWrite.current;
+      if (!canAcceptSubmissionDetail(saved ?? detail, result) ||
+          (pending?.receipt && !canAcceptSubmissionDetail(pending.receipt, result)) ||
+          !aiReview.current?.acceptEditorDetail(result) ||
+          (pending && !pending.resume())) {
+        setMessage("读取结果与已知状态不一致或账号尚未恢复，请重新核对。");
+        return;
+      }
+      pendingWrite.current = null;
+      setProtectedWrite(false);
       acceptRead(result, sequence);
       setChecked(result);
       if (!draft) setBlocked(false);
       setMessage(
         draft
-          ? "已读取最新已保存作品。下方展示已保存作品，上方未保存的修改仍保留，尚未保存。请核对后再决定是否继续修改。"
+          ? "已读取最新已保存作品。请分别核对原稿和正式记录，当前内容不能证明此前请求的结果。"
           : "已读取最新已保存作品，下方展示当前已保存作品；修改资格与可用操作以当前页面为准。",
       );
+      inFlight.current = false;
       refreshPage();
     } catch (error) {
       if (!isCurrent()) return;
       if (
         error instanceof BrowserFetchJsonError &&
-        (error.status === 401 || error.status === 403)
+        (error.status === 401 || error.status === 403 || error.status === 404)
       ) {
         onAccessDenied(error.status);
         return;
@@ -284,7 +309,9 @@ function SubmissionEditor({
       }
       setChecked(null);
       setMessage(
-        draft
+        pendingWrite.current
+          ? "暂时无法确认最新作品，原稿仍保留。请重试核对账号与最新已保存作品。"
+          : draft
           ? "最新已保存作品读取未完成，未保存的修改仍保留。请重试“查看最新已保存作品”，暂不能继续保存。"
           : "最新已保存作品读取未完成，请重试“查看最新已保存作品”，暂不能开始修改。",
       );
@@ -293,27 +320,23 @@ function SubmissionEditor({
       setBusy(false);
     }
   };
-  const confirmCurrent = () => {
-    if (
-      !canConfirmCurrent ||
-      !draft ||
-      !checkedBaseline ||
-      busy ||
-      refreshing ||
-      inFlight.current
-    )
+  const confirmCurrent = (restart: boolean) => {
+    if (!canConfirmCurrent || !draft || !current || aiPending || busy || refreshing || inFlight.current)
       return;
-    setDraft({ ...draft, baseline: checkedBaseline });
+    ++readSequence.current;
+    setReference(restart ? draft : null);
+    setDraft(restart ? { baseline: current, ...current.content } : null);
     setBlocked(false);
     setChecked(null);
-    setMessage(
-      "已核对已保存作品，未保存的修改仍保留。请继续修改，完成后再点击“保存本次修改”。",
-    );
+    setMessage(restart
+      ? "已从最新正式作品开始重新编辑。原稿单独保留供复制，请自行重新填写需要修改的内容。"
+      : "已放弃原稿，采用最新正式作品。");
   };
   const cancelEdit = () => {
     if (busy || refreshing || inFlight.current) return;
     ++readSequence.current;
-    if (revisionChanged) setBlocked(true);
+    if (recovering) setBlocked(true);
+    setReference(null);
     setDraft(null);
     setMessage(null);
     setChecked(null);
@@ -321,8 +344,8 @@ function SubmissionEditor({
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (
-      !request ||
-      busy ||
+      !draft || !request || !account?.canWrite() ||
+      aiPending || busy ||
       refreshing ||
       inFlight.current ||
       recovering ||
@@ -337,75 +360,72 @@ function SubmissionEditor({
       setMessage(textError);
       return;
     }
+    if (!aiReview.current?.beginEditorOperation()) return;
     inFlight.current = true;
-    // A detail read begun before this save cannot clear its refusal.
     const sequence = ++readSequence.current;
+    const isOriginalPage = captureCurrentPage();
+    const active = () => isOriginalPage() && sequence === readSequence.current;
     setBusy(true);
     setMessage(null);
     setChecked(null);
+    const readReceipt = (value: unknown) =>
+      readSubmissionEditReceipt(value, draft.baseline, request);
     try {
-      const result = readSubmissionEditReceipt(
-        await fetchJson<unknown>(path, {
-          method: "PATCH",
-          signal: AbortSignal.timeout(30_000),
-          headers: {
-            "content-type": "application/json",
-            accept: "application/json",
-          },
-          body: JSON.stringify(request),
-        }),
-        submissionId,
-        request.expectedRevision,
-      );
+      const payload = await fetchJson<unknown>(path, {
+        method: "PATCH",
+        expectedStatus: 200,
+        signal: AbortSignal.timeout(30_000),
+        headers: { "content-type": "application/json", accept: "application/json" },
+        body: JSON.stringify(request),
+      }, (value) => (resume) => {
+        if (!active()) return;
+        pendingWrite.current = { resume, receipt: readReceipt(value) };
+        setProtectedWrite(true);
+      });
+      if (!active()) return;
+      const result = readReceipt(payload);
       if (!result) {
         setBlocked(true);
-        setMessage(
-          "保存响应不完整，结果待核对。未保存的修改已保留，请先查看最新已保存作品，避免重复保存。",
-        );
+        setMessage("保存响应不完整，结果待核对。原稿已保留，请先查看最新已保存作品。");
         return;
       }
-      setEditingRead((previous) => ({ ...previous, saved: result }));
+      if (aiReview.current?.acceptEditorDetail(result)) acceptRead(result, sequence);
+      setReference(null);
       setDraft(null);
       setMessage("本次提交已修改；提交编号和尝试次数保持不变。");
+      inFlight.current = false;
       refreshPage();
     } catch (error) {
+      if (!active() || isPageAccountMismatch(error)) return;
       if (error instanceof BrowserFetchJsonError && error.status < 500) {
-        setBlocked(error.status === 409 || error.status === 403);
-        if (error.status === 403 && current) {
-          acceptRead(
-            {
-              ...current,
-              editing: {
-                canEdit: false,
-                reason: null,
-                message: "当前无修改资格或已超过截止时间。",
-              },
-            },
-            sequence,
-          );
+        if (error.status === 401) {
+          onAccessDenied(401);
+          router.replace(paths.home);
+          return;
         }
-        if (error.status === 409 && isSubmissionReviewStartedError(error.data)) {
+        setBlocked([403, 404, 409].includes(error.status));
+        if (error.status === 409 && isSubmissionReviewStartedError(error.data))
           setReviewLocked(true);
-        }
-        setMessage(
-          error.status === 409
-            ? getSubmissionRevisionError(error.data)
-            : error.status === 403
-              ? "当前无修改资格或已超过截止时间。未保存的修改已保留，请查看最新已保存作品。"
-              : "修改未保存，请检查内容并核对当前详情。未保存的修改已保留。",
-        );
+        setMessage(getSubmissionEditError(error));
       } else {
+        if (!pendingWrite.current && account.hasPendingWrite?.()) {
+          setRequiresReopen(true);
+          return;
+        }
         setBlocked(true);
-        setMessage(
-          "网络中断、超时或服务异常，保存结果待核对。未保存的修改已保留，请先查看最新已保存作品，避免重复保存。",
-        );
+        setMessage(pendingWrite.current
+          ? "已收到响应，原稿仍保留。请先核对当前账号和最新已保存作品。"
+          : "网络中断、超时或服务异常，保存结果待核对。原稿已保留，请先查看最新已保存作品。");
       }
     } finally {
-      inFlight.current = false;
-      setBusy(false);
+      if (active()) {
+        inFlight.current = false;
+        setBusy(false);
+      }
     }
   };
 
+  if (requiresReopen) return null;
   const visibleContent = current && (
     <>
       <section className="space-y-3 rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
@@ -413,17 +433,21 @@ function SubmissionEditor({
         <p>
           进入评阅前，可在参与资格与截止规则允许时修改同一份作品；教师仅查看不会锁定作品。
         </p>
+        {aiPending && <p>AI 申请尚待确认，请先刷新下方详情核对评阅状态。</p>}
+        {reference && <DraftReference draft={reference} />}
         {!draft ? (
           <button
             type="button"
             onClick={startEdit}
-            disabled={!startBaseline || busy || refreshing}
+            disabled={!startBaseline || aiPending || busy || refreshing}
             className="rounded-md bg-zinc-900 px-4 py-2 text-white disabled:bg-zinc-400"
           >
             修改本次提交
           </button>
         ) : (
-          <form onSubmit={save} className="space-y-3">
+          <form onSubmit={save} className="min-w-0 space-y-3">
+            {recovering && <h3 className="font-semibold">原稿（保留供复制）</h3>}
+            {recovering && <p className="whitespace-pre-wrap break-all">原语言值：{draft.language}</p>}
             <fieldset
               disabled={busy || refreshing}
               className="min-w-0 space-y-3"
@@ -432,7 +456,7 @@ function SubmissionEditor({
                 编程语言
                 <select
                   required
-                  disabled={!canEdit}
+                  disabled={recovering}
                   value={draft.language}
                   onChange={(event) =>
                     setDraft({ ...draft, language: event.target.value })
@@ -455,7 +479,7 @@ function SubmissionEditor({
                 代码内容
                 <textarea
                   required
-                  readOnly={!canEdit}
+                  readOnly={recovering}
                   rows={10}
                   value={draft.codeText}
                   onChange={(event) =>
@@ -467,7 +491,7 @@ function SubmissionEditor({
               <label className="block">
                 提交说明（可选）
                 <textarea
-                  readOnly={!canEdit}
+                  readOnly={recovering}
                   rows={5}
                   value={draft.submissionNote}
                   onChange={(event) =>
@@ -484,7 +508,7 @@ function SubmissionEditor({
                 {canEdit ? (
                   <button
                     type="submit"
-                    disabled={!request || recovering || busy || refreshing}
+                    disabled={!request || recovering || aiPending || busy || refreshing}
                     className="rounded-md bg-zinc-900 px-4 py-2 text-white disabled:bg-zinc-400"
                   >
                     {busy ? "保存中…" : "保存本次修改"}
@@ -515,7 +539,7 @@ function SubmissionEditor({
             <h3 className="font-medium text-amber-900">先核对已保存作品</h3>
             <p className="text-amber-900">
               {revisionChanged
-                ? "已保存作品的版本已变化。当前输入仍基于开始修改时的版本，未保存的修改已保留；请核对后明确继续。"
+                ? "作品或课堂规则的版本已变化。当前输入仍基于开始修改时的版本，请核对最新正式记录。"
                 : draft
                   ? "当前修改需要先核对最新已保存作品，确认当前版本与修改资格后再继续。"
                   : "请先查看最新已保存作品，核对当前版本与修改资格后再开始修改。"}
@@ -523,29 +547,29 @@ function SubmissionEditor({
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                disabled={busy || refreshing}
+                disabled={aiPending || busy || refreshing}
                 onClick={() => void checkCurrent()}
                 className="text-blue-700 underline disabled:text-zinc-500"
               >
                 查看最新已保存作品
               </button>
-              {canConfirmCurrent ? (
-                <button
-                  type="button"
-                  disabled={busy || refreshing}
-                  onClick={confirmCurrent}
-                  className="text-blue-700 underline disabled:text-zinc-500"
-                >
-                  已核对，继续修改
-                </button>
-              ) : null}
+              {canConfirmCurrent && (
+                <>
+                  <button type="button" disabled={aiPending || busy || refreshing}
+                    onClick={() => confirmCurrent(false)}
+                    className="text-blue-700 underline disabled:text-zinc-500">
+                    放弃原稿，采用最新正式记录
+                  </button>
+                  <button type="button" disabled={aiPending || busy || refreshing}
+                    onClick={() => confirmCurrent(true)}
+                    className="rounded-md bg-zinc-900 px-3 py-2 text-white disabled:bg-zinc-400">
+                    基于最新正式记录重新编辑
+                  </button>
+                </>
+              )}
             </div>
-            {draft &&
-            checked &&
-            checked.contentRevision !== current.contentRevision ? (
-              <p className="text-amber-900">
-                已核对的版本已不是当前版本，请重新查看最新已保存作品。
-              </p>
+            {checked && !isSubmissionEditCurrent(checked, current) ? (
+              <p className="text-amber-900">已核对的版本已不是当前版本，请重新查看最新已保存作品。</p>
             ) : null}
           </div>
         ) : null}
@@ -566,6 +590,13 @@ function SubmissionEditor({
           </p>
         ) : null}
       </section>
+      {recovering && (
+        <p className="whitespace-pre-wrap break-all text-sm">
+          {checked && isSubmissionEditCurrent(checked, current) ? "最新正式作品" : "当前已读取的正式作品"}
+          {" · "}作品版本 {current.version} · 课堂版本 {current.classroomTaskVersion} · 内容版本 {current.contentRevision}
+          {" · "}语言原值：{current.language}
+        </p>
+      )}
       <SubmissionContent detail={current} />
     </>
   );
@@ -575,16 +606,28 @@ function SubmissionEditor({
       {current ? (
         <>
           {overview}
-          <SubmissionOverview detail={current} />
+          <SubmissionOverview detail={current} reviewLocked={isReviewLocked} />
+          <button type="button" disabled={refreshing} className="text-sm text-blue-700 underline"
+            onClick={() => inFlight.current ? router.refresh() : refreshPage()}>
+            刷新作品及反馈
+          </button>
         </>
       ) : (
         <>
-          {context === null ? loadError : unavailable === "viewer" ? (
+          {context && protectedWrite && unavailable === null ? (
+            <div role="status" className="space-y-3 rounded-lg bg-amber-50 p-4">
+              <p>{message}</p>
+              <button type="button" disabled={busy || refreshing}
+                onClick={() => void checkCurrent()} className="text-blue-700 underline">
+                核对账号与最新已保存作品
+              </button>
+            </div>
+          ) : context === null ? loadError : unavailable === "viewer" ? (
             <ErrorState status={503} title="当前账号身份无法确认" />
           ) : (
             <ErrorState status={unavailable ?? 500} title="提交详情加载失败" />
           )}
-          {unavailable !== 403 ? (
+          {!context || !protectedWrite || unavailable !== null ? (
             <button
               type="button"
               disabled={refreshing}
@@ -601,8 +644,11 @@ function SubmissionEditor({
         ref={aiReview}
         submissionId={submissionId}
         contentRevision={current?.contentRevision}
-        status={snapshot?.detail.aiFeedbackStatus}
-        review={snapshot?.detail.aiReview}
+        status={current?.aiFeedbackStatus}
+        review={current?.aiReview}
+        editorBusy={busy || refreshing}
+        requestBlocked={recovering}
+        onReviewChange={onReviewChange}
         hasUnsavedChanges={Boolean(request)}
         autoRefresh
         suspended={!current}
@@ -620,7 +666,20 @@ function SubmissionEditor({
   );
 }
 
-function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
+function DraftReference({ draft }: { draft: Draft }) {
+  return (
+    <section className="min-w-0 space-y-2 rounded-md bg-amber-50 p-3">
+      <h3 className="font-medium">原稿参考（不会自动写入新版本）</h3>
+      <p className="whitespace-pre-wrap break-all">语言原值：{draft.language}</p>
+      <pre className="max-h-64 overflow-auto whitespace-pre rounded bg-white p-2">{draft.codeText}</pre>
+      <p className="whitespace-pre-wrap break-all">提交说明：{draft.submissionNote || "未填写提交说明"}</p>
+    </section>
+  );
+}
+
+function SubmissionOverview({
+  detail, reviewLocked,
+}: { detail: SubmissionDetailResponse; reviewLocked: boolean }) {
   const lateDurationText = detail.isLate ? toDisplayLateDuration(detail.lateBySeconds) : undefined;
   return (
     <section className="break-words rounded-lg border border-zinc-200 bg-white p-4 text-sm text-zinc-700">
@@ -652,7 +711,7 @@ function SubmissionOverview({ detail }: { detail: SubmissionDetailResponse }) {
           </p>
         ) : null}
         <p>
-          {detail.reviewStartedAt || detail.editing.reason === "REVIEW_STARTED"
+          {reviewLocked
             ? "已进入评阅，不能修改作品。"
             : (detail.editing.message ??
               (detail.editing.canEdit

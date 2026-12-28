@@ -30,9 +30,13 @@ const newSubmission = {
 
 function renderHistoryEntries(payload: Record<string, unknown>, includeFeedbackItems: boolean) {
   const detail = toMyTaskDetailResponse({
-    classroom: { status: "ACTIVE" },
-    classroomTask: { status: "ACTIVE", publishedAt: "2026-10-01T00:00:00.000Z" },
-    task: { title: "课堂任务", description: "发布要求", knowledgeModule: "输入与输出" },
+    classroom: { id: "a".repeat(24), status: "ACTIVE" },
+    classroomTask: {
+      id: "b".repeat(24), classroomId: "a".repeat(24), taskId: "c".repeat(24),
+      version: 2, status: "ACTIVE", publishedAt: "2026-10-01T00:00:00.000Z",
+    },
+    task: { id: "c".repeat(24), title: "课堂任务", description: "发布要求", knowledgeModule: "输入与输出" },
+    me: { studentId: "d".repeat(24) },
     ...payload,
   });
   const html = renderToStaticMarkup(createElement("table", null, detail.submissions.map(

@@ -7,7 +7,7 @@ import {
   type AiReview,
   type AiStatus,
 } from "./ai-review";
-import { isValidContentRevision } from "./text-submission";
+import { canAcceptSubmissionDetail, isValidContentRevision } from "./text-submission";
 
 type Operation = {
   sequence: number;
@@ -38,6 +38,7 @@ export class SubmissionAiOperations {
     status?: string,
     review?: AiReview,
     contentRevision?: number,
+    private latest?: SubmissionDetailResponse,
   ) {
     this.displayedRevision = contentRevision;
     this.accepted = {
@@ -170,7 +171,13 @@ export class SubmissionAiOperations {
     }
     return true;
   }
+  acceptEditorDetail(detail: SubmissionDetailResponse): boolean {
+    if (this.active || !this.acceptDetail(detail)) return false;
+    ++this.sequence;
+    return true;
+  }
   private acceptDetail(detail: SubmissionDetailResponse): boolean {
+    if (this.latest && !canAcceptSubmissionDetail(this.latest, detail)) return false;
     if (
       this.accepted.contentRevision !== undefined &&
       detail.contentRevision < this.accepted.contentRevision
@@ -184,6 +191,7 @@ export class SubmissionAiOperations {
     ) {
       return false;
     }
+    this.latest = detail;
     this.accepted = {
       status: normalizeAiStatus(detail.aiFeedbackStatus),
       review: detail.aiReview,

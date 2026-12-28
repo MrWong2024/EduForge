@@ -12,7 +12,7 @@ import { ConfirmDialog } from "@/components/blocks/ConfirmDialog";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
 import { usePageFetch } from "@/lib/api/use-page-fetch";
-import { toRequestAiFeedbackResponse } from "@/lib/api/types-student";
+import { toRequestAiFeedbackResponse, type SubmissionDetailResponse } from "@/lib/api/types-student";
 import {
   readSubmissionForViewer,
   SubmissionViewerUnavailableError,
@@ -43,6 +43,8 @@ import {
 export type SubmissionAiReviewHandle = {
   beginPageRecovery(isCurrent?: () => boolean): void;
   capturePageRead(): () => boolean;
+  beginEditorOperation(): boolean;
+  acceptEditorDetail(detail: SubmissionDetailResponse): boolean;
 };
 
 const incompleteDetailMessage =
@@ -56,6 +58,9 @@ type Props = {
   autoRefresh: boolean;
   contentRevision?: number;
   hasUnsavedChanges?: boolean;
+  editorBusy?: boolean;
+  requestBlocked?: boolean;
+  onReviewChange?: (state: "pending" | "locked" | "checked") => void;
   suspended?: boolean;
   viewer: SubmissionViewer;
   pageResult: SubmissionWithFeedback | null;
@@ -75,6 +80,9 @@ function SubmissionAiReviewPanel({
   autoRefresh,
   contentRevision,
   hasUnsavedChanges = false,
+  editorBusy = false,
+  requestBlocked = false,
+  onReviewChange,
   suspended = false,
   viewer: { id: viewerId, role },
   pageResult,
@@ -91,6 +99,7 @@ function SubmissionAiReviewPanel({
         status,
         initialReview,
         contentRevision,
+        pageResult?.detail,
       ),
   );
   const [view, setView] = useState(() => operations.view);
@@ -102,10 +111,25 @@ function SubmissionAiReviewPanel({
     number | null
   >(null);
   const activeAbort = useRef<AbortController | null>(null);
+  const resumeRequest = useRef<(() => boolean) | null>(null);
   const suspendedRef = useRef(suspended);
   useImperativeHandle(
     ref,
     () => ({
+      beginEditorOperation() {
+        if (operations.view.busy === "request") return false;
+        if (operations.view.busy === "read") {
+          operations.cancelPending();
+          activeAbort.current?.abort();
+          setView(operations.view);
+        }
+        return true;
+      },
+      acceptEditorDetail(detail) {
+        if (!operations.acceptEditorDetail(detail)) return false;
+        setView(operations.view);
+        return true;
+      },
       beginPageRecovery(isCurrent) {
         if (operations.view.busy === "read") {
           operations.cancelPending();
@@ -141,6 +165,8 @@ function SubmissionAiReviewPanel({
     lastPageResult.current = pageResult;
     // A settled refresh consumes its checkpoint even when two failures both
     // render a null page result.
+    if (result && suspendedRef.current && !suspended && !editorBusy && role === "STUDENT")
+      operations.beginPageRecovery();
     const accepted = operations.finishPageRecovery(result?.detail ?? null);
     if (result) publishReadResult(result, accepted);
   }, [
@@ -148,6 +174,9 @@ function SubmissionAiReviewPanel({
     pageResult,
     pageRecoveryPending,
     publishReadResult,
+    role,
+    suspended,
+    editorBusy,
   ]);
   useLayoutEffect(() => {
     suspendedRef.current = suspended;
@@ -189,10 +218,12 @@ function SubmissionAiReviewPanel({
           AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
         );
         if (!mayApply()) return;
-        publishReadResult(
-          result,
-          operations.finishRead(operation, result.detail),
-        );
+        const accepted = operations.finishRead(operation, result.detail);
+        if (explicit && accepted && (!resumeRequest.current || resumeRequest.current())) {
+          resumeRequest.current = null;
+          onReviewChange?.("checked");
+        }
+        publishReadResult(result, accepted);
       } catch (error) {
         if (!mayApply()) return;
         if (operations.finishRead(operation) === null) return;
@@ -207,6 +238,7 @@ function SubmissionAiReviewPanel({
       beginDetailRead,
       fetchJson,
       onReadUnavailable,
+      onReviewChange,
       operations,
       publishReadResult,
       role,
@@ -218,6 +250,7 @@ function SubmissionAiReviewPanel({
   const submitRequest = async (expectedRevision: number) => {
     if (
       suspendedRef.current ||
+      editorBusy || requestBlocked ||
       expectedRevision !== contentRevision ||
       !operations.planRequest(expectedRevision, false)
     ) {
@@ -225,6 +258,7 @@ function SubmissionAiReviewPanel({
     }
     const operation = operations.beginRequest();
     if (!operation) return;
+    onReviewChange?.("pending");
     const abort = new AbortController();
     activeAbort.current = abort;
     setView(operations.view);
@@ -245,6 +279,7 @@ function SubmissionAiReviewPanel({
             expectedRevision: operation.expectedRevision,
           }),
         },
+        onReviewChange ? () => (resume) => { resumeRequest.current = resume; } : undefined,
       );
       const confirmed = operations.finishRequest(
         operation,
@@ -259,9 +294,11 @@ function SubmissionAiReviewPanel({
         });
         return;
       }
+      onReviewChange?.("locked");
       if (autoRefresh) await readDetail(false);
     } catch (error) {
       if (operations.finishRequest(operation) === null) return;
+      if (resumeRequest.current) onReadUnavailable(503);
       setView(operations.view);
       setError({
         status:
@@ -280,7 +317,7 @@ function SubmissionAiReviewPanel({
   };
 
   const canRequestDisplayedRevision =
-    !suspended &&
+    !suspended && !editorBusy && !requestBlocked &&
     view.canRequest &&
     view.displayedRevision === contentRevision;
   const confirmationRevision =
@@ -294,7 +331,7 @@ function SubmissionAiReviewPanel({
   }
 
   const handleRequest = async () => {
-    if (suspendedRef.current) return;
+    if (!canRequestDisplayedRevision || suspendedRef.current) return;
     const plan = operations.planRequest(contentRevision, hasUnsavedChanges);
     if (!plan) return;
     if (plan.needsDraftConfirmation) {
@@ -311,7 +348,7 @@ function SubmissionAiReviewPanel({
   const currentStatus = view.review ? view.status : status,
     review = view.review;
   const refreshEnabled =
-    view.busy === null && !view.needsConfirmation;
+    !editorBusy && view.busy === null && !view.needsConfirmation;
   const polling =
     autoRefresh &&
     refreshEnabled &&
@@ -336,7 +373,7 @@ function SubmissionAiReviewPanel({
         <h2 className="text-base font-semibold text-zinc-900">AI 辅助反馈</h2>
         <button
           type="button"
-          disabled={view.busy !== null}
+          disabled={editorBusy || view.busy !== null}
           onClick={() => void readDetail(true)}
           className="text-sm text-blue-700 underline disabled:cursor-not-allowed disabled:text-zinc-500"
         >

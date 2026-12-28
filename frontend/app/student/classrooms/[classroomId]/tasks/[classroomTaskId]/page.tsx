@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { EmptyState } from "@/components/blocks/EmptyState";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
+import { FormPageAccountBoundary } from "@/components/layout/PageAccountBoundary";
 import { AiProcessingHint } from "@/components/student/AiProcessingHint";
 import { TaskRubric } from "@/components/learning-tasks/TaskRubric";
 import {
@@ -235,15 +236,16 @@ export default async function StudentTaskDetailPage({
     submissionDetail: SubmissionFormDetail | null,
     history?: ReactNode,
   ) => (
-    <SubmissionForm
-      key={JSON.stringify([classroomId, classroomTaskId])}
-      classroomId={classroomId}
-      classroomTaskId={classroomTaskId}
-      historyQuery={queryString}
-      detail={submissionDetail}
-      overview={overview}
-      history={history}
-    />
+    <FormPageAccountBoundary key={JSON.stringify([classroomId, classroomTaskId])}>
+      <SubmissionForm
+        classroomId={classroomId}
+        classroomTaskId={classroomTaskId}
+        historyQuery={queryString}
+        detail={submissionDetail}
+        overview={overview}
+        history={history}
+      />
+    </FormPageAccountBoundary>
   );
 
   let viewModel: TaskDetailViewModel = {
@@ -271,6 +273,7 @@ export default async function StudentTaskDetailPage({
           viewerId,
           classroomId.toLowerCase(),
           classroomTaskId.toLowerCase(),
+          data.classroomTask.taskId,
         ]),
         viewerId,
       };
@@ -338,8 +341,10 @@ export default async function StudentTaskDetailPage({
   const canSubmit = canSubmitByStatus && !isPastDueWithoutLate;
   const canRequestAiByStatus =
     !readOnly && participationStatus?.canRequestAiFeedback === true;
-  const readOnlyMessage =
-    participationStatus?.message ?? READ_ONLY_FALLBACK_MESSAGE;
+  const readOnlyMessage = viewModel.data.classroom.status === "ACTIVE" &&
+    viewModel.data.classroomTask.status === "RECALLED"
+    ? "课堂任务已撤回，仅可查看历史提交与反馈。"
+    : participationStatus?.message ?? READ_ONLY_FALLBACK_MESSAGE;
   const submitDisabledMessage =
     readOnly || participationStatus?.canSubmit === false
       ? readOnlyMessage
@@ -583,6 +588,10 @@ export default async function StudentTaskDetailPage({
     {
       identity: viewModel.submissionIdentity,
       viewerId: viewModel.viewerId,
+      version: viewModel.data.classroomTask.version,
+      taskId: viewModel.data.classroomTask.taskId,
+      dueAt,
+      allowsLate,
       historyIds: viewModel.data.submissionHistoryIds,
       canSubmit,
       submitDisabledMessage,

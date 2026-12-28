@@ -3,6 +3,7 @@ import { unstable_rethrow } from "next/navigation";
 import type { ReactNode } from "react";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { PageHeader } from "@/components/blocks/PageHeader";
+import { FormPageAccountBoundary } from "@/components/layout/PageAccountBoundary";
 import {
   EditSubmissionForm,
   type EditSubmissionContext,
@@ -76,13 +77,14 @@ export default async function StudentSubmissionDetailPage({
     context: EditSubmissionContext | null,
     loadError: ReactNode = null,
   ) => (
-    <EditSubmissionForm
-      key={confirmedSubmissionId}
-      submissionId={confirmedSubmissionId}
-      context={context}
-      overview={overview}
-      loadError={loadError}
-    />
+    <FormPageAccountBoundary key={confirmedSubmissionId}>
+      <EditSubmissionForm
+        submissionId={confirmedSubmissionId}
+        context={context}
+        overview={overview}
+        loadError={loadError}
+      />
+    </FormPageAccountBoundary>
   );
 
   let viewModel: SubmissionFeedbackViewModel = {
@@ -96,7 +98,7 @@ export default async function StudentSubmissionDetailPage({
     // Keep this post-data check independent from the role layout's read.
     const gate = await requireRole("STUDENT", AbortSignal.timeout(30_000));
     const viewerId = readPageAccountId(gate.me.id);
-    if (!gate.allowed) {
+    if (!gate.allowed || (viewerId && result.detail.studentId !== viewerId)) {
       viewModel = { mode: "denied" };
     } else if (viewerId) {
       viewModel = { mode: "ready", viewerId, ...result };

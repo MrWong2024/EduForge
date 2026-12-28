@@ -1,4 +1,3 @@
-import { readPageAccountId } from "../api/page-account";
 import { BrowserFetchJsonError } from "../api/browser-client";
 import {
   toMyTaskDetailResponse,
@@ -19,7 +18,7 @@ export function getStudentTaskViewerId(
     detail.classroom.id !== classroomId.toLowerCase() ||
     detail.classroomTask.id !== classroomTaskId.toLowerCase()
   ) return null;
-  return readPageAccountId(detail.me.studentId);
+  return detail.me.studentId;
 }
 
 export function getStudentTaskDetailPath(
@@ -31,10 +30,20 @@ export function getStudentTaskDetailPath(
 }
 
 export type TaskHistoryReadProblem =
-  | { mode: "denied"; status: 401 | 403 }
+  | { mode: "denied"; status: 401 | 403 | 404 }
   | { mode: "unavailable"; status: number };
 
 export type TaskHistoryCheck = "unstarted" | "reading" | "failed" | string[];
+
+export function getSubmissionRuleCheck(
+  draftVersion: number | null,
+  currentVersion: number,
+  rejected: boolean,
+  checkedVersion: number | null,
+): "current" | "read" | "confirm" {
+  if (!rejected && (draftVersion === null || draftVersion === currentVersion)) return "current";
+  return checkedVersion === currentVersion ? "confirm" : "read";
+}
 
 export function getTaskHistoryConfirmation(
   check: TaskHistoryCheck | undefined,
@@ -57,7 +66,12 @@ export async function readTaskSubmissionHistoryForViewer(
   readJson: ReadSubmissionJson,
   isCurrent: () => boolean,
   signal = AbortSignal.timeout(30_000),
-): Promise<{ mode: "ready"; ids: string[] } | TaskHistoryReadProblem | null> {
+): Promise<{
+  mode: "ready";
+  ids: string[];
+  version: number;
+  taskId: string;
+} | TaskHistoryReadProblem | null> {
   try {
     const payload = await readJson(
       getStudentTaskDetailPath(classroomId, classroomTaskId, query),
@@ -72,13 +86,14 @@ export async function readTaskSubmissionHistoryForViewer(
 
     await confirmSubmissionViewer({ id: viewerId, role: "STUDENT" }, readJson, signal);
     if (!isCurrent()) return null;
+    const { version, taskId } = detail.classroomTask;
     return detailViewer === viewerId
-      ? { mode: "ready", ids: history }
+      ? { mode: "ready", ids: history, version, taskId }
       : { mode: "unavailable", status: 503 };
   } catch (error) {
     if (!isCurrent()) return null;
     const status = error instanceof BrowserFetchJsonError ? error.status : 503;
-    return status === 401 || status === 403
+    return status === 401 || status === 403 || status === 404
       ? { mode: "denied", status }
       : { mode: "unavailable", status };
   }

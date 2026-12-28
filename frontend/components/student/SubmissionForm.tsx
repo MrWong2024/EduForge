@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useLayoutEffect, useRef, useState, useTransition } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -9,11 +9,13 @@ import {
   LayoutIdentityUnavailable,
   usePageLayoutAccount,
 } from "@/components/layout/PageAccountBoundary";
-import { BrowserFetchJsonError } from "@/lib/api/browser-client";
-import { usePageFetch } from "@/lib/api/use-page-fetch";
+import { isDefiniteCreateRejection, isPageAccountMismatch } from "@/lib/api/browser-client";
+import { isRecordVersionConflict } from "@/lib/api/record-version";
+import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
 import { readCreatedSubmissionId } from "@/lib/api/types-student";
 import { SUBMISSION_LANGUAGE_OPTIONS } from "@/lib/learning-tasks/submission-language";
 import {
+  getSubmissionRuleCheck,
   getTaskHistoryConfirmation,
   readTaskSubmissionHistoryForViewer,
   type TaskHistoryCheck,
@@ -29,15 +31,17 @@ import {
   SUBMISSION_NOTE_MAX_CODE_POINTS,
 } from "@/lib/learning-tasks/text-submission";
 import { useCurrentPage } from "@/lib/routes/use-current-page";
+import { toDisplayDate } from "@/lib/ui/format";
 
-type SubmissionEligibility = {
+export type SubmissionFormDetail = {
   canSubmit: boolean;
   submitDisabledMessage: string;
-};
-
-export type SubmissionFormDetail = SubmissionEligibility & {
   identity: string;
   viewerId: string;
+  taskId: string;
+  version: number;
+  dueAt?: string;
+  allowsLate: boolean;
   historyIds: string[] | null;
 };
 
@@ -58,9 +62,14 @@ type SubmissionErrorState = {
   summary: string;
 };
 
+type AccountRecovery = {
+  resume: () => boolean;
+  submissionId?: string;
+};
+
 type SubmissionHistoryRecovery = {
-  identity: string;
   check: TaskHistoryCheck;
+  account?: AccountRecovery;
 };
 
 type SubmissionHistoryAccess =
@@ -102,12 +111,22 @@ export function SubmissionForm({
   const suspended = layout?.suspended === true;
   const mismatched =
     !!layout && !suspended && !!detail && layout.accountId !== detail.viewerId;
-  const pageDetail = suspended || mismatched ? null : detail;
-  const [lastConfirmed, setLastConfirmed] = useState(pageDetail);
+  const [lastConfirmed, setLastConfirmed] = useState(suspended || mismatched ? null : detail);
+  const [checkedVersion, setCheckedVersion] = useState<number | null>(null);
   const [refreshing, startRefresh] = useTransition();
+  const [reading, setReading] = useState(false);
+  const readLock = useRef(false);
+  const [requiresReopen, setRequiresReopen] = useState(false);
   const [recovery, setRecovery] = useState<SubmissionHistoryRecovery | null>(null);
   const [historyAccess, setHistoryAccess] = useState<SubmissionHistoryAccess | null>(null);
   const recoveryRef = useRef<SubmissionHistoryRecovery | null>(null);
+  // A late server render cannot undo a fresher client read or change the linked task.
+  const stale = !!detail && (
+    (!!lastConfirmed && (lastConfirmed.identity !== detail.identity ||
+      detail.version < lastConfirmed.version)) ||
+    (checkedVersion !== null && detail.version < checkedVersion)
+  );
+  const pageDetail = suspended || mismatched || stale ? null : detail;
   const viewer = pageDetail ?? lastConfirmed;
   const identity = viewer?.identity ?? null;
   const pageIdentity = pageDetail?.identity ?? null;
@@ -117,12 +136,8 @@ export function SubmissionForm({
     return () => {
       readablePage.current = null;
     };
-  }, [identity, mismatched, pageIdentity, historyQuery]);
-  if (mismatched && lastConfirmed !== null) {
-    setLastConfirmed(null);
-  } else if (pageDetail && pageDetail.identity !== lastConfirmed?.identity) {
-    setLastConfirmed(pageDetail);
-  }
+  }, [identity, mismatched, pageIdentity, historyQuery, suspended]);
+  if (pageDetail && pageDetail !== lastConfirmed) setLastConfirmed(pageDetail);
   if (mismatched && historyAccess?.mode !== "denied") {
     setHistoryAccess({ mode: "denied", status: 403 });
     setRecovery(null);
@@ -159,25 +174,26 @@ export function SubmissionForm({
   const unavailable = restored ? null : problem;
   const verified = unavailable ? null : pageDetail;
 
-  const pending = recovery?.identity === identity ? recovery : null;
+  const pending = recovery;
   const displayedHistory = verified?.historyIds ?? null;
   const updateRecovery = (next: SubmissionHistoryRecovery | null) => {
     recoveryRef.current = next;
     setRecovery(next);
   };
-  const refreshHistory = async () => {
-    if (refreshing) return;
+  const refreshHistory = async (checkRules = false) => {
+    if (refreshing || readLock.current || suspended) return;
     const current = recoveryRef.current;
-    if (!viewer || current?.identity !== viewer.identity) {
+    if (!viewer || (!current && !checkRules && !unavailable)) {
       startRefresh(() => router.refresh());
       return;
     }
-    if (current.check === "reading") return;
-    const reading = { ...current, check: "reading" } as const;
+    readLock.current = true;
+    setReading(true);
+    const checking = current && { ...current, check: "reading" as const };
     const readScope = readablePage.current;
     const isOriginalPage = captureCurrentPage();
-    const isOriginalRead = () => isOriginalPage() && recoveryRef.current === reading;
-    updateRecovery(reading);
+    const isOriginalRead = () => isOriginalPage() && recoveryRef.current === checking;
+    updateRecovery(checking);
     const isCurrent = () =>
       isOriginalRead() && readScope !== null && readablePage.current === readScope;
     const result = await readTaskSubmissionHistoryForViewer(
@@ -188,55 +204,81 @@ export function SubmissionForm({
       fetchJson,
       isCurrent,
     );
+    if (!isOriginalPage()) return;
+    readLock.current = false;
+    setReading(false);
     if (!isOriginalRead()) return;
+    const failed = current && { ...current, check: "failed" as const };
     if (!result || !isCurrent()) {
-      updateRecovery({ ...reading, check: "failed" });
+      updateRecovery(failed);
     } else if (result.mode === "denied") {
       updateRecovery(null);
       setHistoryAccess(result);
     } else if (result.mode === "unavailable") {
-      updateRecovery({ ...reading, check: "failed" });
+      updateRecovery(failed);
       setHistoryAccess(result);
+    } else if (result.taskId !== viewer.taskId || result.version < viewer.version ||
+      (checkedVersion !== null && result.version < checkedVersion)) {
+      updateRecovery(failed);
+      setHistoryAccess({ mode: "unavailable", status: 503 });
     } else {
-      updateRecovery({ ...reading, check: result.ids });
+      setCheckedVersion(result.version);
+      updateRecovery(current && { ...current, check: result.ids });
       if (unavailable) setHistoryAccess({ ...unavailable, restoreFrom: detail });
       startRefresh(() => router.refresh());
     }
   };
-  const confirmation = getTaskHistoryConfirmation(pending?.check, displayedHistory, refreshing);
+  const busy = refreshing || reading;
+  const confirmation = getTaskHistoryConfirmation(pending?.check, displayedHistory, busy);
+  const receiptId = pending?.account?.submissionId;
+  const awaitingIdentity = pending?.account && (confirmation !== "here" ||
+    (receiptId && !displayedHistory?.includes(receiptId.toLowerCase())));
+  const protect = suspended || requiresReopen || !!unavailable || stale || !!awaitingIdentity;
 
   return (
     <section className="min-w-0 space-y-4">
       <SubmissionHistoryRefresh.Provider
-        value={{ refreshing: refreshing || pending?.check === "reading", refresh: refreshHistory }}
+        value={{ refreshing: busy, refresh: () => refreshHistory() }}
       >
-        {unavailable ? (
+        {suspended ? <LayoutIdentityUnavailable /> : requiresReopen ? null : unavailable || stale ? (
           <>
-            <ErrorState status={unavailable.status} title="暂时无法确认任务提交历史" />
+            <ErrorState status={unavailable?.status ?? 503} title="暂时无法确认任务详情与提交历史" />
             <SubmissionHistoryRefreshButton label="重试加载任务详情" />
           </>
-        ) : suspended ? <LayoutIdentityUnavailable /> : overview}
+        ) : awaitingIdentity ? (
+          <>
+            <p role="alert">提交后需确认当前账号与提交历史。原稿已保留，请先核对。</p>
+            <SubmissionHistoryRefreshButton label="核对账号与提交历史" />
+          </>
+        ) : overview}
         {identity !== null ? (
           <SubmissionEditor
             key={identity}
             {...target}
-            eligibility={verified}
+            eligibility={protect ? null : verified}
+            refreshing={busy}
+            checkedVersion={checkedVersion}
+            onCheckRules={() => refreshHistory(true)}
+            onBeginWrite={() => setCheckedVersion(null)}
+            onUnauthorized={() => setHistoryAccess({ mode: "denied", status: 401 })}
+            onRequireReopen={() => setRequiresReopen(true)}
             resultUncertain={pending !== null}
-            hasPendingResult={() => recoveryRef.current?.identity === identity}
-            onResultUncertain={() => updateRecovery({ identity, check: "unstarted" })}
+            hasPendingResult={() => !!recoveryRef.current || readLock.current}
+            onResultUncertain={(account) => updateRecovery({ check: "unstarted", account })}
+            receiptId={receiptId}
             canConfirmHistory={confirmation !== null}
             externalCheck={pending?.check === "unstarted"}
             historyCheckFailed={pending?.check === "failed" ||
               (!!pending && Array.isArray(pending.check) && !refreshing && confirmation !== "here")}
             onConfirmHistory={() => {
-              if (recoveryRef.current !== pending || !verified) return false;
-              if (!confirmation) return false;
+              if (recoveryRef.current !== pending || !verified || protect || !confirmation) return false;
+              if (pending?.account && !pending.account.resume()) return false;
               updateRecovery(null);
               return true;
             }}
           />
         ) : null}
-        {verified ? history : null}
+        {verified && !protect ? history : null}
       </SubmissionHistoryRefresh.Provider>
     </section>
   );
@@ -246,18 +288,32 @@ function SubmissionEditor({
   classroomId,
   classroomTaskId,
   eligibility,
+  refreshing,
+  checkedVersion,
+  onCheckRules,
+  onBeginWrite,
+  onUnauthorized,
+  onRequireReopen,
   resultUncertain,
   hasPendingResult,
   onResultUncertain,
+  receiptId,
   canConfirmHistory,
   externalCheck,
   historyCheckFailed,
   onConfirmHistory,
 }: SubmissionTarget & {
-  eligibility: SubmissionEligibility | null;
+  eligibility: SubmissionFormDetail | null;
+  refreshing: boolean;
+  checkedVersion: number | null;
+  onCheckRules: () => void;
+  onBeginWrite: () => void;
+  onUnauthorized: () => void;
+  onRequireReopen: () => void;
   resultUncertain: boolean;
   hasPendingResult: () => boolean;
-  onResultUncertain: () => void;
+  onResultUncertain: (account?: AccountRecovery) => void;
+  receiptId?: string;
   canConfirmHistory: boolean;
   externalCheck: boolean;
   historyCheckFailed: boolean;
@@ -265,7 +321,10 @@ function SubmissionEditor({
 }) {
   const router = useRouter();
   const fetchJson = usePageFetch();
+  const account = useContext(PageAccountContext);
   const captureCurrentPage = useCurrentPage();
+  const [draftVersion, setDraftVersion] = useState<number | null>(null);
+  const [rejection, setRejection] = useState<"version" | "eligibility" | null>(null);
   const [language, setLanguage] = useState("auto");
   const [codeText, setCodeText] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -282,12 +341,54 @@ function SubmissionEditor({
   const noteLength = countCodePoints(submissionNote);
   const hasDraft =
     language !== "auto" || codeText !== "" || submissionNote !== "";
+  const deadline = eligibility && !eligibility.allowsLate ? eligibility.dueAt : undefined;
+  const [expired, setExpired] = useState<string | null>(null);
+  useEffect(() => {
+    if (!deadline) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const end = Date.parse(deadline);
+    const schedule = () => {
+      timer = setTimeout(() => {
+        if (Date.now() > end) setExpired(deadline);
+        else schedule();
+      }, Math.min(Math.max(end - Date.now() + 1, 0), 2_147_483_647));
+    };
+    schedule();
+    return () => clearTimeout(timer);
+  }, [deadline]);
+
+  if (!eligibility) return null;
+  const { version, taskId, viewerId, dueAt, allowsLate } = eligibility;
+  const canSubmit = eligibility.canSubmit && expired !== deadline;
+  const submitDisabledMessage = eligibility.canSubmit && expired === deadline
+    ? "该任务已截止，且教师未允许迟交，不能继续提交。"
+    : eligibility.submitDisabledMessage;
+  const ruleCheck = getSubmissionRuleCheck(
+    draftVersion,
+    version,
+    rejection !== null,
+    rejection === "version" && version === draftVersion ? null : checkedVersion,
+  );
+  const locked = refreshing || resultUncertain || ruleCheck !== "current";
+  const readOnly = !canSubmit || resultUncertain || ruleCheck !== "current";
+  if (!hasDraft && !resultUncertain && !rejection && draftVersion !== null) setDraftVersion(null);
+  function startDraft() {
+    if (draftVersion === null) setDraftVersion(version);
+  }
+  function openSaved(submissionId: string) {
+    const href = getSavedSubmissionHref(submissionId, classroomId, classroomTaskId);
+    savedSubmissionIdRef.current = submissionId;
+    setSavedSubmission({ id: submissionId, href });
+    router.push(href);
+    // Invalidate the pre-submit task snapshot kept for browser Back.
+    router.refresh();
+  }
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
 
     if (
-      !eligibility?.canSubmit ||
+      !canSubmit || locked || draftVersion === null || !account?.canWrite() ||
       !canCreateTextSubmission(
         inFlight.current,
         hasPendingResult(),
@@ -295,27 +396,36 @@ function SubmissionEditor({
       )
     )
       return;
+    if (deadline && Date.now() > Date.parse(deadline)) {
+      setExpired(deadline);
+      return;
+    }
     const textError = getSubmissionTextError(codeText, submissionNote);
     if (textError) {
       setErrorState({ summary: textError });
       return;
     }
-    const normalizedLanguage = language.trim().toLowerCase() || "auto";
     const requestBody = buildTextSubmissionRequest(
       codeText,
-      normalizedLanguage,
+      language,
       submissionNote,
+      draftVersion,
     );
+    const target = { studentId: viewerId, classroomTaskId, taskId };
     const isOriginalPage = captureCurrentPage();
+    if (!isOriginalPage()) return;
     inFlight.current = true;
+    onBeginWrite();
     setIsSubmitting(true);
     setErrorState(null);
 
+    let recovery: AccountRecovery | undefined;
     try {
       const payload = await fetchJson<unknown>(
         `classrooms/${encodeURIComponent(classroomId)}/tasks/${encodeURIComponent(classroomTaskId)}/submissions`,
         {
           method: "POST",
+          expectedStatus: 201,
           signal: AbortSignal.timeout(30_000),
           headers: {
             "content-type": "application/json",
@@ -323,54 +433,51 @@ function SubmissionEditor({
           },
           body: JSON.stringify(requestBody),
         },
+        (receipt) => (resume) => {
+          recovery = { resume, submissionId: readCreatedSubmissionId(receipt, target, requestBody) };
+        },
       );
 
-      const submissionId = readCreatedSubmissionId(payload);
+      if (!isOriginalPage()) return;
+      const submissionId = readCreatedSubmissionId(payload, target, requestBody);
       if (!submissionId) {
-        if (isOriginalPage()) onResultUncertain();
+        onResultUncertain();
         setErrorState({
-          summary: "提交请求已成功，但返回信息不完整，请到任务提交历史核对",
+          summary: "提交回执无法确认，请到任务提交历史核对。",
         });
         return;
       }
-      const href = getSavedSubmissionHref(
-        submissionId,
-        classroomId,
-        classroomTaskId,
-      );
-      savedSubmissionIdRef.current = submissionId;
-      setSavedSubmission({ id: submissionId, href });
-      if (isOriginalPage()) router.push(href);
+      openSaved(submissionId);
     } catch (error) {
       // A navigation failure cannot turn an already saved work into another POST.
-      if (savedSubmissionIdRef.current) return;
-      if (error instanceof BrowserFetchJsonError) {
-        const summary = getTextSubmissionError(error.status, error.data);
-
-        if (error.status >= 500) {
-          if (isOriginalPage()) onResultUncertain();
-          setErrorState({
-            status: error.status,
-            summary:
-              "服务暂不可用，提交结果可能尚未确认，请先到提交历史核对，避免重复提交。",
-          });
-        } else setErrorState({ status: error.status, summary });
-      } else {
-        if (isOriginalPage()) onResultUncertain();
+      if (!isOriginalPage() || savedSubmissionIdRef.current || isPageAccountMismatch(error)) return;
+      if (isDefiniteCreateRejection(error)) {
+        if (error.status === 401) return onUnauthorized();
+        const versionConflict = isRecordVersionConflict(error);
+        if ([403, 404, 409].includes(error.status)) {
+          setRejection(versionConflict ? "version" : "eligibility");
+        }
         setErrorState({
-          summary:
-            "网络中断或请求超时，提交结果未确认，请先到任务提交历史核对，避免重复提交。",
+          status: error.status,
+          summary: versionConflict
+            ? "课堂任务版本已变化。原稿已保留，请核对最新课堂规则。"
+            : getTextSubmissionError(error.status, error.data),
+        });
+      } else {
+        // An unexpected status can leave the account boundary with no resumable receipt.
+        if (!recovery && account.hasPendingWrite?.()) return onRequireReopen();
+        onResultUncertain(recovery);
+        setErrorState({
+          summary: "提交结果未确认，请先核对提交历史，避免重复提交。",
         });
       }
     } finally {
-      inFlight.current = false;
-      setIsSubmitting(false);
+      if (isOriginalPage()) {
+        inFlight.current = false;
+        setIsSubmitting(false);
+      }
     }
   };
-
-  if (!eligibility) return null;
-
-  const { canSubmit, submitDisabledMessage } = eligibility;
   if (
     !canSubmit &&
     !hasDraft &&
@@ -402,7 +509,7 @@ function SubmissionEditor({
       )}
       <form onSubmit={handleSubmit} className="mt-3">
         <fieldset
-          disabled={canSubmit && (isSubmitting || savedSubmission !== null)}
+          disabled={isSubmitting || savedSubmission !== null}
           className="min-w-0 space-y-3"
         >
           <div className="space-y-1">
@@ -415,9 +522,12 @@ function SubmissionEditor({
             <select
               id="submission-language"
               required
-              disabled={!canSubmit}
+              disabled={readOnly}
               value={language}
-              onChange={(event) => setLanguage(event.target.value)}
+              onChange={(event) => {
+                startDraft();
+                setLanguage(event.target.value);
+              }}
               className="w-full rounded-md border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-zinc-500"
             >
               {SUBMISSION_LANGUAGE_OPTIONS.map((option) => (
@@ -440,10 +550,13 @@ function SubmissionEditor({
             </label>
             <textarea
               id="submission-code-text"
-              required={canSubmit}
-              readOnly={!canSubmit}
+              required={!readOnly}
+              readOnly={readOnly}
               value={codeText}
-              onChange={(event) => setCodeText(event.target.value)}
+              onChange={(event) => {
+                startDraft();
+                setCodeText(event.target.value);
+              }}
               rows={16}
               className="w-full resize-y rounded-md border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-zinc-500"
               placeholder="请输入要提交的代码内容"
@@ -477,9 +590,12 @@ function SubmissionEditor({
             </label>
             <textarea
               id="submission-note"
-              readOnly={!canSubmit}
+              readOnly={readOnly}
               value={submissionNote}
-              onChange={(event) => setSubmissionNote(event.target.value)}
+              onChange={(event) => {
+                startDraft();
+                setSubmissionNote(event.target.value);
+              }}
               rows={16}
               aria-describedby="submission-note-hint"
               aria-invalid={noteLength > SUBMISSION_NOTE_MAX_CODE_POINTS}
@@ -502,7 +618,7 @@ function SubmissionEditor({
           <button
             type="submit"
             disabled={
-              !canSubmit ||
+              !canSubmit || locked ||
               !canCreateTextSubmission(
                 isSubmitting,
                 resultUncertain,
@@ -529,7 +645,7 @@ function SubmissionEditor({
         </div>
       ) : null}
 
-      {errorState ? (
+      {errorState && !receiptId ? (
         <div className="mt-4">
           <ErrorState
             status={errorState.status}
@@ -539,8 +655,55 @@ function SubmissionEditor({
         </div>
       ) : null}
 
+      {ruleCheck !== "current" && !isSubmitting && !savedSubmission && !receiptId ? (
+        <section className="mt-4 space-y-2 rounded-md bg-amber-50 p-3 text-sm text-amber-950">
+          <p role="status">
+            请核对课堂规则。原稿依据的版本为 {draftVersion}，当前显示版本为 {version}。
+          </p>
+          <p>
+            截止时间：{dueAt === undefined ? "未设置" : toDisplayDate(dueAt)}。
+            {allowsLate ? "允许迟交。" : "不允许迟交。"}
+            {!canSubmit ? submitDisabledMessage
+              : rejection && ruleCheck === "read" ? "请重新读取以确认提交资格。" : "当前允许提交。"}
+          </p>
+          <div className="flex flex-wrap gap-3">
+            <button
+              type="button"
+              onClick={onCheckRules}
+              disabled={refreshing}
+              className="text-blue-700 underline disabled:text-zinc-500"
+            >
+              读取最新课堂规则
+            </button>
+            {canSubmit && ruleCheck === "confirm" ? (
+              <button
+                type="button"
+                disabled={refreshing}
+                className="text-blue-700 underline disabled:text-zinc-500"
+                onClick={() => {
+                  if (deadline && Date.now() > Date.parse(deadline)) {
+                    setExpired(deadline);
+                    return;
+                  }
+                  setDraftVersion(version);
+                  setRejection(null);
+                  if (!resultUncertain) setErrorState(null);
+                }}
+              >
+                已核对最新课堂规则，保留原稿继续编辑
+              </button>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
       {resultUncertain ? (
         <div className="mt-3 flex flex-wrap gap-3 text-sm">
+          <p className="basis-full text-zinc-700">
+            {receiptId
+              ? "已取得保存回执，请核对本次提交后打开详情。"
+              : "核对历史后，请自行决定是否再次提交。再次提交可能新增一次尝试。"}
+          </p>
           <SubmissionHistoryRefreshButton label="刷新任务提交历史" />
           <button
             type="button"
@@ -548,10 +711,12 @@ function SubmissionEditor({
             onClick={() => {
               if (!onConfirmHistory()) return;
               setErrorState(null);
+              if (receiptId) openSaved(receiptId);
             }}
             className="text-zinc-700 underline disabled:text-zinc-500"
           >
-            {externalCheck ? "已在其他标签核对，继续编辑" : "已核对历史，继续编辑"}
+            {receiptId ? "已核对历史，打开已保存的作品"
+              : externalCheck ? "已在其他标签核对，继续编辑" : "已核对历史，继续编辑"}
           </button>
           {historyCheckFailed ? (
             <p role="status" className="basis-full text-zinc-700">

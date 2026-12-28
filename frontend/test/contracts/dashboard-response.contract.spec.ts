@@ -263,6 +263,7 @@ const myTask = {
   classroom,
   classroomTask: {
     id: teacherTask.classroomTaskId,
+    version: 0,
     classroomId: classroom.id,
     taskId: teacherTask.taskId,
     status: "ACTIVE",

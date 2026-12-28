@@ -3,13 +3,15 @@ import {
   toSubmissionDetailResponse,
   type ListFeedbackResponse,
   type SubmissionDetailResponse,
+  type UpdateSubmissionRequest,
 } from "../api/types-student";
 import { BrowserFetchJsonError } from "../api/browser-client";
 import { readPageAccountId } from "../api/page-account";
 import { hasRole, isRoleAwareMe } from "../auth/role-home";
 import type { UserRole } from "../routes/paths";
 import { hasCompleteAiReview } from "./submission-ai-operations";
-import { isSavedSubmissionRevision } from "./text-submission";
+import { isNextRecordVersion } from "../api/record-version";
+import { sameSubmission } from "./text-submission";
 
 export type ReadSubmissionJson = (
   path: string,
@@ -48,16 +50,7 @@ export async function readSubmissionWithFeedback(
 
   const detail = toSubmissionDetailResponse(payload.detail);
   const feedback = toListFeedbackResponse(payload.feedback, expectedId);
-  const { content, editing } = detail.raw;
-  if (
-    detail.id !== expectedId ||
-    !content || typeof content !== "object" || Array.isArray(content) ||
-    !editing ||
-    typeof editing !== "object" ||
-    !("canEdit" in editing) ||
-    typeof editing.canEdit !== "boolean" ||
-    !hasCompleteAiReview(detail)
-  ) {
+  if (detail.id !== expectedId || !hasCompleteAiReview(detail)) {
     throw new Error("Submission and feedback are inconsistent");
   }
 
@@ -72,6 +65,8 @@ export async function readSubmissionForViewer(
 ): Promise<SubmissionWithFeedback> {
   const result = await readSubmissionWithFeedback(submissionId, readJson, signal);
   await confirmSubmissionReviewViewer(viewer, readJson, signal);
+  if (viewer.role === "STUDENT" && result.detail.studentId !== viewer.id)
+    throw new BrowserFetchJsonError(403, null);
   return result;
 }
 
@@ -90,20 +85,33 @@ export async function readSubmissionDetailForViewer(
     throw new Error("Incomplete detail");
   }
   await confirmSubmissionReviewViewer(viewer, readJson, signal);
+  if (viewer.role === "STUDENT" && result.studentId !== viewer.id)
+    throw new BrowserFetchJsonError(403, null);
   return result;
 }
 
 export function readSubmissionEditReceipt(
   payload: unknown,
-  submissionId: string,
-  expectedRevision: number,
+  baseline: SubmissionDetailResponse,
+  request: UpdateSubmissionRequest,
 ): SubmissionDetailResponse | null {
   try {
     const detail = toSubmissionDetailResponse(payload);
     if (
-      detail.id === submissionId &&
+      sameSubmission(baseline, detail) &&
       hasCompleteAiReview(detail) &&
-      isSavedSubmissionRevision(expectedRevision, detail.contentRevision)
+      isNextRecordVersion(baseline.version, detail.version) &&
+      isNextRecordVersion(baseline.contentRevision, detail.contentRevision) &&
+      detail.classroomTaskVersion >= baseline.classroomTaskVersion &&
+      detail.content.codeText === request.content.codeText &&
+      detail.content.language === request.content.language &&
+      detail.content.submissionNote === request.content.submissionNote &&
+      detail.attemptNo === baseline.attemptNo &&
+      detail.submittedAt === baseline.submittedAt &&
+      detail.isLate === baseline.isLate &&
+      detail.lateBySeconds === baseline.lateBySeconds &&
+      detail.meta?.aiUsageDeclaration === baseline.meta?.aiUsageDeclaration &&
+      detail.lastEditedAt !== null && detail.lastEditIsLate !== null
     ) {
       return detail;
     }

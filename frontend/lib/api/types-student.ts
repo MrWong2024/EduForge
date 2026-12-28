@@ -10,6 +10,7 @@ import {
 } from "@/lib/api/classroom-task-dates";
 import { safeGet } from "@/lib/ui/format";
 import { isObjectIdString, isSameObjectId } from "@/lib/api/object-id";
+import { requireRecordVersion } from "@/lib/api/record-version";
 import {
   FEEDBACK_SEVERITIES,
   type FeedbackSeverityValue,
@@ -149,8 +150,11 @@ export type StudentDashboardResponse = {
 };
 
 export type MyTaskDetailResponse = {
-  classroom: UnknownRecord & { status: ClassroomStatus };
+  classroom: UnknownRecord & { id: string; status: ClassroomStatus };
   classroomTask: UnknownRecord & {
+    id: string;
+    taskId: string;
+    version: number;
     status: ClassroomTaskStatus;
     publishedAt: string;
     dueAt?: string;
@@ -159,7 +163,7 @@ export type MyTaskDetailResponse = {
     };
   };
   task: ClassroomTaskContent;
-  me: UnknownRecord;
+  me: UnknownRecord & { studentId: string };
   submissions: (UnknownRecord & { attemptNo: number })[];
   submissionHistoryIds: string[] | null;
   latest: (UnknownRecord & { submissionId: string }) | null | undefined;
@@ -169,17 +173,19 @@ export type MyTaskDetailResponse = {
 };
 
 export type SubmissionDetailResponse = {
+  version: number;
+  classroomTaskVersion: number;
   contentRevision: number;
-  lastEditedAt?: string | null;
-  lastEditIsLate?: boolean | null;
-  reviewStartedAt?: string | null;
+  lastEditedAt: string | null;
+  lastEditIsLate: boolean | null;
+  reviewStartedAt: string | null;
   editing: { canEdit: boolean; reason: string | null; message: string | null };
   aiReview?: AiReview;
   meta?: { aiUsageDeclaration?: string };
-  id?: string;
-  taskId?: string;
+  id: string;
+  taskId: string;
   classroomTaskId: string;
-  studentId?: string;
+  studentId: string;
   studentName?: string | null;
   taskTitle: string;
   language: string;
@@ -226,10 +232,11 @@ export type RequestAiFeedbackResponse = {
 };
 
 export type CreateSubmissionRequest = {
+  expectedClassroomTaskVersion: number;
   content: {
     codeText: string;
     language: string;
-    submissionNote?: string;
+    submissionNote: string;
   };
   meta?: {
     aiUsageDeclaration?: string;
@@ -237,7 +244,8 @@ export type CreateSubmissionRequest = {
 };
 
 export type UpdateSubmissionRequest = {
-  expectedRevision: number;
+  expectedVersion: number;
+  expectedClassroomTaskVersion: number;
   content: {
     language: string;
     codeText: string;
@@ -477,6 +485,16 @@ export const toMyTaskDetailResponse = (
   const classroomStatus = requireClassroomStatus(classroom.status);
   const classroomTaskStatus = requireClassroomTaskStatus(classroomTask.status);
   const allowLate = readClassroomTaskAllowLate(classroomTask.settings);
+  const task = requireClassroomTaskContent(record.task);
+  const me = asRecord(record.me);
+  if (
+    !isObjectIdString(classroom.id) ||
+    !isSameObjectId(classroomTask.classroomId, classroom.id) ||
+    !isObjectIdString(classroomTask.id) ||
+    !isObjectIdString(classroomTask.taskId) ||
+    !isSameObjectId(classroomTask.taskId, task.id) ||
+    !isObjectIdString(me.studentId)
+  ) throw new Error("Invalid student task identity");
   const latest = toMyTaskLatest(record.latest);
   const rawSubmissions = record.submissions;
   const submissions = asRecordArray(rawSubmissions)
@@ -494,15 +512,18 @@ export const toMyTaskDetailResponse = (
     });
 
   return {
-    classroom: { ...classroom, status: classroomStatus },
+    classroom: { ...classroom, id: classroom.id.toLowerCase(), status: classroomStatus },
     classroomTask: {
       ...classroomTask,
+      id: classroomTask.id.toLowerCase(),
+      taskId: classroomTask.taskId.toLowerCase(),
+      version: requireRecordVersion(classroomTask.version),
       ...readClassroomTaskDates(classroomTask),
       status: classroomTaskStatus,
       settings: { allowLate },
     },
-    task: requireClassroomTaskContent(record.task),
-    me: asRecord(safeGet(record, "me", undefined)),
+    task,
+    me: { ...me, studentId: me.studentId.toLowerCase() },
     submissions,
     submissionHistoryIds: Array.isArray(rawSubmissions)
       ? readSubmissionHistoryIds(submissions.map(({ id }) => id))
@@ -514,12 +535,35 @@ export const toMyTaskDetailResponse = (
   };
 };
 
-export const readCreatedSubmissionId = (payload: unknown): string | undefined => {
+export function readCreatedSubmissionId(
+  payload: unknown,
+  target: { studentId: string; classroomTaskId: string; taskId: string },
+  request: CreateSubmissionRequest,
+): string | undefined {
   const source = asRecord(payload);
-  return isObjectIdString(source.id) && isValidContentRevision(source.contentRevision)
-    ? source.id
-    : undefined;
-};
+  const content = asRecord(source.content);
+  if (
+    !isObjectIdString(source.id) ||
+    !isSameObjectId(source.studentId, target.studentId) ||
+    !isSameObjectId(source.classroomTaskId, target.classroomTaskId) ||
+    !isSameObjectId(source.taskId, target.taskId) ||
+    source.version !== 0 || source.contentRevision !== 0 ||
+    content.codeText !== request.content.codeText ||
+    content.language !== request.content.language ||
+    content.submissionNote !== request.content.submissionNote ||
+    source.lastEditedAt !== null || source.lastEditIsLate !== null ||
+    source.reviewStartedAt !== null ||
+    source.status !== "SUBMITTED" || source.aiFeedbackStatus !== "NOT_REQUESTED"
+  ) return undefined;
+  try {
+    requireSubmissionAttemptNo(source.attemptNo);
+    requireSubmissionTimestamp(source.submittedAt);
+    requireSubmissionFirstLateness(source);
+    return source.id;
+  } catch {
+    return undefined;
+  }
+}
 
 export const toSubmissionDetailResponse = (
   payload: unknown,
@@ -529,32 +573,41 @@ export const toSubmissionDetailResponse = (
   const meta = asRecord(source.meta);
   const editing = asRecord(source.editing);
   const revision = source.contentRevision;
-  const { classroomTaskId } = source;
-  if (!isValidContentRevision(revision) || !isObjectIdString(classroomTaskId))
+  const { id, studentId, taskId, classroomTaskId } = source;
+  if (
+    !isValidContentRevision(revision) || !isObjectIdString(classroomTaskId) ||
+    !isObjectIdString(id) || !isObjectIdString(taskId) || !isObjectIdString(studentId)
+  )
     throw new Error("Invalid submission response");
   const taskTitle = source.taskTitle;
   if (typeof taskTitle !== "string" || !taskTitle.trim())
     throw new Error("Invalid submission response");
-  const nullableDate = (value: unknown): string | null | undefined =>
-    value === null
-      ? null
-      : typeof value === "string" && Number.isFinite(Date.parse(value))
-        ? value
-        : undefined;
+  const lastEditedAt = source.lastEditedAt === null ? null : requireSubmissionTimestamp(source.lastEditedAt);
+  const lastEditIsLate = asNullableBoolean(source.lastEditIsLate);
+  const reviewStartedAt = source.reviewStartedAt === null ? null : requireSubmissionTimestamp(source.reviewStartedAt);
+  if (
+    lastEditIsLate === undefined || (lastEditedAt === null) !== (lastEditIsLate === null) ||
+    typeof editing.canEdit !== "boolean" ||
+    (editing.reason !== null && typeof editing.reason !== "string") ||
+    (editing.message !== null && typeof editing.message !== "string") ||
+    (meta.aiUsageDeclaration !== undefined && typeof meta.aiUsageDeclaration !== "string")
+  ) throw new Error("Invalid submission editing facts");
   const { codeText, language, submissionNote } = contentRecord;
   if (
     typeof codeText !== "string" || codeText.length === 0 ||
-    typeof language !== "string" || language.length === 0 ||
+    typeof language !== "string" || language.length === 0 || source.language !== language ||
     typeof submissionNote !== "string"
   ) {
     throw new Error("Invalid submission content");
   }
 
   return {
+    version: requireRecordVersion(source.version),
+    classroomTaskVersion: requireRecordVersion(source.classroomTaskVersion),
     contentRevision: revision,
-    lastEditedAt: nullableDate(source.lastEditedAt),
-    lastEditIsLate: asNullableBoolean(source.lastEditIsLate),
-    reviewStartedAt: nullableDate(source.reviewStartedAt),
+    lastEditedAt,
+    lastEditIsLate,
+    reviewStartedAt,
     editing: {
       canEdit: editing.canEdit === true,
       reason: asString(editing.reason) ?? null,
@@ -565,10 +618,10 @@ export const toSubmissionDetailResponse = (
       typeof meta.aiUsageDeclaration === "string"
         ? { aiUsageDeclaration: meta.aiUsageDeclaration }
         : undefined,
-    id: asString(source.id),
-    taskId: asString(source.taskId),
-    classroomTaskId,
-    studentId: asString(source.studentId),
+    id: id.toLowerCase(),
+    taskId: taskId.toLowerCase(),
+    classroomTaskId: classroomTaskId.toLowerCase(),
+    studentId: studentId.toLowerCase(),
     studentName: asNullableString(source.studentName),
     taskTitle,
     language,
