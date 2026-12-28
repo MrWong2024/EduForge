@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, useTransition } from "react";
+import { createContext, useContext, useLayoutEffect, useRef, useState, useTransition } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
@@ -341,28 +341,9 @@ function SubmissionEditor({
   const noteLength = countCodePoints(submissionNote);
   const hasDraft =
     language !== "auto" || codeText !== "" || submissionNote !== "";
-  const deadline = eligibility && !eligibility.allowsLate ? eligibility.dueAt : undefined;
-  const [expired, setExpired] = useState<string | null>(null);
-  useEffect(() => {
-    if (!deadline) return;
-    let timer: ReturnType<typeof setTimeout>;
-    const end = Date.parse(deadline);
-    const schedule = () => {
-      timer = setTimeout(() => {
-        if (Date.now() > end) setExpired(deadline);
-        else schedule();
-      }, Math.min(Math.max(end - Date.now() + 1, 0), 2_147_483_647));
-    };
-    schedule();
-    return () => clearTimeout(timer);
-  }, [deadline]);
 
   if (!eligibility) return null;
-  const { version, taskId, viewerId, dueAt, allowsLate } = eligibility;
-  const canSubmit = eligibility.canSubmit && expired !== deadline;
-  const submitDisabledMessage = eligibility.canSubmit && expired === deadline
-    ? "该任务已截止，且教师未允许迟交，不能继续提交。"
-    : eligibility.submitDisabledMessage;
+  const { version, taskId, viewerId, dueAt, allowsLate, canSubmit, submitDisabledMessage } = eligibility;
   const ruleCheck = getSubmissionRuleCheck(
     draftVersion,
     version,
@@ -396,10 +377,6 @@ function SubmissionEditor({
       )
     )
       return;
-    if (deadline && Date.now() > Date.parse(deadline)) {
-      setExpired(deadline);
-      return;
-    }
     const textError = getSubmissionTextError(codeText, submissionNote);
     if (textError) {
       setErrorState({ summary: textError });
@@ -681,10 +658,6 @@ function SubmissionEditor({
                 disabled={refreshing}
                 className="text-blue-700 underline disabled:text-zinc-500"
                 onClick={() => {
-                  if (deadline && Date.now() > Date.parse(deadline)) {
-                    setExpired(deadline);
-                    return;
-                  }
                   setDraftVersion(version);
                   setRejection(null);
                   if (!resultUncertain) setErrorState(null);
