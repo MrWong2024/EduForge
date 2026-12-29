@@ -44,6 +44,7 @@ export default async function TeacherAccountPage() {
 
   return (
     <AccountPageContent
+      role="TEACHER"
       user={viewModel.me}
       backHref={paths.teacher.classrooms}
       backLabel="返回班级列表"

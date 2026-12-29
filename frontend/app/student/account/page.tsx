@@ -44,6 +44,7 @@ export default async function StudentAccountPage() {
 
   return (
     <AccountPageContent
+      role="STUDENT"
       user={viewModel.me}
       backHref={paths.student.dashboard}
       backLabel="返回学习看板"

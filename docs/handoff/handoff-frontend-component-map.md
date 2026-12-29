@@ -40,9 +40,9 @@
 | LoginForm | `components/auth/LoginForm.tsx` | 登录输入、同步提交门禁与 pending 禁用、safe-next 优先于 role-home 的导航；POST 成功立即清空密码，独立确认当前用户后仅在原登录页仍有效时导航和刷新，并保持锁定；探针失败提示状态确认失败，提供刷新核对或返回登录，不自动重放登录 |
 | ForgotPasswordForm | `components/auth/ForgotPasswordForm.tsx` | 邮箱输入、空值校验、同步提交门禁与 pending 禁用；成功保留邮箱并显示通用请求已提交提示，60 秒冷却同时约束 handler；不推断邮箱状态或承诺邮件送达，冷却不替代后端安全边界 |
 | ResetPasswordForm | `components/auth/ResetPasswordForm.tsx` | 消费链接 token、新密码与确认校验、同步提交门禁与 pending 禁用；成功清空密码并保持锁定完成态，提供返回登录；缺少 token 时只提供申请入口，不发请求或持久化 token |
-| AccountPageContent | `components/account/AccountPageContent.tsx` | 教师/学生账户页共享组合：资料卡、改密表单与调用方提供的返回入口；登录态加载留在页面 |
+| AccountPageContent | `components/account/AccountPageContent.tsx` | 师生账户页共用。页面提供首屏资料、所需角色及返回入口。改密冲突后按用户操作读取资料并复核原账号、访问及角色资格，更新原资料卡。身份暂不可确认时隐藏资料和输入，换号或明确失权时结束原表单 |
 | AccountProfileCard | `components/account/AccountProfileCard.tsx` | 只读展示当前用户身份资料；不提供资料编辑 |
-| ChangePasswordForm | `components/account/ChangePasswordForm.tsx` | 当前/新/确认密码校验、同步提交门禁与 pending 禁用，成功清空密码；失败保留输入，凭据变化和结果不确定分别提供核实入口，不自动重试；会话策略由后端处理 |
+| ChangePasswordForm | `components/account/ChangePasswordForm.tsx` | 校验当前、新、确认密码，互斥提交与核对。版本冲突后仅在原表单内存保留输入，暂停提交，核对暂态失败可重读，核对成功后由用户主动重提。改密成功清空输入，凭据变化和结果不确定分别提供核实入口，不自动重试。会话策略由后端处理 |
 | AccountNavEntry | `components/account/AccountNavEntry.tsx` | Shell 内当前用户身份摘要与账户入口；目标路径由调用方提供 |
 
 ## 4.1) Public Entry

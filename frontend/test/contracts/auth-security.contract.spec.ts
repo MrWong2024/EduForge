@@ -734,6 +734,35 @@ test("only status 400 plus a root stable code selects password or reset-token er
   }
 });
 
+test("only a password change with a root record conflict at 409 requires account review", () => {
+  const code = "RECORD_VERSION_CONFLICT";
+  const conflict = new BrowserFetchJsonError(409, { code, message: "private-backend-message" });
+  expect(getAuthError(conflict, "change")).toEqual({
+    status: 409,
+    summary: "账户信息已更新，本次密码修改未生效。请先核对最新账户信息，再决定是否重新提交。",
+    recovery: "review-account",
+  });
+
+  const ordinary = { status: 409, summary: "请求未能完成，请检查后重新提交。" };
+  for (const data of [
+    { code: "PAGE_ACCOUNT_MISMATCH" },
+    { code: "OTHER_CONFLICT" },
+    { code: code + " " },
+    { message: code },
+    { error: { code } },
+  ]) {
+    expect(getAuthError(new BrowserFetchJsonError(409, data), "change")).toEqual(ordinary);
+  }
+  for (const operation of ["login", "forgot", "reset"] as const) {
+    expect(getAuthError(conflict, operation)).toEqual(ordinary);
+  }
+  expect(getAuthError(conflict, "login-probe").recovery).toBe("check-login");
+  expect(getAuthError(new BrowserFetchJsonError(400, { code }), "change")).toEqual({
+    status: 400,
+    summary: "输入有误，请检查填写内容后重新提交。",
+  });
+});
+
 test("401 preserves safe login and changed-credential recovery boundaries", () => {
   const login = getAuthError(new BrowserFetchJsonError(401, {}), "login");
   expect(login.summary).toMatch(/账号.*密码|邮箱.*密码/);
@@ -742,7 +771,7 @@ test("401 preserves safe login and changed-credential recovery boundaries", () =
   expect(change.summary).toMatch(/当前密码/);
   expect(change.summary).toMatch(/会话|凭据/);
   expect(change.recovery).toBe("login");
-  expect(change.summary).not.toMatch(/未修改|没有修改|没有改变/);
+  expect(change.summary).not.toMatch(/未修改|没有修改|没有改变|未生效/);
 });
 
 test("network/server failures and a post-login probe preserve uncertain outcomes", () => {
@@ -754,7 +783,7 @@ test("network/server failures and a post-login probe preserve uncertain outcomes
       const result = getAuthError(error, operation);
       expect(result.summary).toMatch(/确认/);
       expect(result.summary).toMatch(/新密码登录/);
-      expect(result.summary).not.toMatch(/未修改|没有修改|没有改变/);
+      expect(result.summary).not.toMatch(/未修改|没有修改|没有改变|未生效/);
       expect(result.recovery).toBe("reset");
     }
     const login = getAuthError(error, "login");
@@ -776,7 +805,7 @@ test("all public auth errors hide raw payloads, messages, codes and stack detail
     "change",
     "login-probe",
   ] as const) {
-    for (const status of [400, 401, 403, 404, 500]) {
+    for (const status of [400, 401, 403, 404, 409, 500]) {
       const result = getAuthError(
         new BrowserFetchJsonError(
           status,

@@ -61,6 +61,7 @@
   - 调用方：`app/teacher/layout.tsx`、`app/student/layout.tsx`。
   - 师生角色门禁、账号展示和编辑身份复核消费同一正式角色合同。旧单值 `role` 无授权或展示用途。畸形角色会进入相应的身份未确认路径，合法身份缺少所需角色沿用原失权路径。
 - 当前用户改密：`ChangePasswordForm` -> `/api/proxy/users/me/change-password` -> `POST /api/users/me/change-password`。
+  - 只提交 `currentPassword` 和 `newPassword`，业务版本由后端取得。仅改密收到 HTTP 409 且根 `code` 为 `RECORD_VERSION_CONFLICT` 时，明确本次未生效并暂停提交。用户主动读取 `users/me` 核对最新资料，确认原账号及当前页面资格后才可主动重新提交，不自动重放。
   - 注意：会话失效策略由后端处理，前端不自行清理其它 session。
 
 ### 3.2 Teacher 课程 / 班级 / 成员

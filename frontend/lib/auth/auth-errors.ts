@@ -1,4 +1,5 @@
 import { BrowserFetchJsonError } from "@/lib/api/browser-client";
+import { isRecordVersionConflict } from "@/lib/api/record-version";
 import { PASSWORD_RULES } from "@/lib/auth/password-policy";
 
 export type AuthOperation = "login" | "forgot" | "reset" | "change" | "login-probe";
@@ -6,7 +7,7 @@ export type AuthOperation = "login" | "forgot" | "reset" | "change" | "login-pro
 export type AuthError = {
   status?: number;
   summary: string;
-  recovery?: "check-login" | "login" | "reset";
+  recovery?: "check-login" | "login" | "reset" | "review-account";
 };
 
 export function getAuthError(error: unknown, operation: AuthOperation): AuthError {
@@ -17,6 +18,14 @@ export function getAuthError(error: unknown, operation: AuthOperation): AuthErro
       status,
       summary: "登录请求已成功，但登录状态确认失败。请刷新核对登录状态，或返回登录入口核实。",
       recovery: "check-login",
+    };
+  }
+
+  if (operation === "change" && isRecordVersionConflict(error)) {
+    return {
+      status,
+      summary: "账户信息已更新，本次密码修改未生效。请先核对最新账户信息，再决定是否重新提交。",
+      recovery: "review-account",
     };
   }
 
