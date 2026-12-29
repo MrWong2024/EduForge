@@ -2,6 +2,7 @@
 
 import { useContext, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import { ConfirmDialog } from "@/components/blocks/ConfirmDialog";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { LayoutIdentityUnavailable, usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
@@ -15,6 +16,7 @@ import { useCurrentPage } from "@/lib/routes/use-current-page";
 import {
   beginTeacherEdit,
   editOwner,
+  planTeacherEditRestart,
   readTeacherEdit,
   type TeacherEditRecord,
 } from "@/lib/teacher-record-edit";
@@ -55,6 +57,11 @@ export function TeacherRecordEdit<T extends TeacherEditRecord, D, P extends { ex
   const opening = matches && initial?.status === "ACTIVE" ? initial : null;
   const [session, setSession] = useState(() => opening ? beginTeacherEdit(opening, toDraft) : null);
   const [observed, setObserved] = useState(matches ? initial : undefined);
+  const [replacement, setReplacement] = useState<{
+    session: NonNullable<typeof session>;
+    version: number;
+    isCurrent: () => boolean;
+  } | null>(null);
 
   // The layout owns account lifetime, the page owns resource identity. A new
   // server render can establish the first valid basis, never replace a draft.
@@ -169,9 +176,13 @@ export function TeacherRecordEdit<T extends TeacherEditRecord, D, P extends { ex
 
   const superseded = review?.latest && observed && observed.version > review.latest.version;
   const compared = phase === "reading" || review?.failure || superseded ? undefined : review?.latest;
+  const plan = planTeacherEditRestart(session, compared, toDraft, body);
+  if (replacement && (replacement.session !== session || replacement.version !== plan?.next.baseline.version)) {
+    setReplacement(null);
+  }
   const restart = (keepReference: boolean) => {
-    if (busy.current || compared?.status !== "ACTIVE" || !scope?.canWrite()) return;
-    setSession(beginTeacherEdit(compared, toDraft, keepReference ? draft : undefined));
+    if (busy.current || !plan || !scope?.canWrite()) return;
+    setSession(keepReference ? plan.next : { ...plan.next, reference: undefined });
     setReview(null);
   };
 
@@ -204,10 +215,37 @@ export function TeacherRecordEdit<T extends TeacherEditRecord, D, P extends { ex
             <button type="button" className={secondary} disabled={phase === "reading"} onClick={compare}>
               {phase === "reading" ? "核对中..." : "核对最新内容"}
             </button>
-            {compared?.status === "ACTIVE" && (
+            {plan && (
               <>
-                <button type="button" className={secondary} onClick={() => restart(false)}>放弃草稿</button>
-                <button type="button" className={primary} onClick={() => restart(true)}>基于最新记录重新编辑</button>
+                <button type="button" className={secondary} onClick={() => restart(false)}>
+                  {plan.requiresConfirmation ? "放弃本轮草稿和上一份参考原稿，采用最新记录" : "放弃草稿"}
+                </button>
+                <button
+                  type="button"
+                  className={primary}
+                  onClick={() => {
+                    if (plan.requiresConfirmation) {
+                      setReplacement({ session, version: plan.next.baseline.version, isCurrent: capturePage() });
+                    } else {
+                      restart(true);
+                    }
+                  }}
+                >
+                  基于最新记录重新编辑
+                </button>
+                {replacement && (
+                  <ConfirmDialog
+                    title="替换上一份参考原稿？"
+                    description="重新编辑后，将保留本轮草稿作为参考，并替换上一份参考原稿。若仍需上一份原稿，请先取消并复制其中的内容。"
+                    confirmLabel="替换并重新编辑"
+                    destructive
+                    onCancel={() => setReplacement(null)}
+                    onConfirm={() => {
+                      setReplacement(null);
+                      if (replacement.isCurrent()) restart(true);
+                    }}
+                  />
+                )}
               </>
             )}
           </div>
@@ -215,7 +253,7 @@ export function TeacherRecordEdit<T extends TeacherEditRecord, D, P extends { ex
       )}
       {reference !== undefined && (
         <div className="mt-4 rounded-md bg-zinc-50 p-3 text-sm text-zinc-700">
-          <Preview title="原草稿（仅供参考，未合并）" text={describe(reference)} />
+          <Preview title="上一份参考原稿（仅供参考，未合并）" text={describe(reference)} />
         </div>
       )}
     </>

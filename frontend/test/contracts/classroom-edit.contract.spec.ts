@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { getTeacherResourceDeleteError } from "../../lib/api/teacher-resource-delete-error";
+import { planTeacherEditRestart } from "../../lib/teacher-record-edit";
 
 import {
   toClassroomCreateResponse,
@@ -242,6 +243,21 @@ test("classroom edits include only a changed name and the opening classroom vers
   const newer = toClassroomEditDetailResponse({ ...classroomResponse, version: 34, name: "班\r\n级" });
   expect(classroomEditRequest(newer, "班级")).toBeUndefined();
   expect(classroomEditRequest(newer, " 新班名 ")).toStrictEqual({ expectedVersion: 34, name: " 新班名 " });
+});
+
+test("an empty classroom name is a draft and can also be the earlier reference", () => {
+  const current = toClassroomEditDetailResponse(classroomResponse);
+  const latest = toClassroomEditDetailResponse({ ...classroomResponse, version: 1, name: " 新班名 " });
+  const plan = (draft: string, reference: string) => planTeacherEditRestart(
+    { draft, reference }, latest, (row) => toClassroomNameInputValue(row.name), classroomEditRequest(current, draft),
+  );
+  expect(plan("", "上一份班名")).toStrictEqual({
+    requiresConfirmation: true, next: { baseline: latest, draft: " 新班名 ", reference: "" },
+  });
+  expect(plan(baselineName, "")).toMatchObject({ requiresConfirmation: false, next: { reference: "" } });
+  expect(plan(" 本轮班名 ", "")).toMatchObject({
+    requiresConfirmation: true, next: { reference: " 本轮班名 " },
+  });
 });
 
 test("classroom identity, owner, associated course, original text and next version must all match", () => {

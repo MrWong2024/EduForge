@@ -25,6 +25,21 @@ export function beginTeacherEdit<T extends TeacherEditRecord, D>(
   return { baseline, draft: toDraft(baseline), reference };
 }
 
+export function planTeacherEditRestart<T extends TeacherEditRecord, D>(
+  { draft, reference }: { draft: D; reference?: D },
+  compared: T | undefined,
+  toDraft: (record: T) => D,
+  request: { expectedVersion: number } | null | undefined,
+) {
+  if (compared?.status !== "ACTIVE") return null;
+  // Only undefined means unchanged. An incomplete draft (including an empty name) is still input.
+  const hasInput = request !== undefined;
+  return {
+    requiresConfirmation: reference !== undefined && hasInput,
+    next: beginTeacherEdit(compared, toDraft, reference !== undefined && !hasInput ? reference : draft),
+  };
+}
+
 export async function readTeacherEdit<T extends TeacherEditRecord>(
   fetchJson: PageFetch,
   path: string,

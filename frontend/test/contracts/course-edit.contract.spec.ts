@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createPageFetch, type PageAccountScope } from "../../lib/api/browser-client";
-import { beginTeacherEdit, readTeacherEdit } from "../../lib/teacher-record-edit";
+import { beginTeacherEdit, planTeacherEditRestart, readTeacherEdit } from "../../lib/teacher-record-edit";
 import { getTeacherResourceDeleteError } from "../../lib/api/teacher-resource-delete-error";
 import {
   toCourseCreateResponse,
@@ -461,7 +461,10 @@ test("restart uses the entire new course, keeps the draft for reference only and
   const original = toCourseDetailResponse(courseResponse);
   const draft = { ...baseline, term: "较早的输入" };
   const current = toCourseDetailResponse({ ...courseResponse, version: 1, name: "另一页面的名称" });
-  const restarted = beginTeacherEdit(current, toCourseEditFields, draft);
+  const plan = planTeacherEditRestart({ draft }, current, toCourseEditFields, courseEditRequest(original, draft));
+  if (!plan) throw new Error("Expected a reviewed active course");
+  expect(plan.requiresConfirmation).toBe(false);
+  const restarted = plan.next;
   expect(restarted.reference).toEqual(draft);
   expect(restarted.draft).toMatchObject({ name: "另一页面的名称", term: courseResponse.term });
   expect(courseEditRequest(restarted.baseline, restarted.draft)).toBeUndefined();
@@ -470,6 +473,37 @@ test("restart uses the entire new course, keeps the draft for reference only and
     .toEqual({ expectedVersion: 1, term: "用户重新输入" });
   expect(beginTeacherEdit(current, toCourseEditFields).reference).toBeUndefined();
   expect(() => beginTeacherEdit({ ...current, status: "ARCHIVED" }, toCourseEditFields)).toThrow();
+});
+
+test("a later course review keeps the reference unless a changed or incomplete draft replaces it explicitly", () => {
+  const current = toCourseDetailResponse({ ...courseResponse, version: 1 });
+  const latest = toCourseDetailResponse({
+    ...courseResponse, version: 2, name: "最新名称", term: "新学期", courseLabel: "数据结构",
+  });
+  const reference = { ...baseline, name: "第一份原稿" };
+  const session = beginTeacherEdit(current, toCourseEditFields, reference);
+  const changed = { ...session.draft, code: "  CS202  ", term: " 第二份原稿 ", courseLabel: "" };
+  const plan = (draft: typeof baseline, compared = latest) =>
+    planTeacherEditRestart({ ...session, draft }, compared, toCourseEditFields, courseEditRequest(current, draft));
+  const restored = { ...changed, term: baseline.term, courseLabel: baseline.courseLabel, code: " CS101 " };
+  for (const draft of [session.draft, restored]) {
+    const restart = plan(draft);
+    expect(restart?.requiresConfirmation).toBe(false);
+    expect(restart?.next.reference).toBe(reference);
+  }
+  for (const draft of [changed, { ...changed, term: "" }]) {
+    const restart = plan(draft);
+    if (!restart) throw new Error("Expected a reviewed active course");
+    expect(restart.requiresConfirmation).toBe(true);
+    expect(session.reference).toBe(reference);
+    expect(restart.next.reference).toStrictEqual(draft);
+    expect(restart.next.baseline).toBe(latest);
+    expect(restart.next.draft).toStrictEqual({
+      code: "CS101", name: "最新名称", term: "新学期", courseLabel: "数据结构",
+    });
+    expect(courseEditRequest(latest, restart.next.draft)).toBeUndefined();
+  }
+  expect(plan(changed, { ...latest, version: 3, status: "ARCHIVED" })).toBeNull();
 });
 
 test("a delayed read from an earlier visit cannot replace a later confirmed course save", async () => {

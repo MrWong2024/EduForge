@@ -13,7 +13,9 @@ import {
   buildTaskTemplateEditRequest,
   confirmTaskTemplateEditReceipt,
   isCurrentTaskTemplate,
+  isCurrentTaskTemplateConfirmation,
   observeTaskTemplate,
+  planTaskTemplateRestart,
   resolveTaskTemplateEditRead,
   resolveTaskTemplateReviewRead,
   startTaskTemplateEditSession,
@@ -1043,6 +1045,58 @@ test("a clean session adopts the complete newer snapshot after restored edits or
       kind: "adopt", session: { baseline: publishedTask, draft: published },
     });
   }
+});
+
+test("a second template review preserves the previous reference until raw new input replaces it by choice", () => {
+  const first = { baseline: current, draft: { ...baseline, title: "  第一份草稿  " } };
+  const original = planTaskTemplateRestart(first, null, buildTaskTemplateEditRequest(current, first.draft));
+  expect(original.requiresConfirmation).toBe(false);
+  expect(original.reference).toBe(first);
+  const saved = toLearningTaskDetailResponse({ ...next, title: "第一轮正式标题" });
+  const opened = startTaskTemplateEditSession(saved);
+  for (const draft of [opened.draft, { ...opened.draft, title: " 第一轮正式标题 ", rubricNotes: "旧评阅文字" }]) {
+    const plan = planTaskTemplateRestart({ baseline: saved, draft }, first, buildTaskTemplateEditRequest(saved, draft));
+    expect(plan.requiresConfirmation).toBe(false);
+    expect(plan.reference).toBe(first);
+  }
+  const latest = toLearningTaskDetailResponse({
+    ...next, version: 2, title: "最新正式标题", aiContextRefs: [refs[1], refs[0]],
+  });
+  for (const [aiContextText, kind] of [
+    [JSON.stringify(latestRefs), "changed"],
+    ['[\n  {"archivePath":  ', "invalid"],
+  ]) {
+    const draft: TaskTemplateEditDraft = {
+      ...opened.draft, description: "  第二份\n    未提交  \n", rubricNotes: "  本轮评阅\n\n  保留缩进  ",
+      visibility: "SHARED", courseLabel: "软件工程", difficulty: "hard", aiContextText,
+    };
+    const session = { baseline: saved, draft: { ...draft } };
+    const request = buildTaskTemplateEditRequest(saved, session.draft);
+    expect(request.kind).toBe(kind);
+    expect(observeTaskTemplate(session, latest)).toStrictEqual({ kind: "review", latest });
+    const plan = planTaskTemplateRestart(session, first, request);
+    expect(plan.requiresConfirmation).toBe(true);
+    expect(first.draft.title).toBe("  第一份草稿  ");
+    expect(plan.reference).toBe(session);
+    expect(plan.reference).toStrictEqual({ baseline: saved, draft });
+  }
+  const restarted = startTaskTemplateEditSession(latest);
+  expect(restarted).toStrictEqual({
+    baseline: latest,
+    draft: { ...baseline, title: "最新正式标题", aiContextText: JSON.stringify([refs[1], refs[0]], null, 2) },
+  });
+  expect(buildTaskTemplateEditRequest(restarted.baseline, restarted.draft)).toEqual({ kind: "unchanged" });
+});
+
+test("template confirmation belongs to its session and reviewed version, including a same-version reread", () => {
+  const session = { baseline: current, draft: { ...baseline, title: "本轮草稿" } };
+  const confirmation = { session, task: publishedTask };
+  expect(isCurrentTaskTemplateConfirmation(confirmation, session, { ...publishedTask })).toBe(true);
+  expect(isCurrentTaskTemplateConfirmation(confirmation, { ...session }, publishedTask)).toBe(false);
+  expect(isCurrentTaskTemplateConfirmation(confirmation, session, { ...publishedTask, version: 3 })).toBe(false);
+  expect(isCurrentTaskTemplateConfirmation(confirmation, session, {
+    ...publishedTask, version: 3, status: "ARCHIVED",
+  })).toBe(false);
 });
 
 const unsavedFields: {

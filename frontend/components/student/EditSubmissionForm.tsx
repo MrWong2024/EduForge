@@ -3,6 +3,7 @@
 import { useCallback, useContext, useRef, useState, useTransition } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { useRouter } from "next/navigation";
+import { ConfirmDialog } from "@/components/blocks/ConfirmDialog";
 import { ErrorState } from "@/components/blocks/ErrorState";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
 import { usePageLayoutAccount } from "@/components/layout/PageAccountBoundary";
@@ -11,10 +12,7 @@ import { SubmissionAiReview, type SubmissionAiReviewHandle } from "@/components/
 import { SubmissionFeedbackHistory } from "@/components/student/SubmissionFeedbackHistory";
 import { BrowserFetchJsonError, isPageAccountMismatch } from "@/lib/api/browser-client";
 import { PageAccountContext, usePageFetch } from "@/lib/api/use-page-fetch";
-import type {
-  SubmissionDetailResponse,
-  UpdateSubmissionRequest,
-} from "@/lib/api/types-student";
+import type { SubmissionDetailResponse } from "@/lib/api/types-student";
 import {
   readSubmissionDetailForViewer,
   readSubmissionEditReceipt,
@@ -34,7 +32,9 @@ import {
   isSubmissionReviewStarted,
   isSubmissionReviewStartedError,
   planSubmissionEdit,
+  planSubmissionRestart,
   selectSubmissionDisplayDetail,
+  type SubmissionEditDraft,
   type SubmissionEditingReadState,
 } from "@/lib/learning-tasks/text-submission";
 import {
@@ -44,10 +44,6 @@ import {
 import { paths } from "@/lib/routes/paths";
 import { useCurrentPage } from "@/lib/routes/use-current-page";
 import { toDisplayDate, toDisplayLateDuration, toDisplayText } from "@/lib/ui/format";
-
-type Draft = UpdateSubmissionRequest["content"] & {
-  baseline: SubmissionDetailResponse;
-};
 
 export type EditSubmissionContext = SubmissionWithFeedback & {
   viewerId: string;
@@ -146,8 +142,13 @@ function SubmissionEditor({
   const [{ snapshot, saved }, setEditingRead] =
     useState<SubmissionEditingReadState>(() => ({ snapshot: context, saved: null }));
   const [unavailable, setUnavailable] = useState<number | "viewer" | null>(null);
-  const [draft, setDraft] = useState<Draft | null>(null);
-  const [reference, setReference] = useState<Draft | null>(null);
+  const [draft, setDraft] = useState<SubmissionEditDraft | null>(null);
+  const [reference, setReference] = useState<SubmissionEditDraft | null>(null);
+  const [replacement, setReplacement] = useState<{
+    draft: SubmissionEditDraft;
+    checked: SubmissionDetailResponse;
+    isCurrent: () => boolean;
+  } | null>(null);
   const [protectedWrite, setProtectedWrite] = useState(false);
   const [requiresReopen, setRequiresReopen] = useState(false);
   const pendingWrite = useRef<{
@@ -228,13 +229,13 @@ function SubmissionEditor({
     !isSubmissionEditCurrent(draft.baseline, current);
   const recovering = blocked || revisionChanged || (draft !== null && !!current && !canEdit);
   const request = draft && planSubmissionEdit(draft.baseline, draft);
-  const checkedBaseline = checked && captureSubmissionEditBaseline(checked);
-  const canConfirmCurrent =
-    recovering &&
-    draft !== null &&
-    checkedBaseline !== null &&
-    canEdit &&
-    isSubmissionEditCurrent(checkedBaseline, current);
+  const restart = recovering && draft && checked && current && !isReviewLocked
+    ? planSubmissionRestart(draft, reference, checked, current, request)
+    : null;
+  if (replacement && (!restart?.requiresConfirmation ||
+      replacement.draft !== draft || replacement.checked !== checked)) {
+    setReplacement(null);
+  }
   const customLanguages = draft
     ? [...new Set([draft.baseline.content.language, draft.language])].filter(
         (language) =>
@@ -319,16 +320,25 @@ function SubmissionEditor({
       setBusy(false);
     }
   };
-  const confirmCurrent = (restart: boolean) => {
-    if (!canConfirmCurrent || !draft || !current || aiPending || busy || refreshing || inFlight.current)
+  const confirmCurrent = (action: "discard" | "restart" | "replace") => {
+    if (!restart || !draft || !checked || aiPending || busy || refreshing || inFlight.current)
       return;
-    setReference(restart ? draft : null);
-    setDraft(restart ? { baseline: current, ...current.content } : null);
+    if (action === "restart" && restart.requiresConfirmation) {
+      setReplacement({ draft, checked, isCurrent: captureCurrentPage() });
+      return;
+    }
+    if (action === "replace") {
+      setReplacement(null);
+      if (!replacement?.isCurrent()) return;
+    }
+    const discard = action === "discard";
+    setReference(discard ? null : restart.reference);
+    setDraft(discard ? null : restart.draft);
     setBlocked(false);
     setChecked(null);
-    setMessage(restart
-      ? "已从最新正式作品开始重新编辑。原稿单独保留供复制，请自行重新填写需要修改的内容。"
-      : "已放弃原稿，采用最新正式作品。");
+    setMessage(discard
+      ? "已放弃原稿，采用最新正式作品。"
+      : "已从最新正式作品开始重新编辑。原稿单独保留供复制，请自行重新填写需要修改的内容。");
   };
   const cancelEdit = () => {
     if (busy || refreshing || inFlight.current) return;
@@ -444,7 +454,7 @@ function SubmissionEditor({
           </button>
         ) : (
           <form onSubmit={save} className="min-w-0 space-y-3">
-            {recovering && <h3 className="font-semibold">原稿（保留供复制）</h3>}
+            {recovering && <h3 className="font-semibold">本轮草稿（起点版本 {draft.baseline.version}，保留供复制）</h3>}
             {recovering && <p className="whitespace-pre-wrap break-all">原语言值：{draft.language}</p>}
             <fieldset
               disabled={busy || refreshing}
@@ -551,21 +561,33 @@ function SubmissionEditor({
               >
                 查看最新已保存作品
               </button>
-              {canConfirmCurrent && (
+              {restart && (
                 <>
                   <button type="button" disabled={aiPending || busy || refreshing}
-                    onClick={() => confirmCurrent(false)}
+                    onClick={() => confirmCurrent("discard")}
                     className="text-blue-700 underline disabled:text-zinc-500">
-                    放弃原稿，采用最新正式记录
+                    {restart.requiresConfirmation
+                      ? "放弃本轮草稿和上一份参考原稿，采用最新正式记录"
+                      : "放弃原稿，采用最新正式记录"}
                   </button>
                   <button type="button" disabled={aiPending || busy || refreshing}
-                    onClick={() => confirmCurrent(true)}
+                    onClick={() => confirmCurrent("restart")}
                     className="rounded-md bg-zinc-900 px-3 py-2 text-white disabled:bg-zinc-400">
                     基于最新正式记录重新编辑
                   </button>
                 </>
               )}
             </div>
+            {replacement && restart && (
+              <ConfirmDialog
+                title="替换上一份参考原稿？"
+                description="重新编辑后，将保留本轮草稿作为参考，并替换上一份参考原稿。若仍需上一份原稿，请先取消并复制其中的内容。"
+                confirmLabel="替换并重新编辑"
+                destructive
+                onCancel={() => setReplacement(null)}
+                onConfirm={() => confirmCurrent("replace")}
+              />
+            )}
             {checked && !isSubmissionEditCurrent(checked, current) ? (
               <p className="text-amber-900">已核对的版本已不是当前版本，请重新查看最新已保存作品。</p>
             ) : null}
@@ -668,10 +690,10 @@ function SubmissionEditor({
   );
 }
 
-function DraftReference({ draft }: { draft: Draft }) {
+function DraftReference({ draft }: { draft: SubmissionEditDraft }) {
   return (
     <section className="min-w-0 space-y-2 rounded-md bg-amber-50 p-3">
-      <h3 className="font-medium">原稿参考（不会自动写入新版本）</h3>
+      <h3 className="font-medium">上一份参考原稿（起点版本 {draft.baseline.version}，不会自动写入新版本）</h3>
       <p className="whitespace-pre-wrap break-all">语言原值：{draft.language}</p>
       <pre className="max-h-64 overflow-auto whitespace-pre rounded bg-white p-2">{draft.codeText}</pre>
       <p className="whitespace-pre-wrap break-all">提交说明：{draft.submissionNote || "未填写提交说明"}</p>

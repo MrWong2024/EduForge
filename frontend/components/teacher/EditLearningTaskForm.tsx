@@ -36,7 +36,9 @@ import {
   buildTaskTemplateEditRequest,
   describeTaskTemplateReadProblem,
   isCurrentTaskTemplate,
+  isCurrentTaskTemplateConfirmation,
   observeTaskTemplate,
+  planTaskTemplateRestart,
   resolveTaskTemplateReviewRead,
   startTaskTemplateEditSession,
   taskTemplateWriteProblem,
@@ -75,11 +77,16 @@ const confirmations = {
     label: "放弃原稿",
     description: "将采用核对到的完整记录，当前原稿会丢失。",
   },
+  restart: {
+    label: "替换并重新编辑",
+    description: "重新编辑后，将保留本轮草稿作为参考，并替换上一份参考原稿。若仍需上一份原稿，请先取消并复制其中的内容。",
+  },
 };
 
 type Confirmation = {
   action: keyof typeof confirmations;
   task: LearningTaskDetailResponse;
+  session: TaskTemplateEditSession;
   isCurrent: () => boolean;
 };
 
@@ -125,7 +132,8 @@ export function EditLearningTaskForm({
   const effectiveReadOnly = !canEditTaskTemplate(currentUserId, lifecycleTask.createdById, lifecycleTask.status);
   const publisherLabel = getPublisherLabel(lifecycleTask.publisher, currentUserId);
   const requestPlan = useMemo(() => buildTaskTemplateEditRequest(baseline, draft), [baseline, draft]);
-  const dirty = requestPlan.kind !== "unchanged";
+  const restartPlan = planTaskTemplateRestart(session, reference, requestPlan);
+  const { dirty, requiresConfirmation } = restartPlan;
   const isBusy = !!busy || !!confirmation;
   const locked = isBusy || !!review;
   const { title, knowledgeModule, description, courseLabel, visibility, difficulty, rubricNotes, aiContextText } =
@@ -270,16 +278,21 @@ export function EditLearningTaskForm({
 
   function ask(action: Confirmation["action"]) {
     if (effectiveReadOnly || isBusy || operationInProgress.current || !account?.canWrite()) return;
-    if (action === "adopt" ? !review?.latest : review || dirty !== (action === "discard")) return;
-    setConfirmation({ action, task: lifecycleTask, isCurrent: captureVisit() });
+    if (action === "adopt" || action === "restart") {
+      if (!review?.latest) return;
+      if (action === "restart" && !requiresConfirmation) return restart(review.latest);
+    } else if (review || dirty !== (action === "discard")) return;
+    setConfirmation({ action, task: lifecycleTask, session, isCurrent: captureVisit() });
   }
 
   function confirm() {
     setConfirmation(null);
     if (!confirmation || !confirmation.isCurrent() || operationInProgress.current || !account?.canWrite()) return;
+    if (!isCurrentTaskTemplateConfirmation(confirmation, session, lifecycleTask)) return;
     const { action, task } = confirmation;
-    if (!isCurrentTaskTemplate(task, lifecycleTask) || task.version !== lifecycleTask.version) return;
-    if (action === "discard" || action === "adopt") {
+    if (action === "restart") {
+      restart(task);
+    } else if (action === "discard" || action === "adopt") {
       resetEditor(task);
       if (action === "adopt") setReference(null);
     } else {
@@ -287,10 +300,9 @@ export function EditLearningTaskForm({
     }
   }
 
-  function restart() {
-    if (!review?.latest || effectiveReadOnly || isBusy || operationInProgress.current || !account?.canWrite()) return;
-    if (dirty) setReference(session);
-    resetEditor(review.latest);
+  function restart(task: LearningTaskDetailResponse) {
+    setReference(restartPlan.reference);
+    resetEditor(task);
     headingRef.current?.focus();
   }
 
@@ -599,9 +611,10 @@ export function EditLearningTaskForm({
                 <>
                   <button type="button" disabled={isBusy} onClick={() => ask("adopt")} aria-haspopup="dialog"
                     className="rounded border border-red-200 bg-white px-3 py-1.5 text-red-700 disabled:text-zinc-500">
-                    放弃原稿，采用最新记录
+                    {requiresConfirmation ? "放弃本轮草稿和上一份参考原稿，采用最新记录" : "放弃原稿，采用最新记录"}
                   </button>
-                  <button type="button" disabled={isBusy} onClick={restart}
+                  <button type="button" disabled={isBusy} onClick={() => ask("restart")}
+                    aria-haspopup={requiresConfirmation ? "dialog" : undefined}
                     className="rounded border border-blue-300 bg-white px-3 py-1.5 text-blue-700 disabled:text-zinc-500">
                     基于最新记录重新编辑
                   </button>
@@ -614,8 +627,11 @@ export function EditLearningTaskForm({
 
       {confirmation ? (
         <ConfirmDialog
-          title={`${confirmations[confirmation.action].label}：${confirmation.task.title}`}
-          description={confirmations[confirmation.action].description}
+          title={confirmation.action === "restart" ? "替换上一份参考原稿？"
+            : `${confirmations[confirmation.action].label}：${confirmation.task.title}`}
+          description={confirmation.action === "adopt" && requiresConfirmation
+            ? "将放弃本轮草稿和上一份参考原稿，采用核对到的完整记录。"
+            : confirmations[confirmation.action].description}
           confirmLabel={confirmations[confirmation.action].label}
           destructive={confirmation.action !== "publish"}
           onCancel={() => setConfirmation(null)}

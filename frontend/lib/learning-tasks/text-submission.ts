@@ -153,6 +153,28 @@ export function planSubmissionEdit(
   );
 }
 
+export type SubmissionEditDraft = UpdateSubmissionRequest["content"] & {
+  baseline: SubmissionDetailResponse;
+};
+
+export function planSubmissionRestart(
+  draft: SubmissionEditDraft,
+  reference: SubmissionEditDraft | null,
+  checked: SubmissionDetailResponse,
+  current: SubmissionDetailResponse,
+  request: UpdateSubmissionRequest | null,
+) {
+  if (!canEditSubmission(checked) || !canEditSubmission(current) ||
+      !isSubmissionEditCurrent(checked, current)) return null;
+
+  // The request can contain original line endings instead of the actual input.
+  return {
+    requiresConfirmation: reference !== null && request !== null,
+    reference: reference && !request ? reference : draft,
+    draft: { baseline: current, ...current.content },
+  };
+}
+
 export const isDraftRevisionCurrent = (
   baseRevision: unknown,
   currentRevision: unknown,

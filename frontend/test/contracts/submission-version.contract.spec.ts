@@ -25,6 +25,7 @@ import {
   acceptSubmissionEditingRead, acceptSubmissionEditingSnapshot, buildTextSubmissionRequest,
   canCreateTextSubmission, canEditSubmission, captureSubmissionEditBaseline,
   getSubmissionEditError, getTextSubmissionError, isSubmissionEditCurrent, planSubmissionEdit,
+  planSubmissionRestart,
 } from "../../lib/learning-tasks/text-submission";
 
 const studentId = "a".repeat(24);
@@ -394,6 +395,65 @@ for (const [label, remote, status, rejection] of [
     expect(calls.map((call) => call.method)).toEqual(["PATCH", "GET"]);
   });
 }
+
+test("consecutive restarts preserve a student's actual drafts separately from the checked work", () => {
+  const first = Object.freeze({ baseline, ...draft });
+  const middle = toSubmissionDetailResponse({
+    ...saved, content: { ...content, codeText: "  middle\r\nline 2\r\n" },
+  });
+  const latest = toSubmissionDetailResponse({
+    ...saved, version: 19, classroomTaskVersion: 5, contentRevision: 4,
+    content: { ...draft, codeText: "latest\n", language: "python" }, language: "python",
+  });
+  const initialRestart = planSubmissionRestart(first, null, middle, middle, planSubmissionEdit(baseline, first))!;
+  expect(initialRestart.requiresConfirmation).toBe(false);
+  expect(initialRestart.reference).toBe(first);
+  expect(initialRestart.draft).toStrictEqual({ baseline: middle, ...middle.content });
+
+  const changed = Object.freeze({
+    ...initialRestart.draft, codeText: "  middle\nline 2\n", submissionNote: "",
+  });
+  const reverted = { ...changed, submissionNote: "  原注\n" };
+  for (const input of [initialRestart.draft, reverted]) {
+    const next = planSubmissionRestart(input, first, latest, latest, planSubmissionEdit(middle, input))!;
+    expect(next.requiresConfirmation).toBe(false);
+    expect(next.reference).toBe(first);
+    expect(next.draft).toStrictEqual({ baseline: latest, ...latest.content });
+    expect(planSubmissionEdit(next.draft.baseline, next.draft)).toBeNull();
+  }
+
+  expect(planSubmissionEdit(middle, changed)?.content.codeText).toBe("  middle\r\nline 2\r\n");
+  for (const input of [changed, { ...changed, language: "java", codeText: " \n " }]) {
+    const next = planSubmissionRestart(input, first, latest, latest, planSubmissionEdit(middle, input))!;
+    expect(next.requiresConfirmation).toBe(true);
+    expect(first).toStrictEqual({ baseline, language: " MyLang ", codeText: "  B\n", submissionNote: "" });
+    expect(next.reference).toBe(input);
+    expect(next.draft).toStrictEqual({ baseline: latest, ...latest.content });
+    expect(planSubmissionEdit(next.draft.baseline, next.draft)).toBeNull();
+    expect(planSubmissionEdit(next.draft.baseline, { ...next.draft, submissionNote: "new" }))
+      .toStrictEqual({
+        expectedVersion: 19, expectedClassroomTaskVersion: 5,
+        content: { codeText: "latest\n", language: "python", submissionNote: "new" },
+      });
+  }
+});
+
+test("a checked restart remains valid only for the same editable work and classroom versions", () => {
+  const reference = { baseline, ...draft };
+  const checked = toSubmissionDetailResponse({ ...work, classroomTaskVersion: 5 });
+  const input = { baseline, ...content, submissionNote: "second" };
+  const request = planSubmissionEdit(baseline, input);
+  const reread = toSubmissionDetailResponse({ ...work, classroomTaskVersion: 5 });
+  expect(planSubmissionRestart(input, reference, checked, reread, request)?.draft.baseline).toBe(reread);
+  for (const current of [
+    { ...saved, classroomTaskVersion: 5 }, { ...work, classroomTaskVersion: 6 },
+    { ...pinned, classroomTaskVersion: 5 }, { ...work, classroomTaskVersion: 5, editing: expired },
+    { ...remoteClosed, classroomTaskVersion: 6 },
+  ]) {
+    expect(planSubmissionRestart(input, reference, checked, toSubmissionDetailResponse(current), request))
+      .toBeNull();
+  }
+});
 
 test("review of the saved work uses its displayed content revision even when an edit wins first", async () => {
   const operations = new SubmissionAiOperations(id, work.aiFeedbackStatus, baseline.aiReview, 2, baseline);

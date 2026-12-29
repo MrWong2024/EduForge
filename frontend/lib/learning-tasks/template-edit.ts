@@ -182,6 +182,20 @@ export function startTaskTemplateEditSession(task: LearningTaskDetailResponse): 
   return { baseline: task, draft: toTaskTemplateEditDraft(task) };
 }
 
+export function planTaskTemplateRestart(
+  session: TaskTemplateEditSession,
+  reference: TaskTemplateEditSession | null,
+  request: TaskTemplateEditRequestResult,
+) {
+  // Incomplete input needs the same protection as a valid edit. Keep the raw draft.
+  const dirty = request.kind !== "unchanged";
+  return {
+    dirty,
+    requiresConfirmation: dirty && reference !== null,
+    reference: dirty ? session : reference,
+  };
+}
+
 export function isCurrentTaskTemplate(
   baseline: LearningTaskDetailResponse,
   observed: LearningTaskDetailResponse,
@@ -193,6 +207,15 @@ export function isCurrentTaskTemplate(
       ? observed.status === baseline.status
       : observed.version > baseline.version &&
         LEARNING_TASK_STATUSES.indexOf(observed.status) >= LEARNING_TASK_STATUSES.indexOf(baseline.status));
+}
+
+export function isCurrentTaskTemplateConfirmation(
+  confirmation: { session: TaskTemplateEditSession; task: LearningTaskDetailResponse },
+  session: TaskTemplateEditSession,
+  task: LearningTaskDetailResponse,
+) {
+  return confirmation.session === session && confirmation.task.version === task.version &&
+    isCurrentTaskTemplate(confirmation.task, task);
 }
 
 export function observeTaskTemplate(

@@ -5,7 +5,8 @@ import { TASK_TEMPLATE_VISIBILITY_LABELS } from "@/lib/learning-tasks/template-v
 import { toTaskTemplateEditDraft, type TaskTemplateEditSession } from "@/lib/learning-tasks/template-edit";
 import { getTaskTemplateStatusLabel } from "@/lib/ui/status";
 
-function TemplateContent({ baseline, draft, saved = false }: TaskTemplateEditSession & { saved?: boolean }) {
+function TemplateContent({ baseline, draft, draftLabel }: TaskTemplateEditSession & { draftLabel?: string }) {
+  const saved = draftLabel === undefined;
   const fields = [
     ["标题", draft.title],
     ["知识模块", draft.knowledgeModule],
@@ -21,7 +22,7 @@ function TemplateContent({ baseline, draft, saved = false }: TaskTemplateEditSes
   return (
     <section className="min-w-0 space-y-2">
       <h4 className="font-semibold">
-        {saved ? "最新正式记录" : "我的原稿（可复制）"} · {getTaskTemplateStatusLabel(baseline.status)} · 版本 {baseline.version}
+        {draftLabel ?? "最新正式记录"} · {getTaskTemplateStatusLabel(baseline.status)} · 版本 {baseline.version}
       </h4>
       <dl className="space-y-2">
         {fields.map(([label, value]) => (
@@ -51,15 +52,15 @@ export function TaskTemplateReview({ original, latest }: {
   if (!latest) {
     return (
       <details className="mt-3 rounded border bg-zinc-50 p-3 text-sm">
-        <summary className="cursor-pointer text-blue-700">查看并复制原稿（未合并到当前编辑）</summary>
-        <TemplateContent {...original} />
+        <summary className="cursor-pointer text-blue-700">查看并复制上一份参考原稿（未合并到当前编辑）</summary>
+        <TemplateContent {...original} draftLabel="上一份参考原稿（可复制）" />
       </details>
     );
   }
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <TemplateContent {...original} />
-      <TemplateContent baseline={latest} draft={toTaskTemplateEditDraft(latest)} saved />
+      <TemplateContent {...original} draftLabel="本轮草稿（可复制）" />
+      <TemplateContent baseline={latest} draft={toTaskTemplateEditDraft(latest)} />
     </div>
   );
 }
