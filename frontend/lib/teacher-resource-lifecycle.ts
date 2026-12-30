@@ -65,6 +65,27 @@ export type LifecycleTarget = {
 
 export type LifecycleAction = "archive" | "restore" | "delete";
 export type LifecycleConfirmation = LifecycleTarget & { action: LifecycleAction };
+export type LifecycleRecord = Pick<LifecycleTarget, "id" | "version" | "status">;
+export type LifecycleSuccess = { confirmation: LifecycleConfirmation; version: number | null };
+
+const success = { archive: "已归档", restore: "已恢复为进行中", delete: "已删除" };
+
+export function lifecycleSuccessMessage(
+  { confirmation, version }: LifecycleSuccess,
+  records: readonly LifecycleRecord[] | undefined,
+): string {
+  const { resource, id, displayName, action } = confirmation;
+  const name = resource === "course" ? "课程" : "班级";
+  const subject = `${name}「${displayName}」`;
+  const current = records?.find((record) => isSameObjectId(record.id, id));
+  if (version !== null && current && current.version > version &&
+    current.status !== (action === "archive" ? "ARCHIVED" : "ACTIVE")) {
+    const verb = action === "archive" ? "归档" : "恢复";
+    const status = current.status === "ACTIVE" ? "进行中" : "已归档";
+    return `${subject}本次${verb}操作已成功。该${name}随后又有更新，当前状态为“${status}”。`;
+  }
+  return `${subject}${success[action]}。`;
+}
 
 export async function applyLifecycleAction(
   fetchJson: PageFetch,

@@ -2,7 +2,7 @@
 
 import { useRouter } from "next/navigation";
 import {
-  Children, createContext, startTransition, useContext, useEffect, useRef,
+  Children, createContext, startTransition, useContext, useEffect, useLayoutEffect, useRef,
   useState, useTransition, type ReactNode, type RefObject,
 } from "react";
 import { RefreshButton } from "@/components/blocks/RefreshButton";
@@ -12,11 +12,13 @@ import { useCurrentPage } from "@/lib/routes/use-current-page";
 import {
   applyLifecycleAction,
   lifecycleProblem,
+  lifecycleSuccessMessage,
   type LifecycleConfirmation,
   type LifecycleProblem,
+  type LifecycleRecord,
+  type LifecycleSuccess,
 } from "@/lib/teacher-resource-lifecycle";
 
-const success = { archive: "已归档", restore: "已恢复为进行中", delete: "已删除" };
 const actions = { archive: "归档", restore: "恢复", delete: "删除" };
 
 type ListOperation = {
@@ -37,10 +39,14 @@ const LifecycleListContext = createContext<LifecycleListFeedback | null>(null);
 
 export function TeacherLifecycleList({
   children,
+  viewHref,
   validPageHref,
+  records,
 }: {
   children: ReactNode;
+  viewHref: string;
   validPageHref?: string;
+  records: readonly LifecycleRecord[] | undefined;
 }) {
   const router = useRouter();
   const fetchJson = usePageFetch();
@@ -48,9 +54,33 @@ export function TeacherLifecycleList({
   const capturePage = useCurrentPage();
   const inFlight = useRef(new Set<string>());
   const [operations, setOperations] = useState<ReadonlyMap<string, ListOperation>>(() => new Map());
-  const [message, setMessage] = useState<string | null>(null);
+  const [success, setSuccess] = useState<LifecycleSuccess | null>(null);
+  const message = success && lifecycleSuccessMessage(success, records);
   const [confirmed, setConfirmed] = useState<ReadonlyMap<string, number | null>>(() => new Map());
   const summaryRef = useRef<HTMLDivElement>(null);
+  const [lastList, setLastList] = useState({ viewHref, validPageHref, records });
+  const visit = useRef(0);
+
+  // A filter or page change can keep the same pathname and mounted list.
+  useLayoutEffect(() => {
+    visit.current += 1;
+  }, [viewHref]);
+
+  if (lastList.records !== records || lastList.viewHref !== viewHref) {
+    setLastList({ viewHref, validPageHref, records });
+    const changedView = lastList.viewHref !== viewHref && lastList.validPageHref !== viewHref;
+    if (changedView) setSuccess(null);
+    // Only a subsequent successful read can resolve an existing conflict.
+    const next = new Map(operations);
+    for (const [key, { confirmation, problem }] of operations) {
+      if (!problem || problem.kind === "unknown") continue;
+      const reviewed = problem.kind === "conflict" && records?.some(
+        (record) => isSameObjectId(record.id, key) && record.version > confirmation.version,
+      );
+      if (changedView || reviewed) next.delete(key);
+    }
+    if (next.size !== operations.size) setOperations(next);
+  }
 
   useEffect(() => {
     if (validPageHref) router.replace(validPageHref, { scroll: false });
@@ -66,35 +96,38 @@ export function TeacherLifecycleList({
 
   // A different row's refresh can remove this row before its receipt arrives.
   const run: LifecycleListFeedback["run"] = async (confirmation, row, hasStatusFilter) => {
-    const { id, ownerId, resource, action, displayName } = confirmation;
+    const { id, ownerId, action } = confirmation;
     const key = id.toLowerCase();
     if (!account?.canWrite() || !isSameObjectId(account.expectedUserId, ownerId) ||
       inFlight.current.has(key) || operations.get(key)?.problem?.kind === "unknown") return;
     const isOriginalPage = capturePage();
     const isOriginalAccount = account.capture();
+    const origin = visit.current;
+    const isCurrent = () => origin === visit.current && isOriginalPage() && isOriginalAccount();
     inFlight.current.add(key);
     setOperations((previous) => new Map(previous).set(key, { confirmation }));
-    setMessage(null);
+    setSuccess(null);
     try {
       const version = await applyLifecycleAction(fetchJson, confirmation);
-      if (!isOriginalPage() || !isOriginalAccount()) return;
+      if (!isCurrent()) return;
       if ((action === "delete" || hasStatusFilter) && row?.contains(document.activeElement)) {
         summaryRef.current?.focus();
       }
       startTransition(() => {
         dismiss(key);
-        setMessage(`${resource === "course" ? "课程" : "班级"}「${displayName}」${success[action]}。`);
+        setSuccess({ confirmation, version });
         setConfirmed((previous) => new Map(previous).set(key, version));
         router.refresh();
       });
     } catch (error) {
-      if (!isOriginalPage() || !isOriginalAccount()) return;
+      if (!isCurrent()) return;
       const problem = lifecycleProblem(confirmation, error);
       if (!problem) return;
       setOperations((previous) => new Map(previous).set(key, { confirmation, problem }));
       if (problem.kind === "unknown" && row?.contains(document.activeElement)) summaryRef.current?.focus();
     } finally {
       inFlight.current.delete(key);
+      if (origin !== visit.current) dismiss(key);
     }
   };
 

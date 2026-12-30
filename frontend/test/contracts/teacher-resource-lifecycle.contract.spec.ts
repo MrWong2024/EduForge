@@ -4,6 +4,7 @@ import {
   applyLifecycleAction,
   createTeacherResource,
   lifecycleProblem,
+  lifecycleSuccessMessage,
   type LifecycleConfirmation,
 } from "../../lib/teacher-resource-lifecycle";
 
@@ -62,6 +63,30 @@ for (const resource of ["course", "classroom"] as const) {
   const { id, name: displayName } = entity;
   const target = { resource, id, displayName, ownerId: teacher };
   const path = resource + "s/" + id;
+
+  test(`${resource} success distinguishes the confirmed operation from a later opposite status`, () => {
+    const name = resource === "course" ? "课程" : "班级";
+    const subject = `${name}「${displayName}」`;
+    for (const [action, status, nextStatus, normal, verb, latest] of [
+      ["archive", "ACTIVE", "ARCHIVED", "已归档", "归档", "进行中"],
+      ["restore", "ARCHIVED", "ACTIVE", "已恢复为进行中", "恢复", "已归档"],
+    ] as const) {
+      const confirmation = { ...target, action, status, version: 3 };
+      const receipt = { confirmation, version: 4 };
+      const updated = { id: id.toUpperCase(), status, version: 5 };
+      expect(lifecycleSuccessMessage(receipt, [updated])).toBe(
+        `${subject}本次${verb}操作已成功。该${name}随后又有更新，当前状态为“${latest}”。`,
+      );
+      for (const records of [
+        undefined, [], [confirmation], [{ ...updated, id: otherId }],
+        [{ id, status: nextStatus, version: 4 }], [{ id, status: nextStatus, version: 5 }],
+      ]) {
+        expect(lifecycleSuccessMessage(receipt, records)).toBe(`${subject}${normal}。`);
+      }
+    }
+    const deletion = { ...target, action: "delete", status: "ACTIVE", version: 3 } as const;
+    expect(lifecycleSuccessMessage({ confirmation: deletion, version: null }, [])).toBe(`${subject}已删除。`);
+  });
 
   test(`${resource} archive and restore require the intended status and next version of the confirmed row`, async () => {
     for (const [action, status, version, nextStatus] of [

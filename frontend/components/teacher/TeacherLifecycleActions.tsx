@@ -41,7 +41,8 @@ export function TeacherLifecycleActions({
   const key = target.id.toLowerCase();
   const operation = operations.get(key);
   const running = operation && !operation.problem ? operation.confirmation.action : null;
-  const problem = operation && operation.confirmation.version >= target.version ? operation.problem : undefined;
+  const problem = operation && (operation.problem?.kind === "conflict" || operation.confirmation.version >= target.version)
+    ? operation.problem : undefined;
   const needsReview = problem?.status === 404 || problem?.kind === "conflict";
   const accountMatches = isSameObjectId(account?.expectedUserId, target.ownerId);
   const busy = running !== null || refreshing;

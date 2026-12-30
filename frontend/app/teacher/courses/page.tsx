@@ -190,7 +190,11 @@ export default async function TeacherCoursesPage({ searchParams }: TeacherCourse
   const archivedEmptyActionHref = buildCourseListHref(1, currentLimit, "active");
 
   return (
-    <TeacherLifecycleList validPageHref={validPageHref}>
+    <TeacherLifecycleList
+      viewHref={buildCourseListHref(page, limit, statusView)}
+      validPageHref={validPageHref}
+      records={response?.items.map(({ id, version, status }) => ({ id, version, status }))}
+    >
       <PageHeader
         title="课程"
         description={`当前视图：${COURSE_STATUS_VIEW_LABEL[statusView]}${!response || validPageHref ? "" : ` · 第 ${currentPage} 页，每页 ${currentLimit} 条`}`}
