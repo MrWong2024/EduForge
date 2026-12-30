@@ -28,6 +28,7 @@ type ListOperation = {
 
 type LifecycleListFeedback = {
   message: string | null;
+  records: readonly LifecycleRecord[] | undefined;
   summaryRef: RefObject<HTMLDivElement | null>;
   confirmed: ReadonlyMap<string, number | null>;
   operations: ReadonlyMap<string, ListOperation>;
@@ -133,7 +134,7 @@ export function TeacherLifecycleList({
 
   return (
     <LifecycleListContext.Provider
-      value={{ message, summaryRef, confirmed, operations, run, dismiss }}
+      value={{ message, records, summaryRef, confirmed, operations, run, dismiss }}
     >
       <section className="space-y-4">{children}</section>
     </LifecycleListContext.Provider>
@@ -175,7 +176,7 @@ export function useTeacherLifecycleList() {
 }
 
 export function TeacherLifecycleListSummary({ children }: { children: ReactNode }) {
-  const { message, summaryRef, operations, dismiss } = useTeacherLifecycleList();
+  const { message, records, summaryRef, operations, dismiss } = useTeacherLifecycleList();
   const router = useRouter();
   const [refreshing, startRefresh] = useTransition();
 
@@ -186,13 +187,17 @@ export function TeacherLifecycleListSummary({ children }: { children: ReactNode 
         {message}
       </p>
       {Array.from(operations, ([key, { confirmation, problem }]) => {
-        if (problem?.kind !== "unknown") return null;
+        if (!problem || problem.kind === "rejected") return null;
+        const conflict = problem.kind === "conflict";
+        if (conflict && records?.some((record) => isSameObjectId(record.id, key))) return null;
         const name = confirmation.resource === "course" ? "课程" : "班级";
         return (
           <div key={key} className="mt-2 break-words rounded-md border border-amber-200 bg-amber-50 p-3 text-amber-950">
-            <p role="status">
-              {actions[confirmation.action]}{name}「{confirmation.displayName}」：{problem.summary}
-              当前列表未显示该记录不能证明操作成功。
+            <p role={conflict ? "alert" : "status"}>
+              {actions[confirmation.action]}{name}「{confirmation.displayName}」{conflict ? "未完成。" : "："}{problem.summary}
+              {conflict
+                ? "当前页未显示该记录，请在“全部”中查找，必要时翻页核对。"
+                : "当前列表未显示该记录不能证明操作成功。"}
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-3">
               <button
@@ -203,14 +208,16 @@ export function TeacherLifecycleListSummary({ children }: { children: ReactNode 
               >
                 刷新核对{name}列表
               </button>
-              <button
-                type="button"
-                disabled={refreshing}
-                onClick={() => dismiss(key)}
-                className="rounded-md border border-amber-300 px-3 py-1.5 hover:bg-amber-100"
-              >
-                已核对，结束本次操作
-              </button>
+              {!conflict ? (
+                <button
+                  type="button"
+                  disabled={refreshing}
+                  onClick={() => dismiss(key)}
+                  className="rounded-md border border-amber-300 px-3 py-1.5 hover:bg-amber-100"
+                >
+                  已核对，结束本次操作
+                </button>
+              ) : null}
             </div>
           </div>
         );
