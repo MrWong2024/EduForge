@@ -10,7 +10,7 @@ export function AccountProfileCard({ user }: AccountProfileCardProps) {
   return (
     <section className="rounded-lg border border-zinc-200 bg-white p-4">
       <h2 className="text-base font-semibold text-zinc-900">当前登录人信息</h2>
-      <div className="mt-3 grid gap-3 md:grid-cols-2">
+      <div className="mt-3 grid gap-3 wrap-anywhere md:grid-cols-2">
         <div>
           <p className="text-xs text-zinc-500">姓名</p>
           <p className="mt-1 text-sm text-zinc-900">{getPrimaryAccountName(user)}</p>
